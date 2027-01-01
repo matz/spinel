@@ -21361,6 +21361,12 @@ static int iter_gives_rows(const char *cn) {
   static const char *const rows[] = { "each_slice", "each_cons", "combination", "permutation", "repeated_combination", "repeated_permutation", NULL };
   return cn && str_in(cn, rows);
 }
+/* Does iterator `cn` without its block make an Enumerator of the receiver's elements as they are? */
+static int iter_gives_elems(const char *cn) {
+  static const char *const same[] = { "each", "each_entry", "map", "collect", "flat_map", "filter_map", "select", "filter", "reject", "reverse_each",
+                                      "sort_by", "min_by", "max_by", "group_by", "partition", "find", "detect", "find_all", "cycle", NULL };
+  return cn && str_in(cn, same);
+}
 /* ...for one iterator cn on receiver r whose block, of the call `call`, takes the parameter at bi: the Arrays `level`
    containers down in it */
 static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int bi, TyKind elem, int depth, int level) {
@@ -21409,6 +21415,19 @@ static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int
   if (rows >= 0) {
     int in = level + (np > 1 && !beside);
     return in ? widen_level_sources(c, rows, elem, depth + 1, in) : 0;
+  }
+  /* (an Enumerator of the receiver's elements, `rows.reverse_each.with_index { |r, i| }`, or of pairs of one and its
+     index, `rows.each_with_index.map { |r, i| }`: a block of one parameter takes the pair whole, but `each`'s, `map`'s
+     and the like the element alone, as CRuby yields the two apart there) */
+  if (rt == TY_ENUMERATOR && bi == 0 && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0) {
+    int src = nt_ref(nt, r, "receiver");
+    const char *in = nt_str(nt, r, "name");
+    if (src < 0 || !in || !ty_is_array(infer_type(c, src)) || !no_program_method(c, r)) return 0;
+    if (!sp_streq(in, "each_with_index")) return iter_gives_elems(in) ? widen_level_sources(c, src, elem, depth + 1, level + 1) : 0;
+    int apart = sp_streq(cn, "each") || is_map_alias(cn) || sp_streq(cn, "flat_map") || sp_streq(cn, "collect_concat") || sp_streq(cn, "filter_map") ||
+                sp_streq(cn, "take_while") || sp_streq(cn, "uniq");
+    int inner = level + ((np > 1 || apart) && !beside);
+    return inner ? widen_level_sources(c, src, elem, depth + 1, inner) : 0;
   }
   /* (`a.zip(b) { |x, y| }`: a parameter each) */
   if (np > 1 && sp_streq(cn, "zip") && ty_is_array(rt)) {
@@ -23057,17 +23076,20 @@ static int subtree_local_read(const NodeTable *nt, int id, const char *nm) {
 /* The Array an Enumerator forced by call `nm` walks (`rows.each_slice(2).to_a`), *in being 1 where it gives new Arrays
    of its elements and 0 where it gives them as they are; -1 for another call. */
 static int enum_walked_rows(Compiler *c, const char *nm, int recv, int an, int *in) {
-  static const char *const same[] = { "each", "each_entry", "map", "select", "filter", "reject", "reverse_each", "cycle", NULL };
+  static const char *const keeps[] = { "to_a", "entries", "select", "filter", "reject", "find_all", "sort_by", "take_while", "drop_while", NULL };
+  static const char *const same[] = { "each", "each_entry", "map", "select", "filter", "reject", "find_all", "sort_by", "reverse_each", "cycle", NULL };
   static const char *const rows[] = { "each_slice", "each_cons", "each_with_index", "each_with_object", "combination", "permutation",
                                       "repeated_combination", "repeated_permutation", "product", "with_index", NULL };
   const NodeTable *nt = c->nt;
   recv = nt_paren_single(nt, recv);
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return -1;
-  if (!((sp_streq(nm, "to_a") || sp_streq(nm, "entries")) && !an) && !(sp_streq(nm, "first") && an == 1)) return -1;
   const char *s = nt_str(nt, recv, "name");
+  /* (`rows.select.with_index { }` answers what `rows.select { }` does) */
+  int kept = is_with_index_alias(nm) && s && (is_select_reject(s) || sp_streq(s, "find_all") || sp_streq(s, "sort_by"));
+  if (!kept && !(!an && str_in(nm, keeps)) && !(an == 1 && (sp_streq(nm, "first") || sp_streq(nm, "take")))) return -1;
   int src = nt_ref(nt, recv, "receiver");
   if (!s || src < 0 || !ty_is_array(infer_type(c, src)) || !no_program_method(c, recv)) return -1;
-  if (nt_ref(nt, recv, "block") >= 0 || infer_type(c, recv) != TY_ENUMERATOR) return -1;
+  if (nt_ref(nt, recv, "block") >= 0 || (!kept && infer_type(c, recv) != TY_ENUMERATOR)) return -1;
   *in = str_in(s, rows);
   return *in || str_in(s, same) ? src : -1;
 }
@@ -23169,7 +23191,7 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
   }
   /* (what the block answers: `h.transform_values { |v| a }`) */
   int each = sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat");
-  if (recv >= 0 && (each || sp_streq(nm, "filter_map") || sp_streq(nm, "transform_values") || (level > 1 && is_map_alias(nm))) &&
+  if (recv >= 0 && (each || sp_streq(nm, "filter_map") || sp_streq(nm, "transform_values") || (is_map_alias(nm) && (level > 1 || infer_type(c, recv) == TY_ENUMERATOR))) &&
       (nm == buf || no_program_method(c, r)))
     return widen_block_answers(c, r, elem, depth, level - !each);
   /* (`[[k, a]].to_h`) */
@@ -38551,6 +38573,10 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
                rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode || rk == NK_ConstantReadNode ||
                rk == NK_ParenthesesNode ||
                (rk == NK_CallNode && an_user_defines_method(c, nt_str(nt, recv, "name")));
+    /* (and one made there over an Array of general values, `rows.reverse_each`, `rows.each_slice(2)`: a store into
+       such a row is followed from the parameter's type) */
+    int src = rk == NK_CallNode && nt_ref(nt, recv, "block") < 0 ? nt_ref(nt, recv, "receiver") : -1;
+    held |= src >= 0 && infer_type(c, src) == TY_POLY_ARRAY;
     if (held && bp_widen(comp_scope_of(c, block), p0, TY_POLY)) changed = 1;
   }
   /* e.each_with_index { |x, i| } and e.with_index { |x, i| } on an Enumerator: the index is an Integer the walk

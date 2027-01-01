@@ -749,6 +749,8 @@ static void fx_global_init(void) {
   /* Enumerator::Lazy: lib/fluxpinel/lazy.rb of Fluxpinel. spinel compiles
      a lazy chain to a loop and has no Lazy object in its runtime. */
   fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/lazy.rb"));
+  /* Spinel has no Ractor. Fluxpinel has the main one only. */
+  fx_autoload_builtin(L.object, sp_sym_intern("Ractor"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/ractor.rb"));
   /* Enumerator::Chain: lib/fluxpinel/chain.rb of Fluxpinel. The chain of
      the runtime reads its sources to the end when it is made. */
   fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Chain"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/chain.rb"));

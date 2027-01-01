@@ -72,11 +72,18 @@ static int sc_caps_room(sp_StringScanner *sc, const mrb_regexp_pattern *pat) {SP
   return sc->wide_cap;
 }
 
+static void sc_reset_charpos(sp_StringScanner *sc) {
+  sc->charpos_byte = 0;
+  sc->charpos_char = 0;
+}
+
 /* The scanner shares its String with the program, as CRuby's does: a change
    through another name moves or grows the bytes, so they are read again on
    each entry. */
 static void sc_sync(sp_StringScanner *sc) {
-  sc->source = sp_String_cstr(sc->str);
+  const char *source = sp_String_cstr(sc->str);
+  if (source != sc->source) sc_reset_charpos(sc);
+  sc->source = source;
 }
 /* a String no variable of the program holds, as a handle; nil stays nil,
    which sc_keep refuses */
@@ -87,7 +94,7 @@ static void sc_keep(sp_StringScanner *sc, sp_String *str) {
   if (!str) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   sc->str = str;
   sp_gc_wb((void *)sc);
-  sc_sync(sc);
+  sc->source = sp_String_cstr(str);
 }
 
 static void sc_clear_match(sp_StringScanner *sc) {
@@ -106,11 +113,6 @@ static void sc_set_single_cap(sp_StringScanner *sc, int64_t off, int64_t len) {
   caps[0] = (int)off;
   caps[1] = (int)(off + len);
   for (int i = 2; i < sc->ncaps; i++) caps[i] = -1;
-}
-
-static void sc_reset_charpos(sp_StringScanner *sc) {
-  sc->charpos_byte = 0;
-  sc->charpos_char = 0;
 }
 
 /* The scanner's state over str, set in place (a subclass instance, which
@@ -647,7 +649,13 @@ sp_int sp_StringScanner_charpos(sp_StringScanner *sc) {
     return (sp_int)sc->pos;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t pos = sc->pos > slen ? slen : sc->pos;
-  if (pos < sc->charpos_byte) sc_reset_charpos(sc);
+  /* sc_sync catches a moved buffer. An in-place edit can also change
+     the number of characters before the same byte position. */
+  uint32_t gen = sp_str_has_hdr(sc->source)
+    ? sp_str_fd_gen((const sp_str_hdr *)sp_fd_base(sc->source)) : 0;
+  if (sc->charpos_byte && (pos < sc->charpos_byte || gen != sc->charpos_gen))
+    sc_reset_charpos(sc);
+  sc->charpos_gen = gen;
   if (pos == sc->charpos_byte) return (sp_int)sc->charpos_char;
   const unsigned char *base = (const unsigned char *)sc->source;
   const unsigned char *p = base + sc->charpos_byte;

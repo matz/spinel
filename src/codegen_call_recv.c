@@ -15834,6 +15834,10 @@ static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) 
      block parameter -- the store fell to the by-value form, which writes into
      a copy of the element and loses the assignment (#4078). */
   if (rargc != 1) return 0;
+  /* an object of a class with a `[]` of its own has no slot to address: what
+     its `[]` answers is the receiver */
+  { TyKind ot = repr_as_ty(c, ro);
+    if (ty_is_object(ot) && comp_poly_arm_defines_n(c, ty_object_class(ot), "[]", 1)) return 0; }
   { TyKind it = repr_as_ty(c, rargv[0]);
     /* The slot helpers address the outer by INTEGER index, so a boxed index is
        only usable when the outer really is an array -- a boxed Hash KEY would
@@ -20768,19 +20772,11 @@ static void emit_poly_match_call1(Compiler *c, int id, int recv, int arg, Buf *b
 /* Boxed 1-arg #clamp(range): handles literal Integer/Float ranges on their
    fast paths and any runtime Range (or non-Range TypeError) via sp_poly_clamp_val. */
 static void emit_poly_clamp1(Compiler *c, int recv, int arg, Buf *b) {
-  const NodeTable *nt = c->nt;
   TyKind at = repr_as_ty(c, arg);
   buf_puts(b, "({ ");
   int tv = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
-  if (nt_kind(nt, arg) == NK_RangeNode && at == TY_FLOAT_RANGE) {
-    int tf = ++g_tmp;
-    buf_printf(b, "sp_FloatRange _t%d = ", tf); emit_expr(c, arg, b);
-    buf_printf(b, "; sp_poly_recv_ck(_t%d, \"clamp\");"
-                  " if (_t%d.excl && !(_t%d.omitted & SP_FRANGE_NO_END))"
-                  " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");"
-                  " sp_num_clamp_open(_t%d, (_t%d.omitted & SP_FRANGE_NO_BEGIN) ? sp_box_nil() : sp_box_float(_t%d.first),"
-                  " (_t%d.omitted & SP_FRANGE_NO_END) ? sp_box_nil() : sp_box_float(_t%d.last)); })",
-               tv, tf, tf, tv, tf, tf, tf, tf);
+  if (emit_float_range_clamp(c, arg, tv, b)) {
+    buf_puts(b, "})");
     return;
   }
   if (at == TY_RANGE) {

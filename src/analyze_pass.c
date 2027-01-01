@@ -26572,8 +26572,12 @@ static void bind_pos_plain_arg(Compiler *c, int call_id, Scope *m, LocalVar *p, 
   /* Reverse binding for mutated ARRAY / HASH arguments (#2989). */
   if (p->push_widened && p->type == TY_POLY_ARRAY) {
     g_wcause_scope = (int)(m - c->scopes); g_wcause_name = p->name;
-    *changed |= widen_arg_array(c, anode);
+    int w = widen_arg_array(c, anode);
     g_wcause_scope = -1; g_wcause_name = NULL;
+    /* (a row of a table, `g(rows[0])`: where the rows are built, as a push into it does, push_escape_widen) */
+    if (!w && !g_infer_optimistic && ty_is_array(at) && at != TY_POLY_ARRAY && !ty_is_ptr_array(at) && local_table_row(c, anode, 0))
+      w = widen_boxed_array_sources(c, anode, TY_POLY, 0);
+    *changed |= w;
   }
   if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at))
     *changed |= widen_arg_hash(c, anode);

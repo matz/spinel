@@ -2069,7 +2069,8 @@ static TyKind pm_object_deconstruct_array(Compiler *c, int pat, TyKind scrut) {
   int cid = ty_object_class(scrut);
   if (cid < 0 || cid >= c->nclasses) return TY_UNKNOWN;
   int mi = cplan_implied_target(c, pat, NTI_MATCHED, cid, "deconstruct", 0, NULL);
-  if (mi < 0) return cplan_conv_mm_helper(c, cid, "deconstruct").mi >= 0 ? TY_POLY_ARRAY : TY_UNKNOWN;
+  if (mi < 0)   /* (an Array subclass's instance is the Array: its elements come boxed) */
+    return cplan_conv_mm_helper(c, cid, "deconstruct").mi >= 0 || comp_ary_is_array_proper(c, cid) ? TY_POLY_ARRAY : TY_UNKNOWN;
   TyKind rt = c->scopes[mi].ret;
   return ty_is_array(rt) ? rt : TY_POLY_ARRAY;
 }

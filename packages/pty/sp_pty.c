@@ -41,7 +41,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <fcntl.h>
-#include <pwd.h>
+#include "sp_userdb.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -206,8 +206,15 @@ static const char *sp_pty_login_shell(void) {
   if (sh) return sh;
   const char *user = getenv("USER");
   if (!user) user = getlogin();
-  struct passwd *pw = user ? getpwnam(user) : NULL;
-  return pw && pw->pw_shell ? pw->pw_shell : "/bin/sh";
+  struct passwd pw;
+  char *buf = user ? sp_userdb_user(user, &pw) : NULL;
+  if (!buf || !pw.pw_shell) { free(buf); return "/bin/sh"; }
+  size_t n = strlen(pw.pw_shell);
+  char *r = sp_str_alloc_raw(n + 1);
+  memcpy(r, pw.pw_shell, n + 1);
+  sp_str_set_len(r, n);
+  free(buf);
+  return r;
 }
 
 /* Run `args` (an Array of Strings; one String with a shell character runs
@@ -255,6 +262,7 @@ sp_int sp_pty_spawn_child(sp_int master, sp_int writer, sp_RbVal env, sp_RbVal a
 
   /* the program's path, searched on the PATH the child will have */
   const char *first = na > 0 ? sp_rbval_string_bytes(sp_json_aref_fn(args, 0)) : sp_pty_login_shell();
+  SP_GC_ROOT_STR(first);
   int via_shell = na <= 1 && strpbrk(first, " \t\n*?{}[]<>()~&|\\$;'`\"#=%") != NULL;
   const char *prog = via_shell ? "/bin/sh" : first;
   const char *path = getenv("PATH");

@@ -531,6 +531,7 @@ SPINEL_MEMBERS = \
 	method_table_check \
 	node_table \
 	order_plan \
+	param_layout \
 	poll_plan \
 	pre_const \
 	refine \
@@ -970,7 +971,7 @@ build/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 # is defined near the top (before `all`, whose prereqs expand at parse time).
 # openssl and ffi are built into BUNDLED_NATIVE_OBJS only when their system
 # headers are probed available; their rules remain defined for explicit targets.
-PKG_NATIVE_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_compat.h lib/sp_setjmp.h
+PKG_NATIVE_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_compat.h lib/sp_setjmp.h lib/sp_userdb.h
 PKG_CPPFLAGS_openssl = $(OPENSSL_CPPFLAGS)
 PKG_CPPFLAGS_ffi = $(LIBFFI_CPPFLAGS)
 PKG_NATIVE_PKGS = json openssl ffi stringio strscan base64 tmpdir etc syslog fcntl rbconfig pty zlib

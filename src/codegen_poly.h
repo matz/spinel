@@ -188,7 +188,8 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
                       TyKind ret, int tv, int tr, Buf *b);
 int  emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps,
                          TyKind ret, int tv, int tr, int obj_default_done, Buf *b);
-int  poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int diag,
+/* An emitter asks for the first refusal. A survey passes NULL and keeps counting. */
+int  poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, const char **refusal,
                           int *ccls8, int *cmi8, char (*cexp8)[600], int *wants_blk);
 int  poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int *csg);
 int  poly_is_cls_reflect_name(const char *name);

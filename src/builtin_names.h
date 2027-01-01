@@ -203,7 +203,6 @@ int builtin_arity_spec_row(const char *cls, const char *name, int cside,
                            int with_block, int argc, char *exp, size_t n);
 /* a row's text for a call given a pattern and a block, where one of them is taken */
 #define ARITY_EXP_BOTH "pattern or block"
-void arity_expected(char *out, size_t n, int min, int max);
 void arity_exp_message(char *out, size_t n, int given, const char *exp);
 const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,
                                    char *exp, size_t n);
@@ -1245,4 +1244,7 @@ static inline int is_object_space_name(const char *n) { return n && sp_streq(n, 
 int is_pure_numeric_const(const char *mod, const char *name);
 /* Does CRuby hold a constant `nm` under a builtin class or module? */
 int is_cruby_scoped_const(const char *nm);
+/* Builtin defaults that read a splat directly: key lists, String
+   prefix and suffix lists, and line reader arguments. */
+int poly_splat_keyed(const char *name);
 #endif

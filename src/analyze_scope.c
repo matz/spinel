@@ -8078,14 +8078,24 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
   }
 }
 
+/* Is link ci one an `extend` or an include made, holding a module's copies? */
+static int sg_holds_module(Compiler *c, int ci) {
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && c->scopes[s].origin_module_ci) return 1;
+  return 0;
+}
+
 /* The method `name` of class ci or of a link its singleton chain stands on: 0 for none, 1 one of the object's own or
    of a module an `extend` put there, 2 one of the object's own where `node`, which defines it again, calls super */
 static int sg_chain_defines(Compiler *c, int ci, const char *name, int node) {
-  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
+  for (int top = ci; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
     int mi = comp_method_in_class(c, ci, name);
     if (mi < 0) continue;
-    return !c->scopes[mi].origin_module_ci &&
-           (nt_subtree_has_kind(c->nt, node, NK_SuperNode) || nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) ? 2 : 1;
+    if (!nt_subtree_has_kind(c->nt, node, NK_SuperNode) && !nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) return 1;
+    if (!c->scopes[mi].origin_module_ci) return 2;
+    /* (a module's under a link of the object's own: that link stands in front of the module already, and one more
+       would leave its defs under the new one, for the super of a def written again to reach) */
+    return sg_holds_module(c, top);
   }
   return 0;
 }
@@ -8100,6 +8110,29 @@ static int sg_body_replaces(Compiler *c, int node, int ci) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { int r = sg_body_replaces(c, _ch, ci); if (r > most) most = r; } }
   return most;
 }
+/* Does a method of class k, or of a class above it, give its object `class << self` accessors? */
+static int sg_makes_self_accessors(Compiler *c, int k) {
+  if (!c->n_self_attrs) return 0;
+  for (int id = 0; id < c->nt->count; id++) {
+    if (nt_kind(c->nt, id) != NK_SingletonClassNode || !nt_int(c->nt, id, "sg_self_attrs", 0)) continue;
+    int sc = id < c->node_cap ? c->nscope[id] : -1, of = sc >= 0 ? c->scopes[sc].class_id : -1;
+    for (int p = k, h = 0; of >= 0 && p >= 0 && h <= c->nclasses; h++, p = an_class_parent(c, p))
+      if (p == of) return 1;
+  }
+  return 0;
+}
+
+/* Is link ci one an `extend` or an include made, holding a module's copies, and singleton node `id` one that
+   defines a method? Ruby's singleton class stands above every module the object takes, so the def gets a link of
+   its own there: on the module's it would write over the copy that super is to reach. */
+static int sg_over_module_link(Compiler *c, int id, int ci, int k, int is_scls) {
+  if (is_scls && !nt_subtree_has_kind(c->nt, id, NK_DefNode)) return 0;
+  /* (an object with accessors its own method makes keeps the one link: a dispatch typed as the last link knows
+     only that link's accessor class, so a read between the extend and the def would find none) */
+  if (sg_makes_self_accessors(c, k)) return 0;
+  return sg_holds_module(c, ci);
+}
+
 /* Does singleton node `id` define again a method the object of write `wnode`,
    whose singleton chain ends at `ci`, has from an earlier one? The calls
    between the two run the first body, so the second gets a link of its own,
@@ -8585,7 +8618,8 @@ void register_singleton_defs(Compiler *c) {
     /* (the body's defs go on a link of their own, ahead of the modules the body includes) */
     int incl = is_scls ? sg_body_includes(c, &m, &ix, id, wnode, parent_ci) : -1;
     if (incl >= 0) newci = sg_chain_link(c, &m, wnode, parent_ci);
-    else newci = curci >= 0 && sg_replaces(c, id, wnode, curci, is_dsm, is_scls)
+    else newci = curci >= 0 && (sg_over_module_link(c, id, curci, parent_ci, is_scls) ||
+                                sg_replaces(c, id, wnode, curci, is_dsm, is_scls))
                ? sg_chain_link(c, &m, wnode, parent_ci) : sg_get_or_make(c, &m, wnode, parent_ci);
     sg_mark_activation(nt, id, newci);
     sg_own_link(nt, id, newci, is_scls);

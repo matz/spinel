@@ -9362,6 +9362,7 @@ int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
    hash was keywords, not a positional argument, and handing it to a poly or
    hash-typed positional binds it a second time (#3525). One function because
    the options-hash collapse is written in two call paths. */
+static KwhRole kw_role(Compiler *c, const Scope *m, int kwh, int declares);
 static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh) {
   if (kwh < 0 || !m) return 0;
   /* What the hash is, is the plan's (kw_plan): keywords for a callee that
@@ -9370,9 +9371,8 @@ static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh) {
      takes a `**h` with no key to match by name, which bound `f(1, **h)`
      against `def f(a, b = 5, k: 1)` to b as well -- and nothing a `**nil`
      callee binds: holding a key the call is refused. */
-  KwPlan P;
-  kw_plan(c, m, kwh, &P);
-  return P.role == KWH_KEYWORDS || P.role == KWH_REFUSED;
+  KwhRole role = kw_role(c, m, kwh, callee_declares_kwargs(c, m));
+  return role == KWH_KEYWORDS || role == KWH_REFUSED;
 }
 
 /* Pack argv[from..pos_argc) into a rest Array, with `kwh` (an unconsumed
@@ -11849,6 +11849,12 @@ static void kw_plan_clear(KwPlan *P, int kwh) {
   P->missing[0] = P->unknown[0] = P->first_sym[0] = '\0';
   P->args_first = 0;
 }
+/* What the keyword hash kwh is to callee m (KwPlan.role), which declares keywords or not, whatever keys it holds */
+static KwhRole kw_role(Compiler *c, const Scope *m, int kwh, int declares) {
+  if (kwh < 0) return KWH_NONE;
+  if (scope_refuses_keywords(c, m)) return KWH_REFUSED;
+  return declares || m->kwrest_idx >= 0 ? KWH_KEYWORDS : KWH_POSITIONAL;
+}
 void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
   const NodeTable *nt = c->nt;
   kw_plan_clear(P, kwh);
@@ -11877,13 +11883,8 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
      source order, and the check reads what they left (emit_ds_kwarg_check
      ran ahead of the positionals and the literal values after the `**`) */
   if (P->spread && declares) P->args_first = 1;
-  if (kwh < 0) P->role = KWH_NONE;
-  else if (scope_refuses_keywords(c, m)) P->role = KWH_REFUSED;
-  else if (declares || m->kwrest_idx >= 0) P->role = KWH_KEYWORDS;
-  else {
-    P->role = KWH_POSITIONAL;
-    P->count = P->literal ? KWC_ONE : KWC_NONEMPTY;
-  }
+  P->role = kw_role(c, m, kwh, declares);
+  if (P->role == KWH_POSITIONAL) P->count = P->literal ? KWC_ONE : KWC_NONEMPTY;
   if (!declares) return;
   int kn = 0; const int *kws = nt_arr(nt, pn, "keywords", &kn);
   /* a `**` or a computed key may name any keyword: which are missing is
@@ -14679,9 +14680,7 @@ int read_unbound_by_call(Compiler *c, int node, int call) {
 }
 
 static int reopen_takes_boxed_self(Compiler *c, int cid) {
-  const char *cn = cid >= 0 ? c->classes[cid].c_name : NULL;
-  return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Array") ||
-                sp_streq(cn, "Hash") || sp_streq(cn, "Numeric"));
+  return repr_self_kind_for(c, cid, -1) == SA_SELF_BOXED;
 }
 /* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->")? */
 int self_is_vptr(Compiler *c, int cid, const char *selfptr) {

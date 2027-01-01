@@ -6841,8 +6841,11 @@ static int builtin_arg_calls(Compiler *c, int id, const char *out[ARG_CALLS], co
        dispatch tests the cells) */
     if (!nm || (is_eqeq_name(nm) && !is_eq_op(nt_str(nt, id, "name")))) continue;
     int s = an_scopes_named_first(c, nm);
+    /* Slice assignment may run before the only to_ary definition.
+       Plan the call even when there is no second version. */
     if ((s >= 0 && an_scopes_named_next(c, nm, s) >= 0) || elab_name_has_multi(c, nm) || elab_name_has_undef(c, nm) ||
-        (is_eqeq_name(nm) && elab_method_late(c, nm))) out[n++] = nm;
+        (is_eqeq_name(nm) && elab_method_late(c, nm)) ||
+        (s >= 0 && is_index_assign(nt_str(nt, id, "name")) && sp_streq(nm, "to_ary"))) out[n++] = nm;
   }
   if (!n) return 0;
   *av = call_args(nt, id, ac);
@@ -7202,6 +7205,8 @@ static int ver_call_n(Compiler *c, int id, const char *name) {
   /* (a node's implied call of the name passes the count its row says: a when's or a pattern's === one) */
   if (n < 0) n = nt_implied_args(nt, id, name);
   const char *cn = kind == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  /* A slice offers its source to to_ary without the arguments of []=. */
+  if (cn && is_index_assign(cn) && name && sp_streq(name, "to_ary")) return 0;
   if (cn && is_send_family(cn) && n > 0 && !(name && sp_streq(cn, name))) n--;
   /* (a zsuper passes its method's parameters: their count, unless one is a rest or a keyword, which pass as the
      explicit super's would, the count the run time's) */
@@ -9900,13 +9905,18 @@ static int new_hook_meets_none(Compiler *c, int id, int ci, const char *name) {
   if (framed) elab_plan_leave(c);
   return none;
 }
+/* Is method mi the initialize desugar_record_sent_initialize gives a record class for the program's own calls of it? A
+   construction does not run it: `new` fills the members itself. */
+static int init_for_sends(const Compiler *c, int mi) {
+  return mi >= 0 && c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "sent_init", 0);
+}
 /* (the initialize class ci's chain holds in the tables, which a caller
    asks once per class, not once per construction) */
 static int new_init_method(Compiler *c, int ci) {
   mtab_enter(c);
   int mi = comp_method_in_chain(c, ci, "initialize", NULL);
   mtab_leave(c);
-  return mi;
+  return init_for_sends(c, mi) ? -1 : mi;
 }
 /* (mi: new_init_method of ci) */
 static int new_init_entry_none_ar(Compiler *c, int id, int ci, int mi, int ctor_ar, int *par) {
@@ -9972,6 +9982,10 @@ static int cplan_hook_target_ctor(Compiler *c, int id, int ci, const char *name,
      the constructor's: the entry of the count its parameters take, where
      they are required alone) */
   int is_init = is_initialize_name(name);
+  if (is_init && init_for_sends(c, tm)) {
+    *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
+    return -1;
+  }
   if (tm >= 0 && is_init && ver_has_init_entry(c, ci)) {
     if (ctor_ar == -3) ctor_ar = ver_ctor_count(c, id);
     int nw = ctor_ar != -2;
@@ -10502,7 +10516,7 @@ static int new_inits_list(Compiler *c, int ci, int *out, int *whole, int *none) 
   int above = own >= 0 && c->classes[own].parent >= 0 && comp_method_in_chain(c, c->classes[own].parent, "initialize", NULL) >= 0;
   mtab_leave(c);
   *whole = *none = 1;
-  if (tm < 0) return 0;
+  if (tm < 0 || init_for_sends(c, tm)) return 0;
   out[n++] = tm;
   int base = ci;
   if (own != ci) {
@@ -10726,6 +10740,23 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid) {
 int cplan_to_ary_table_method(Compiler *c, int site, int op, int cid) {
   return to_ary_method(c, site, op, cid, CIT_TABLE);
 }
+static int splice_site(Compiler *c, int id) {
+  return id >= 0 && is_index_assign(nt_str(c->nt, id, "name"));
+}
+/* A version entry or a conditional def can have no live arm. Like
+   a nil answer it keeps the original object, even when all actual
+   conversions return typed arrays. */
+int cplan_splice_boxed(Compiler *c, int id, int mi) {
+  if (!splice_site(c, id)) return 0;
+  /* A boxed source has no single method. The ordinary boxed conversion
+     checks the actual class and keeps the original for a missing arm. */
+  if (mi < 0) return 1;
+  Scope *m = &c->scopes[mi];
+  /* A single native-backed method may be installed after the first
+     call. It still needs the conversion cells even without an entry. */
+  return !ty_is_array(m->ret) || m->entry != ENTRY_NONE || cplan_conditional_entry_selector(c, mi) ||
+         (m->class_id >= 0 && c->classes[m->class_id].is_native_class && cplan_conv_may_be_gone(c, m->class_id, "to_ary"));
+}
 /* See call_plan.h. */
 int cplan_made_to_ary(const Compiler *c, int mi) {
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
@@ -10744,12 +10775,17 @@ int cplan_type_made_to_ary(Compiler *c, TyKind at) {
   return ty_is_object(at) && cplan_made_to_ary(c, call_target(c, -1, ty_object_class(at), "to_ary", 0, NULL));
 }
 static int cplan_to_ary_string_class(Compiler *c);
+typedef enum { ARY_TABLE, ARY_DESTRUCTURE, ARY_SPLICE } ToArySite;
 /* Filter the survey, not the version at a call. pc_build already found
    the method in the chain, or left mi negative for a reader. Only
    ct_boxed_to_ary_classes needs to ask which version runs at a site. */
-static int cplan_to_ary_candidate(Compiler *c, const PolyCand *pc, int early, int require_zero) {
+static int cplan_to_ary_candidate(Compiler *c, const PolyCand *pc, int early, ToArySite site) {
   int k = pc->cls, mi = pc->mi;
-  if (pc->native || mi < 0 || comp_ary_is_array_proper(c, k) || (require_zero && !cplan_conv_zero_enters(c, mi))) return -1;
+  if (mi < 0 || comp_ary_is_array_proper(c, k)) return -1;
+  /* A native-backed class has no runtime switch row, but a splice
+     can call the Ruby method pc_build found on it directly. */
+  if (site != ARY_SPLICE && pc->native) return -1;
+  if (site == ARY_TABLE && !cplan_conv_zero_enters(c, mi)) return -1;
   if (k == cplan_to_ary_string_class(c)) return mi;
   const ClassInfo *ci = &c->classes[k];
   return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
@@ -10765,7 +10801,7 @@ const CplanToAryEntries *cplan_to_ary_entries(Compiler *c) {
   es->cls = cls;
   es->scope = scope;
   for (int i = 0; i < np; i++) {
-    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], 0, 1);
+    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], 0, ARY_TABLE);
     /* (the program's String has no class id for the switch to key a case on) */
     if (mi < 0 || k == cplan_to_ary_string_class(c)) continue;
     int e = cplan_implied_entry(c, k, "to_ary", mi);
@@ -10839,7 +10875,7 @@ int cplan_value_to_ary(Compiler *c, TyKind t) {
   int np = 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np; i++)
-    if (cplan_to_ary_candidate(c, &pc[i], 1, 1) >= 0 && cplan_to_ary_takes(c, pc[i].cls, t)) return 1;
+    if (cplan_to_ary_candidate(c, &pc[i], 1, ARY_TABLE) >= 0 && cplan_to_ary_takes(c, pc[i].cls, t)) return 1;
   return 0;
 }
 /* See call_plan.h. */
@@ -10847,7 +10883,7 @@ int cplan_any_to_ary(Compiler *c) {
   int np = 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np; i++)
-    if (cplan_to_ary_candidate(c, &pc[i], 1, 1) >= 0) return 1;
+    if (cplan_to_ary_candidate(c, &pc[i], 1, ARY_TABLE) >= 0) return 1;
   return 0;
 }
 /* The classes whose own to_ary the implied to_ary call node id makes on
@@ -10873,14 +10909,18 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
   int n = 0, np = 0;
   TyKind ot = op >= 0 ? comp_ntype(c, op) : TY_POLY;
   if (ot != TY_POLY && cplan_to_ary_class_of(c, ot) < 0) return 0;
-  /* A destructure checks the selected version below. The table method
+  /* Splices and destructuring check the selected version below. The table method
      alone cannot rule out an earlier version with different parameters. */
   int owner = id;
   while (owner >= 0 && nt_kind(c->nt, owner) == NK_MultiTargetNode) owner = comp_parent_map(c)[owner];
   int destructure = owner >= 0 && nt_kind(c->nt, owner) == NK_MultiWriteNode;
+  int splice = splice_site(c, id);
+  ToArySite site = splice ? ARY_SPLICE : destructure ? ARY_DESTRUCTURE : ARY_TABLE;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np && n < cap; i++) {
-    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], early, !destructure);
+    /* Reachability skips versions the splice source cannot hold. */
+    if (splice && op >= 0 && cls_fact_excludes(c, op, pc[i].cls)) continue;
+    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], early, site);
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);
@@ -10888,21 +10928,38 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
        class) */
     if (vi < 0 && ml.kind == ML_NONE && scope_is_struct_synth(c, mi)) { vi = mi; ml.kind = ML_METHOD; }
     /* (a conditional def the record cannot place: the table's dispatch, run where its cell tells a version is defined) */
-    int live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi);
-    if (vi < 0 || (ml.kind == ML_TABLE && !live) || !cplan_conv_zero_enters(c, vi)) continue;
-    /* (a String subclass that inherits the program's String's to_ary is that String's arm) */
-    if (k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) && c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
-    /* (a String subclass's to_ary has no version entry, so the plan answers its one method wherever it is asked: a value of unknown class gets the arm only where the record proves the method is there when the call runs, and a call it cannot place keeps the String, as the call did before) */
-    if (id >= 0 && !ty_is_object(ot) && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k)) {
+    CtaLive live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi)
+                   ? CTA_ENTRY_LIVE : CTA_ALWAYS;
+    /* An entry may default to the final definition before any def
+       ran. A splice in that window keeps its source. */
+    if (ml.kind == ML_ENTRY && splice) live = CTA_ENTRY_LIVE;
+    int direct_splice = splice && (pc[i].native || k == cplan_to_ary_string_class(c) || comp_ary_is_str(c, k));
+    if (vi < 0 || (ml.kind == ML_TABLE && !live && !direct_splice)) continue;
+    int enters = cplan_conv_zero_enters(c, vi);
+    /* A splice raises for the selected method only when its class
+       and any live-version test actually match the value. */
+    if (!enters && (!splice || c->scopes[vi].is_cmethod)) continue;
+    /* A splice tests String exactly. Subclasses get their own arms
+       even when they inherit String's version, as one may undef it. */
+    if (!splice && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) &&
+        c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
+    /* A direct conversion need not have an entry. At a splice in a
+       method body its conversion can become live between two calls.
+       Use the conversion hook's version cells in that case. */
+    if (id >= 0 && (direct_splice || (!ty_is_object(ot) && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k)))) {
       int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, k, "to_ary", 0, 0);
       if (framed) elab_plan_leave(c);
-      if (at != ELAB_YES) continue;
+      if (at != ELAB_YES) {
+        if (!splice || at != ELAB_UNKNOWN) continue;
+        if (!live) live = CTA_CONVERSION_LIVE;
+      }
     }
     if (ans) {
       /* (an instance of a String subclass is a String box whose class the scan names: its own arm tests that, never a case of the class switches) */
-      CtaHow how = k == cplan_to_ary_string_class(c) ? CTA_KIND : comp_ary_is_str(c, k) || live ? CTA_VERSION
+      CtaHow how = k == cplan_to_ary_string_class(c) ? (splice ? CTA_EXACT_STRING : CTA_KIND)
+                 : !enters || pc[i].native || comp_ary_is_str(c, k) || live ? CTA_VERSION
                  : ml.kind == ML_ENTRY && cplan_to_ary_entry_of(c, k) == vi ? CTA_ENTRY : vi == mi ? CTA_TABLE : CTA_VERSION;
-      ans[n] = (CplanToAry){ vi, how, live };
+      ans[n] = (CplanToAry){ vi, how, live, !enters };
     }
     out[n++] = k;
   }
@@ -14063,6 +14120,12 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
        answer (Exception's message, Struct's each): CRuby's rows alone, not the program's words, private where
        the row or the class's visibility word makes it so */
     const char *root = refl_builtin_root(c, cid);
+    /* A reopened exception is in the program chain itself, so there
+       is no external root. Walk its builtin ancestors for inherited methods. */
+    if (!root && class_is_exc_subclass(c, cid)) {
+      int bv = core_vis_of_bit(refl_builtin_vis(c, cid, qm, 1, 0, NULL));
+      if (bv >= 0) return bv == SP_VIS_PUBLIC ? pr.vis : bv;
+    }
     if (root && *root && builtin_core_class_slot(root) != CORE_OBJECT) {
       int bv = core_vis_of_bit(core_method_vis(root, qm, 1, NULL));
       if (bv >= 0) return bv == SP_VIS_PUBLIC ? pr.vis : bv;
@@ -14854,6 +14917,8 @@ static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
   /* Thread.start and Thread.fork build a thread even when Thread.new
      is overridden. Only their spelling changed in desugar_thread_start. */
   if (nt_str(c->nt, id, "thread_ctor")) return -1;
+  /* rb_struct_alloc runs initialize directly, bypassing a custom new. */
+  if (c->n_cext_extensions && nt_int(c->nt, id, "cext_struct_alloc", 0)) return -1;
   /* (`S[x]`, which desugar_struct_index_ctor gives new's name, is the
      class's own `[]`: a program's `new` is not what it calls) */
   const char *nm = comp_index_ctor(c, id) ? "[]" : "new";
@@ -29937,6 +30002,67 @@ static int cplan_scope_copy_reached(Compiler *c, const Scope *s) {
   return 0;
 }
 static int name_may_be_captured(Compiler *c, int owner, const char *nm);
+/* A prepend can keep calling super across a body define_method when
+   every super in the copy dispatches both the original class def and
+   this replacement. A direct target would see the new body too soon. */
+static int prepend_super_versions(Compiler *c, const Scope *m, int id, const char *name) {
+  const Scope *host = comp_scope_of(c, id);
+  ElabVersion vs[2];
+  /* The version write accompanies the statement. A nested call,
+     e.g. the right operand of &&, could be skipped on its own. */
+  /* An inherited class method writes to the subclass receiving the
+     call. The entry for this wrapper belongs to its defining class. */
+  if (class_has_subclass(c, m->class_id)) return 0;
+  if (!c->ver_built || !host || !host->is_cmethod || host->class_id != m->class_id ||
+      comp_parent_map(c)[id] != host->body || nt_kind(c->nt, host->body) != NK_StatementsNode ||
+      m->is_cmethod || m->mixin_guarded ||
+      /* A wrapper copied from another name calls super by that name.
+         A copy saved under another name escapes the named-scope scan. */
+      nt_kind(c->nt, m->def_node) != NK_DefNode || !sp_streq(nt_str(c->nt, m->def_node, "name"), name) ||
+      an_aliases_name(c, name, NULL) ||
+      elab_history_versions(c, m->class_id, 0, name, vs, 2) != 2 ||
+      vs[0].v->kind != LR_DEF || vs[0].v->body || vs[1].v->node != id ||
+      elab_versions_late(c, name, vs, 2) != 1 || elab_may_freeze_class(c)) return 0;
+  /* Only plain required parameters. A default could call super and
+     re-enter the same shadow, as could either method body. */
+  if (vs[0].v->scope <= 0 || vs[1].v->scope <= 0) return 0;
+  int arity = comp_zsuper_plain_params(c, &c->scopes[vs[0].v->scope], NULL, 0);
+  if (arity < 0 || comp_zsuper_plain_params(c, m, NULL, 0) < 0) return 0;
+  /* A define_method block registers only its positional parameters. */
+  int bp = nt_ref(c->nt, nt_ref(c->nt, id, "block"), "parameters"), nkw = 0;
+  nt_arr(c->nt, nt_ref(c->nt, bp, "parameters"), "keywords", &nkw);
+  if (nkw) return 0;
+  for (int i = 0; i < 2; i++) {
+    int s = vs[i].v->scope;
+    if (scope_calls_super(c, s)) return 0;
+    const Scope *v = &c->scopes[s];
+    if (v->rest_idx >= 0 || v->kwrest_idx >= 0 || v->nrequired != arity || v->nparams != arity) return 0;
+  }
+  /* A conditional dispatcher can exist even when none of its
+     branches ran. It does not prove a method precedes the change. */
+  int first = vs[0].v->node;
+  if (first < 0 || !nt_in_top_or_class_body(c->nt, comp_parent_map(c), first) ||
+      nt_pass_flag(c->nt, first, NT_PF_COND_DISPATCH) || nt_pass_flag(c->nt, first, NT_PF_COND_LONE_DISP)) return 0;
+  int roots[] = { m->body, nt_ref(c->nt, m->def_node, "parameters") };
+  int n = 0, seen = 0;
+  int *ids = nt_subtree_ids((NodeTable *)c->nt, roots, 2, &n);
+  for (int i = 0; i < n; i++) {
+    int sup = ids[i];
+    if (!nt_is_super_kind(nt_kind(c->nt, sup))) continue;
+    /* An explicit block operand can install the new version before
+       dispatch, even if the selected method ignores the block. */
+    if (nt_ref(c->nt, sup, "block") >= 0 || comp_super_plain_argc(c, sup, m) != arity) { seen = 0; break; }
+    int t = comp_scope_of(c, sup) == m ? cplan_super_target(c, sup, m, NULL) : -1;
+    /* The only targets must be the two class versions. An arm for
+       the prepended wrapper could dispatch super back to itself. */
+    int targets[VER_MAX_ARMS + 1];
+    seen = t >= 0 && c->scopes[t].entry && ver_entry_targets(c, t, targets, NULL) == 2 &&
+           targets[0] == vs[0].v->scope && targets[1] == vs[1].v->scope;
+    if (!seen) break;
+  }
+  free(ids);
+  return seen;
+}
 static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, int cls, int sg, const char *nm, const int *ts, int nts) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
@@ -30007,7 +30133,9 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
     /* (against each class the call acts on, ts: in a method of a module classes extend, a subclass of any
        extending class) */
     for (int ti = 0; ti < nts && !super_why; ti++) {
-      if (m->is_prepend_copy && m->class_id == ts[ti]) super_why = "a prepended module's method of the name calls super";
+      if (m->is_prepend_copy && m->class_id == ts[ti] &&
+          !(cls == ts[ti] && cn && is_define_method_name(cn) && prepend_super_versions(c, m, id, nm)))
+        super_why = "a prepended module's method of the name calls super";
     }
   }
   free(named);
@@ -31404,7 +31532,7 @@ static void cpoly_native_arm_n(Compiler *c, int k, int nk, const char *name, int
   if (kws->has_splat_arg && cplan_native_splat_listed(c->nt, argv, kws->pos_argc, kws->kwh) && c->classes[k].instantiated) {
     const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
     if (!rm) {
-      if (emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, ret, 0, is_setter_val, NULL, NULL))
+      if (cplan_poly_native_splat_fits(c, k, nk, name, ret, is_setter_val))
         cpoly_add(p, cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
       return;
     }
@@ -31806,6 +31934,88 @@ const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char 
     if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name)) return m;
   }
   return NULL;
+}
+
+static int native_all_any(const NativeMethod *m) {
+  for (int a = 0; a < m->nargs; a++) if (!m->args[a] || !sp_streq(m->args[a], "any")) return 0;
+  return 1;
+}
+/* Does binding m take whatever binding o of the same count takes: each slot
+   :any, or the spec o's slot has (StringIO.new's [:string, :any] beside its
+   [:string, :string] and [:string, :int])? */
+static int native_covers(const NativeMethod *m, const NativeMethod *o) {
+  for (int a = 0; a < m->nargs; a++) {
+    const char *ms = m->args[a], *os = o->args[a];
+    if (ms && sp_streq(ms, "any")) continue;
+    if (!ms || !os || !sp_streq(ms, os)) return 0;
+  }
+  return 1;
+}
+/* Per fixed count, the binding its arm calls: the one of that count, or, among several, the one taking anything
+   (puts's [:any] beside its [:string]) or the one that covers every other. Answers 0 for several without one, a
+   static-type choice, and for a name native class cid has no binding of. */
+int cplan_native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s) {
+  int many[16];
+  memset(s, 0, sizeof *s);
+  s->mn = s->mx = -1;
+  for (int i = 0; i < c->n_native_methods; i++) {
+    NativeMethod *m = &c->native_methods[i];
+    if (m->class_id != cid || m->kind != kind || !sp_streq(m->name, name)) continue;
+    if (s->mn < 0 || m->nargs < s->mn) s->mn = m->nargs;
+    if (m->nargs > s->mx) s->mx = m->nargs;
+    if (m->rest) { if (!s->rest) s->rest = m; continue; }
+    int j = 0;
+    while (j < s->nc && s->counts[j] != m->nargs) j++;
+    if (j == s->nc) {
+      if (s->nc == 16) return 0;
+      s->counts[j] = m->nargs; s->arm[j] = m; many[j] = 0; s->nc++;
+    }
+    else {
+      many[j] = 1;
+      if (native_all_any(m) && !native_all_any(s->arm[j])) s->arm[j] = m;
+    }
+  }
+  if (s->mn < 0) return 0;
+  for (int j = 0; j < s->nc; j++) {
+    if (!many[j] || native_all_any(s->arm[j])) continue;
+    NativeMethod *cover = NULL;
+    for (int i = 0; i < c->n_native_methods && !cover; i++) {
+      NativeMethod *m = &c->native_methods[i];
+      if (m->class_id != cid || m->kind != kind || m->rest || m->nargs != s->counts[j] || !sp_streq(m->name, name)) continue;
+      int all = 1;
+      for (int k = 0; k < c->n_native_methods && all; k++) {
+        NativeMethod *o = &c->native_methods[k];
+        if (o == m || o->class_id != cid || o->kind != kind || o->rest || o->nargs != s->counts[j] || !sp_streq(o->name, name)) continue;
+        all = native_covers(m, o);
+      }
+      if (all) cover = m;
+    }
+    if (!cover) return 0;
+    s->arm[j] = cover;
+  }
+  return 1;
+}
+int cplan_native_splat_slot_ok(const char *spec) {
+  if (!spec || sp_streq(spec, "any") || sp_streq(spec, "text")) return 1;
+  if (sp_streq(spec, "regexp")) return 0;
+  TyKind aw = ffi_spec_to_ty(spec);
+  return aw == TY_STRING || aw == TY_INT || aw == TY_FLOAT || aw == TY_BOOL;
+}
+int cplan_native_splat_switch_ok(const NativeSplat *s, int self_cls, int kind, TyKind ret, int voidret, int boxed) {
+  for (int j = 0; j <= s->nc; j++) {
+    const NativeMethod *m = j < s->nc ? s->arm[j] : s->rest;
+    if (!m) continue;
+    TyKind mret = kind || sp_streq(m->ret, "self") ? ty_object(self_cls) : native_spec_to_ty(m->ret);
+    if (!voidret && mret != TY_NIL && mret != ret && mret != TY_POLY && !boxed) return 0;
+    for (int a = 0; a < m->nargs; a++)
+      if (!cplan_native_splat_slot_ok(m->args[a])) return 0;
+  }
+  return 1;
+}
+int cplan_poly_native_splat_fits(Compiler *c, int k, int nk, const char *name, TyKind ret, int voidret) {
+  NativeSplat ns;
+  return cplan_native_splat_bindings(c, nk, 0, name, &ns) &&
+         cplan_native_splat_switch_ok(&ns, k, 0, ret, voidret, ret == TY_POLY);
 }
 
 /* Is call id Kernel's print of a splat to $stdout (kernel_out), which writes through the write of an instance of
@@ -32396,6 +32606,22 @@ int cplan_send_split_owners(Compiler *c, int recv, const char *name, const char 
     n++;
   }
   return n;
+}
+
+static int cplan_has_owner_class_test(Compiler *c, int recv, const char *name, int no_class_values) {
+  int nl = cplan_send_split_owners(c, recv, name, NULL, 0);
+  if (!nl) return 0;
+  if (!no_class_values) return 1;
+  const char *stk[32];
+  const char **owners = nl <= 32 ? stk : sp_xmalloc(sizeof *owners * (size_t)nl);
+  cplan_send_split_owners(c, recv, name, owners, nl);
+  int found = 0;
+  for (int i = 0; i < nl; i++) {
+    int s = builtin_core_class_slot(owners[i]);
+    if (s != CORE_MODULE && s != CORE_CLASS) { found = 1; break; }
+  }
+  if (owners != stk) free(owners);
+  return found;
 }
 
 static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
@@ -35105,6 +35331,15 @@ int cplan_nil(Compiler *c, int id) {
      including a subclass whose #message invokes #to_s implicitly. */
   int exc_text = is_exception_message(nm) &&
     (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt))));
+  /* An optional number is normally checked when its value is read.
+     That read can precede the arguments or follow an arity error. Give
+     calls with arguments the same head as a nullable pointer, leaving
+     methods nil answers to their own dispatch. */
+  if (ty_is_int_or_float(rt) && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+      nt_ref(nt, id, "arguments") >= 0 && !view_nil_tested(c, r) &&
+      repr_opt_producer(c, r) && !is_nil_method(nm) &&
+      cplan_nil_lookup(c, id, nm).mi < 0 && !cplan_send_kernel_nil(c, id))
+    return CN_RAISE;
   if (!(cplan_nil_family(rt) || exc_text) || comp_ntype(c, r) != rt) return CN_NONE;
   Repr rr = repr_of(c, r);
   if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, r)) return CN_NONE;
@@ -44179,7 +44414,7 @@ static int cplan_resolve_root_vis_refusal(Compiler *c, int id, int vrecv, TyKind
         return 0;
     if (cplan_object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) return 0;
     if (cplan_class_value_builtin_answers(c, vnm, 1) && poly_class_reflect_arm(c, id, vnm, NULL)) return 0;
-    if (emit_owner_class_test(c, vrecv, vnm, 0, 1, NULL)) return 0;
+    if (cplan_has_owner_class_test(c, vrecv, vnm, 1)) return 0;
     boxed = any_class = 1;
   }
   else {
@@ -47962,7 +48197,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
       /* a splat goes to a binding that is all :rest, or to the one of its count, as the plan's arm and
          its emission take it (`io.print(*parts)`, `io.gets(*args)` on a boxed StringIO) */
       if (has_splat_arg) ncand += cplan_native_splat_listed(nt, argv, pos_argc, kwh) && c->classes[k].instantiated &&
-                                  (cplan_native_all_rest(c, nk, name) || emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, TY_POLY, 0, 0, NULL, NULL));
+                                  (cplan_native_all_rest(c, nk, name) || cplan_poly_native_splat_fits(c, k, nk, name, TY_POLY, 0));
       else if (c->classes[k].instantiated) {
         for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);

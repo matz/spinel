@@ -922,7 +922,8 @@ typedef enum {
   BG_STEP_ENUM, /* 1-arg blockless upto / downto (a = "1" / "0") */
   BG_COERCE,    /* 1-arg coerce */
   BG_ROUND1,    /* 1-arg round / floor / ceil / truncate (a = mode or NULL for truncate) */
-  BG_INTOP,     /* 1-arg int op: to_s(base), pow(exp) (a = runtime fn) */
+  BG_RADIX,     /* to_s / inspect with a base on a possibly nil Bignum */
+  BG_INTOP,     /* pow(exp) (a = runtime fn) */
   BG_FDIV,      /* 1-arg fdiv */
   BG_MOD,       /* 1-arg modulo / % (a = poly fn, b = bigint fn) */
   BG_REMAINDER, /* 1-arg remainder (a = float fn, b = bigint fn) */
@@ -995,7 +996,8 @@ static const BigintArm *find_bigint_arm(const char *name, int argc) {
     { "floor",       1, 1, BG_ROUND1,    "1",                          NULL },
     { "ceil",        1, 1, BG_ROUND1,    "2",                          NULL },
     { "truncate",    1, 1, BG_ROUND1,    NULL,                         NULL },
-    { "to_s",        1, 1, BG_INTOP,     "sp_bigint_to_s_base",        NULL },
+    { "to_s",        1, 1, BG_RADIX,     "sp_bigint_to_s_base",        NULL },
+    { "inspect",     1, 1, BG_RADIX,     "sp_bigint_to_s_base",        NULL },
     { "pow",         1, 1, BG_INTOP,     "sp_bigint_pow",              NULL },
     { "fdiv",        1, 1, BG_FDIV,      NULL,                         NULL },
     { "modulo",      1, 1, BG_MOD,       "sp_poly_modulo",             "sp_bigint_mod" },
@@ -1175,6 +1177,17 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       if (!arm->a) buf_printf(b, "sp_bigint_sign(_t%d) < 0 ? 2 : 1", tt);
       else buf_puts(b, arm->a);
       buf_puts(b, "); })");
+      break;
+    }
+    case BG_RADIX: {
+      /* As for a nullable Integer, evaluate the radix before checking
+         arity, but convert it only when the receiver is present. */
+      int tr = ++g_tmp, tb = ++g_tmp;
+      char base[48];
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d)", tr, r, tr);
+      emit_base_arg(c, argv[0], tb, base, sizeof base, b);
+      buf_printf(b, "; if (!_t%d) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); "
+                    "%s(_t%d, %s); })", tr, arm->a, tr, base);
       break;
     }
     case BG_INTOP:

@@ -932,6 +932,7 @@ void emit_state_release(Compiler *c, EmitUnitState *s, int rollback);
    cannot reach the caller's block. */
 void refuse_yield_lost_block(Compiler *c, int id);
 void emit_yield_no_block_key(Compiler *c, int id, Buf *b);
+void emit_no_block_raise(int exec, Buf *b);
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 const char *conv_hook_owner(const char *cls, const char *hook);   /* the reopened class whose hook a builtin CLS's value answers, or NULL */
 /* Entering the body of a proc made from a literal block of scope `bs`, with
@@ -1913,6 +1914,8 @@ void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
+int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
+int setter_arg_rereads(Compiler *c, int arg);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
@@ -4069,9 +4072,9 @@ void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *),
 /* The run-time test that boxed value _t<tv>, the receiver recv of a call of
    name, is of a class whose own lookup answers name ahead of Object (the
    classes cplan_send_split_owners gives: a builtin one by its class id, a
-   program's by its name), written to b (NULL: counted only); with
-   no_class_values, without Module's and Class's, which answer class
-   values. The number of classes it tests, 0 for none. */
+   program's by its name), written to b; with no_class_values, without
+   Module's and Class's, which answer class values. The number of classes it
+   tests, 0 for none. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b);
 void declare_local(Compiler *c, Buf *b, LocalVar *lv, int vol);
 void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, int vol);
@@ -4290,8 +4293,6 @@ void emit_pf_call_value(Compiler *c, int id, const Scope *pf, const char *call, 
 const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
-void emit_cext_dispatch(Compiler *c, Buf *b);
-void emit_cext_to_int_routes(Compiler *c, Buf *b);
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;

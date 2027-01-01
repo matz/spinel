@@ -6967,6 +6967,16 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
                                                 : !order_operand_inert(c, id, recv, 1))) {
     buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
   }
+  /* A const_missing arm converts the name to a Symbol. Evaluate a
+     computed name once, after the receiver, and reuse it on that arm. */
+  ViewMark name_mark = view_mark();
+  int hold_name = cm > 0 && !sock && nt_kind(nt, sym) != NK_LocalVariableReadNode;
+  if (hold_name) {
+    Buf *saved = g_pre;
+    g_pre = b;
+    hold_and_bind_pre(c, sym, 1);
+    g_pre = saved;
+  }
   buf_printf(b, "const char *_t%d = ", t);
   int top = recv >= 0 && st != TY_SYMBOL && (rk0 == CG_OBJECT || rk0 == comp_core_class(c, CORE_OBJECT));
   /* (the name has run: a path from the top is one from Object) */
@@ -7185,6 +7195,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   /* (inline, as the arms read the class) */
   if (cm > 0) { char kn[24]; snprintf(kn, sizeof kn, "_k%d", kv); emit_const_missing_arms(c, id, kn, tr, b); }
+  if (hold_name) view_unwind(name_mark);
   buf_puts(b, " ");
   emit_const_name_miss(c, t, in.p, st, 0, b);
   if (cm <= 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);

@@ -35650,6 +35650,9 @@ static const char *ver_core_block_name(Compiler *c, int cls, const char *name, i
     const IterRow *ir = iter_row(BOP_ANY_HASH, nm, 0, 0);
     int walk = ir && (ir->op == ITER_OP_EACH || ir->op == ITER_OP_EACH_PAIR || ir->op == ITER_OP_EACH_KEY || ir->op == ITER_OP_EACH_VALUE);
     if (ir && (ir->answer == IA_BLOCKVALS_INPLACE || (ir->answer == IA_RECV && !walk))) return NULL;
+    /* (nor select, filter or reject, which yield the key and the value as two values: the boxed walk hands a
+       one-parameter block the pair, `{a: 1}.select { |x| }` reads [:a, 1] where Ruby gives it :a) */
+    if (sp_streq(nm, "select") || sp_streq(nm, "filter") || sp_streq(nm, "reject")) return NULL;
   }
   /* (the Enumerable forms serve only Array and Hash; a String is no Enumerable, and its own `sum` or `count`
      ignores or refuses a block: only its walks, `each_char { }`, take the caller's block) */

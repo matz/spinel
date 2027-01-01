@@ -11,7 +11,7 @@ class Array
 end
 class Hash
   if ARGV.size > 3
-    def select = :own
+    def each_pair = :own
   end
 end
 class String
@@ -26,7 +26,7 @@ p [1, 2, 3].find_index { _1 == 3 }
 p [1, 2, 3].map.class
 pr = proc { _1 + 10 }
 p [1, 2].map(&pr)
-p({a: 1, b: 2}.select { |k, v| v > 1 })
+p({a: 1, b: 2}.each_pair { |k, v| p [k, v] })
 r = []
 "ab".each_char { r << _1 }
 p r

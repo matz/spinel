@@ -570,12 +570,14 @@ static int cf_set_classless(CF *f, int pidx) {
 }
 /* the Class object of k: a member past the classes */
 static int cf_classval(CF *f, int k) { return cf_single(f, k + f->c->nclasses); }
-/* the Class objects of the instance classes of set pidx */
+/* the Class objects of the instance classes of set pidx (an object with methods
+   of its own answers the class it was made of) */
 static int cf_classvals_of(CF *f, int pidx) {
   if (pidx == CF_ALL) return CF_ALL;
   const ClsSet *x = &f->pool[pidx];
   int b = cf_tb(f, 0);
-  for (int k = cls_set_next(x, -1); k >= 0 && k < f->c->nclasses; k = cls_set_next(x, k)) cf_tb_bit(f, b, k + f->c->nclasses);
+  for (int k = cls_set_next(x, -1); k >= 0 && k < f->c->nclasses; k = cls_set_next(x, k))
+    cf_tb_bit(f, b, singleton_visible_ci(f->c, k) + f->c->nclasses);
   return cf_pool_tb(f, b, 0, 0);
 }
 

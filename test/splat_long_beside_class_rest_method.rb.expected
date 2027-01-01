@@ -1,0 +1,27 @@
+[:sub, ["b", "x"]]
+[:sub, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
+"axc"
+ArgumentError: wrong number of arguments (given 12, expected 2)
+NoMethodError: undefined method 'sub' for nil
+NoMethodError: undefined method 'sub' for nil
+[:round, []]
+[:round, [1]]
+[:round, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
+4
+3.8
+ArgumentError: wrong number of arguments (given 12, expected 0..1)
+NoMethodError: undefined method 'round' for nil
+NoMethodError: undefined method 'round' for nil
+NoMethodError: undefined method 'round' for nil
+[:push, [1]]
+[:push, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
+[:values_at, [0, 1]]
+[:values_at, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
+[3, 4, 1]
+[3, 4, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+[3, 4]
+[4, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+NoMethodError: undefined method 'push' for nil
+NoMethodError: undefined method 'push' for nil
+NoMethodError: undefined method 'values_at' for nil
+NoMethodError: undefined method 'values_at' for nil

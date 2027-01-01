@@ -1,1 +1,14 @@
 [1, 2, 0]
+["UTF-8", "UTF-8", "UTF-8", "UTF-8", "UTF-8", "ASCII-8BIT"]
+["ASCII-8BIT", "ASCII-8BIT", "ASCII-8BIT", "ASCII-8BIT", "UTF-8", "ASCII-8BIT"]
+["UTF-8", "UTF-8", "UTF-8", "UTF-8", "UTF-8", "ASCII-8BIT"]
+["ASCII-8BIT", "ASCII-8BIT", "ASCII-8BIT", "ASCII-8BIT", "UTF-8", "ASCII-8BIT"]
+["UTF-8", "UTF-8", "UTF-8", "UTF-8", "UTF-8", nil]
+["ASCII-8BIT", "ASCII-8BIT", "ASCII-8BIT", "ASCII-8BIT", nil, "ASCII-8BIT"]
+"US-ASCII"
+nil
+"ASCII-8BIT"
+[Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"]
+[Encoding::CompatibilityError, "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"]
+[Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"]
+[Encoding::CompatibilityError, "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"]

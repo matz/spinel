@@ -190,6 +190,11 @@ fi
 # each time (799 rebuilds at 800 uses): 2.35x here, against 2.07x for the same
 # program with the class named directly.
 : "${ALIAS_RECEIVERS_LIMIT:=2.2}"
+# The wrappers of boxed Method objects a run-time name asks for (test/scale/boxed_method_wrappers.sh): 58 names, at 50
+# and 200 classes. A wrapper is a def, so making one aged the load record and the names a method may take, and the next
+# capture read the whole program for both again, and asked every class for its method_missing: 10.5x. Asked once,
+# 4.9x; the rest is the dispatch of 58 methods over every class.
+: "${BOXED_METHOD_WRAPPERS_LIMIT:=5.4}"
 # N `rescue Alias` sites, each with a `raise Alias`, among N classes of other
 # code (test/scale/alias_raise_targets.sh), at 400 and 800 sites: the same
 # question, asked by the raise and the rescue arm (const_node_match_class).
@@ -1253,6 +1258,8 @@ add_job case_timeout test/builtin_arm_results.rb \
 add_job case_ratio ie_forward_chain 2 4 "$IE_FORWARD_LIMIT" \
   "instance_eval forwarding work at 2x the wrappers is" \
   "the instance_eval forwarding walk grew superlinearly in the wrapper classes, see build_ie_map"
+add_job case_ratio boxed_method_wrappers 50 200 "$BOXED_METHOD_WRAPPERS_LIMIT" \
+  "boxed method wrappers" "a wrapper of a boxed Method walks the program again"
 add_job case_ratio alias_receivers 400 800 "$ALIAS_RECEIVERS_LIMIT" \
   "alias receiver work at 2x the uses is" \
   "an alias receiver's ask rebuilt the load record, see const_node_class_index"

@@ -13,6 +13,7 @@ extern const char *const kwb_rows[][3];
 int blockarg_plain_read(const NodeTable *nt, int e);
 int desugar_splat_view_scalars(Compiler *c);
 int keep_yielder_args(Compiler *c, int id);
+int sd_quiet_operand(NodeTable *nt, int a);
 void super_clone_keyword(Compiler *c, int id);
 int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc);
 int kwb_explicit_split(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc, int *pre, int copy);

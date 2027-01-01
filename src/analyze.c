@@ -30553,11 +30553,18 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     /* `&s` reads s after the operands ahead of it, and one of them may
        rebind it (`m((s = :downcase), &s)`): a block made from it keeps what
        it read, so s is read in its turn */
-    int lread = nt_kind(nt, be) == NK_LocalVariableReadNode;
+    int read = nt_paren_single(nt, be);
+    int lread = nt_kind(nt, read) == NK_LocalVariableReadNode;
+    /* A default can invoke a closure which replaces the caller's block
+       variable. Snapshot a mutable read after the explicit arguments,
+       even when the call spells no assignment to it. */
+    int capture = (lread || nt_kind(nt, read) == NK_InstanceVariableReadNode) &&
+                  bo_read_rebound(c, read, id) &&
+                  (is_super ? !bo_in_defined(nt, id) : bo_needs_order(c, id, be, &names));
     int ign = !seq && !lread && !is_super && bo_builtin_ignores(c, id, be);
-    if (!seq && !lread && !ign && !bo_may_act(c, be)) continue;
+    if (!seq && !lread && !capture && !ign && !bo_may_act(c, be)) continue;
     /* An inlined parent can yield several times. Evaluate the block operand once, after the arguments. */
-    Scope *in = is_super && (seq || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
+    Scope *in = is_super && (seq || capture || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
     int wr = -1;
     int once = in && in->class_id >= 0 && class_super_index(c, in->class_id, &wr) >= 0;
     /* (`defined?` runs no operand, and answers for the bare `super` alone) */
@@ -30570,7 +30577,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     int ahead = bo_may_act(c, recv), plain = 1, last_kw_effect = -1;
     /* (the reads ahead the block expression may change: held in their turn) */
     int effect = !seq && !lread && bo_may_act(c, be) ? be : -1;
-    int rb_recv = bo_read_rebound(c, recv, effect), rebound = rb_recv;
+    int rb_recv = bo_read_rebound(c, recv, effect), rebound = rb_recv || capture;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av0[k]);
       if (ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
@@ -30594,8 +30601,8 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
       }
     }
     if (lread && !seq && !bo_may_act(c, be)) {
-      const char *bn = nt_str(nt, be, "name");
-      int rebinds = bn && rr_writes_var(nt, recv, "LocalVariable", bn);
+      const char *bn = nt_str(nt, read, "name");
+      int rebinds = capture || (bn && rr_writes_var(nt, recv, "LocalVariable", bn));
       for (int k = 0; bn && k < an && !rebinds; k++) rebinds = rr_writes_var(nt, av0[k], "LocalVariable", bn);
       if (!rebinds) continue;
     }
@@ -30680,7 +30687,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
         be = ps[pn - 1];
       }
     }
-    int nbe = bo_hoist(&h, be, 0);
+    int nbe = bo_hoist(&h, be, capture);
     if (ign) {
       h.stm[h.ns++] = bo_convert(nt, nbe);
       nt_node_set_ref(nt, id, "block", -1);

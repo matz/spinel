@@ -16,3 +16,6 @@
 :block
 :positional
 [:positional, :key, :other]
+[:old, :choose, :new]
+[:before, :choose_keyword, :after]
+[:original, :choose, :updated]

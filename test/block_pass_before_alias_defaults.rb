@@ -29,3 +29,34 @@ r = Receiver.new
 r.other(&make_block)
 r.other(mark(:arg), &make_block)
 r.other(b: mark(:key), &make_block)
+
+def select_block(v = $change.call, &b)
+  [b, __callee__]
+end
+alias choose select_block
+
+blk = proc { :old }
+$change = proc { blk = proc { :new }; 0 }
+chosen, name = choose(&blk)
+p [chosen.call, name, blk.call]
+
+class Receiver
+  def select_keyword(value: $replace.call, &blk)
+    [blk, __callee__]
+  end
+  alias choose_keyword select_keyword
+end
+callback = proc { :before }
+$replace = proc { callback = proc { :after }; 1 }
+chosen, name = Receiver.new.choose_keyword(&callback)
+p [chosen.call, name, callback.call]
+
+class Holder
+  def check
+    @blk = proc { :original }
+    $change = proc { @blk = proc { :updated }; 0 }
+    chosen, name = choose(&@blk)
+    p [chosen.call, name, @blk.call]
+  end
+end
+Holder.new.check

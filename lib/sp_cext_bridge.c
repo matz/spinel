@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_io.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -98,6 +99,68 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_exc_disarm(); sp_cext_lock_resume(depth);
 #endif
     return result;
+}
+
+extern const char *sp_File_gets_sep(sp_File *, const char *, sp_int, sp_bool);
+extern sp_oint sp_File_getbyte(sp_File *);
+extern sp_RbVal sp_File_ungetc(sp_File *, sp_RbVal);
+static sp_File *read_stream(VALUE io) {
+    rb_check_type(io, T_FILE);
+    sp_File *f = sp_cext_rbval(io).v.p;
+    if (!f || f->stat_snap) rb_raise(rb_eTypeError, "expected IO");
+    return f;
+}
+
+typedef enum { READ_LINE, READ_BYTE, CHECK_EOF } ReadOperation;
+static VALUE read_unlocked(VALUE io, ReadOperation op) {
+    sp_File *f = read_stream(io);
+    /* (a full handler stack raises here, while the lock is still held) */
+    sp_exc_check_room();
+    unsigned depth = sp_cext_lock_suspend();
+    const int roots = sp_gc_nroots;
+    jmp_buf frame;
+    if (setjmp(frame) != 0) {
+        CextExit left = cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots = roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    sp_RbVal result;
+    /* (rb_io_gets ends a line at a newline whatever $/ holds) */
+    if (op == READ_LINE) result = sp_box_nullable_str_new(sp_File_gets_sep(f, SPL("\n"), 0, 0));
+    else if (op == READ_BYTE) {
+        sp_oint byte = sp_File_getbyte(f);
+        result = byte.nil ? sp_box_nil() : sp_box_int(byte.v);
+    } else result = sp_box_bool(sp_File_eof_p(f));
+    SP_GC_ROOT_RBVAL(result);
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+    return sp_cext_value(result);
+}
+VALUE rb_io_gets(VALUE io) { return read_unlocked(io, READ_LINE); }
+VALUE rb_io_getbyte(VALUE io) { return read_unlocked(io, READ_BYTE); }
+VALUE rb_io_eof(VALUE io) { return read_unlocked(io, CHECK_EOF); }
+VALUE rb_io_ungetc(VALUE io, VALUE c) {
+    sp_File *f = read_stream(io);
+    sp_io_check_readable(f);
+    if (!RB_INTEGER_TYPE_P(c)) StringValue(c);
+    sp_RbVal v = sp_cext_rbval(c);
+    /* (a Bignum, of a small value too, goes on as the Integer it holds; one
+     * past 64 bits is no codepoint) */
+    if (RB_INTEGER_TYPE_P(c) && v.tag != SP_TAG_INT) v = sp_box_int((sp_int)NUM2ULONG(c));
+    sp_File_ungetc(f, v);
+    return Qnil;
+}
+VALUE rb_io_ungetbyte(VALUE io, VALUE b) {
+    sp_File *f = read_stream(io);
+    sp_io_check_readable(f);
+    if (NIL_P(b)) return Qnil;
+    if (!RB_INTEGER_TYPE_P(b)) return rb_io_ungetc(io, b);
+    /* an Integer of any size gives its low eight bits */
+    unsigned char byte = 0;
+    (void)rb_integer_pack(b, &byte, 1, 1, 0, INTEGER_PACK_2COMP | INTEGER_PACK_LITTLE_ENDIAN);
+    sp_File_ungetbyte(f, byte);
+    return Qnil;
 }
 
 static const char *class_name(VALUE v) {

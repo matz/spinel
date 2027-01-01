@@ -4411,7 +4411,7 @@ sp_oint sp_File_getbyte(sp_File *f) {
 sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
   sp_io_check_readable(f);
   const char *bytes = sp_rbval_string_bytes(v);
-  if (bytes && bytes[0]) {
+  if (bytes) {
     size_t n = sp_str_byte_len(bytes);
     for (size_t i = n; i > 0; i--) sp_io_ungetc(f, (unsigned char)bytes[i - 1]);
   }

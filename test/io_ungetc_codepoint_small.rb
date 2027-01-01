@@ -12,3 +12,9 @@ rescue RangeError => e
 end
 f.close
 File.delete(path)
+
+r, w = IO.pipe
+w.close
+r.ungetc("\0b")
+p r.read.bytes
+r.close

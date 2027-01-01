@@ -689,6 +689,80 @@ int an_prog_gives_by_value(void) {
   return g_given_by_value;
 }
 
+/* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
+   dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
+   CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
+   out, as before it. */
+static int spawn_opts_listed(const char *s) {
+  static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
+  return 0;
+}
+static int spawn_opts_name(const NodeTable *nt, int n) {
+  const char *s = an_literal_name(nt, n);
+  return !s || spawn_opts_listed(s);   /* (a name made at run time may be any of them) */
+}
+/* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
+   attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
+   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
+static int spawn_opts_methods_touched(const NodeTable *nt) {
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *n = nt_str(nt, id, "name");
+      if (n && !nt_str(nt, id, "synth") && spawn_opts_listed(n)) return 1;
+    }
+    else if (k == NK_UndefNode) {
+      int argc = 0;
+      const int *argv = nt_arr(nt, id, "names", &argc);
+      for (int i = 0; i < argc; i++) if (spawn_opts_name(nt, argv[i])) return 1;
+    }
+    else if (k == NK_AliasMethodNode) {
+      if (spawn_opts_name(nt, nt_ref(nt, id, "new_name"))) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, id, "name");
+      int argc = 0, first = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if (argc > 1 && is_send_family(m)) {
+        m = an_literal_name(nt, argv[0]);
+        first = 1;
+      }
+      if (!m) continue;
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      int members = is_record_class_builder(rn, m);
+      if (is_define_method_name(m) || is_define_singleton_method_name(m) || is_alias_method_name(m)) {
+        if (first < argc && spawn_opts_name(nt, argv[first])) return 1;
+        continue;
+      }
+      if (!members && strncmp(m, "attr", 4) && !is_method_removal_name(m)) continue;
+      for (int i = first; i < argc; i++) {
+        NodeKind ak = nt_kind(nt, argv[i]);
+        if (members && !nt_is_str_or_sym_kind(ak) && ak != NK_SplatNode) continue;
+        if (spawn_opts_name(nt, argv[i])) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+int an_spawn_check_keys(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  AnMainCaches *am = an_main_get(c);
+  if (am->spawn_opts.nt != nt || am->spawn_opts.count != nt->count ||
+      am->spawn_opts.version != nt->version || am->spawn_opts.edits != nt->edits) {
+    am->spawn_opts.check = !spawn_opts_methods_touched(nt);
+    am->spawn_opts.nt = nt;
+    am->spawn_opts.count = nt->count;
+    am->spawn_opts.version = nt->version;
+    am->spawn_opts.edits = nt->edits;
+  }
+  return am->spawn_opts.check;
+}
+
 static int cr_class_is_ancestor(Compiler *c, int sup, int cls) {
   for (int k = cls, hops = 0; k >= 0 && k < c->nclasses && hops < c->nclasses; k = c->classes[k].parent, hops++)
     if (k == sup) return 1;
@@ -18154,9 +18228,11 @@ static int splat_class_reader_entry(const Scope *s, const char *name) {
    `c.abort(*a)` where c may be the module)? It reaches a def of the name on
    Kernel and no other class's: a Runner#abort(*a) left the splat whole on
    that arm, and the C call took the Array for the message. */
-static int splat_call_on_kernel(const NodeTable *nt, int id) {
+static int splat_call_on_kernel(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
-  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL);
+  /* (Ruby's own: a class of the program's nested under the name has its own methods, and their counts) */
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL) && const_recv_core_class(c, r) >= 0;
 }
 static int splat_scope_on_kernel(const Compiler *c, const Scope *s) {
   return s->class_id >= 0 && sp_streq(c->classes[s->class_id].name, "Kernel");
@@ -18173,7 +18249,7 @@ static int splat_scope_class_tells(Compiler *c, const Scope *s);
 static int splat_scope_behind_builtin(Compiler *c, int recv, const Scope *s);
 static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
   const NodeTable *nt = c->nt;
-  int on_kernel = splat_call_on_kernel(nt, id);
+  int on_kernel = splat_call_on_kernel(c, id);
   for (int si = 0; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
@@ -18236,7 +18312,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      on Kernel (a Method's wrapper calls Kernel.throw): its row is Kernel's in the class methods' table, which the
      instance tables below do not hold, so `throw(*a)` kept its splat and
      the C call took the Array for the tag */
-  if ((r < 0 || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL))) &&
+  if ((r < 0 || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL) && const_recv_core_class(c, r) >= 0)) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
     if (r < 0 && !kfn && comp_name_reader_any(c, name)) return 0;
     if (!sub && !an_kernel_fn_own_call(c, id, name) && splat_program_def_owns(c, id, name, l, h)) return 0;
@@ -19826,6 +19902,11 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   if (P->recv < 0 && ((!P->kfn_own && !an_kernel_fn_own_call(c, id, cnm) && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
                       (!builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) && !kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi))))
     return 0;
+  /* (Kernel's select takes 1..4 where an Array's of the name takes none: a count the function does not take was an arm
+     no code could be written for, and a send dropped the whole name with it) */
+  int kfn = P->recv < 0 || (splat_call_on_kernel(c, id) &&
+                            (builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) || kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi)));
+  if (kfn && kfn_hi >= 0 && kfn_hi <= 8 && (P->hi < kfn_lo || P->lo > kfn_hi)) { P->lo = kfn_lo; P->hi = kfn_hi; }
   return 1;
 }
 
@@ -19916,7 +19997,7 @@ static int splat_widen_named(Compiler *c, SplatDispPlan *P, const ANameHash *nam
     }
     return 1;
   }
-  int on_kernel = splat_call_on_kernel(nt, id);
+  int on_kernel = splat_call_on_kernel(c, id);
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (!s->name || !anh_has(names, s->name)) continue;
@@ -20857,14 +20938,13 @@ static int splat_own_class_method(Compiler *c, int id, const char *name) {
 }
 /* A bare call with a splat in an instance method of a class under Array, Hash or String, of a name the builtin answers
    (`def go(*a, &b) = each_with_index(*a, &b)`): the self it is a call on, written out, so that it is spread into the
-   builtin's counts as `self.each_with_index(*a, &b)` is. A Kernel function's name stays a bare call. */
+   builtin's counts as `self.each_with_index(*a, &b)` is. A Kernel function's name stays a bare call, unless the builtin has a method of
+   the name too (`select`), which Ruby finds first. */
 static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int lo, hi;
   if (nt_ref(nt, id, "receiver") >= 0 || nt_int(nt, id, "kernel_recv", 0) || id >= c->node_cap) return;
   Scope *s = comp_scope_of(c, id);
-  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || builtin_kernel_fn_span(name, 0, &lo, &hi) ||
-      kernel_fn_few_counts(name, &lo, &hi) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return;
+  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return;
   if (!splat_class_leaves_builtin(c, id, s->class_id, name)) return;
   int base = nt->count, self = nt_new_node(nt, "SelfNode");
   nt_node_set_ref(nt, id, "receiver", self);
@@ -22230,7 +22310,8 @@ static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
   }
   if (name) {
     if (!names->n) bo_dropping_names(c, names);
-    if (!anh_has(names, name) || bo_calls_builtin(c, id, name)) return 0;
+    /* (a builtin that takes the block and leaves it unused drops it in its arm, beside a method of the name that runs it) */
+    if ((!anh_has(names, name) && !builtin_read_ignores_block(name)) || bo_calls_builtin(c, id, name)) return 0;
   }
   NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_subtree_contains(nt, d, id)) return 0;
   return 1;

@@ -446,7 +446,9 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 3);
         int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]);
         const char *key = text(c, site, av[1]);
-        if (kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
+        if (kind == 12) {
+          if (argc != 2 || !sp_streq(key, "to_enum")) unsupported_feature(c, site, "invalid C extension enumerator stub");
+        } else if (kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
         c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
@@ -458,6 +460,8 @@ void desugar_cext_decls(Compiler *c) {
         if (kind == 9) {
           /* A blank instance, with no arguments or forwarded block. */
           buf_puts(&b, "r.allocate");
+        } else if (kind == 12) {
+          buf_puts(&b, "r.to_enum(a0, *a1)");
         } else if (kind == 5) {
           /* An ID the extension computed from a Symbol: sent as Ruby sends a
            * computed name, over the methods the program defines. */

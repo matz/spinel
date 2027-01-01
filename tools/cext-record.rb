@@ -225,6 +225,7 @@ module CextRecord
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_enumeratorize
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id
   ].freeze
@@ -643,6 +644,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["enumeratorize"] = true if undefined.include?("rb_enumeratorize")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -775,6 +777,7 @@ module CextRecord
         lines << "__cext_stub(6, #{name.dump}, 1)"
       end
     end
+    lines << '__cext_stub(12, "to_enum", 2)' if manifest["enumeratorize"]
     if manifest["computed_ids"]
       manifest["funcall_arities"].each { |arity| lines << "__cext_stub(5, \"\", #{arity})" }
       lines << "__cext_stub(7, \"\", 1)" if manifest["spread_sends"]

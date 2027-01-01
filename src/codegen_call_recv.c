@@ -15859,6 +15859,9 @@ static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) 
   if (rk != NK_CallNode) return 0;
   const char *rn = nt_str(nt, recv, "name");
   if (!rn || !sp_streq(rn, "[]")) return 0;
+  /* the element ran already, ahead of the key and value: reading it again
+     through the slot would run a Proc's [] or a default block twice */
+  if (arg_ran_first(recv, 0)) return 0;
   int ro = nt_ref(nt, recv, "receiver");
   if (ro < 0) return 0;
   int rargc; const int *rargv = call_args(nt, recv, &rargc);
@@ -18201,25 +18204,42 @@ static void emit_poly_splice_tail(int tam, TyKind rty, int tv, Buf *b) {
     buf_printf(b, ", _t%d); _t%d; })", tv, tv);
 }
 
-/* Does nothing the receiver runs change what operand `id` reads: a literal
-   that builds nothing, or a local of a receiver that takes no block. */
-static int aset_operand_fixed(Compiler *c, int recv, int id) {
-  const NodeTable *nt = c->nt;
+/* A literal that builds nothing and reads nothing. */
+static int aset_operand_literal(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_LocalVariableReadNode) return nt_ref(nt, recv, "block") < 0 && !subtree_may_reassign_state(c, recv);
   return k == NK_IntegerNode || k == NK_FloatNode || k == NK_SymbolNode || k == NK_NilNode ||
          k == NK_TrueNode || k == NK_FalseNode || k == NK_StringNode;
+}
+/* Is node `id` a read of a variable that code run elsewhere can store into:
+   a global, an instance or a class variable, or a local a block captured? */
+static NtWalkAction reads_shared_var_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_GlobalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode) return NT_WALK_STOP;
+  if (k != NK_LocalVariableReadNode) return NT_WALK_CONTINUE;
+  const char *vn = nt_str(nt, id, "name");
+  Scope *sc = comp_scope_of((Compiler *)ud, id);
+  LocalVar *lv = vn && sc ? scope_local(sc, vn) : NULL;
+  return lv && lv->is_cell ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 /* The store forms below run the value, and some the key, ahead of the
    receiver. A receiver that is a call of its own (`x[i][j] = v` where x
    answers [] by a method, `rows[j] = v`) goes first: it is held in a rooted
-   temp the form reads. Opens `({ ` and answers the binding's mark for
-   aset_recv_release, or -1, writing nothing. */
+   temp the form reads. An element addressed by its slot runs code only
+   through a Proc's [] or a Hash's default block, so it is held only where an
+   operand reads what that code can store into. Opens `({ ` and answers the
+   binding's mark for aset_recv_release, or -1, writing nothing. */
 static int aset_recv_hold(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
-  if (nt_kind(c->nt, recv) != NK_CallNode || arg_ran_first(recv, 0) || !subtree_has_side_effect(c, recv)) return -1;
-  int fixed = 1, outer, oidx;
-  for (int a = 0; a < argc; a++) fixed = fixed && aset_operand_fixed(c, recv, argv[a]);
-  if (fixed || splice_recv_index_slot(c, recv, &outer, &oidx)) return -1;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_CallNode || arg_ran_first(recv, 0) || !subtree_has_side_effect(c, recv)) return -1;
+  int outer, oidx, hold = 0;
+  int slot = splice_recv_index_slot(c, recv, &outer, &oidx);
+  for (int a = 0; a < argc && !hold; a++) {
+    int shared = nt_walk_preorder(nt, argv[a], reads_shared_var_cb, c);
+    int plain = aset_operand_literal(nt, argv[a]) || nt_kind(nt, argv[a]) == NK_LocalVariableReadNode;
+    hold = shared || (!slot && !plain);
+  }
+  if (!hold) return -1;
   int t = ++g_tmp;
   buf_puts(b, "({ ");
   t = hold_operand(c, recv, TY_POLY, 0, t, 1, " ", b);

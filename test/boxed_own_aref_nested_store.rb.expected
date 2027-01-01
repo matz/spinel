@@ -34,3 +34,5 @@ undefined method '[]=' for nil
 ["v7", 3, 4, 5, 11]
 8
 ["abc", "J--f"]
+[1, [2]]
+3

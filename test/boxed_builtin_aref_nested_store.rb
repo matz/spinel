@@ -20,3 +20,26 @@ t { xs[4][1][1] = 9; xs[4] }
 t { xs[5][0][0] = 1 }
 t { xs[6][0][0] = 1 }
 t { xs[7][0][0] = 1 }
+
+# the read runs once, ahead of a key and a value that read what it changed
+def up(v) = ($last = v)
+$n = 0
+cells = [0, 0]
+fresh = Hash.new { |h, k| $n += 1; [0, 0] }
+kept = Hash.new { |h, k| $n += 1; h[k] = [0, 0] }
+ys = [proc { |i| $n += 1; cells }, fresh, kept, [["abc".dup, "def".dup]]]
+ys[0][0][0] = $n
+p cells, $n
+ys[0][0][$n - 1] = "#{$n}"
+p cells, $n
+ys[0][0][0, 1] = [$n]
+p cells, $n
+ys[0][0][1] = up(7)
+p cells, $n
+ys[1][5][1] = up(7)
+p fresh, $n
+ys[2][5][1] = $n
+p kept, $n
+ys[3][0][0][0] = up("J")
+ys[3][0][1][0, 2] = $last
+p ys[3]

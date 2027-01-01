@@ -93,3 +93,10 @@ words = [["abc".dup, "def".dup], 5]
 words[0][1][0] = "J"
 words[0][1][1, 1] = "--"
 p words[0]
+
+def reads = [$reads]
+$reads = 0
+zs = [Counting.new([[0, "s"]]), 1]
+zs[0][0][0, 1] = reads
+zs[0][0][1] = reads
+p zs[0][0], $reads

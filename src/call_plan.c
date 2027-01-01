@@ -45980,6 +45980,27 @@ int cplan_to_json_kwonly(Compiler *c, Scope *m) {
   return 1;
 }
 
+/* See call_plan.h. */
+int cplan_to_json_state_param(Compiler *c, Scope *m) {
+  int opt = -1;
+  for (int i = 0; i < m->nparams; i++) {
+    if (i == m->rest_idx || i == m->kwrest_idx || callee_has_kwarg(c, m, m->pnames[i])) continue;
+    if (!m->pdefault || m->pdefault[i] < 0) return i;
+    if (opt < 0) opt = i;
+  }
+  return opt >= 0 ? opt : m->rest_idx;
+}
+
+/* See call_plan.h. */
+int cplan_to_json_binds(Compiler *c, Scope *m) {
+  int npos = 0;
+  for (int i = 0; i < m->nparams; i++) {
+    if (i == m->rest_idx || i == m->kwrest_idx) continue;
+    if (callee_has_kwarg(c, m, m->pnames[i]) || npos++ || (m->rest_idx >= 0 && i > m->rest_idx)) return 1;
+  }
+  return 0;
+}
+
 static int to_json_shape(Compiler *c, int cid, int mi) {
   Scope *m = &c->scopes[mi];
   if (m->is_cmethod) return -1;
@@ -45987,14 +46008,12 @@ static int to_json_shape(Compiler *c, int cid, int mi) {
   if (m->blk_param) return -1;
   if (!scope_has_callable_symbol(c, mi)) return -1;
   if (cplan_to_json_kwonly(c, m)) return mi;
-  int npos = 0;
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *lv = scope_local(m, m->pnames[i]);
     if (!lv) return -1;
     if (i == m->rest_idx) { if (lv->type != TY_POLY_ARRAY) return -1; continue; }
     /* (poly keys where the program hands the method keywords that are no Symbol) */
-    if (i == m->kwrest_idx) { if (lv->type != TY_SYM_POLY_HASH && lv->type != TY_POLY_POLY_HASH) return -1; continue; }
-    if (callee_has_kwarg(c, m, m->pnames[i]) || npos++ || (m->rest_idx >= 0 && i > m->rest_idx)) return -1;
+    if (i == m->kwrest_idx && lv->type != TY_SYM_POLY_HASH && lv->type != TY_POLY_POLY_HASH) return -1;
   }
   return mi;
 }

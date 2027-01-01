@@ -17088,6 +17088,41 @@ static void obj_to_json_args(Compiler *c, int mi, Buf *pre, Buf *b) {
   }
 }
 
+/* The same for a method that takes more than the State (cplan_to_json_binds):
+   bound as a call with one argument, so a keyword or a second positional
+   takes its default. 0, with CRuby's ArgumentError in raise, where the
+   method cannot take that call. */
+static int obj_to_json_bound_args(Compiler *c, int mi, const char *self, Buf *pre, Buf *b, char *raise, size_t rn) {
+  Scope *m = &c->scopes[mi];
+  int sc = obj_to_json_state_cls(c), opts = sc < 0 && scope_json_text_super(c, m->body);
+  int sp = cplan_to_json_state_param(c, m), t = ++g_tmp;
+  if (opts) g_conv.emitted++;
+  if (sp >= 0 && sp == m->rest_idx) {
+    char rest[32];
+    snprintf(rest, sizeof rest, "_t%d", t);
+    emit_root_ptr(pre, "sp_PolyArray", t, sc >= 0 ? "sp_json_hook_args(w)" : "sp_PolyArray_new()", " ");
+    if (opts)
+      buf_printf(pre, "{ sp_RbVal _o = sp_json_walk_options(w); if (_o.tag != SP_TAG_NIL) sp_PolyArray_push(_t%d, _o); } ", t);
+    return emit_arm_args_text_rest(c, mi, self, NULL, 0, rest, pre, b, NULL, raise, rn);
+  }
+  LocalVar *lv = sp >= 0 ? scope_local(m, m->pnames[sp]) : NULL;
+  Buf at = {0};
+  if (lv && lv->type == TY_POLY && (sc >= 0 || opts)) {
+    if (sc >= 0) emit_root_rbvalf(pre, t, " ", "sp_box_nullable_obj((void *)sp_json_hook_state(w), %d)", sc);
+    else emit_root_rbval(pre, t, "sp_json_walk_options(w)", " ");
+    buf_printf(&at, "_t%d", t);
+  }
+  else if (sc >= 0 && lv && ty_is_object(lv->type) && ty_object_class(lv->type) == sc) {
+    buf_printf(pre, "sp_%s *_t%d = sp_json_hook_state(w); SP_GC_ROOT(_t%d); ", c->classes[sc].c_name, t, t);
+    buf_printf(&at, "_t%d", t);
+  }
+  else buf_puts(&at, default_value_from_compiler(c, lv ? lv->type : TY_POLY));
+  const char *a = at.p;
+  int bound = emit_arm_args_text(c, mi, self, &a, 1, pre, b, NULL, raise, rn);
+  free(at.p);
+  return bound;
+}
+
 static int obj_to_json_any(Compiler *c) {
   if (!c->native_obj_reflect) return 0;
   for (int i = 0; i < c->nclasses; i++)
@@ -17111,7 +17146,13 @@ static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b)
   }
   Buf call = {0}, pre = {0};
   buf_printf(&call, "%s(%s", mc_method(c, m), self);
-  obj_to_json_args(c, mi, &pre, &call);
+  char raise[640];
+  if (!cplan_to_json_binds(c, m)) obj_to_json_args(c, mi, &pre, &call);
+  else if (!obj_to_json_bound_args(c, mi, self, &pre, &call, raise, sizeof raise)) {
+    buf_printf(b, "%s return NULL;", raise);
+    free(call.p); free(pre.p);
+    return;
+  }
   buf_puts(&call, ")");
   if (pre.p) buf_printf(b, "{ %s", pre.p);
   if (scope_ret_is_void(c, mi))   /* (a nil answer: CRuby's TypeError; a raise never returns here) */

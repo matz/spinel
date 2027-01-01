@@ -4607,6 +4607,14 @@ CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name);
 /* The _load class method Marshal calls for a `u` record of class i, -1 for none. */
 int cplan_marshal_load_hook(Compiler *c, int i);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
+/* The parameter of #to_json method m that takes the one argument json's
+   generate passes, its State: the required positional, else the first
+   optional one, else the rest; -1 where it has none. */
+int cplan_to_json_state_param(Compiler *c, Scope *m);
+/* Does the hook's call of #to_json method m leave a parameter to its default
+   or raise for one it does not give: a named keyword, or a positional beside
+   the State's? */
+int cplan_to_json_binds(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);
 int cplan_to_json_guarded(Compiler *c, const char *cn);
 CplanClassHook cplan_to_json_hook(Compiler *c, int cid);

@@ -46,3 +46,23 @@ class Person
   include Fields
 end
 p Person.new.age_type, Person.new.name_type, Person.new.respond_to?(:name_integer)
+
+# The list is made once, before the body changes what it was made from
+class ChangedInside
+  TABLE = { a: { x: { y: 1 } } }.freeze
+  TABLE[:a].values.flat_map(&:keys).each do |n|
+    define_method(n) { "made #{n}" }
+    TABLE[:a][:x] = nil
+  end
+  p TABLE
+end
+p ChangedInside.new.y
+
+# A String the list makes, only looked at
+class Names
+  LIST = %i[x y].freeze
+  LIST.map(&:to_s).each do |n|
+    define_method("#{n}?") { [n.to_sym, "<#{n}>", n == "x"] }
+  end
+end
+p Names.new.x?, Names.new.y?

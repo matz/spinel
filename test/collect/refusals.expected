@@ -3572,6 +3572,12 @@ spinel: test/reject/define_method_body_nested_definer_captures.rb:7: Module#defi
 spinel: test/reject/define_method_body_yields.rb:6: Module#define_method in a method body with a block that yields to that method's block is not supported (see docs/limitations.md)
 == test/reject/define_method_body_yields.rb [promote] rc=1
 spinel: test/reject/define_method_body_yields.rb:6: Module#define_method in a method body with a block that yields to that method's block is not supported (see docs/limitations.md)
+== test/reject/define_method_computed_list_shared.rb [default] rc=1
+spinel: test/reject/define_method_computed_list_shared.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_shared.rb [promote] rc=1
+spinel: test/reject/define_method_computed_list_shared.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/define_method_data_block_runtime_cond_in_module.rb [default] rc=1
 spinel: test/reject/define_method_data_block_runtime_cond_in_module.rb:9: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written

@@ -13,3 +13,7 @@ false
 :integer
 :type
 false
+{a: {x: nil}}
+"made y"
+[:x, "<x>", true]
+[:y, "<y>", false]

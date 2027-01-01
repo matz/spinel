@@ -13124,6 +13124,7 @@ sp_StrArray *sp_dir_glob_flags(const char *pattern, const char *base, sp_int fla
    (a match two patterns share kept twice, as CRuby does). */
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given);
+sp_StrArray *sp_dir_aref(sp_PolyArray *patterns, sp_RbVal opts);
 sp_StrArray *sp_dir_glob_dot(const char *pattern);
 /* Dir.entries / Dir.children: every entry of one directory, dotfiles
    included; children drops "." / "..". Sorted for determinism (CRuby

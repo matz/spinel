@@ -18965,9 +18965,8 @@ sp_StrArray *sp_dir_glob_multi(sp_RbVal pats) {
   sp_PolyArray *ps = sp_enum_items_from(pats);
   SP_GC_ROOT(ps);
   for (sp_int i = 0; ps && i < ps->len; i++) {
-    sp_RbVal pv = ps->data[i];
-    const char *pat = sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : NULL;
-    if (!pat) continue;
+    const char *pat = sp_poly_arg_path(ps->data[i]); SP_GC_ROOT_STR(pat);
+    sp_file_path_check(pat);
     sp_StrArray *one = sp_dir_glob(pat);
     SP_GC_ROOT(one);
     for (sp_int j = 0; one && j < one->len; j++)
@@ -24183,25 +24182,49 @@ sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text) {
   return sp_user_write_hook(recv, 2, av);
 }
 
+/* Dir[] accepts base: and sort: only. Bind them after ** expansion. */
+sp_StrArray *sp_dir_aref(sp_PolyArray *patterns, sp_RbVal opts) {
+  SP_GC_ROOT(patterns); SP_GC_ROOT_RBVAL(opts);
+  /* A lone String gets CRuby's distinct NUL diagnostic, even after a splat. */
+  sp_RbVal pattern = patterns->len == 1 && sp_rbval_is_string(patterns->data[0])
+    ? patterns->data[0] : sp_box_poly_array(patterns);
+  if (opts.tag == SP_TAG_NIL)
+    return sp_dir_glob_keywords(pattern, sp_box_nil(), sp_box_nil(), 0, sp_box_nil(), 0);
+  static const char *const keys[] = { "base", "sort", NULL };
+  static const char *const none[] = { NULL };
+  sp_kwargs_verify(opts, keys, none, none, 1);
+  sp_bool has_base = 0, has_sort = 0;
+  sp_RbVal base = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("base")), &has_base);
+  SP_GC_ROOT_RBVAL(base);
+  sp_RbVal sort = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("sort")), &has_sort);
+  return sp_dir_glob_keywords(pattern, has_base ? base : sp_box_nil(), sp_box_nil(), 0, sort, has_sort);
+}
+
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given) { pattern = sp_arr_res(pattern);
-  SP_GC_ROOT_RBVAL(pattern);
-  int many = pattern.tag == SP_TAG_OBJ && sp_poly_is_array_kind(pattern.cls_id);
-  const char *p = many ? NULL : sp_poly_arg_path(pattern); SP_GC_ROOT_STR(p);
-  const char *bp = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base); SP_GC_ROOT_STR(bp);
+  SP_GC_ROOT_RBVAL(pattern); SP_GC_ROOT_RBVAL(base); SP_GC_ROOT_RBVAL(sort);
   sp_int f = flags_given ? sp_poly_arg_int_chk(flags) : 0;
   sp_RbVal sv = sort_given ? sort : sp_box_bool(TRUE);
-  if (many) {
-    if (sv.tag != SP_TAG_BOOL)
-      sp_raise_cls("ArgumentError", sp_sprintf("expected true or false as sort: %s", sp_poly_inspect(sv)));
+  /* Check sort before any to_path callback, and base even with no patterns. */
+  if (sv.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("expected true or false as sort: %s", sp_poly_inspect(sv)));
+  const char *bp = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base); SP_GC_ROOT_STR(bp);
+  if (bp) sp_file_path_check(bp);
+  if (pattern.tag == SP_TAG_OBJ && sp_poly_is_array_kind(pattern.cls_id)) {
     sp_StrArray *out = sp_StrArray_new(); SP_GC_ROOT(out);
     for (sp_int i = 0; i < sp_poly_length(pattern); i++) {
       const char *pi = sp_poly_arg_path(sp_poly_arr_get(pattern, i)); SP_GC_ROOT_STR(pi);
+      sp_file_path_check(pi);
       sp_StrArray *one = sp_dir_glob_flags(pi, bp, f, sv); SP_GC_ROOT(one);
       for (sp_int j = 0; one && j < one->len; j++) sp_StrArray_push_e(out, sp_StrArray_get_e(one, j));
     }
     return out;
   }
+  const char *p = sp_poly_arg_path(pattern); SP_GC_ROOT_STR(p);
+  if (sp_rbval_is_string(pattern)) {
+    if (memchr(p, '\0', sp_str_byte_len(p)))
+      sp_raise_cls("ArgumentError", "nul-separated glob pattern is deprecated");
+  } else sp_file_path_check(p);
   return sp_dir_glob_flags(p, bp, f, sv);
 }
 

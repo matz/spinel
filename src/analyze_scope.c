@@ -8362,7 +8362,7 @@ static int ox_write_traced(Compiler *c, int w, int rv) {
    module's def, a singleton def (`def x.extend`, in `class << x`, a define_singleton_method)? Those are in no class's
    table yet. */
 static int ox_extend_given(Compiler *c) {
-  const NodeTable *nt = c->nt;
+  NodeTable *nt = (NodeTable *)c->nt;
   const int *up = nt_parents(nt);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
@@ -8386,12 +8386,13 @@ static int ox_extend_given(Compiler *c) {
 /* May write w of a `C.new.extend(M)` be seen before M's `extended` has returned, or after it raised? CRuby writes the
    variable behind both: an instance variable or a constant any method reads, a local only a rescue or an ensure
    around it. */
-static int ox_write_seen(const NodeTable *nt, int w) {
+static int ox_write_seen(NodeTable *nt, int w) {
   if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 1;
   const int *up = nt_parents(nt);
   for (int p = up[w]; p >= 0; p = up[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_BeginNode || k == NK_RescueModifierNode) return 1;
+    if (k == NK_RescueModifierNode ||
+        (k == NK_BeginNode && (nt_ref(nt, p, "rescue_clause") >= 0 || nt_ref(nt, p, "ensure_clause") >= 0))) return 1;
     if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
   }
   return 0;
@@ -8450,6 +8451,13 @@ int desugar_object_extends(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", rd);
     int call = in_list ? id : nt_new_node(nt, "ParenthesesNode");
     seq[n++] = call;
+    if (hook && !fresh && nt_kind(nt, rd) != NK_LocalVariableReadNode) {
+      /* (the object, kept from a hook that takes the variable away) */
+      char t[40];
+      snprintf(t, sizeof t, "__ox_%d", id);
+      seq[n++] = an_temp_node(nt, comp_scope_of(c, id), t, nt_clone_subtree(nt, rd));
+      rd = an_temp_node(nt, comp_scope_of(c, id), t, -1);
+    }
     if (hook) {
       int h = nt_new_node(nt, "CallNode"), as = nt_new_node(nt, "ArgumentsNode"), x = nt_clone_subtree(nt, rd);
       nt_node_set_str(nt, h, "name", "extended");

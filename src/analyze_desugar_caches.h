@@ -103,6 +103,7 @@ typedef struct AnDesugarCaches {
   /* Enumerable reopening & site specialization */
   struct { AdNameList names; int late; } enum_reopen;
   AdNameList enum_alias_bare;
+  AdNameList cls_side;   /* desugar_cls_side_helpers */
   int *site_seq;
   int site_seq_n;
   struct { NodeTable *nt; int *g, *b, n, nbdef, nbuiltin; } enum_keep;

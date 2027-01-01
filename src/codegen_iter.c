@@ -2989,6 +2989,60 @@ static void yield_refill_fallback(int was) {
   if (fe >= 0) yield_target_enter(fe);
 }
 
+/* Code emitted from here on is that of block blk, the current one (`was`): the block one level out becomes
+   current, with the break scope and return home of where blk is written. */
+static void yield_frame_out(int blk, int was) {
+  g_cg.yield.block_id = g_cg.yield.fallback;
+  g_cg.yield.fallback = -1;
+  g_cg.yield.block_nren = g_cg.yield.fallback_nren;
+  g_cg.yield.block_param_name = g_cg.yield.block_owner_param_name;
+  g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
+  g_cg.loop.brk_ser_var = g_cg.yield.block_brk_var;
+  g_cg.loop.brk_ensure_base = g_cg.yield.block_brk_ebase;
+  g_cg.loop.brk_exc_base = g_cg.yield.block_brk_exc_base;
+  g_cg.loop.brk_rescue_base = g_cg.yield.block_brk_rescue_base;
+  g_cg.yield.block_brk_var = g_cg.yield.blk_brk_fallback;
+  g_cg.yield.block_brk_ebase = g_cg.yield.blk_brk_efallback;
+  g_cg.fn.method_pr_label = g_cg.fn.fn_pr_label; g_cg.fn.method_pr_var = g_cg.fn.fn_pr_var;
+  g_cg.fn.ret_type = g_cg.fn.fn_ret_type; g_cg.fn.ret_handle = g_cg.fn.fn_ret_handle; g_cg.fn.ret_oint = g_cg.fn.fn_ret_oint;
+  g_cg.fn.method_pr_exc_depth = 0;
+  g_cg.fn.method_pr_rescue_depth = 0;
+  g_cg.fn.method_pr_ensure_depth = 0;
+  const BlockRetHome *h = block_ret_home(blk);
+  if (h) set_return_home(*h);
+  yield_hand_to_caller();
+  yield_refill_fallback(was);
+}
+
+/* A builtin's emitter that splices the block a `&blk` hands on (fetch's) runs the caller's code in the method
+   spliced around it: entered around the block's value, and left after it. Nothing for a block of the call's own. */
+FwdBlockFrame fwd_block_enter(Compiler *c, int call, int blk) {
+  FwdBlockFrame f = { .on = blk >= 0 && blk == g_cg.yield.block_id && nt_ref(c->nt, call, "block") != blk };
+  if (!f.on) return f;
+  f.cg = cg_frame_enter();
+  f.ytgt_cur = g_ytgt_cur;
+  f.hid = g_cg.yield.block_nren < g_ren.n;
+  if (f.hid) ren_hide(&f.ren, g_cg.yield.block_nren);
+  g_cg.loop.enum_item_empty_tmp = 0;
+  yield_frame_out(blk, blk);
+  return f;
+}
+void fwd_block_leave(FwdBlockFrame *f) {
+  if (!f->on) return;
+  cg_frame_leave(&f->cg);
+  g_ytgt_cur = f->ytgt_cur;
+  if (f->hid) ren_unhide(&f->ren);
+}
+/* The C name of local nm of block blk, from the spliced method's side */
+const char *fwd_block_local(Compiler *c, int call, int blk, const char *nm) {
+  if (blk != g_cg.yield.block_id || nt_ref(c->nt, call, "block") == blk || g_cg.yield.block_nren >= g_ren.n) return rename_local(nm);
+  RenHide h;
+  ren_hide(&h, g_cg.yield.block_nren);
+  const char *r = rename_local(nm);
+  ren_unhide(&h);
+  return r;
+}
+
 /* The splice of the literal block g_block_id where a yield (or a call of
    the block) runs it: its parameters bound to site's arguments and its
    body emitted in place, as statements at `indent`, or with as_expr as a
@@ -3385,29 +3439,10 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
   CgEmitState sv_cg = cg_frame_enter();
   int sv_ytgt_cur = g_ytgt_cur;
   int svb = sv_cg.yield.block_id;
-  g_cg.yield.block_id = g_cg.yield.fallback;
-  g_cg.yield.fallback = -1;
   g_cg.loop.enum_item_empty_tmp = 0;
   bi_block_side(&bi);
-  g_cg.yield.block_nren = g_cg.yield.fallback_nren;
+  yield_frame_out(blk, svb);
   for (int q = 0; q < hcv_nidx; q++) hcv_alias_param(c, blk, hcv_idx[q]);
-  g_cg.yield.block_param_name = g_cg.yield.block_owner_param_name;
-  g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
-  g_cg.loop.brk_ser_var = g_cg.yield.block_brk_var;
-  g_cg.loop.brk_ensure_base = g_cg.yield.block_brk_ebase;
-  g_cg.loop.brk_exc_base = g_cg.yield.block_brk_exc_base;
-  g_cg.loop.brk_rescue_base = g_cg.yield.block_brk_rescue_base;
-  g_cg.yield.block_brk_var = g_cg.yield.blk_brk_fallback;
-  g_cg.yield.block_brk_ebase = g_cg.yield.blk_brk_efallback;
-  g_cg.fn.method_pr_label = g_cg.fn.fn_pr_label; g_cg.fn.method_pr_var = g_cg.fn.fn_pr_var;
-  g_cg.fn.ret_type = g_cg.fn.fn_ret_type; g_cg.fn.ret_handle = g_cg.fn.fn_ret_handle; g_cg.fn.ret_oint = g_cg.fn.fn_ret_oint;
-  g_cg.fn.method_pr_exc_depth = 0;
-  g_cg.fn.method_pr_rescue_depth = 0;
-  g_cg.fn.method_pr_ensure_depth = 0;
-  const BlockRetHome *h = block_ret_home(blk);
-  if (h) set_return_home(*h);
-  yield_hand_to_caller();
-  yield_refill_fallback(svb);
 
   int bn3 = 0; const int *bd3 = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn3) : NULL;
   SpliceNext nx;

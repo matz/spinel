@@ -10625,12 +10625,13 @@ static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
 
 static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
+  const char *name = view_call_name(c, id);
   int argc;
   const int *argv = call_args(nt, id, &argc);
-  Repr rr = repr_of(c, recv >= 0 ? recv : -1);
-  TyKind rt = recv >= 0 ? rr.as_ty : TY_UNKNOWN;
+  Repr rr = repr_of(c, recv);
+  TyKind rt = rr.as_ty;
   Repr a0r = repr_of(c, argc >= 1 ? argv[0] : -1);
   TyKind a0 = argc >= 1 ? a0r.as_ty : TY_UNKNOWN;
   MethodLookup ml = { .def_class = -1 };

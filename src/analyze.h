@@ -923,6 +923,8 @@ int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int i
    short by a raise, in no body), so that the record's answer at a point is
    the visibility there? */
 int elab_method_vis_words_sure(Compiler *c, const char *name);
+/* ...and of cls's own history of instance method `name` alone */
+int elab_history_words_sure(Compiler *c, int cls, const char *name);
 /* ...does a visibility word of `name` stand under a condition the run decides, with a write that keeps the name's
    visibility cell (lr_vis_cellable), so that a call and a reader read that cell? The name's one def is versioned for
    it alone: a face entry over the def, whose arm tests the cell. Of the instance side's histories: a class method's

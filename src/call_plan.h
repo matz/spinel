@@ -1098,6 +1098,11 @@ int cplan_class_hook_ran(Compiler *c, int id, int k);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
+/* ...for n calls whose blocks were marked kept (an_mark_kept_blocks). The mark is asked of a call by its own place
+   (elab_in_kept_block), so of the target answers only those of the calls in the blocks are dropped, and those a fresh
+   answer may differ from: a program marks blocks over many rounds, and answering every call anew at each was 5% of a
+   Rails app's analysis */
+void ver_memo_drop_kept(Compiler *c, const int *calls, int n);
 int ver_entries_demand(Compiler *c);
 /* Pure Layer 1 dispatch / reader-override / conversion queries (call_plan.c) */
 int dispatch_arm_scope(Compiler *c, int kmi);
@@ -1390,6 +1395,10 @@ int ver_plain_arity(Compiler *c, int s, int blk_ok);
 int cplan_made_to_ary(const Compiler *c, int mi);
 /* Is a value of type `at` converted only by the synthesized `to_ary` of its class's method_missing? */
 int cplan_type_made_to_ary(Compiler *c, TyKind at);
+/* Which classes participate in the runtime conversion switch, and
+   whether a wrapped concat operand can depend on that switch. */
+int cplan_to_ary_hook_class(Compiler *c, int cid);
+int cplan_concat_boxed_conversion(Compiler *c, TyKind t);
 /* The #to_ary a call node id makes on its operand op, an instance of class
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */
@@ -1397,6 +1406,8 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
 /* The same Array exclusion, but the table's method. Desugaring checks
    its shape separately from the version that runs at the site. */
 int cplan_to_ary_table_method(Compiler *c, int site, int op, int cid);
+/* Does a splice need checked conversion? mi is -1 for a boxed source. */
+int cplan_splice_boxed(Compiler *c, int id, int mi);
 /* The method the builtin runs for node id on class ci: with name
    "initialize", the initialize Class#new runs when id (a `new` the
    program's `new` does not answer, a `raise K`) builds an instance of
@@ -1568,11 +1579,13 @@ int cplan_masgn_takes_apart(Compiler *c, int mw, int value, TyKind t);
    another version its window proves; for the program's String, the
    scope the plan answers called directly behind the String kind's test
    (a box of a String carries no class id of the program's) */
-typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_KIND } CtaHow;
-/* live: mi is a conditional def's dispatch, and the arm runs it only
-   where the run time's test finds a version defined (emit_implied_entry_test);
-   elsewhere the value stays itself, as CRuby's has no to_ary to call */
-typedef struct CplanToAry { int mi; CtaHow how; int live; } CplanToAry;
+typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_EXACT_STRING, CTA_KIND } CtaHow;
+/* A missing conversion keeps the original value. A version entry
+   supplies its own test, a single class hook uses the conversion cells. */
+typedef enum { CTA_ALWAYS, CTA_ENTRY_LIVE, CTA_CONVERSION_LIVE } CtaLive;
+/* A wrong arity changes the action after the receiver and version
+   match. The same kind or class test still selects the arm. */
+typedef struct CplanToAry { int mi; CtaHow how; CtaLive live; int arity_error; } CplanToAry;
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */
@@ -2158,10 +2171,13 @@ int cplan_plan_root_switch(Compiler *c, const CallPlan *p, int scls);
    (poly_block_dispatch_cands refuses a program with more). */
 enum { CPB_MAX_CANDS = 64 };
 
+/* The targets of a list of candidates (of, n), kept over the tests of many methods against one plan */
+typedef struct { const PolyCand *of; int *t; int n; } CandArms;
+
 /* The methods a boxed native-block call's statement-level dispatch reaches
    (each arm's method and its proc form), asked once for a call and kept
    here: a caller testing many methods against one plan owns one, zeroed
-   in `state`, and passes it to every cplan_virtual_member, so the poly-block
+   in `state`, `inst` and `cmeth` (whose `t` it frees), and passes it to every cplan_virtual_member, so the poly-block
    plan is built once, not once per method. */
 typedef struct {
   int state;       /* 0: not asked, 1: no native-block dispatch, 2: mi[0..n), 3: too many to hold, ask the plan */
@@ -2169,6 +2185,9 @@ typedef struct {
   /* a method and its proc form for each candidate's arm, and room for
      the two a default or trial arm would add if one ever had a method */
   int mi[2 * CPB_MAX_CANDS + 2];
+  /* the targets of the name's candidates, by the instance methods and by the class methods, each asked at the first
+     method tested against it */
+  CandArms inst, cmeth;
 } PolyBlockMembers;
 
 /* whether mi is the plan's method or, for a switch, one of its arms; blk
@@ -2189,6 +2208,7 @@ typedef enum {
   PA_NATIVE,      /* a native class's C binding */
   PA_ARITY,       /* the call's count is refused: ArgumentError */
   PA_UNFIT,       /* a declared parameter cannot hold the argument: TypeError */
+  PA_UNDEF,       /* an undef below Object stops the lookup ahead of Object's method: NoMethodError */
   PA_VIS,         /* the target's visibility refuses the explicit receiver: NoMethodError */
   PA_SYNTH_ENUM,  /* a Struct's synthesized each/each_pair: an Enumerator */
   PA_STRUCT_SET,  /* a Struct's builtin member write */
@@ -2724,9 +2744,10 @@ void pa_report(void);
    be nil from a nil the program writes (NFW_NIL, NFW_NO_ELSE,
    NFW_SAFE_NAV, NFW_UNSET). An ivar keeps cplan_ivar_nil_recv_guard's policy;
    a local or a global qualifies when its slot holds the pointer or a
-   shared String's handle, where the test reads it. Inside the call's own
-   emission the receiver is seen as tested (Repr.nil_tested, a view), so
-   the call is armed once. */
+   shared String's handle, where the test reads it. An optional Integer or
+   Float local also qualifies for a call with arguments that nil does not
+   answer. Inside the call's own emission the receiver is seen as tested
+   (Repr.nil_tested, a view), so the call is armed once. */
 typedef enum {
   CN_NONE,     /* not nil here, a `&.` call, or a method the program gives nil */
   CN_RAISE,    /* nil has no such method: NoMethodError, after the operands */
@@ -2787,6 +2808,13 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
    such def, or the record cannot tell. The question of the reflection readers
    (respond_to?). */
 int cplan_top_def_vis(Compiler *c, int call, const char *name);
+/* Does cls, a class of the program's, or one above it below Object have an undef of name in the record? Object's
+   method of the name, or the top level's, is then no answer past the plan's own: call_target has told whether it
+   is live at the call. */
+int cplan_undef_below_object(Compiler *c, int cls, const char *name);
+/* ...so does call id, on self or a receiver of class cls, find no method of Object's? Not one pinned to a version, which
+   a version entry calls once the run has told the undef is not yet there. */
+int cplan_undef_stops_object(Compiler *c, int id, int cls, const char *name);
 /* Is main's def `name`, Object's private method, closed to call `call`: a call with an
    explicit receiver that is not self, which reaches no private method, where the record
    has the def private at it, or where every version of its history is private, run or
@@ -3709,9 +3737,9 @@ int cplan_sg_slot_call(Compiler *c, int id, int ci, const char *name, int mi);
    any other receiver, an instance's, and for a call of another shape
    (respond_to_cells_shape). */
 int cplan_presence_class(Compiler *c, int id);
-/* The builtin class of values of type rt where a conditional include of a program module copies its method qm
-   (guarded by the include's cell); -1 otherwise */
-int cplan_builtin_guarded_include(Compiler *c, TyKind rt, const char *qm);
+/* The builtin class of rt where a conditional include or a version entry
+   may supply the presence cells for qm. Otherwise -1. */
+int cplan_builtin_presence_class(Compiler *c, TyKind rt, const char *qm);
 /* The version cells that answer whether class cls has its class method
    `name` where respond_to? call id runs: the cells of the version entry a
    call of the name there would take, where the record cannot order the
@@ -3736,6 +3764,10 @@ int cplan_builtin_guarded_include(Compiler *c, TyKind rt, const char *qm);
    in a program that defines respond_to_missing?
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
+/* A builtin instance's respond_to? answered by version cells. One
+   answer for a known include_all, two (public, all) for a runtime flag.
+   Zero if the cells cannot answer. Pass NULL to check without keeping them. */
+int cplan_builtin_respond_cells(Compiler *c, int id, int cls, const char *name, CplanCells *out);
 /* Each step is a version match, optionally gated by the prepend that
    makes a wrapper visible. The first live step wins. A prepend may
    activate a wrapper without installing another Enumerable copy. */
@@ -3978,7 +4010,8 @@ int cplan_conv_takes_one(Compiler *c, int cls, const char *name, int *test);
 enum { PRA_NO, PRA_YES, PRA_CELLS };
 enum { PRL_OBJECT, PRL_BOXED, PRL_CLASS, PRL_CLASS_VALUE, PRL_MAIN };
 typedef struct { int cls, ans; CplanCells cells; } CplanPresArm;
-typedef struct { int form, nil, n; CplanPresArm *arm; int other; } CplanPresList;
+/* For a boxed runtime flag, all[i] counts nonpublic methods for arm[i]. */
+typedef struct { int form, nil, n; CplanPresArm *arm; int other; CplanPresArm *all; } CplanPresList;
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out);
 /* A literal class's method_defined? answer for one value of inherit,
    with the visibility bits in mask. Zero if no table covers the class. */
@@ -4469,6 +4502,7 @@ typedef struct {
   int nil_obj;
   int by_cls;
   int exc;
+  int split_flag;  /* a typed builtin needs both literal include_all plans */
 } CplanRespondTo;
 
 int respond_to_self_boxes(Compiler *c, const char *cn);
@@ -4486,9 +4520,12 @@ int cplan_builtin_ancestor_def_ran(Compiler *c, int id, int k, const char *qm);
 int cplan_is_enum_cursor_name(const char *n);
 CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                        int argc, const int *argv, int force_ia);
+/* Nil's answer is 0, 1 or 2 (the runtime include_all). *prog says
+   whether a program entry determined it, including visibility edits. */
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
 int cplan_enum_subs_edited(Compiler *c);   /* does the program change Enumerator's, Enumerable's or its subclasses' methods */
+int cplan_enum_subs_hide(Compiler *c);     /* ...in a way that may take away or hide one of their methods */
 int cplan_respond_to_enum_split(Compiler *c, TyKind rt, const char *qm, int argc, int base, int ans[5]);   /* respond_to? read from an Enumerator's subclass flags */
 int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt);
 
@@ -4552,6 +4589,9 @@ typedef struct {
 } CplanObjectEq;
 CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *name,
                                      int boxed_operands, int boxed_result);
+/* Does `!=` id on a receiver of class cls ask through the boxed comparison, as a class below cls takes Comparable's ==
+   ahead of eq, cls's own? */
+int cplan_ne_asks_comparable(Compiler *c, int id, int cls, int eq);
 
 int cplan_class_opens_cmp(Compiler *c, int k);
 /* The program mixes Comparable into Hash: a typed Hash's between? and clamp are
@@ -4661,9 +4701,10 @@ int cplan_program_defines_builtin_aset(Compiler *c, int cn);
    without building an array). */
 int cplan_array_lit_plain(Compiler *c, int recv);
 
-/* Does the program read the class Array or Hash as a value anywhere
-   (`@cls = Array`, `[Array, Hash]`, `make(Hash)`), other than as a call's
-   receiver, a class test's operand or a superclass? Memoized per node table. */
+/* Does the program read the class Array or Hash (bit 1) or Dir (bit 2) as a
+   value anywhere (`@cls = Array`, `[Array, Hash]`, `make(Dir)`), other than
+   as a call's receiver, a class test's operand or a superclass? Memoized per
+   node table. */
 int cplan_core_aref_class_valued(Compiler *c);
 
 /* Leading statement count of block `body` that belongs to parameter setup
@@ -4679,6 +4720,15 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 /* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
+/* The bindings a native call with a splat chooses from by its count of arguments: one per fixed count, and the :rest one */
+typedef struct {
+  NativeMethod *rest, *arm[16];
+  int counts[16], nc, mn, mx;
+} NativeSplat;
+int cplan_native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s);
+int cplan_native_splat_slot_ok(const char *spec);
+int cplan_native_splat_switch_ok(const NativeSplat *s, int self_cls, int kind, TyKind ret, int voidret, int boxed);
+int cplan_poly_native_splat_fits(Compiler *c, int k, int nk, const char *name, TyKind ret, int voidret);
 /* Do a call's splat arguments and keywords (kwh, -1 for none) go to a native class's bindings as one list? Keywords
    do as its last element, a Hash, where the one splat is the last positional: the dispatch holds that list. */
 int cplan_native_splat_listed(const NodeTable *nt, const int *argv, int pos_argc, int kwh);

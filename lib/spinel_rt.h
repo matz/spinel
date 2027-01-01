@@ -1850,6 +1850,15 @@ static inline sp_bool sp_PolyArray_one_truthy(const sp_PolyArray *a) {
 uint32_t sp_re_opts_from_str(const char *s);
 
 void sp_re_new_kw_check(sp_RbVal opts);
+/* Regexp.timeout: whole nanoseconds as in CRuby, 0 for nil. A value past the
+   largest count is the largest count. No match is stopped by it. */
+#ifdef SPINEL_EXT_HOST
+extern uint64_t sp_re_timeout_ns;
+#else
+uint64_t sp_re_timeout_ns = 0;
+#endif
+sp_RbVal sp_re_timeout(void);
+sp_RbVal sp_re_set_timeout(sp_RbVal a);
 void sp_re_new_kw_names(sp_RbVal opts);
 static SP_O0_INLINE uint32_t sp_re_opts_from_poly(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return sp_re_opts_to_flags(v.v.i);
@@ -3352,6 +3361,18 @@ const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
 static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_chk_slow(v);
+}
+/* A scrub block may edit bytes in place. It must not move the buffer or
+   change its length, even if the result needs a Ruby to_str call. */
+static inline void sp_scrub_check_modified(sp_String *owner, const char *start, sp_int len) {
+  if (owner && (owner->data != start || owner->len != len)) sp_raise_cls("RuntimeError", "string modified");
+}
+static inline const char *sp_scrub_yielded(sp_String *owner, const char *start, sp_int len, sp_RbVal value) {
+  sp_scrub_check_modified(owner, start, len);
+  SP_GC_ROOT_RBVAL(value);
+  const char *rep = sp_poly_arg_str_chk(value);
+  sp_scrub_check_modified(owner, start, len);
+  return sp_str_scrub_repl(rep);
 }
 /* the strict form at a slot CRuby takes nil in with a meaning of its own
    (chomp's separator): a boxed nil stays nil (NULL) */
@@ -6379,7 +6400,10 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
      as Array#<=> does: their == finds the same NaN equal to itself */
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(a.cls_id) && SP_IS_BUILTIN_ARRAY(b.cls_id))
     return sp_oint_nil();
-  /* Module#<=> asks no == of the class, and a number none of a class */
+  /* a number has asked the other side's #coerce, before this, and asks no ==
+     (rb_num_coerce_cmp): `1 <=> obj` is nil where `obj == 1` is true */
+  if (sp_poly_tower_p(a)) return sp_oint_nil();
+  /* Module#<=> asks no == of the class */
   if (a.tag == SP_TAG_CLASS || b.tag == SP_TAG_CLASS) return sp_poly_equal(a, b) ? sp_oint_of(0) : sp_oint_nil();
   /* the default Object#<=> answers 0 when the operands are ==, nil otherwise
      -- so an object compared with itself is 0, not nil (#3017) */
@@ -6520,12 +6544,7 @@ SP_BIGINT_POLY_CMP(ge, sp_poly_ge, >=)
 /* `a < b` etc. where a user class's operator may answer a non-bool (ruby-vips'
    Image#> builds an image): the user method's own value, else the builtin
    comparison boxed. */
-static SP_O0_INLINE sp_RbVal sp_poly_relop_v(const char *op, sp_RbVal a, sp_RbVal b) {
-  sp_RbVal u;
-  if (sp_poly_user_cmp(op, a, b, &u)) return u;
-  if (op[0] == '<') return sp_box_bool(op[1] == '=' ? sp_poly_le(a, b) : sp_poly_lt(a, b));
-  return sp_box_bool(op[1] == '=' ? sp_poly_ge(a, b) : sp_poly_gt(a, b));
-}
+sp_RbVal sp_poly_relop_v(const char *op, sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
 /* Comparable#between? is defined on `<=>` alone: CRuby computes
    `(self <=> min) >= 0 && (self <=> max) <= 0` and raises "comparison failed"
    when either answers nil. Lowering it to `>=` and `<=` instead would
@@ -6627,17 +6646,19 @@ static inline int sp_numeric_step_up(sp_RbVal unit) {
 /* Comparable#==: identity is equal; a nil `<=>` makes it false, never an
    error (CRuby cmp_equal). */
 static sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) SP_UNUSED;
-/* rb_cmpint for a user `<=>` answer that is no number: nil cannot compare,
-   and any other value orders by its own `> 0`. A String's or a Symbol's is
-   Comparable#>, whose `<=>` with 0 is nil: "comparison of String with 0
-   failed"; true and false have no `>`. Another value is still taken for
-   incomparable. */
+/* rb_cmpint for a user `<=>` answer that is no Integer: nil cannot compare,
+   and any other value orders by its own `> 0` and `< 0`, a number by its
+   sign. A String's or a Symbol's is Comparable#>, whose `<=>` with 0 is nil:
+   "comparison of String with 0 failed"; true and false have no `>`. */
 static sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) SP_UNUSED;
 static SP_O0_INLINE sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) {
   if (sp_rbval_is_string(r) || r.tag == SP_TAG_SYM)
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", r.tag == SP_TAG_SYM ? "Symbol" : "String"));
   if (r.tag == SP_TAG_BOOL) sp_raise_nomethod(sp_nomethod_msg(">", r));
-  *comparable = FALSE; return 0;
+  *comparable = r.tag != SP_TAG_NIL;
+  if (!*comparable) return 0;
+  SP_GC_ROOT_RBVAL(r);   /* (its `>` may allocate before its `<` is asked) */
+  return sp_poly_cmp_ans(r, r, r);
 }
 static SP_O0_INLINE sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) {
   if (a.tag == b.tag && a.v.p == b.v.p) return TRUE;
@@ -8633,6 +8654,8 @@ sp_RbVal sp_MatchData_match_length_name(sp_MatchData *m, const char *name);
 /* GC.stat(key): the one statistic, by a Symbol's or a String's name;
    CRuby's ArgumentError for a key the collector does not keep. */
 sp_int sp_gc_stat_key(sp_RbVal k);
+/* GC.stat: the statistics of sp_gc_stat by Symbol, as CRuby's Hash has them. */
+sp_SymPolyHash *sp_gc_stat_syms(void);
 sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h);
 
 /* SymPolyHash: symbol keys, sp_RbVal values -- same shape as SymStrHash but with poly values. */
@@ -9913,6 +9936,7 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen);
    frozen state: clone(freeze: false) keeps none and is a clone all the same
    (sp_poly_dup's keep_frozen is clone's) */
 sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone);
+sp_RbVal sp_poly_copy_as(sp_RbVal v, int keep_frozen, int clone, int as_cls);
 sp_queue *sp_Queue_copy_error(sp_queue *q); /* Queue copy hooks are undefined */
 /* clone(freeze: ...) on a boxed value. An immutable immediate (nil/bool/int/
    float/sym/bigint) can't be unfrozen, so `freeze: false` raises ArgumentError
@@ -12741,6 +12765,7 @@ sp_Time *sp_file_ctime(const char *path);
 sp_Time *sp_file_birthtime(const char *path);
 sp_int sp_process_getpriority(sp_int which, sp_int who);
 sp_IntArray *sp_process_groups(void);
+sp_IntArray *sp_process_initgroups(sp_RbVal user, sp_RbVal gid);   /* (lib/sp_poly_cold.c) */
 /* Process.getpgid / setpgid / setsid, setproctitle and argv0 (lib/sp_cold.c); the generated main
    calls sp_proctitle_init first */
 sp_int sp_process_getpgid(sp_int pid);
@@ -12923,9 +12948,10 @@ static SP_O0_INLINE sp_File *sp_File_open_arg(sp_RbVal arg, sp_RbVal mode, sp_bo
   else if (mode.tag != SP_TAG_NIL) m = sp_poly_arg_str_chk(mode);
   return sp_File_for_fd_path(arg.v.i, m, autoclose, path);
 }
-/* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
-   (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
-   File::Stat this backend models (#2775, #2790). */
+/* File.stat(path) / File#stat: a handle that keeps the struct stat read when it
+   was made, which its metadata methods (size/mtime/atime/ctime/ftype/mode)
+   answer -- the pragmatic subset of File::Stat this backend models (#2775,
+   #2790). */
 void sp_file_stat_scan(void *p);
 sp_File *sp_file_stat_handle(const char *path);
 sp_File *sp_io_stat_handle(sp_File *f);   /* IO#stat: fstat(2) of the descriptor, kept in the handle */
@@ -12933,7 +12959,6 @@ sp_Time *sp_io_birthtime(sp_File *f);     /* File#birthtime / File::Stat#birthti
 sp_int sp_File_chmod(sp_File *f, sp_int mode);            /* File#chmod: fchmod(2) */
 sp_int sp_File_chown(sp_File *f, sp_int uid, sp_int gid); /* File#chown: fchown(2) */
 sp_File *sp_file_lstat_handle(const char *path);
-sp_bool sp_stat_nofollow(sp_File *f);
 sp_oint sp_stat_size(sp_File *f);                  /* File::Stat#size: nil when the stat fails */
 sp_oint sp_stat_field(sp_File *f, sp_int which);   /* uid/gid/nlink/dev/ino/blksize/blocks/rdev; nil when the stat fails */
 sp_int sp_stat_pred(sp_File *f, sp_int kind);     /* pipe?/zero?/readable?/... (kinds 0..6) */
@@ -13707,7 +13732,6 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w);
    answered unlabeled */
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m);
 sp_RbVal sp_enum_with_index_copy(int mode, sp_RbVal v);
-sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside);
 
 /* Like sp_Enumerator_new_from but over a reversed snapshot, for a blockless
    Array#reverse_each. sp_enum_items_from always returns a fresh, owned poly
@@ -14721,6 +14745,7 @@ static SP_O0_INLINE sp_mutex *sp_poly_mutex_recv(sp_RbVal v) {
 #ifdef SPINEL_EXT_HOST
 int sp_Kernel_require(const char *feature, int *loaded, void (*top)(void));
 int sp_Kernel_require_relative(const char *feature, int *loaded, void (*top)(void));
+int sp_Kernel_load(const char *feature, int *loaded, void (*top)(void));
 #else
 int sp_load_file(const char *feature, int *loaded, void (*top)(void));
 /* The two methods by their Ruby names, so a backtrace (lib/sp_cold.c,
@@ -14732,6 +14757,9 @@ int sp_Kernel_require(const char *feature, int *loaded, void (*top)(void)) {
   return sp_load_file(feature, loaded, top);
 }
 int sp_Kernel_require_relative(const char *feature, int *loaded, void (*top)(void)) {
+  return sp_load_file(feature, loaded, top);
+}
+int sp_Kernel_load(const char *feature, int *loaded, void (*top)(void)) {
   return sp_load_file(feature, loaded, top);
 }
 #endif
@@ -14906,6 +14934,17 @@ static SP_O0_INLINE sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v) { v = sp_a
   sp_int a[16] = {0};
   a[0] = (v.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)v.v.p
                                                       : sp_poly_slot_arg(v);
+  /* (a Hash yielded or tested is a positional, no keywords: _sp_proc_kwpos) */
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) _sp_proc_kwpos = 1;
+  _sp_proc_poly_args[0] = v;
+  _sp_proc_poly_ret = sp_box_nil();
+  sp_proc_call(blk, 1, a);
+  return _sp_proc_poly_ret;
+}
+/* `pr.===(a: 1)`: the Hash v holds the keywords written in the call */
+static SP_O0_INLINE sp_RbVal sp_penum_call_kw(sp_Proc *blk, sp_RbVal v) {
+  sp_int a[16] = { (sp_int)(uintptr_t)v.v.p };
+  _sp_proc_kwpos = 2;
   _sp_proc_poly_args[0] = v;
   _sp_proc_poly_ret = sp_box_nil();
   sp_proc_call(blk, 1, a);
@@ -14917,6 +14956,7 @@ static SP_O0_INLINE sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w
                                                       : sp_poly_slot_arg(v);
   a[1] = (w.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)w.v.p
                                                       : sp_poly_slot_arg(w);
+  if (w.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(w.cls_id)) _sp_proc_kwpos = 1;
   _sp_proc_poly_args[0] = v;
   _sp_proc_poly_args[1] = w;
   _sp_proc_poly_ret = sp_box_nil();
@@ -15049,6 +15089,7 @@ sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc
    stores compare keys through the program's hooks, writable statics the
    generated unit owns, poly-cold-test.) */
 sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av);
+sp_RbVal sp_builtin_class_aref_list(int kind, sp_RbVal list);
 /* The class `exception` is sent to as a value: a class of Exception, and
    NoMethodError for any other. A class of the program can come by its name
    alone, from a boxed exception's #class, and takes its id here: the id is

@@ -1,0 +1,24 @@
+[1, 2]
+[1, 2]
+[[{k: 1}], {}]
+[[], {k: 1}]
+[[], {}]
+[[4], {}]
+-1
+"no method name given"
+-1
+"no method name given"
+true
+false
+true
+true
+-1
+0
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+0
+0
+-1
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+args

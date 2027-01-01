@@ -3139,7 +3139,7 @@ static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
   const char *nm = comp_index_ctor(c, id) ? "[]" : "new";
   if (comp_class_is_module(c, &c->classes[ci])) return 0;
-  int missing = comp_ary_root(c, ci) >= 0 && cplan_sg_cm_absent_at(c, id, ci, nm, 0) == 2;
+  int missing = cplan_sg_cm_absent_at(c, id, ci, nm, 0) == 2;
   if (!missing && cplan_cmethod_visible(c, id, ci, nm)) return 0;
   int vis = cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL);
   const char *cn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name;
@@ -6126,7 +6126,9 @@ static int emit_array_new(Compiler *c, int id, int argc, const int *argv, Buf *b
     anblk = -1;
   if (argc == 0 && anblk < 0) {
     if (an_eff) emit_array_new_blk_effect(c, id);
-    buf_puts(b, "sp_PolyArray_new()");
+    /* (at the kind its use gave it, infer_empty_array_kind) */
+    const char *k = array_kind(repr_as_ty(c, id));
+    buf_printf(b, "sp_%sArray_new()", k ? k : "Poly");
     return 1;
   }
   if (argc == 1 && (anblk < 0 || array_new_copies(repr_as_ty(c, argv[0])) || is_empty_array_lit(nt, argv[0])) &&

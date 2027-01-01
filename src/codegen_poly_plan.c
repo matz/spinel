@@ -608,9 +608,16 @@ static PolyConv plan_put_method_value(Compiler *c, const Scope *callee, const ch
   return PC_SAME;
 }
 
+/* A class an undef keeps from Object's method (PA_UNDEF) */
+static void emit_poly_undef_arm(const char *name, int tv, const PolyArm *a, Buf *b) {
+  buf_printf(b, " case %d: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", a->key, c_lit_text(name), tv);
+  if (g_plan_check) pa_observe(PA_UNDEF, a->key, -1, TY_UNKNOWN, PC_VOID);
+}
+
 static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr,
                                 int blk_tmp0, int so, const PolyArm *a, Buf *b) {
   int k = a->key, mi = a->mi;
+  if (a->kind == PA_UNDEF) { emit_poly_undef_arm(name, tv, a, b); return; }
   if (a->kind == PA_NATIVE || (a->kind == PA_ARITY && mi < 0)) {
     int nk = comp_native_binding_class(c, k, name);
     int nmi = comp_native_method_find(c, nk >= 0 ? nk : k, name, 0, 0);
@@ -960,6 +967,8 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
   PolyConv convert = PC_VOID;
   buf_printf(b, " case %d: ", k);
   if (U->is_setter_val || method_is_void(callee)) {
+    char tmp[24]; snprintf(tmp, sizeof tmp, "_t%d", U->argc == 1 ? U->atmp[0] : 0);
+    if (U->is_setter_val && U->atmp_ty[0] == TY_POLY && emit_setter_empty_at(c, id, callee, tmp, b)) buf_puts(b, "; ");
     buf_puts(b, cb.p);
     /* A nil result replaces a builtin default (#8200). A setter keeps its argument. */
     if (!U->is_setter_val && U->ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", U->tr);
@@ -1089,6 +1098,7 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
 static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, const PolyUserArgs *U,
                                       const PolyArm *a, Buf *b) {
   int k = a->key;
+  if (a->kind == PA_UNDEF) { emit_poly_undef_arm(name, U->tv, a, b); return; }
   if (a->kind == PA_STRUCT_SET) { emit_poly_struct_set(c, id, U, k, b); return; }
   { int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) { emit_poly_native_arm_n(c, id, name, U, k, nk, b); return; } }
@@ -1416,9 +1426,8 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
 
 /* Does the program give Hash (`hash` set) or Array, or one of its
    subclasses, its own method `name`: a reopen's def, or a module it
-   includes or prepends? A reopen's def that calls super is left out: its
-   super does not reach the builtin method on this path, so the helper
-   answers it as before. */
+   includes or prepends? A reopen's def whose super reaches Enumerable's
+   method is left out: the helper answers it. */
 /* Which boxed values of the kind (a Hash, `hash`, or an Array) a method of
    the program answers `name` for: 1 a plain one (the reopened class's own
    def, or a module it includes or prepends), 2 a subclass's instance; OR'd.
@@ -1436,7 +1445,8 @@ static int poly_builtin_kind_owns(Compiler *c, int id, int hash, const char *nam
     MethodLookup ml; memset(&ml, 0, sizeof ml); ml.def_class = -1;
     int mi = cplan_method_target(c, id, k, name, 0, &ml);
     if (mi < 0) continue;
-    if (bci >= 0 && ml.def_class == bci && scope_calls_super(c, mi)) continue;
+    /* (Enumerable's sum, which the super reaches ahead of Object's: the helper's answer) */
+    if (bci >= 0 && ml.def_class == bci && scope_calls_super(c, mi) && builtin_enumerable_call_arity(name, &(int){0})) continue;
     if (k == bci) own |= 1;
     else if (*nsubs < 16) { own |= 2; subs[(*nsubs)++] = k; }
     else own |= 1;  /* (too many to list: every value takes the switch) */
@@ -1562,8 +1572,13 @@ static void emit_pre0_class_reflect(Compiler *c, int id, const char *name, const
 static void emit_pre0_poly_to_a(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr, Buf *b) {
   const char *view = nt_str(c->nt, id, "enum_yield_view");
   if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
-                " || sp_poly_is_array_kind(_t%d.cls_id)", tv, tv, tv);
+  /* (a Hash or an Array whose class the program gives a to_a of its own is left to that arm) */
+  int own_hash = !view && an_builtin_reopen_owner(c, id, CORE_HASH, name) >= 0;
+  int own_ary = !view && an_builtin_reopen_owner(c, id, CORE_ARRAY, name) >= 0;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
+  if (own_hash && own_ary) buf_puts(b, "0");
+  else if (own_hash || own_ary) buf_printf(b, "sp_poly_is_%s_kind(_t%d.cls_id)", own_hash ? "array" : "hash", tv);
+  else buf_printf(b, "sp_poly_is_hash_kind(_t%d.cls_id) || sp_poly_is_array_kind(_t%d.cls_id)", tv, tv);
   if (!range_redefines(c, id, name))
     buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
   buf_puts(b, ")");
@@ -4327,7 +4342,7 @@ static int emit_enum_copy_miss_raise(Compiler *c, int id, const char *name, int 
    keeps the arguments where each has a temp of its own (no splat, keywords or block argument). */
 static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const PolyTemps *T, int tv, Buf *b) {
   const char *wn = cls_value_raise_name(c->nt, id, name);
-  int argc = T->argc, from = wn != name;
+  int argc = T->argc, from = cls_value_raise_mm(c->nt, id, name);
   if (wn == name && !nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) {
     int pos = argc;
     if (pos > 0 && T->argv && nt_kind(c->nt, T->argv[pos - 1]) == NK_KeywordHashNode) pos--;
@@ -4345,7 +4360,7 @@ static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const Po
   if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
     if (is_each_name(name) && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;
-    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(wn), tv);
     return;
   }
   buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(wn), tv, argc - from);

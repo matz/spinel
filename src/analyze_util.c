@@ -61,6 +61,7 @@ typedef struct AnUtilCaches {
   } bpcc;
   struct { int *ids, n, nclasses; unsigned shape; } iofc;
   SiFacts si;
+  struct { const NodeTable *nt; char *keep; int count, nclasses, busy; unsigned version; unsigned long edits; } nkr;
 } AnUtilCaches;
 
 static AnUtilCaches *an_util_caches(Compiler *c) {
@@ -3046,6 +3047,7 @@ int is_numeric_coerce_op(const char *op) {
 int numeric_coerce_boxed_op(Compiler *c, const char *op, TyKind rt, TyKind at) {
   static const char *const set[] = { "div", "divmod", "quo", "fdiv", NULL };
   if (at != TY_POLY || !op) return 0;
+  if (is_cmp_op(op)) return an_user_defines_method(c, "coerce") && an_user_defines_method(c, op);
   if (!str_in(op, set) && !(sp_streq(op, "pow") && (rt == TY_INT || rt == TY_BIGINT))) return 0;
   return an_user_defines_method(c, "coerce");
 }
@@ -4328,6 +4330,11 @@ static int cg_builtin_reaches(const char *rb, const char *kn) {
   }
   return 0;
 }
+static int cg_root_member(Compiler *c, const char *root, const char *leaf) {
+  char path[320];
+  if (snprintf(path, sizeof path, "%s::%s", root, leaf) >= (int)sizeof path) return -1;
+  return comp_class_at_ruby_path(c, path);
+}
 /* The class a header made under Kernel or BasicObject by its leaf (`module
    Kernel::Helper`), which every lookup ends at, past Object's own of the
    name: Object's ancestors close each class's and module's; -1 for none,
@@ -4339,10 +4346,8 @@ static int cg_object_tail_member(Compiler *c, int rk, const char *cgn) {
   int bare = rk >= 0 && rk < c->nclasses && class_below_object(c, rk);
   if (!bare && (comp_class_at_ruby_path(c, cgn) >= 0 || const_name_resolves_top_level(c, cgn))) return -1;
   const char *const top[2] = { "Kernel", "BasicObject" };
-  char path[320];
   for (int i = bare; i < 2; i++) {
-    snprintf(path, sizeof path, "%s::%s", top[i], cgn);
-    int k = comp_class_at_ruby_path(c, path);
+    int k = cg_root_member(c, top[i], cgn);
     if (k >= 0) return k;
   }
   return -1;
@@ -4627,23 +4632,99 @@ int const_defined_known(Compiler *c, int rk, const char *cgn) {
    CG_UNTABLED): the flat N, else the qualified key (A__N) that R's chain
    holds when two modules each own an N. NULL for none. Its set flag says
    whether the write has run. */
+static int cpv_own(Compiler *c, int k, const char *nm, const int *cands, int ncands);
+static int const_lookup_order_in(Compiler *c, int k, int *out, int cap, int stop_at_root);
+
+static int const_owner_leaf(const Compiler *c, int k, int obj, int bo) {
+  const ClassInfo *root = &c->classes[k];
+  return !root->nprepended_mods && !root->nincluded_mods &&
+      (k == obj || k == bo || root->parent < 0 || root->parent == obj || root->parent == bo);
+}
+
+/* Presence is independent of ancestor order. Visit each owner once, even
+   when several mixins share a subgraph. Stop at the same Object/BasicObject
+   boundaries as cpv_order_in. A true return from visit ends the walk. */
+typedef int (*ConstOwnerVisit)(Compiler *, int, const char *, void *);
+static int const_walk_owners(Compiler *c, int k, const char *name, ConstOwnerVisit visit, void *ctx) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  if (visit(c, k, name, ctx)) return 1;
+  int obj = comp_core_class(c, CORE_OBJECT), bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (const_owner_leaf(c, k, obj, bo)) return 0;
+  int *owners = sp_xmalloc((size_t)c->nclasses * sizeof *owners);
+  char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  int n = 1, done = 0;
+  owners[0] = k;
+  seen[k] = 1;
+  for (int i = 0; i < n; i++) {
+    int r = owners[i];
+    if (i && visit(c, r, name, ctx)) { done = 1; break; }
+    const ClassInfo *ci = &c->classes[r];
+    int parent = r != obj && r != bo && !comp_class_is_module(c, ci) ? ci->parent : -1;
+    const int *edges[] = { ci->prepended_mods, ci->included_mods, &parent };
+    int counts[] = { ci->nprepended_mods, ci->nincluded_mods, 1 };
+    for (int j = 0; j < 3; j++) {
+      for (int h = 0; h < counts[j]; h++) {
+        int m = edges[j][h];
+        if (m < 0 || m >= c->nclasses || m == obj || m == bo || seen[m]) continue;
+        seen[m] = 1;
+        owners[n++] = m;
+      }
+    }
+  }
+  free(seen);
+  free(owners);
+  return done;
+}
+static int const_owner_has(Compiler *c, int k, const char *name, void *ctx) {
+  (void)ctx;
+  return const_owned_by_class(c, k, name);
+}
+
+enum { CONST_SLOT_AMBIGUOUS = -2 };
+/* If the ordered lookup overflows, only a unique slot is conclusive. */
+static int const_unique_slot(Compiler *c, int k, const char *name, void *ctx) {
+  int *slot = ctx, hit = cpv_own(c, k, name, NULL, 0);
+  if (hit < 0) return 0;
+  if (*slot >= 0 && *slot != hit) { *slot = CONST_SLOT_AMBIGUOUS; return 1; }
+  *slot = hit;
+  return 0;
+}
+/* Only slot selection requires CRuby's lookup order. The receiver's own
+   constants win over its prepends, an ancestor's come after them. */
+static int const_mro_slot(Compiler *c, int r, const char *cgn, int is_recv) {
+  if (r < 0 || r >= c->nclasses) return -1;
+  if (const_owner_leaf(c, r, comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_BASIC_OBJECT)))
+    return cpv_own(c, r, cgn, NULL, 0);
+  if (is_recv) {
+    int own = cpv_own(c, r, cgn, NULL, 0);
+    if (own >= 0) return own;
+  }
+  int anc[512], nanc = const_lookup_order_in(c, r, anc, 512, 0);
+  if (!nanc) {
+    int slot = -1;
+    const_walk_owners(c, r, cgn, const_unique_slot, &slot);
+    return slot;
+  }
+  for (int i = 0; i < nanc; i++) {
+    if (is_recv && anc[i] == r) continue;
+    int hit = cpv_own(c, anc[i], cgn, NULL, 0);
+    if (hit >= 0) return hit;
+  }
+  return -1;
+}
 LocalVar *const_defined_slot(Compiler *c, int rk, const char *cgn) {
   LocalVar *lv = cgn ? comp_const(c, cgn) : NULL;
   if (lv || rk < 0 || rk >= c->nclasses || !cgn || strstr(cgn, "::")) return lv;
-  int ix = const_path_value_const(c, rk, cgn, NULL, 0);
-  /* past the chain, Object's own and what it includes (const_seen_by_class
-     reads them too): the walk above stops at Object */
-  const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
-  for (size_t i = 0; ix < 0 && !class_below_object(c, rk) && i < sizeof roots / sizeof roots[0]; i++) {
-    int r = roots[i];
-    if (r < 0 || r == rk) continue;
-    ix = const_path_value_const(c, r, cgn, NULL, 0);
-    /* (the walk takes no ancestors of Object itself: its mixins here) */
-    for (int j = 0; ix < 0 && j < c->classes[r].nprepended_mods; j++)
-      ix = const_path_value_const(c, c->classes[r].prepended_mods[j], cgn, NULL, 0);
-    for (int j = 0; ix < 0 && j < c->classes[r].nincluded_mods; j++)
-      ix = const_path_value_const(c, c->classes[r].included_mods[j], cgn, NULL, 0);
+  int ix = const_mro_slot(c, rk, cgn, 1);
+  /* past the chain, Object's own and what it mixes in, Kernel, and BasicObject
+     (const_seen_by_class reads them too): const_lookup_order stops at Object/BasicObject */
+  if (ix == -1 && !class_below_object(c, rk)) {
+    const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
+    for (size_t i = 0; ix == -1 && i < sizeof roots / sizeof roots[0]; i++)
+      if (roots[i] >= 0 && roots[i] != rk) ix = const_mro_slot(c, roots[i], cgn, 0);
   }
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (ix == -1 && bo >= 0 && bo != rk) ix = const_mro_slot(c, bo, cgn, 0);
   return ix >= 0 ? &c->consts[ix] : NULL;
 }
 /* Does some class or module of the program see constant CGN, a leaf that
@@ -4654,9 +4735,6 @@ int const_defined_any_class(Compiler *c, const char *cgn) {
     if (const_seen_by_class(c, k, cgn)) return 1;
   return 0;
 }
-/* Does class or module K see constant CGN as `K.const_defined?(CGN)` looks:
-   K, its ancestors and the modules they include. (A top-level constant,
-   Object's, every class sees: the caller asks that first.) */
 /* Is class k one whose constant lookup reaches no Object: a class below
    BasicObject, or BasicObject itself (a program's reopening of it)? */
 int class_below_object(Compiler *c, int k) {
@@ -4665,6 +4743,9 @@ int class_below_object(Compiler *c, int k) {
   int bk = comp_builtin_class_named(c, "BasicObject");
   return bk >= 0 && bk == k;
 }
+/* Does class or module K see constant CGN as `K.const_defined?(CGN)` looks:
+   K, its ancestors and the modules they include. (A top-level constant,
+   Object's, every class sees: the caller asks that first.) */
 int const_seen_by_class(Compiler *c, int k, const char *cgn) {
   int tail[2] = { CG_TAIL_UNASKED, CG_TAIL_UNASKED };
   return const_seen_by_class_tail(c, k, cgn, tail);
@@ -4673,43 +4754,18 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
    (cg_object_tail_member), one answer for the classes below BasicObject and one for the rest, asked once each.
    Both start CG_TAIL_UNASKED. */
 int const_seen_by_class_tail(Compiler *c, int k, const char *cgn, int tail[2]) {
-  static int depth = 0;
-  if (depth > 8) return 0;
-  int k0 = k;
-  for (int n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++) {
-    if (const_owned_by_class(c, k, cgn)) return 1;
-    for (int i = 0; i < c->classes[k].nincluded_mods; i++) {
-      depth++;
-      int seen = const_seen_by_class_tail(c, c->classes[k].included_mods[i], cgn, tail);
-      depth--;
-      if (seen) return 1;
-    }
-    for (int i = 0; i < c->classes[k].nprepended_mods; i++) {
-      depth++;
-      int seen = const_seen_by_class_tail(c, c->classes[k].prepended_mods[i], cgn, tail);
-      depth--;
-      if (seen) return 1;
-    }
-  }
-  /* Object's ancestors, which the program's reopenings make: a class's chain
-     ends at Object, and a module's lookup goes on to it, unless the class is
-     below BasicObject. Each is asked once, by the outermost walk. */
-  if (depth == 0 && k0 >= 0 && k0 < c->nclasses && !class_below_object(c, k0)) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  if (const_walk_owners(c, k, cgn, const_owner_has, NULL)) return 1;
+  if (!class_below_object(c, k)) {
     const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
-    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
-      if (roots[i] < 0 || roots[i] == k0) continue;
-      depth++;
-      int seen = const_seen_by_class_tail(c, roots[i], cgn, tail);
-      depth--;
-      if (seen) return 1;
-    }
+    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++)
+      if (roots[i] >= 0 && roots[i] != k && const_walk_owners(c, roots[i], cgn, const_owner_has, NULL)) return 1;
   }
-  if (depth == 0 && k0 >= 0 && k0 < c->nclasses) {   /* (and what a header wrote under Kernel or BasicObject) */
-    int *t = &tail[class_below_object(c, k0) != 0];
-    if (*t == CG_TAIL_UNASKED) *t = cg_object_tail_member(c, k0, cgn);
-    if (*t >= 0) return 1;
-  }
-  return 0;
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (bo >= 0 && bo != k && const_walk_owners(c, bo, cgn, const_owner_has, NULL)) return 1;
+  int *t = &tail[class_below_object(c, k) != 0];
+  if (*t == CG_TAIL_UNASKED) *t = cg_object_tail_member(c, k, cgn);
+  return *t >= 0;
 }
 /* The constant `m::NM` reads when m holds class or module K at run time,
    as an index into c->consts, or -1 when CRuby raises NameError. CRuby
@@ -4767,18 +4823,20 @@ static int cpv_insert(CpvEnt *L, int *n, int cap, int own, int at, const CpvEnt 
   }
   return own;
 }
-/* (depth: the modules nested in modules; steps: the superclasses) */
-static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int steps) {
+/* (depth: the modules nested in modules; steps: the superclasses;
+   stop_at_root: when 0, builds the own+mixin order for Object/BasicObject itself
+   without walking into its parent so Object does not skip past Kernel.) */
+static int cpv_order_in(Compiler *c, int k, CpvEnt *out, int cap, int depth, int steps, int stop_at_root) {
   if (depth > 16 || steps > 64 || k < 0 || k >= c->nclasses || cap < 2) return -1;
   int obj = comp_core_class(c, CORE_OBJECT), bo = comp_core_class(c, CORE_BASIC_OBJECT);
-  if (k == obj || k == bo) return 0;
+  if (stop_at_root && (k == obj || k == bo)) return 0;
   const ClassInfo *ci = &c->classes[k];
   int is_class = !comp_class_is_module(c, ci);
   int n = 0, own = 1;
   out[n].m = k; out[n].kind = CPV_HEAD; n++;
   out[n].m = k; out[n].kind = CPV_OWN; n++;
-  if (is_class && ci->parent >= 0) {
-    int pn = cpv_order(c, ci->parent, out + n, cap - n, depth, steps + 1);
+  if (is_class && ci->parent >= 0 && k != obj && k != bo) {
+    int pn = cpv_order_in(c, ci->parent, out + n, cap - n, depth, steps + 1, 1);
     if (pn < 0) return -1;
     n += pn;
   }
@@ -4788,7 +4846,7 @@ static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int st
     const int *mods = pass == 0 ? ci->prepended_mods : ci->included_mods;
     for (int i = 0; i < nm && own >= 0; i++) {
       if (mods[i] == k) continue;
-      int ns = cpv_order(c, mods[i], seq, cap, depth + 1, 0), nj = 0;
+      int ns = cpv_order_in(c, mods[i], seq, cap, depth + 1, 0, 1), nj = 0;
       if (ns < 0) { own = -1; break; }
       /* (a module's order as an include or a prepend reads it: its
          prepends, the module, its includes) */
@@ -4800,15 +4858,14 @@ static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int st
   free(seq);
   return own < 0 ? -1 : n;
 }
-/* Class or module k's constant lookup order, as class-table entries in
-   `out` (k's own first, Object and above left out): cpv_order's own and
-   module entries. 0 when k is no class of the table or the order does not
-   fit. */
-int const_lookup_order(Compiler *c, int k, int *out, int cap) {
+static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int steps) {
+  return cpv_order_in(c, k, out, cap, depth, steps, 1);
+}
+static int const_lookup_order_in(Compiler *c, int k, int *out, int cap, int stop_at_root) {
   if (k < 0 || k >= c->nclasses || cap <= 0) return 0;
   enum { CAP = 1024 };
   CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
-  int n = cpv_order(c, k, L, CAP, 0, 0), m = 0;
+  int n = cpv_order_in(c, k, L, CAP, 0, 0, stop_at_root), m = 0;
   for (int i = 0; i < n; i++) {
     if (L[i].kind == CPV_HEAD) continue;
     if (m == cap) { m = 0; break; }
@@ -4816,6 +4873,13 @@ int const_lookup_order(Compiler *c, int k, int *out, int cap) {
   }
   free(L);
   return m;
+}
+/* Class or module k's constant lookup order, as class-table entries in
+   `out` (k's own first, Object and above left out): cpv_order's own and
+   module entries. 0 when k is no class of the table or the order does not
+   fit. */
+int const_lookup_order(Compiler *c, int k, int *out, int cap) {
+  return const_lookup_order_in(c, k, out, cap, 1);
 }
 static int cpv_walk(Compiler *c, int k, const char *nm, const int *cands, int ncands, int cls) {
   int own = cls ? class_nested_leaf(c, k, nm) : cpv_own(c, k, nm, cands, ncands);
@@ -5039,40 +5103,62 @@ static void cdp_add_owner(Compiler *c, ConstDefinedPresence *p, int k, const cha
   }
 }
 
+static int cdp_visit_owner(Compiler *c, int k, const char *name, void *ctx) {
+  ConstDefinedPresence *p = ctx;
+  cdp_add_owner(c, p, k, name);
+  return p->always;
+}
 static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const char *cgn) {
-  if (k < 0 || k >= c->nclasses || p->always) return;
-  int anc[256], nanc = const_lookup_order(c, k, anc, 256);
-  if (nanc > 0) {
-    for (int i = 0; i < nanc && !p->always; i++) cdp_add_owner(c, p, anc[i], cgn);
-  } else {
-    for (int j = k, n = 0; j >= 0 && j < c->nclasses && n < 64 && !p->always; j = c->classes[j].parent, n++)
-      cdp_add_owner(c, p, j, cgn);
+  if (!p->always) const_walk_owners(c, k, cgn, cdp_visit_owner, p);
+}
+
+static void cdp_add_object_own(Compiler *c, ConstDefinedPresence *p, const char *cgn) {
+  int obj_ci = comp_core_class(c, CORE_OBJECT);
+  if (reflection_root_const(cgn)) { p->always = 1; return; }
+  int tci = comp_class_at_ruby_path(c, cgn);
+  if (tci >= 0) cdp_add_cls(c, p, tci);
+  if (obj_ci >= 0) cdp_add_owner(c, p, obj_ci, cgn);
+  if (const_name_resolves_top_level(c, cgn)) {
+    LocalVar *lv = comp_const(c, cgn);
+    if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(p, lv);
   }
 }
 
-/* Does class/module k hold leaf in its own constants (`own`), or in its
-   non-Object ancestor lookup chain (`!own`)? Used for the final segment of a
-   qualified path (`Sub::Ns::Child`), which does not fall back to Object. */
-int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own) {
-  if (k < 0 || k >= c->nclasses || !leaf) return 0;
-  if (own) return const_owned_by_class(c, k, leaf);
-  int anc[256], na = const_lookup_order(c, k, anc, 256);
-  if (na > 0) {
-    for (int i = 0; i < na; i++) if (const_owned_by_class(c, anc[i], leaf)) return 1;
-    return 0;
+/* The class walk and its unordered fallback both stop before Object.
+   In a qualified path, finding the leaf on Object stops lookup with a
+   negative answer. Keep that boundary even when the write is conditional. */
+ConstDefinedLeaf const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own) {
+  ConstDefinedLeaf p = {0};
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (!leaf || (k != CG_OBJECT && (k < 0 || k >= c->nclasses))) return p;
+  if (k == CG_OBJECT || k == obj || class_below_object(c, k)) {
+    if (own ? const_defined_own(c, k, leaf) : const_defined_from(c, k, leaf)) {
+      p.match = const_defined_presence(c, k, leaf, own);
+      if (!p.match.nlvs && !p.match.ncls) p.match.always = 1;
+    }
+    return p;
   }
-  for (int j = k, d = 0; j >= 0 && j < c->nclasses && d < 64; j = c->classes[j].parent, d++)
-    if (const_owned_by_class(c, j, leaf)) return 1;
-  return 0;
-}
-
-/* Presence flags for leaf in class/module k's own constants (`own`) or
-   non-Object lookup chain (`!own`). */
-ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own) {
-  ConstDefinedPresence p = {0};
-  if (k < 0 || k >= c->nclasses || !leaf) { p.always = 1; return p; }
-  if (own) cdp_add_owner(c, &p, k, leaf);
-  else cdp_add_chain(c, &p, k, leaf);
+  if (own) {
+    cdp_add_owner(c, &p.match, k, leaf);
+    return p;
+  }
+  cdp_add_chain(c, &p.match, k, leaf);
+  if (p.match.always || comp_class_is_module(c, &c->classes[k])) return p;
+  cdp_add_object_own(c, &p.shadow, leaf);
+  if (p.shadow.always) return p;
+  ConstDefinedPresence *tail = p.shadow.nlvs || p.shadow.ncls ? &p.fallback : &p.match;
+  if (obj >= 0) {
+    const ClassInfo *ci = &c->classes[obj];
+    for (int i = 0; i < ci->nprepended_mods; i++) cdp_add_chain(c, tail, ci->prepended_mods[i], leaf);
+    for (int i = 0; i < ci->nincluded_mods; i++) cdp_add_chain(c, tail, ci->included_mods[i], leaf);
+  }
+  for (int i = 0; i < c->ntoplevel_includes; i++)
+    cdp_add_chain(c, tail, c->toplevel_includes[i], leaf);
+  cdp_add_chain(c, tail, comp_core_class(c, CORE_KERNEL), leaf);
+  cdp_add_chain(c, tail, comp_core_class(c, CORE_BASIC_OBJECT), leaf);
+  /* A qualified header need not reopen the builtin it names. */
+  cdp_add_cls(c, tail, cg_root_member(c, "Kernel", leaf));
+  cdp_add_cls(c, tail, cg_root_member(c, "BasicObject", leaf));
   return p;
 }
 
@@ -5177,14 +5263,7 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
     if (m >= 0) { cdp_add_cls(c, &p, m); if (own || p.always) return p; } }
   if (own && rk != CG_NONE) {
     if (rk == CG_OBJECT || (obj_ci >= 0 && rk == obj_ci)) {
-      if (reflection_root_const(cgn)) { p.always = 1; return p; }
-      int tci = comp_class_at_ruby_path(c, cgn);
-      if (tci >= 0) cdp_add_cls(c, &p, tci);
-      if (obj_ci >= 0) cdp_add_owner(c, &p, obj_ci, cgn);
-      if (const_name_resolves_top_level(c, cgn)) {
-        LocalVar *lv = comp_const(c, cgn);
-        if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(&p, lv);
-      }
+      cdp_add_object_own(c, &p, cgn);
       return p;
     }
     if (rk >= 0) {
@@ -5192,23 +5271,23 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
       return p;
     }
   }
+  /* The ordered walk stops before the roots. BasicObject and its mixins
+     are visible even to blank-slate classes that do not reach Object. */
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
   if (rk >= 0 && rk < c->nclasses) {
     cdp_add_chain(c, &p, rk, cgn);
-    if (p.always || class_below_object(c, rk)) return p;
+    if (p.always) return p;
+    if (class_below_object(c, rk)) {
+      if (bo != rk) cdp_add_chain(c, &p, bo, cgn);
+      return p;
+    }
   }
   if (reflection_root_const(cgn) || comp_is_wellknown_const(cgn)) { p.always = 1; return p; }
   for (int i = 0; i < c->ntoplevel_includes && !p.always; i++)
     cdp_add_chain(c, &p, c->toplevel_includes[i], cgn);
-  const int roots[] = { obj_ci, comp_core_class(c, CORE_KERNEL) };
-  for (size_t i = 0; i < sizeof roots / sizeof roots[0] && !p.always; i++) {
-    int r = roots[i];
-    if (r < 0) continue;
-    cdp_add_owner(c, &p, r, cgn);
-    for (int j = 0; j < c->classes[r].nprepended_mods && !p.always; j++)
-      cdp_add_chain(c, &p, c->classes[r].prepended_mods[j], cgn);
-    for (int j = 0; j < c->classes[r].nincluded_mods && !p.always; j++)
-      cdp_add_chain(c, &p, c->classes[r].included_mods[j], cgn);
-  }
+  const int roots[] = { obj_ci, comp_core_class(c, CORE_KERNEL), bo };
+  for (size_t i = 0; i < sizeof roots / sizeof roots[0] && !p.always; i++)
+    if (roots[i] != rk) cdp_add_chain(c, &p, roots[i], cgn);
   if (rk < CG_UNTABLED && !p.always) {
     const char *rb = cg_recv_builtin_name(rk);
     for (int k = 0; k < c->nclasses && !p.always; k++) {
@@ -5945,7 +6024,9 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
     else if (is_new_name(cn) && nt_type(nt, crecv) &&
              (nt_is_const_ref_kind(nt_kind(nt, crecv)))) {
       int nci = const_node_class_index(c, crecv);
-      if (nci >= 0) rmi = cplan_hook_target(c, cid, nci, "initialize", NULL);
+      /* (a yielding `self.new` of the program's own takes the block first) */
+      if (nci >= 0) rmi = call_target(c, cid, nci, cn, CT_CMETHOD, NULL);
+      if (nci >= 0 && (rmi < 0 || !c->scopes[rmi].yields || an_new_keeps_return(c, nci, rmi))) rmi = cplan_hook_target(c, cid, nci, "initialize", NULL);
     }
     /* `Klass.m { block }` / `Mod.m { block }` / `NS::Klass.m { block }`: a
        class/module self-method (singleton). Resolve the constant and look
@@ -7144,6 +7225,17 @@ int an_user_defines_method(Compiler *c, const char *name) {
   return ans;
 }
 
+/* an_user_defines_method, and the class side too: a singleton def
+   (`def self.lambda`, one in `class << self`, a define_singleton_method or an
+   alias there) answers a receiverless call whose self is that class, where
+   the instance-only question above answers no. The kinds read the tree, so
+   they answer before the scopes are registered; the answered question reads
+   the method tables, which is where a define_singleton_method lands. */
+int an_user_defines_method_any_side(Compiler *c, const char *name) {
+  if (!name || an_builtin_only_p()) return 0;
+  return an_user_method_kinds(c, name) || comp_name_answered_any_side(c, name);
+}
+
 TyKind yield_aware_elem_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   /* the value parentheses answer: `(x; yield)` is the yield's */
@@ -7850,7 +7942,9 @@ int an_fwd_block_callable_value(Compiler *c, int id) {
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,
                          int call_id) {
   int nd = 0, opw = call_id >= 0 && nt_int(c->nt, call_id, "op_write", 0);
-  const int *ds = call_id >= 0 && cplan_pinned(c, call_id) ? NULL : comp_descendants(c, cid, &nd);
+  /* (a pin answers the call's own name: the == that a pinned != or === runs is looked up in each class) */
+  const char *pinned = call_id >= 0 && cplan_pinned(c, call_id) ? nt_str(c->nt, call_id, "name") : NULL;
+  const int *ds = pinned && sp_streq(pinned, name) ? NULL : comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     /* (a descendant no reached code names has no instance, and the dispatch
        has no arm for it, as dispatch_impl_count counts: its override does not
@@ -8117,6 +8211,51 @@ int an_encl_always_given_block(Compiler *c, int call_id) {
   Scope *encl = call_id >= 0 ? comp_scope_of(c, call_id) : NULL;
   return encl && bp_method(c, (int)(encl - c->scopes), NULL) == BP_WITH;
 }
+/* Which classes' own yielding `self.new` keeps the single return its calls are typed by: one with a `new` call
+   handing it a block of the method around it that reaches that method only on some of its calls (`new(&b)` called
+   both ways), and one whose super hands a block argument on to `initialize`. Read in one walk over the calls and
+   the supers, and again when the nodes change. */
+static void an_new_keeps_walk(Compiler *c, char *keep) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || !is_new_name(nt_str(nt, id, "name"))) continue;
+    int fwd = blk < 0 ? yvt_call_forwards_block(nt, id) : nt_kind(nt, blk) != NK_BlockNode && call_forwards_own_block(c, id);
+    if (!fwd) continue;
+    int ci = const_node_class_index(c, r);
+    Scope *encl = comp_scope_of(c, id);
+    if (ci >= 0 && encl && bp_method(c, (int)(encl - c->scopes), NULL) == BP_ANY) keep[ci] = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    Scope *s = comp_scope_of(c, id);
+    if (!s || !s->is_cmethod || s->class_id < 0 || !s->name || !is_new_name(s->name)) continue;
+    /* (but a `super(...)`, whose block the calls' own typing already follows) */
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+    int rs = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kr = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
+    const char *rn = rs >= 0 ? nt_str(nt, rs, "name") : NULL, *kn = kr >= 0 ? nt_str(nt, kr, "name") : NULL;
+    if (!rn || !kn || !sp_streq(rn, "__anon_rest") || !sp_streq(kn, "__anon_kwrest")) keep[s->class_id] = 1;
+  }
+}
+int an_new_keeps_return(Compiler *c, int ci, int smi) {
+  const NodeTable *nt = c->nt;
+  AnUtilCaches *au = an_util_caches(c);
+  if (au->nkr.busy) return 0;
+  if (!au->nkr.keep || au->nkr.nt != nt || au->nkr.count != nt->count || au->nkr.nclasses != c->nclasses ||
+      au->nkr.version != nt->version || au->nkr.edits != nt->edits) {
+    char *keep = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    au->nkr.busy = 1;
+    an_new_keeps_walk(c, keep);
+    au->nkr.busy = 0;
+    free(au->nkr.keep);
+    au->nkr.keep = keep;
+    au->nkr.nt = nt; au->nkr.count = nt->count; au->nkr.nclasses = c->nclasses;
+    au->nkr.version = nt->version; au->nkr.edits = nt->edits;
+  }
+  int own = c->scopes[smi].class_id;
+  return (ci >= 0 && au->nkr.keep[ci]) || (own >= 0 && au->nkr.keep[own]);
+}
 int is_proc_constant(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
@@ -8149,13 +8288,13 @@ static int proc_ctor_version_sure(Compiler *c, int v) {
 /* Does receiverless `proc { }` or `lambda { }` id bind Kernel's own method, not a def of the program's
    (`def lambda = nil`)? For each self the call runs with (every object, where the tree lists none), the bare-call
    owner names the method (BA_TOP, BA_CLASS) or holds its answer (BA_HELD); the call binds the program's def only
-   where the window proves one live at every run of the call (cplan_window_version: a def that ran there for sure,
+   where the window proves one live at every run of the call (cplan_window_version: a def, or an alias of one, that ran there for sure,
    not one under a condition, nor one that comes after a run) and made for sure (proc_ctor_version_sure). Elsewhere
    Kernel's answers, or the record cannot tell, which keeps the builtin literal. A call the compiler wrote binds it
    (cplan_builtin_call). */
 static int proc_ctor_binds_builtin(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  if (cplan_builtin_call(c, id) || !an_user_defines_method(c, nm)) return 1;
+  if (cplan_builtin_call(c, id) || !an_user_defines_method_any_side(c, nm)) return 1;
   int sel[64], ns = cplan_bare_selves(c, id, sel, 64);
   if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = 1; }
   for (int j = 0; j < ns; j++) {
@@ -8163,9 +8302,9 @@ static int proc_ctor_binds_builtin(Compiler *c, int id) {
     int cs = bare_self_class_side(sel[j]);
     /* (self's chain: an instance's class, or a class's own side; then the top level's defs, Object's) */
     if ((k == BA_CLASS || k == BA_HELD) && (sel[j] >= 0 || cs >= 0) &&
-        proc_ctor_version_sure(c, cplan_window_version(c, id, sel[j] >= 0 ? sel[j] : cs, nm, cs >= 0, 0)))
+        proc_ctor_version_sure(c, cplan_window_version(c, id, sel[j] >= 0 ? sel[j] : cs, nm, cs >= 0, CWV_ALIASED)))
       return 0;
-    if ((k == BA_TOP || k == BA_HELD) && proc_ctor_version_sure(c, cplan_window_version(c, id, -1, nm, 0, 0))) return 0;
+    if ((k == BA_TOP || k == BA_HELD) && proc_ctor_version_sure(c, cplan_window_version(c, id, -1, nm, 0, CWV_ALIASED))) return 0;
   }
   return 1;
 }
@@ -8207,6 +8346,10 @@ static NtWalkAction hash_new_body_needs_frame_cb(const NodeTable *nt, int id, in
   if (is_hash_new_block(nt, id))
     return hash_new_block_is_proc(u->c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
   if (ty_k == NK_CallNode && a_proc_create_or_lifted(u->c, id)) return NT_WALK_STOP;
+  /* a yield runs the block of the method that made the hash, which only a proc can hold */
+  if (ty_k == NK_YieldNode) return NT_WALK_STOP;
+  /* (nor has the bare function the block that block_given? asks for) */
+  if (ty_k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str_is(nt, id, "name", "block_given?")) return NT_WALK_STOP;
   return NT_WALK_CONTINUE;
 }
 static int hash_new_body_needs_frame(Compiler *c, int id, const char *hp, const char *kp) {
@@ -8727,6 +8870,9 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
      the top-level defs: the receiver class's method first) */
   else if (mi < 0 && (iec = ie_class_of(c, id)) >= 0) mi = call_target(c, id, iec, name, 0, NULL);
   else if (mi >= 0 && c->scopes[mi].class_id >= 0 && ie_rebound_node(c, id)) mi = -1;
+  /* (an undef on the chain of self's class below Object: call_target has asked the top level's and Object's with it) */
+  int uk = iec >= 0 ? iec : self && !self->is_cmethod ? self->class_id : -1;
+  if (mi < 0 && uk >= 0 && cplan_undef_stops_object(c, id, uk, name)) return -1;
   if (mi < 0) {
     MethodLookup tl = { .def_class = -1 };
     mi = call_target(c, id, -1, name, CT_TOP, &tl);
@@ -12074,6 +12220,27 @@ int comp_value_dropped(Compiler *c, int n) {
   return n >= 0 && n < c->nt->count && vp_climb(c->nt, comp_parent_map(c), n, VPS_NONE, &up) == VPU_DROPPED;
 }
 
+/* Is node n's value read for its truth alone: the test of an if, unless, while, until or ternary, an operand of !,
+   or an operand of && or || there (the left of && anywhere: where it is the answer, it is false or nil)? */
+int comp_value_tested(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || n >= nt->count) return 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode) {
+      int cnt = 0; nt_arr(nt, p, "body", &cnt);
+      if (cnt != 1 || par[p] < 0 || nt_kind(nt, par[p]) != NK_ParenthesesNode) return 0;
+    }
+    else if (nt_is_cond_kind(k) || nt_is_while_or_until_kind(k)) return nt_ref(nt, p, "predicate") == n;
+    else if (k == NK_CallNode)
+      return nt_ref(nt, p, "receiver") == n && sp_streq(nt_str(nt, p, "name"), "!") && !an_user_defines_method(c, "!");
+    else if (k == NK_AndNode && nt_ref(nt, p, "left") == n) return 1;
+    else if (k != NK_ParenthesesNode && k != NK_AndNode && k != NK_OrNode) return 0;
+  }
+  return 0;
+}
+
 
 int strh_call_op(Compiler *c, int call, TyKind rt) {
   const NodeTable *nt = c->nt;
@@ -13082,7 +13249,7 @@ static int ext_ty_crosses(TyKind t) {
    an object whose unbox checks the class, or a boxed value. The other
    kinds (Range, Time, Symbol, Regexp, IO, ...) unbox by a plain cast, so
    a method with such a parameter stays out of the table. */
-static int ext_param_ty_checked(TyKind t) {
+int ext_param_ty_checked(TyKind t) {
   switch (t) {
   case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_POLY:
   case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
@@ -13235,7 +13402,8 @@ int ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new) {
   return comp_method_in_chain(c, class_id, "initialize", NULL);
 }
 
-LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
+/* The parameter, of the method that forwarder scope si calls, that takes the forwarder's fixed argument p; NULL for none */
+LocalVar *ext_fwd_param_of(Compiler *c, int class_id, int si, int p) {
   int nfixed = 0;
   if (!ext_fwd_orig(c->scopes[si].name, &nfixed, NULL, NULL) || p >= nfixed) return NULL;
   int osi = ext_fwd_callee(c, class_id, si, NULL);
@@ -13250,7 +13418,11 @@ LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
     nt_arr(c->nt, ps, "posts", &np);
   }
   if (np > 0 || p >= nr + no || p >= os->nparams) return NULL;
-  LocalVar *lv = scope_local(os, os->pnames[p]);
+  return scope_local(os, os->pnames[p]);
+}
+/* ...where the thunk converts the host's argument to it */
+LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
+  LocalVar *lv = ext_fwd_param_of(c, class_id, si, p);
   return lv && ext_param_ty_checked(lv->type) && !comp_ty_value_obj(c, lv->type) ? lv : NULL;
 }
 
@@ -13568,6 +13740,7 @@ void analyze_util_caches_free(Compiler *c) {
     anh_free(&au->cvt.memo);
     free(au->cvt.ans);
     free(au->yci.ans); free(au->yci.recv); free(au->yci.stamp);
+    free(au->nkr.keep);
     for (int i = 0; i < au->udm.n; i++) free(au->udm.names[i]);
     free(au->udm.names); free(au->udm.ans); free(au->udm.next); free(au->udm.head);
     sp_strset_free_owned(&au->udm.defined_set);
@@ -15715,6 +15888,12 @@ void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
   size_t o = 0;
   int quote = !is_sym || strlen(kn) != len || !sp_sym_simple_text_p(kn);
+  /* (a Symbol no quote goes around is its text, which no escape is in: most keys, asked at every call's layout) */
+  if (!quote && len + 2 <= n) {
+    out[0] = ':';
+    memcpy(out + 1, kn, len + 1);
+    return;
+  }
   o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
   const unsigned char *end = (const unsigned char *)kn + len;
   int unicode = !is_sym;
@@ -16779,4 +16958,81 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
     }
   if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
   return 1;
+}
+
+struct CgMemoEnt { char *key; int tag; int val; CgMemoEnt *next; };
+#define CG_MEMO_BUCKETS 1024
+static unsigned cg_memo_hash(const char *s, int tag) {
+  return sp_strhash(s) ^ ((unsigned)tag * 2654435761u);
+}
+int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
+  if (m->tab && m->touches && m->nt == c->nt && m->nscopes == c->nscopes && c->nt->count > m->count) {
+    int hit = 0;
+    for (int id = m->count; id < c->nt->count && !hit; id++) hit = m->touches(c, id);
+    if (!hit) m->count = c->nt->count;
+  }
+  if (m->tab && (m->nt != c->nt || m->count != c->nt->count || m->nscopes != c->nscopes)) {
+    for (int b = 0; b < CG_MEMO_BUCKETS; b++)
+      for (CgMemoEnt *e = m->tab[b]; e; ) { CgMemoEnt *nx = e->next; free(e->key); free(e); e = nx; }
+    free(m->tab); m->tab = NULL;
+  }
+  if (!m->tab) {
+    m->tab = sp_xcalloc(CG_MEMO_BUCKETS, sizeof *m->tab);
+    m->nt = c->nt; m->count = c->nt->count; m->nscopes = c->nscopes;
+  }
+  for (CgMemoEnt *e = m->tab[cg_memo_hash(key, tag) % CG_MEMO_BUCKETS]; e; e = e->next)
+    if (e->tag == tag && sp_streq(e->key, key)) { *val = e->val; return 1; }
+  return 0;
+}
+void cg_memo_put(CgMemo *m, const char *key, int tag, int val) {
+  if (!m->tab) return;
+  CgMemoEnt *e = sp_xmalloc(sizeof *e);
+  e->key = sp_xstrdup(key); e->tag = tag; e->val = val;
+  unsigned b = cg_memo_hash(key, tag) % CG_MEMO_BUCKETS;
+  e->next = m->tab[b]; m->tab[b] = e;
+}
+
+static int re_lit_write_node(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  return k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_LocalVariableWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode;
+}
+int re_lit_node(Compiler *c, int nid) {
+  if (nid < 0) return -1;
+  const NodeTable *nt = c->nt;
+  NodeKind ty_k = nt_kind(nt, nid);
+  if (ty_k == NK_NONE) return -1;
+  if (ty_k == NK_RegularExpressionNode) return nid;
+  int want_const = nt_kind_is_constant(ty_k);
+  int want_local = ty_k == NK_LocalVariableReadNode && repr_as_ty(c, nid) == TY_REGEX;
+  if (!want_const && !want_local) return -1;
+  const char *nm = want_const ? const_key_at(c, nid) : nt_str(nt, nid, "name");
+  if (!nm) return -1;
+  static CgMemo memo = { .touches = re_lit_write_node };
+  Scope *sc = want_local ? comp_scope_of(c, nid) : NULL;
+  int tag = want_const ? 1 : sc ? 2 + (int)(sc - c->scopes) : 0;
+  int got;
+  if (cg_memo_get(c, &memo, nm, tag, &got)) return got;
+  int found = -1;
+  if (want_local) found = an_regex_local_lit(c, nid);
+  for (int w = 0, at = -1, nk = 0; want_const && w < 2; w++) {
+    const int *ks = nt_nodes_of_kind(nt, w ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, &nk);
+    for (int i = 0; i < nk; i++) {
+      int k = ks[i];
+      if (at >= 0 && k > at) break;
+      const char *kn = const_key_at(c, k);
+      if (!kn || !sp_streq(kn, nm)) continue;
+      int v = nt_ref(nt, k, "value");
+      const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+      if (vn && is_freeze_name(vn)) v = nt_ref(nt, v, "receiver");
+      if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) { found = v; at = k; break; }
+    }
+  }
+  cg_memo_put(&memo, nm, tag, found);
+  return found;
+}
+const char *re_lit_src(Compiler *c, int nid) {
+  nid = re_lit_node(c, nid);
+  return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
 }

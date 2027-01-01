@@ -92,3 +92,31 @@ sleep(0.001) until CxlSample.waiting?
 thread.kill
 thread.join
 raise 'process unblock skipped ensure' unless ensured
+CxlSample.reset
+raised = false
+thread = Thread.new do
+  begin
+    CxlSample.wait_io_after_gvl
+  rescue RuntimeError => error
+    raised = error.message == 'native I/O after gvl interrupted'
+  end
+end
+sleep(0.001) until CxlSample.waiting?
+sleep(0.005)
+thread.raise(RuntimeError, 'native I/O after gvl interrupted')
+thread.join
+raise 'native I/O after gvl raise was lost' unless raised
+CxlSample.reset
+raised = false
+thread = Thread.new do
+  begin
+    CxlSample.deferred
+  rescue RuntimeError => error
+    raised = error.message == 'deferred'
+  end
+end
+sleep(0.001) until CxlSample.waiting?
+thread.raise(RuntimeError, 'deferred')
+thread.join
+raise 'interrupt skipped native cleanup' unless CxlSample.cleaned?
+raise 'deferred interrupt was lost' unless raised

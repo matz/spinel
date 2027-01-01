@@ -142,16 +142,58 @@ void sp_cext_lock_resume(unsigned depth) {
     if (cxl_depth) abort();
     sp_cext_lock(); cxl_depth = depth;
 }
+/* The mutex names a thread of the parent as its owner, and the one thread of
+ * the child has another id: an unlock there fails. */
+void sp_cext_lock_forked(void) {
+    cxl_init();
+    if (cxl_depth && pthread_mutex_lock(&cxl)) abort();
+}
 #else
 void sp_cext_lock(void) {}
 void sp_cext_unlock(void) {}
 unsigned sp_cext_lock_depth(void) { return 0; }
 unsigned sp_cext_lock_suspend(void) { return 0; }
 void sp_cext_lock_resume(unsigned depth) { (void)depth; }
+void sp_cext_lock_forked(void) {}
 #endif
+
+typedef struct {
+    unsigned depth;
+    rb_unblock_function_t *unblock;
+    void *data;
+    int repeat;
+} NativeCall;
+
+static SP_TLS NativeCall *native_call;
+
+void *rb_thread_call_with_gvl(void *(*function)(void *), void *data) {
+    NativeCall *call = native_call;
+    if (!call) return function(data);
+    native_call = NULL;
+    int depth = sp_native_callback_enter();
+#ifdef SP_THREADS
+    sp_cext_native_unregister();
+#endif
+    sp_cext_lock_resume(call->depth);
+    void *result = function(data);
+    sp_cext_lock_suspend();
+#ifdef SP_THREADS
+    /* A nested native call may have installed its own unblock function. */
+    if (!sp_cext_native_restore(call->unblock, call->data, call->repeat) && call->unblock)
+        call->unblock(call->data);
+#endif
+    sp_native_callback_leave(depth);
+    native_call = call;
+    return result;
+}
 
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
                                   rb_unblock_function_t *unblock, void *unblock_data) {
+    return rb_nogvl(function, data, unblock, unblock_data, 0);
+}
+
+void *rb_nogvl(void *(*function)(void *), void *data,
+               rb_unblock_function_t *unblock, void *unblock_data, int flags) {
     void *result = NULL;
     SP_STACK_ASK(2048);
 #ifdef SP_THREADS
@@ -171,12 +213,16 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     int run = sp_cext_native_register(unblock, unblock_data,repeat);
 #else
     int run = 1;
-    (void)unblock; (void)unblock_data;
+    int repeat = 0;
 #endif
     if (run) {
+        NativeCall call = {depth, unblock, unblock_data, repeat};
+        NativeCall *outer = native_call;
+        native_call = &call;
         sp_native_enter();
         result = function(data);
         sp_native_leave();
+        native_call = outer;
 #ifdef SP_THREADS
         sp_cext_native_unregister();
 #endif
@@ -185,7 +231,7 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     if(repeat)pthread_sigmask(SIG_SETMASK,&previous_mask,NULL);
 #endif
     sp_cext_lock_resume(depth);
-    sp_fiber_fire_inject_if_pending();
+    if (!(flags & RB_NOGVL_INTR_FAIL)) sp_fiber_fire_inject_if_pending();
     return result;
 }
 #endif

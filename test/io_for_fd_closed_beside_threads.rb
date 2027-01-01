@@ -1,6 +1,16 @@
 # The runtime opens descriptors of its own as threads wait on I/O, and none takes a number the program has closed:
 # IO.for_fd of such a number raises Errno::EBADF.
 require "socket"
+def answering(numbers)
+  numbers.select do |n|
+    IO.for_fd(n, autoclose: false)
+    true
+  rescue Errno::EBADF, ArgumentError
+    false
+  end
+end
+# (what the program was started with: a CI runner may hand down descriptors of its own)
+inherited = answering(100..140)
 files = 3.times.map { File.open(File::NULL) }
 pipes = 8.times.map { IO.pipe }
 numbers = (files + pipes.flatten).map(&:fileno)
@@ -31,10 +41,4 @@ end
 p answers.tally
 
 # nor does the lookup's pipe, kept for the next one, answer as the program's
-taken = (100..140).count do |n|
-  IO.for_fd(n, autoclose: false)
-  true
-rescue Errno::EBADF, ArgumentError
-  false
-end
-p taken
+p (answering(100..140) - inherited).size

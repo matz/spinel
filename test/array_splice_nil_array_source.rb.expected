@@ -1,0 +1,56 @@
+nil
+nil
+nil
+2
+3
+[true, false, false]
+true
+3
+nil can't be coerced into Integer
+[2, 3]
+[nil, 2, 3]
+nil
+nil
+3.5
+[nil, 3.5]
+nil
+nil
+nil
+"b"
+["", "b"]
+[2, 3, 2, 3]
+[2, 2, 3]
+[2, 3]
+[[3], [4], [3], [4]]
+[1, "b", :c]
+[nil, [3], [4]]
+[1, nil]
+4
+6
+6
+4
+nil
+6
+4
+nil
+6
+nil
+[nil, 6]
+nil
+6
+nil
+2
+2
+nil
+2
+7
+2
+nil
+2
+nil
+2
+nil
+2
+nil
+2
+nil

@@ -3807,11 +3807,17 @@ static int dsm_answers_below(Compiler *c, const char *leaf, int cls) {
   }
   return 0;
 }
-/* Does the `class << self` at h stand in a method's body, where it opens an object's singleton? One in a class body
-   opens the class's. */
+/* Does the `class << self` at h stand in an instance method's body, where it opens an object's singleton? One in a
+   class body, or in a class method's (`def self.`, a def in a `class << self`), opens the class's. */
 static int dsm_singleton_in_def(const NodeTable *nt, const int *par, int h) {
+  int of = nt_ref(nt, h, "expression");
+  if (nt_is_const_ref_kind(nt_kind(nt, of))) return 0;
   while (h >= 0 && nt_kind(nt, h) != NK_DefNode) h = par[h];
-  return h >= 0;
+  if (h < 0 || nt_kind(nt, of) != NK_SelfNode) return h >= 0;
+  if (nt_ref(nt, h, "receiver") >= 0) return 0;
+  for (h = par[h]; h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode; h = par[h])
+    if (nt_kind(nt, h) == NK_SingletonClassNode) return 0;
+  return 1;
 }
 /* Is the def, alias or definer call n, by the class it stands in or is sent to, one that gives its method to an
    instance of cls or of a class below it, as the self of a method of cls is: in cls or a class up or down its chain, or

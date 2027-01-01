@@ -55523,13 +55523,16 @@ static int iter_splat_args(Compiler *c, int late) {
     if (!known || iter_name_program_defined(c, id, nm)) continue;
     int argc = 0; const int *av0 = nt_arr(nt, args, "arguments", &argc);
     if (argc < 1 || argc > 16) continue;
-    int av[16], only_splats = 1;
+    int av[16], only_splats = 1, kwh = -1;
     for (int k = 0; k < argc; k++) {
       av[k] = av0[k];
-      if (nt_kind(nt, av[k]) != NK_SplatNode || nt_ref(nt, av[k], "expression") < 0) only_splats = 0;
+      /* (keywords behind a splat are one argument more where there are any, as the list [*args, **k] holds them) */
+      if (k > 0 && k == argc - 1 && nt_kind(nt, av[k]) == NK_KeywordHashNode) kwh = av[k];
+      else if (nt_kind(nt, av[k]) != NK_SplatNode || nt_ref(nt, av[k], "expression") < 0) only_splats = 0;
     }
     if (!only_splats || nt_int(nt, id, "isp_kept", 0)) continue;
     TyKind rt = infer_type(c, recv);
+    if (kwh >= 0 && !ty_is_array(rt) && !ty_is_hash(rt)) continue;
     /* A boxed receiver (`@o.select(*a, &b)` where @o may be an Integer
        Array or a Struct) takes the same rewrite: the builtins' iterators
        of these names take no argument. Where the value may be an object

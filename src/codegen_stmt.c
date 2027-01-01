@@ -20667,18 +20667,10 @@ static void masgn_emit_poly_rhs(const MasgnScalarCtx *M, TyKind st) {
       int tgt = M->rights[j];
       NodeKind lk = nt_kind(nt, tgt);
       if (lk == NK_NONE) continue;
-      const char *rlvn = nt_str(nt, tgt, "name");
-      if (lk == NK_LocalVariableTargetNode && !rlvn) continue;
       int tix = masgn_emit_post_idx(M, len_expr, j);
       char rgx[128];
       snprintf(rgx, sizeof rgx, "(_t%d >= _t%d ? sp_box_nil() : sp_poly_massign_get(_t%d, _t%d))", tix, tn, tarr, tix);
-      if (lk != NK_LocalVariableTargetNode) {
-        emit_massign_poly_target(c, M->id, M->mt, tgt, rgx, TY_POLY, -1, M->indent, b);
-        continue;
-      }
-      emit_indent(b, M->indent);
-      emit_local_ref(c, tgt, rlvn, b);
-      buf_printf(b, " = %s;\n", rgx);
+      emit_massign_poly_target(c, M->id, M->mt, tgt, rgx, TY_POLY, -1, M->indent, b);
     }
   }
 }
@@ -22296,7 +22288,8 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       if (ty_is_object(yrt)) {
         int ycid = ty_object_class(yrt);
         int ymi = ycid >= 0 ? call_target(c, id, ycid, ycn, 0, NULL) : -1;
-        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id) && !sn_guard_pending(c, id))
+        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id) && !sn_guard_pending(c, id) &&
+            !call_yield_target_has_pf(c, id))
           unsupported_feature(c, id,
             "a block-driving call to a method that yields could not be inlined "
             "(a yielding method has no standalone function to call)");

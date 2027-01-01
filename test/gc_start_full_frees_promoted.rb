@@ -28,4 +28,4 @@ GC.start
 freed = GC.stat(:heap_live_slots) - $base
 p held > 10_000
 p freed < held / 4
-p GC.stat(:heap_live_slots).is_a?(Integer), GC.stat.key?(:heap_live_slots) || GC.stat.key?("heap_live_slots")
+p GC.stat(:heap_live_slots).is_a?(Integer), GC.stat.key?(:heap_live_slots)

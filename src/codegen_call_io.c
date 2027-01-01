@@ -1245,6 +1245,7 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
     { "tty?",              PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
     { "isatty",            PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
     { "external_encoding", PIO_UNARY,         PIOG_ARGC0,          "sp_File_external_encoding", NULL,               TY_UNKNOWN, 0 },
+    { "set_encoding_by_bom", PIO_UNARY,       PIOG_ARGC0,          "sp_File_set_encoding_by_bom", NULL,             TY_UNKNOWN, 0 },
     { "__sp_tty_mode",     PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_mode",          NULL,               TY_UNKNOWN, 0 },
     { "__sp_tty_restore",  PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_restore",       NULL,               TY_UNKNOWN, 0 },
     { "__sp_tty_set",      PIO_TTY_CTL,       PIOG_TTY_4,          "sp_File_tty_set",           NULL,               TY_UNKNOWN, PIO_F_FLAG1 },

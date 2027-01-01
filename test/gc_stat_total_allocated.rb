@@ -6,7 +6,7 @@ a = []
 after = GC.stat(:total_allocated_objects)
 p(before.is_a?(Integer) && before >= 0)
 p(after - before >= 200)
-p(GC.stat[:total_allocated_objects].is_a?(Integer) || GC.stat["total_allocated_objects"].is_a?(Integer))
+p GC.stat[:total_allocated_objects].is_a?(Integer)
 # a Bignum sum allocates its result (sp_gc_alloc_nogc), which counts too
 big = 1234567890123456789012345678901234567890
 c = big

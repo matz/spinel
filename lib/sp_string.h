@@ -145,7 +145,7 @@ static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
    full cycle's mark reaches no view of it (lib/sp_gc.c). */
 void sp_fd_retire(char *base, size_t bytes);
-/* The bytes the retired lists hold: GC.stat["retired_bytes"]. */
+/* The bytes the retired lists hold: GC.stat[:retired_bytes]. */
 size_t sp_fd_retired_held(void);
 /* The growth of a payload outside its handle: a fresh block, the old room
    copied, the old block retired. Only the test for room is inline, so an
@@ -595,6 +595,10 @@ static inline const char *sp_str_apply_encoding(const char *s, int mode) {
     if (owner) owner->ascii_name = mode == SP_STR_US_ASCII;
   }
   return mode == SP_STR_BINARY ? sp_str_as_binary(s) : sp_str_as_text(s);
+}
+/* (an empty join is never BINARY: a String of that name keeps it when UTF-8 text goes in) */
+static inline const char *sp_join_result(const char *r, size_t len, int mode) {
+  return sp_str_apply_encoding(r, len || mode != SP_STR_BINARY ? mode : SP_STR_UTF8);
 }
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}
 /* Borrow the current bytes of a nullable handle (NULL for nil). */

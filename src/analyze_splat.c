@@ -3739,14 +3739,18 @@ void split_kwsplat_calls(Compiler *c, int from) {
      edges say so, a last statement under a modifier, a begin, a case, a
      loop body included) becomes statements of that list: spar names it.
      Asked before the first edit, of the parent map as the table stands. */
-  /* the names of the program's methods with a `**` parameter: the splat
-     dispatch keeps `r.m(*a, **k)` whole for such a name, so the split takes
-     a splat of a local too */
+  /* the names of the program's methods with a `**` parameter, or with a
+     keyword where a builtin has the name too (`@list.index(*a, **k)` beside
+     a `def index(name:)`): the splat dispatch keeps `r.m(*a, **k)` whole
+     for such a name, so the split takes a splat of a local too */
   ANameHash kwrest = {0};
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     int ps = nt_ref(nt, d, "parameters"), kr = ps >= 0 ? nt_ref(nt, ps, "keyword_rest") : -1;
-    if (dn && kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && !anh_has(&kwrest, dn)) anh_add(&kwrest, dn);
+    int kn = 0;
+    if (ps >= 0) nt_arr(nt, ps, "keywords", &kn);
+    if (dn && ((kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode) || (kn > 0 && builtin_name_answered_any(dn))) &&
+        !anh_has(&kwrest, dn)) anh_add(&kwrest, dn);
   }
   int n0 = nt->count;
   int *spar = sp_xcalloc((size_t)n0 + 1, sizeof(int));
@@ -3787,7 +3791,8 @@ void split_kwsplat_calls(Compiler *c, int from) {
       if (nt_kind(nt, args[i]) == NK_SplatNode) {
         nspl0++;
         int x = nt_ref(nt, args[i], "expression");
-        if (x < 0 || nt_kind(nt, x) != NK_LocalVariableReadNode) lvar_splat = 0;
+        if (x < 0 ? !kwsplit_own_param(nt, par, n0, args[i], x, "rest", NK_RestParameterNode) : nt_kind(nt, x) != NK_LocalVariableReadNode)
+          lvar_splat = 0;
       }
     /* (a send naming its method ahead of the splat: one whose splat
        carries the name, as an alias of send forwards, dispatches on a
@@ -3801,7 +3806,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
         NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
         int vn = 0;
         if (vk == NK_HashNode) nt_arr(nt, v, "elements", &vn);
-        if (!(vk == NK_LocalVariableReadNode || vk == NK_NilNode || (vk == NK_HashNode && vn == 0))) lvar_splat = 0;
+        if (!(vk == NK_LocalVariableReadNode || vk == NK_NilNode || (v < 0 && nt_kind(nt, kev[i]) == NK_AssocSplatNode) || (vk == NK_HashNode && vn == 0))) lvar_splat = 0;
       }
       int bk = nt_ref(nt, id, "block");
       if (bk >= 0 && nt_kind(nt, bk) != NK_BlockNode) {

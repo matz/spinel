@@ -908,6 +908,11 @@ typedef struct {
 void inline_block_ctx_save(InlineBlockCtx *s);
 void inline_block_ctx_restore(const InlineBlockCtx *s);
 void inline_block_brk_bind(int forwarded);
+/* The caller's frame around the block a `&blk` handed on, where a builtin's emitter splices it (codegen_iter.c) */
+typedef struct { int on, ytgt_cur, hid; CgEmitState cg; RenHide ren; } FwdBlockFrame;
+FwdBlockFrame fwd_block_enter(Compiler *c, int call, int blk);
+void fwd_block_leave(FwdBlockFrame *f);
+const char *fwd_block_local(Compiler *c, int call, int blk, const char *nm);
 
 void block_ret_home_leave(int block, BlockRetHome old);
 /* Name of the `&block` parameter of the method currently being inlined, so
@@ -1563,6 +1568,7 @@ int  next_is_block_value(Compiler *c, int next);
 /* subtree_reads_local is declared in node_table.h. */
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
+int call_yield_target_has_pf(Compiler *c, int id);   /* a yielding method's call that runs its proc-form clone */
 void emit_cond(Compiler *c, int id, Buf *b);
 /* Is a value of type t (no by-value object's) a pointer whose NULL is nil, so its truth is `!= 0`: a condition's and
    `!`'s one list */
@@ -2028,16 +2034,7 @@ int re_lit_node(Compiler *c, int nid);
    `blk`, or -1. A name-keyed int memo for answers fixed by the node table. */
 const int *cg_scope_nodes(Compiler *c, int si, int *n);
 int cg_block_owner(Compiler *c, int blk);
-typedef struct CgMemoEnt CgMemoEnt;
-typedef struct {
-  CgMemoEnt **tab; const NodeTable *nt; int count; int nscopes;
-  int (*touches)(Compiler *c, int id);   /* can an appended node change an answer? */
-} CgMemo;
-int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val);
-void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
-/* The unescaped source of a regex literal or a constant bound to one (for
-   capture detection). Returns NULL when nid is not a resolvable regex. */
-const char *re_lit_src(Compiler *c, int nid);
+/* CgMemo, cg_memo_get, cg_memo_put, re_lit_node, and re_lit_src are declared in analyze.h. */
 void emit_interp(Compiler *c, int id, Buf *b);
 int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent);
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b);

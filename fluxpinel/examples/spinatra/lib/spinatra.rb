@@ -19,6 +19,8 @@
 # parents too. Its own routes and handlers come first, and the filters of
 # a parent run first.
 
+require "uri"
+
 module Spinatra
   # A route or a filter: the verb, the pattern of the path with the names
   # of its parameters, and the block.
@@ -121,13 +123,10 @@ module Spinatra
       @request_path = path
       # the keys are Strings; params[:id] reads params["id"]
       @params = Hash.new { |hash, key| key.is_a?(Symbol) ? hash[key.to_s] : nil }
-      query.split("&").each do |pair|
-        key, value = pair.split("=", 2)
-        @params[key] = value.to_s unless key.nil? || key.empty?
-      end
       @status = 200
       @headers = { "content-type" => "text/html" }
       @body = ""
+      @query_ok = read_query(query)
     end
 
     def status(code = nil)
@@ -169,6 +168,7 @@ module Spinatra
     # The after filters run for each request, also after a handler of
     # not_found or error.
     def answer
+      return [400, @headers, "<h1>Bad Request</h1>"] unless @query_ok
       guard do
         filters(true)
         dispatch
@@ -181,6 +181,19 @@ module Spinatra
     end
 
     private
+
+    # Puts the pairs of the query in params, with `+` and `%21` decoded.
+    # It answers false for a key or a value that URI does not decode.
+    def read_query(query)
+      query.split("&").each do |pair|
+        key, value = pair.split("=", 2)
+        next if key.nil? || key.empty?
+        @params[URI.decode_www_form_component(key)] = URI.decode_www_form_component(value.to_s)
+      end
+      true
+    rescue ArgumentError
+      false
+    end
 
     # runs the block with halt; a String that it answers is the body
     def invoke

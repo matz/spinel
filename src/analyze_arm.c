@@ -214,7 +214,9 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   }
   /* The slot holds successive Ruby values. An array builder is
      separate: before binding, its append may look like an int shift. */
-  if (init >= 0 && (ty_is_array(acc_ty) || ty_is_hash(acc_ty)) && repr_as_ty(c, tail) == TY_BOOL) acc_ty = TY_POLY;
+  if (init >= 0 && (ty_is_array(acc_ty) || ty_is_hash(acc_ty)) &&
+      (repr_as_ty(c, tail) == TY_BOOL ||
+       (repr_as_ty(c, id) == TY_POLY && fold_value_leaves_container(acc_ty, repr_as_ty(c, tail))))) acc_ty = TY_POLY;
   else if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;

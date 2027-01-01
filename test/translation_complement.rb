@@ -138,3 +138,16 @@ p v.tr_s("A", "z").ascii_only?, "é".b.tr("^A", "z").ascii_only?, "x".b.tr("^A",
 p $~.string.ascii_only?
 v.setbyte(0, 255)
 p v.valid_encoding?
+
+# Changing the destination encoding must preserve the source coderange.
+text = "b".tr("^a", "é").tr("^a", "A")
+binary = text.b
+dst = +"x"
+dst.replace(binary)
+p binary.ascii_only?, dst.ascii_only?, dst.encoding
+dst.replace(dst)
+p dst.ascii_only?
+dst.replace(text)
+p dst.ascii_only?, dst.encoding
+dst.replace("x")
+p dst.ascii_only?

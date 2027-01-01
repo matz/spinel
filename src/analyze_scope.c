@@ -3786,9 +3786,30 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
   return dsm_name_made_without_def(c, -1);
 }
 
-/* Is the alias or definer call n, by the class it stands in or is sent to, one that gives its method to an instance of
-   cls: in cls or a class up its chain, or in a module that such a class includes or prepends? One at the top level,
-   in a method's body or sent to a computed value may be any. */
+/* Is the class named leaf cls, one up its chain, or one below it, by the superclasses the program writes (a class
+   written later is no class yet)? */
+static int dsm_answers_below(Compiler *c, const char *leaf, int cls) {
+  const NodeTable *nt = c->nt;
+  const char *cl = dsm_leaf(c->classes[cls].name);
+  for (int i = 0; leaf && i < 16; i++) {
+    if (dsm_names_related(c, leaf, cls, 1) || (cl && sp_streq(leaf, cl))) return 1;
+    const char *up = NULL;
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      int sup = nt_ref(nt, k, "superclass");
+      const char *kl = dsm_leaf(const_key_at(c, nt_ref(nt, k, "constant_path")));
+      if (sup < 0 || !kl || !sp_streq(kl, leaf)) continue;
+      if (!nt_is_const_ref_kind(nt_kind(nt, sup))) return 1;
+      up = dsm_leaf(const_key_at(c, sup));
+      break;
+    }
+    leaf = up;
+  }
+  return 0;
+}
+/* Is the def, alias or definer call n, by the class it stands in or is sent to, one that gives its method to an
+   instance of cls or of a class below it, as the self of a method of cls is: in cls or a class up or down its chain, or
+   in a module that such a class includes or prepends? One at the top level, in a method's body or sent to a computed
+   value may be any. */
 static int dsm_made_for_instance(Compiler *c, int n, int cls) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -3808,7 +3829,7 @@ static int dsm_made_for_instance(Compiler *c, int n, int cls) {
     leaf = dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
     mod = nt_kind(nt, h) == NK_ModuleNode;
   }
-  if (!leaf || dsm_names_related(c, leaf, cls, 0)) return 1;
+  if (!leaf || dsm_answers_below(c, leaf, cls)) return 1;
   if (!mod) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, e) {
     const char *en = nt_str(nt, e, "name");
@@ -3820,28 +3841,24 @@ static int dsm_made_for_instance(Compiler *c, int n, int cls) {
     if (!brings) continue;
     int to = nt_ref(nt, e, "receiver"), h = par[e];
     if (to >= 0 && nt_kind(nt, to) != NK_SelfNode) {
-      if (!nt_is_const_ref_kind(nt_kind(nt, to)) || dsm_names_related(c, dsm_leaf(const_key_at(c, to)), cls, 0)) return 1;
+      if (!nt_is_const_ref_kind(nt_kind(nt, to)) || dsm_answers_below(c, dsm_leaf(const_key_at(c, to)), cls)) return 1;
       continue;
     }
     while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_DefNode) h = par[h];
     if (h < 0 || nt_kind(nt, h) == NK_DefNode) return 1;
-    if (nt_kind(nt, h) == NK_ClassNode && dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, 0)) return 1;
+    if (nt_kind(nt, h) == NK_ClassNode && dsm_answers_below(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls)) return 1;
   }
   return 0;
 }
-/* ...and of a call on self in an instance method of class cls: an instance method of cls or of a class up its chain, or one an
-   alias or a definer makes, which has no scope here? */
+/* ...and of a call on self in an instance method of class cls: does the program define one, by a def, an alias or a
+   definer, that an instance of cls or of a class below it answers by? */
 static int own_dsm_answers_object(Compiler *c, int cls) {
   const char *nm = "define_singleton_method";
   if (cls < 0 || cls >= c->nclasses || !an_user_method_reaches(c, nm, 0)) return 0;
   const NodeTable *nt = c->nt;
-  const int *par = comp_parent_map(c);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (!dn || !sp_streq(dn, nm) || nt_ref(nt, d, "receiver") >= 0) continue;
-    int h = par[d];
-    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode) h = par[h];
-    if (h >= 0 && nt_kind(nt, h) == NK_ClassNode && dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, 0)) return 1;
+    if (dn && sp_streq(dn, nm) && nt_ref(nt, d, "receiver") < 0 && dsm_made_for_instance(c, d, cls)) return 1;
   }
   return dsm_name_made_without_def(c, cls);
 }

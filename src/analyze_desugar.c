@@ -35541,6 +35541,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     nt_free(tmp);
     if (na != nwant) { free(add); continue; }
     nt_node_set_int(nt, add[0], "enum_twin", 1);   /* no constant of the class's (class_body_constants) */
+    for (int j = 1; j < na; j++) nt_node_set_int(nt, add[j], "enum_twin", 1);   /* nor a method of its own (cplan_cmethod_of_twin) */
     int cls = v[i].node, body = ee_body_stmts(nt, cls);
     if (body < 0) { free(add); continue; }
     nt_arr_splice(nt, body, "body", 0, 0, add, na);

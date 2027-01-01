@@ -1,0 +1,5 @@
+cannot redefine Bare::Shelf.map: Bare::Shelf is compiled, and compiled code keeps the old method
+cannot redefine Bare::Shelf.map: Bare::Shelf is compiled, and compiled code keeps the old method
+cannot redefine Bare::Shelf.map: Bare::Shelf is compiled, and compiled code keeps the old method
+[2, 3]
+[6]

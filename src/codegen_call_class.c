@@ -5961,7 +5961,10 @@ static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const
      builtin's row from showing it */
   if (ci2 >= 0) {
     if (priv) refl_class_private_methods(c, ci2, &r);
-    else refl_class_singleton_methods(c, ci2, all, &r);
+    else {
+      refl_class_singleton_methods(c, ci2, all, &r);
+      if (all) refl_class_extended_builtins(c, ci2, id, &r);
+    }
   }
   /* a reopened builtin's own singleton methods, asked of the constant or
      of self in the reopening's body */

@@ -17699,6 +17699,13 @@ int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm) {
   return seen;
 }
 /* See call_plan.h. */
+int cplan_cmethod_of_twin(Compiler *c, int cls, const char *nm) {
+  int mi = c->nt ? cplan_method_target(c, -1, cls, nm, CT_CMETHOD, NULL) : -1;
+  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
+  /* (an alias the class makes of one is the class's own) */
+  return d >= 0 && nt_int(c->nt, d, "enum_twin", 0) != 0 && nt_str_is(c->nt, d, "name", nm);
+}
+/* See call_plan.h. */
 int cplan_method_never_defined(Compiler *c, const char *nm) {
   if (!nm || !an_name_maker_free(c, nm, NB_MM | NB_NO_DEFS)) return 0;
   int seen = 0;

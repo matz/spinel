@@ -32677,6 +32677,14 @@ static void lr_feat_blk_mark(Compiler *c, int node, const char *param) {
   for (int i = 0; i < n; i++) if (!lr_feat_own_self_block(nt, node, ids[i])) lr_feat_blk_mark(c, ids[i], param);
   free(ids);
 }
+/* Mark the nodes of a stored block's literal (on) once a hook runs a copy of it: what the compiler cannot compile
+   there is an error where the block is called elsewhere, no refusal of the program (defer_refusals_at). */
+static void lr_feat_blk_copied(NodeTable *nt, int node, int on) {
+  if (node < 0) return;
+  if (nt_int(nt, node, "hook_blk_copied", 0) != on) nt_node_set_int(nt, node, "hook_blk_copied", on);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) lr_feat_blk_copied(nt, ch, on);
+}
 static void lr_feat_blk_put(Compiler *c, int node) {
   if (node < 0) return;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -32686,6 +32694,8 @@ static void lr_feat_blk_put(Compiler *c, int node) {
     nt_node_set_int(nt, node, "feat_blk_put", 0);
     int b = nt_clone_subtree(nt, c->lrec->feat.blit);
     if (b < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    lr_feat_blk_copied(nt, b, 0);
+    lr_feat_blk_copied(nt, c->lrec->feat.blit, 1);
     body_ivars_restore(nt, b);   /* (its ivars are the class's) */
     /* (its constants are looked up from the body it is written in) */
     lr_mark_hook_cref(nt, b, c->lrec->feat.bframe);

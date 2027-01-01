@@ -131,6 +131,7 @@ def cruby_oracle(name, assembly: [], cc: nil, program: name, libs: nil)
 end
 cruby_oracle('arywrite')
 cruby_oracle('display')
+cruby_oracle('lenint')
 cruby_oracle('proccall')
 cruby_oracle('cstreams')
 cruby_oracle('ioprint')

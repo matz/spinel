@@ -8036,7 +8036,7 @@ static void emit_pm_nomatch_raise(Compiler *c, PmCx *px, int pred, int pat, int 
   }
   if (!walk) {
     emit_indent(b, indent);
-    buf_printf(b, "sp_pm_raise_nomatch(%s, NULL, 0);\n", sb.p);
+    buf_printf(b, pat < 0 ? "sp_pm_raise_unmatched(%s);\n" : "sp_pm_raise_nomatch(%s, NULL, 0);\n", sb.p);
     free(sb.p);
     return;
   }
@@ -24078,7 +24078,11 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
         /* (one only guesses reach, whose block's locals no run may keep: cplan_late_mixin_why) */
         Buf lb = {0};
         if (emit_buf_stmt(b, indent, "(void)", &lb, emit_late_mixin_limit(c, id, &lb))) return;
-        if (!emit_definer_unrun(c, id, b, indent)) emit_env_store(c, id, b, indent);
+        if (!emit_definer_unrun(c, id, b, indent)) {
+          emit_env_store(c, id, b, indent);
+          Buf wb = {0};
+          emit_buf_stmt(b, indent, NULL, &wb, emit_vis_cell_write(c, id, &wb));
+        }
         return;
       }
     }
@@ -24094,7 +24098,11 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
     if (cnm && is_define_singleton_method_name(cnm) && !dsm_own_main && !nt_int(nt, id, "dsm_on_value", 0)) {
       int dsm_recv = nt_ref(nt, id, "receiver");
       if (dsm_recv < 0) {
-        if (!emit_definer_unrun(c, id, b, indent)) emit_env_store(c, id, b, indent);
+        if (!emit_definer_unrun(c, id, b, indent)) {
+          emit_env_store(c, id, b, indent);
+          Buf wb = {0};
+          emit_buf_stmt(b, indent, NULL, &wb, emit_vis_cell_write(c, id, &wb));
+        }
         return;
       }
       NodeKind dsm_rk = nt_kind(nt, dsm_recv);
@@ -24106,6 +24114,7 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
         if ((dsm_rk == NK_SelfNode || definer_in_def(c, id)) && emit_definer_unrun(c, id, b, indent)) return;
         emit_env_store(c, id, b, indent);
         emit_sg_activate(c, id, dsm_recv, b, indent);
+        { Buf wb = {0}; emit_buf_stmt(b, indent, NULL, &wb, emit_vis_cell_write(c, id, &wb)); }
         return;
       }
     }
@@ -24889,6 +24898,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     /* An object's singleton override takes effect at its definition. */
     sg_refused_def(c, id);
     emit_sg_activate(c, id, nt_ref(nt, id, "receiver"), b, indent);
+    { Buf wb = {0}; emit_buf_stmt(b, indent, NULL, &wb, emit_vis_cell_write(c, id, &wb)); }
     return;
   case NK_UndefNode:
     if (g_plan_check) ucall_emitted(id);

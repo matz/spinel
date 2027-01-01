@@ -4087,7 +4087,7 @@ int hash_enum_redispatch(Compiler *c, int id) {
      definition of (desugar_builtin_enum_calls takes the call to it) */
   if ((sp_streq(name, "uniq") || sp_streq(name, "zip") || sp_streq(name, "reverse_each") ||
        sp_streq(name, "find_all") || sp_streq(name, "sort") || sp_streq(name, "min") ||
-       sp_streq(name, "max")) && an_enum_prog_method(c, name)) return 0;
+       sp_streq(name, "max")) && an_enum_prog_call(c, id, name)) return 0;
   int block = nt_ref(nt, id, "block");
   /* blockless pair-order Enumerables: min/max compare the [k, v] pairs */
   if (block < 0 && (is_extrema_family(name)))
@@ -10494,6 +10494,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
 
   if (attr_decl_call(c, id)) { *out = TY_POLY_ARRAY; return 1; }
+  if (dm_decl_call(c, id)) { *out = TY_SYMBOL; return 1; }
   switch (vis_decl_call(c, id)) {
     case VIS_DECL_NIL:   *out = TY_NIL; return 1;
     case VIS_DECL_SYM:   *out = TY_SYMBOL; return 1;

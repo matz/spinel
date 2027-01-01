@@ -4832,12 +4832,6 @@ spinel: 1 refusal, nothing written
 == test/reject/output_block_symbol_proc.rb [promote] rc=1
 spinel: test/reject/output_block_symbol_proc.rb:3: unsupported call: node N (CallNode `puts`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
-== test/reject/output_splat_beside_double_splat.rb [default] rc=1
-spinel: test/reject/output_splat_beside_double_splat.rb:3: unsupported puts while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `puts`) recv=-/ty-1 argc=2 arg0ty3
-spinel: 1 refusal, nothing written
-== test/reject/output_splat_beside_double_splat.rb [promote] rc=1
-spinel: test/reject/output_splat_beside_double_splat.rb:3: unsupported puts while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `puts`) recv=-/ty-1 argc=2 arg0ty3
-spinel: 1 refusal, nothing written
 == test/reject/own_include_class_method_super.rb [default] rc=1
 spinel: test/reject/own_include_class_method_super.rb:15: a class method `include` of the program that may call super or a builtin mixin is not supported by AOT compilation: the builtin mixin would add a module as the program runs, and a class's ancestors are fixed at compile time. Mix the module in with the builtin form, or define the method without it (see docs/limitations.md)
 spinel: 1 refusal, nothing written

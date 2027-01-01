@@ -7886,6 +7886,20 @@ static int lr_bform_reaches(Compiler *c, const struct LrBodyForm *f, int cls, in
   if (!lr_plain_class(c, cls) || !lr_plain_class(c, f->reach)) return 1;
   return f->rsg == sg && (cls == f->reach || is_descendant(c, cls, f->reach) || is_descendant(c, f->reach, cls));
 }
+/* Does word node run where its statement does: in no body, or in the block of a class_eval on a constant that stands
+   so itself (`K.class_eval { private :m } if c`)? */
+static int lr_word_placed(const NodeTable *nt, const int *par, int n, int node) {
+  int b;
+  while ((b = lr_body_around(nt, par, n, node)) >= 0) {
+    int call = nt_kind(nt, b) == NK_BlockNode ? par[b] : -1, ac = 0;
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode || !is_class_eval_family(nt_str(nt, call, "name")) || nt_ref(nt, b, "parameters") >= 0 ||
+        !nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, call, "receiver")))) return 0;
+    nt_call_args(nt, call, &ac);
+    if (ac) return 0;
+    node = call;
+  }
+  return 1;
+}
 static void lr_body_forms(Compiler *c, const int *par, int n) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -7950,7 +7964,7 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
     /* (an instance word placed in a class body is an entry of its name's history with a point of its own, which the plan
        orders before a body's version of the name: it bars none; a class-method word keeps barring, as the class side's
        faces read it) */
-    int placedw = k == NK_CallNode && lr_body_word(nt, id) && lr_body_around(nt, par, n, id) < 0 && !lr_body_word_cside(nt, id);
+    int placedw = k == NK_CallNode && lr_body_word(nt, id) && lr_word_placed(nt, par, n, id) && !lr_body_word_cside(nt, id);
     for (int a = 0; vis && !placedw && lr_word_name(nt, id, a, wd); a++)
       lr_bform_add(r, &cap, lr_word_name(nt, id, a, wd), id, 0, hdr, NULL, LR_UNKNOWN_CLASS, 0);
     /* (a literal send's entry bars its name only on the classes it may reach, lr_send_reach) */
@@ -11545,7 +11559,10 @@ static void lr_record_stmt(ElabRec *x, int e) {
      file's root holds its statements, each one of its own) */
   int own = k == NK_ProgramNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
             k == NK_AliasMethodNode || k == NK_UndefNode ||
-            (k == NK_CallNode && lr_nested_form(nt_str(nt, node, "name")) && !lr_form_never_runs(x, node, fc, fs));
+            (k == NK_CallNode &&
+             (lr_nested_form(nt_str(nt, node, "name")) ||
+              (is_send_family(nt_str(nt, node, "name")) && vis_word_call(nt, node, NULL) != NULL)) &&
+             !lr_form_never_runs(x, node, fc, fs));
   if (!own) {
     ElabPos at = { .e = e, .file = s->file, .top = s->top, .frame = f, .depth = s->depth, .rep = s->rep, .list = -1,
                    .may = 0, .partial = s->partial, .fmay = s->fmay, .fpartial = s->fpartial, .blk = s->blk,
@@ -13755,7 +13772,9 @@ static void lr_def_owners(Compiler *c, int check) {
     const LrHist *h = &r->hist[i];
     int cls = h->a == LR_MAIN ? -1 : h->a;
     for (int j = 0; j < h->n; j++) {
-      const LrDef *v = &h->v[j];
+      LrDef *v = &h->v[j];
+      if ((v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD) && !v->scope && v->node >= 0)
+        v->scope = lr_def_scope(r, v->node);
       if ((v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD) || !v->scope || v->scope >= c->nscopes) continue;
       if (v->multi > 1) continue;
       if (held) held[v->scope] = h->a < LR_MAIN ? 2 : 1;
@@ -39768,7 +39787,12 @@ static int lr_def_early(Compiler *c, int cls, int sg, const LrDef *v) {
   LoadRecord *r = c->lrec;
   const LrStmt *s = v->unplaced || v->body ? NULL : lr_stmt_of(r, v->node);
   if (!s || s->frame < 0 || cls >= c->nclasses) return 0;
-  if (comp_class_is_module(c, &c->classes[cls])) return r->st[s->frame].node == c->classes[cls].def_node;
+  if (comp_class_is_module(c, &c->classes[cls])) {
+    if (r->st[s->frame].node != c->classes[cls].def_node) return 0;
+    /* (Enumerable answers from the start: its first body in the program is a reopening too) */
+    return c->classes[cls].enclosing_class >= 0 || !is_enumerable_module_name(c->classes[cls].name) ||
+           !prog_code_runs_before(c->nt, c->classes[cls].def_node);
+  }
   return !elab_class_live_at(c, cls, sg, elab_point_of(c, v->node));
 }
 /* See analyze.h. */

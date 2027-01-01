@@ -345,8 +345,10 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define ALLOC(type) ((type *)ruby_xmalloc(sizeof(type)))
 #define ZALLOC_N(type,n) ((type *)ruby_xcalloc((size_t)(n),sizeof(type)))
 #define ZALLOC(type) ZALLOC_N(type,1)
-#define MEMCPY(to, from, type, n) memcpy((to), (from), sizeof(type) * (size_t)(n))
-#define MEMMOVE(to, from, type, n) memmove((to), (from), sizeof(type) * (size_t)(n))
+#define MEMZERO(p, type, n) memset((p), 0, sp_cext_memsize(sizeof(type), (n)))
+#define MEMCMP(a, b, type, n) memcmp((a), (b), sp_cext_memsize(sizeof(type), (n)))
+#define MEMCPY(to, from, type, n) memcpy((to), (from), sp_cext_memsize(sizeof(type), (n)))
+#define MEMMOVE(to, from, type, n) memmove((to), (from), sp_cext_memsize(sizeof(type), (n)))
 #define REALLOC_N(var,type,n) ((var)=(type *)ruby_xrealloc2((void *)(var),(size_t)(n),sizeof(type)))
 #define RB_ALLOC_N ALLOC_N
 #define RB_ALLOC ALLOC
@@ -760,6 +762,11 @@ static inline int rb_long2int(long number) {
     if (number > INT_MAX) rb_raise(rb_eRangeError, "integer %ld too big to convert to 'int'", number);
     if (number < INT_MIN) rb_raise(rb_eRangeError, "integer %ld too small to convert to 'int'", number);
     return (int)number;
+}
+static inline size_t sp_cext_memsize(size_t size, size_t count) {
+    if (size && count > SIZE_MAX / size)
+        rb_raise(rb_eArgError, "malloc: possible integer overflow (%zu*%zu)", size, count);
+    return size * count;
 }
 
 /* APIs requiring CRuby's layout or VM are deliberately diagnosed at the

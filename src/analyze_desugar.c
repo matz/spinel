@@ -71859,13 +71859,41 @@ static void od_block_operand(NodeTable *nt, int id, int blk, int has_body, const
   }
   st[(*ns)++] = pr;
 }
+/* The class or module whose body node id stands in, where self is that class: -1 past a def, a block or the
+   `class << obj` of another object. */
+static int od_body_class(const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode) return p;
+    if (k == NK_DefNode || k == NK_CallNode || k == NK_BlockNode || k == NK_LambdaNode) return -1;
+    if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return -1;
+  }
+  return -1;
+}
+/* Is definition d (a def, an alias or a definer call) one that the class or module cls never has: in the body of a
+   class of another name, where cls has no superclass? */
+static int od_def_elsewhere(const NodeTable *nt, const int *par, int n0, int d, int cls) {
+  int r = nt_ref(nt, d, "receiver"), at = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? -1 : od_body_class(nt, par, d);
+  const char *dn = at >= 0 && nt_kind(nt, at) == NK_ClassNode ? nt_str(nt, nt_ref(nt, at, "constant_path"), "name") : NULL;
+  const char *cn = nt_str(nt, nt_ref(nt, cls, "constant_path"), "name");
+  if (!dn || !cn || sp_streq(dn, cn)) return 0;
+  static const char *const above[] = { "Object", "BasicObject", "Module", "Class", NULL };
+  for (int i = 0; above[i]; i++) if (sp_streq(dn, above[i])) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (k < n0 && nt_ref(nt, k, "superclass") >= 0 && sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), cn)) return 0;
+  /* (`K = Class.new(A)`, opened again) */
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, k)
+    if (k < n0 && sp_streq(nt_str(nt, k, "name"), cn)) return 0;
+  return 1;
+}
 /* Has the program a method of this name of its own: a def, an alias, or an alias_method, define_method or
-   define_singleton_method of the literal name? */
-static int od_binds_name(const NodeTable *nt, int n0, const char *name) {
-  if (program_defines_name(nt, n0, name)) return 1;
+   define_singleton_method of the literal name? With cls, one the class or module cls may have (od_def_elsewhere). */
+static int od_binds_for(const NodeTable *nt, const int *par, int n0, const char *name, int cls) {
+  NT_FOREACH_KIND(nt, NK_DefNode, id)
+    if (id < n0 && sp_streq(nt_str(nt, id, "name"), name) && (cls < 0 || !od_def_elsewhere(nt, par, n0, id, cls))) return 1;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
     const char *nw = id < n0 ? sym_or_str_literal(nt, nt_ref(nt, id, "new_name")) : NULL;
-    if (nw && sp_streq(nw, name)) return 1;
+    if (nw && sp_streq(nw, name) && (cls < 0 || !od_def_elsewhere(nt, par, n0, id, cls))) return 1;
   }
   static const char *const makers[] = { "alias_method", "define_method", "define_singleton_method", NULL };
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -71875,10 +71903,13 @@ static int od_binds_name(const NodeTable *nt, int n0, const char *name) {
     if (!cn || !makers[k]) continue;
     const int *av = nt_call_args(nt, id, &an);
     const char *lit = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
-    if (lit && sp_streq(lit, name)) return 1;
+    /* (one with neither a body nor a block defines nothing) */
+    if (k > 0 && an < 2 && nt_ref(nt, id, "block") < 0) continue;
+    if (lit && sp_streq(lit, name) && (cls < 0 || !od_def_elsewhere(nt, par, n0, id, cls))) return 1;
   }
   return 0;
 }
+static int od_binds_name(const NodeTable *nt, int n0, const char *name) { return od_binds_for(nt, NULL, n0, name, -1); }
 /* `define_singleton_method(:m) { }` on self, or a send of it, where self is an object: no object has a method table
    of its own, so the call raises where it runs, `(args; frozen? ? raise(FrozenError) : raise(NotImplementedError))`.
    Left as it was, its block became a class method nobody asked for, and the call answered nil. */
@@ -71988,9 +72019,12 @@ int desugar_blockless_definers(Compiler *c) {
       }
       if (!on_self && (q == 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)))) continue;
       if (own < 0) own = od_binds_name(nt, n0, names[q]);
-      if (own) break;
       if (!par) par = an_build_parent_index(nt, n0);
       if (!par) return changed;
+      if (own) {
+        int cls = on_self ? od_body_class(nt, par, id) : -1;
+        if (cls < 0 || od_binds_for(nt, par, n0, names[q], cls)) continue;
+      }
       if (q == 0 && !od_self_is_module(nt, par, id)) continue;
       int st[3], ns = 0, base = nt->count;
       if (!on_self) st[ns++] = recv;

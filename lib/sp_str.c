@@ -368,7 +368,23 @@ static int sp_str_bin_fold(const char *r, size_t pl, int bin, const char *s) {
   for (size_t i = 0; i < pl; i++) if ((unsigned char)r[i] >= 0x80) sp_str_enc_incompatible(bin);
   return sb;
 }
-const char*sp_str_concat(const char*a,const char*b){SP_GC_ROOT_STR(a);SP_GC_ROOT_STR(b);if(!a)a=sp_str_empty;if(!b)b=sp_str_empty;size_t la=sp_str_byte_len(a),lb=sp_str_byte_len(b);char*r=sp_str_alloc(la+lb);memcpy(r,a,la);memcpy(r+la,b,lb);if(sp_str_cat_binary(a,b))sp_str_mark_binary(r);if((la==0||sp_str_is_ascii7(a))&&(lb==0||sp_str_is_ascii7(b)))sp_str_mark_ascii7(r);return r;}
+static void sp_str_join_marks(char *r, const char *a, size_t la, const char *b, size_t lb) {
+  int range = sp_str_join_start(a, !la || sp_str_is_ascii7(a));
+  range = sp_str_join_next(range, a, b, !lb || sp_str_is_ascii7(b));
+  if (range == SP_JOIN_ASCII) sp_str_mark_ascii7(r);
+  else if (range == SP_JOIN_VALID) sp_str_born_owner(r)->valid_nonascii = 1;
+}
+const char *sp_str_concat(const char *a, const char *b) {
+  SP_GC_ROOT_STR(a); SP_GC_ROOT_STR(b);
+  if (!a) a = sp_str_empty;
+  if (!b) b = sp_str_empty;
+  size_t la = sp_str_byte_len(a), lb = sp_str_byte_len(b);
+  char *r = sp_str_alloc(la + lb);
+  memcpy(r, a, la); memcpy(r + la, b, lb);
+  if (sp_str_cat_binary(a, b)) sp_str_mark_binary(r);
+  sp_str_join_marks(r, a, la, b, lb);
+  return r;
+}
 /* String#prepend's text: a + b, where b is the receiver. An incompatible
    pair raises with the receiver's encoding first, as CRuby's message is. */
 const char *sp_str_prepend_concat(const char *a, const char *b) {
@@ -380,7 +396,7 @@ const char *sp_str_prepend_concat(const char *a, const char *b) {
   char *r = sp_str_alloc(la + lb);
   memcpy(r, a, la); memcpy(r + la, b, lb);
   if (bin) sp_str_mark_binary(r);
-  if ((la == 0 || sp_str_is_ascii7(a)) && (lb == 0 || sp_str_is_ascii7(b))) sp_str_mark_ascii7(r);
+  sp_str_join_marks(r, a, la, b, lb);
   return r;
 }
 /* Issue #760: NULL src to memcpy is UB. Treat NULL as empty string. */
@@ -453,6 +469,7 @@ const char *sp_str_plus_lit(const char *a, const char *lit, size_t ll) {
   }
   if ((la == 0 || sp_str_is_ascii7(a)) && (lit_ascii == 1 || (lit_ascii < 0 && ll <= 64 && sp_bytes_all_ascii(lit, ll))))
     sp_str_mark_ascii7(r);
+  else if (sp_str_valid_nonascii(a) && sp_bytes_all_ascii(lit, ll)) sp_str_born_owner(r)->valid_nonascii = 1;
   return r;
 }
 /* FrozenError naming the receiver, matching CRuby's

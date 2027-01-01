@@ -311,8 +311,30 @@ static inline int sp_String_append_enc_as(sp_String*s,const char*t,size_t tl,int
     }
   return -1;
 }
-static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
-  return sp_String_append_enc_as(s,t,tl,sp_str_is_binary(t));
+/* A span has only bytes. A whole String also has a coderange, which a
+   byte-table translation can leave different from what its bytes imply. */
+sp_bool sp_str_valid_encoding(const char *s);
+enum { SP_JOIN_UNKNOWN, SP_JOIN_ASCII, SP_JOIN_VALID, SP_JOIN_UNSCANNED };
+static inline int sp_str_join_start(const char *s, int ascii) {
+  return ascii ? SP_JOIN_ASCII : sp_str_valid_nonascii(s) ? SP_JOIN_VALID : SP_JOIN_UNSCANNED;
+}
+static inline int sp_str_join_next(int range, const char *s, const char *t, int ascii) {
+  /* Inspect an unmarked receiver only if the operand can carry a
+     translated coderange. Never rescan it for each ordinary append. */
+  if (range == SP_JOIN_UNSCANNED) {
+    if (ascii && sp_bytes_all_ascii7_small(t, sp_str_byte_len(t))) return range;
+    if (!ascii && !sp_str_valid_nonascii(t)) return SP_JOIN_UNKNOWN;
+    if (sp_str_coderange_unknown(s) || !sp_str_valid_encoding(s)) return SP_JOIN_UNKNOWN;
+    range = sp_str_ascii_only(s) ? SP_JOIN_ASCII : SP_JOIN_VALID;
+  }
+  if (ascii || range == SP_JOIN_UNKNOWN) return range;
+  if (sp_str_valid_nonascii(t)) return SP_JOIN_VALID;
+  if (sp_str_ascii_only(t)) return range;
+  return sp_str_valid_encoding(t) ? SP_JOIN_VALID : SP_JOIN_UNKNOWN;
+}
+static inline void sp_fd_join_finish(sp_String *s, int range) {
+  if (range == SP_JOIN_ASCII) sp_fd_mark_ascii7(s);
+  else if (range == SP_JOIN_VALID) sp_str_set_valid_nonascii(s, 1);
 }
 /* A gsub tail points inside the subject. Read the encoding from the
    subject and check the bytes of the span itself for ASCII. */
@@ -330,10 +352,17 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
   sp_String_append_span(s,t,t,tl);
 }
 static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a7){
-  int keep_a7=t_a7&&(s->len==0||sp_fd_is_ascii7(s));
-  /* Both the inline write and growth publish a fresh payload state. */
-  int keep_valid=!keep_a7 && SP_ATOMIC_LOAD(&s->valid_nonascii, __ATOMIC_RELAXED) &&
-                 (t_a7 || sp_str_ascii_only(t));
+  int range = sp_str_join_start(s->data, !s->len || sp_fd_is_ascii7(s));
+  int enc = -1;
+  if (!t_a7) {
+    int tb = sp_str_is_binary(t);
+    if ((tb != (int)s->binary || s->ascii_name) && !sp_str_ascii_only(t)) {
+      if (s->len && !sp_str_ascii_only(s->data)) sp_str_enc_incompatible((int)s->binary);
+      enc = tb;
+      range = SP_JOIN_ASCII;
+    }
+  }
+  range = sp_str_join_next(range, s->data, t, t_a7);
   if(SP_EXPECT(t_a7&&tl<(size_t)(s->cap-s->len),1)){
     /* An ASCII append that fits preserves the encoding. t may alias s. */
     memmove(s->data+s->len,t,tl);
@@ -341,11 +370,9 @@ static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a
     s->data[s->len]=0;
     sp_fd_publish(s);
   }else{
-    int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
     sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   }
-  if(keep_a7)sp_fd_mark_ascii7(s);
-  else if(keep_valid)sp_str_set_valid_nonascii(s, 1);
+  sp_fd_join_finish(s, range);
 }
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
@@ -380,9 +407,9 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   if (sp_String_is_immutable(s)) { sp_raise_frozen_str(s->data); return; }
   int64_t orig_len = s->len;
   int orig_a7 = (orig_len == 0) || sp_fd_is_ascii7(s);
-  int orig_valid = !orig_a7 && SP_ATOMIC_LOAD(&s->valid_nonascii, __ATOMIC_RELAXED);
+  int range = sp_str_join_start(s->data, orig_a7);
   int bin = (int)s->binary, high = 0;   /* high: an argument before brought high bytes */
-  int all_a7 = 1, has_self = 0;
+  int has_self = 0;
   size_t total_len = 0;
   for (int i = 0; i < n; i++) {
     sp_String *ai = a[i];
@@ -394,7 +421,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
       if (ai == s) has_self = 1;
     }
     int ai_a7 = (al == 0) || sp_str_is_ascii7(ai->data);
-    if (!ai_a7) all_a7 = 0;
+    range = sp_str_join_next(range, s->data, ai->data, ai_a7);
     int tb = sp_str_is_binary(ai->data);
     if (tb == bin) {
       if (!high && ai != s && !ai_a7) high = !sp_str_ascii_only(ai->data);
@@ -441,8 +468,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
     if (!bin) sp_str_as_text(s->data);
   }
   sp_fd_publish(s);
-  if (orig_a7 && all_a7) sp_fd_mark_ascii7(s);
-  else if (orig_valid && !high) sp_str_set_valid_nonascii(s, 1);
+  sp_fd_join_finish(s, range);
 }
 /* Handle wrap for CODEGEN-emitted sources only: every spinel-emitted string
    carries a marker byte at s[-1], so the frozen state (0xf1: an explicit
@@ -516,6 +542,23 @@ static inline sp_bool sp_str_slice_arg_frozen(const char*k){
   if(mk==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(!o||o->data!=k)return FALSE;}
   return TRUE;
 }
+/* A mutable copy for dup and unary plus. Read all source marks before allocation. */
+static inline sp_String*sp_String_new_unfrozen(const char*s){
+  if(!s)return NULL;
+  int bin=sp_str_is_binary(s);
+  int64_t len=(int64_t)sp_str_byte_len(s);
+  int a7=(len==0)||sp_str_is_ascii7(s);
+  int ascii_name=sp_str_ascii_name(s);
+  int valid_nonascii=sp_str_valid_nonascii(s);
+  int unchecked=sp_str_coderange_unknown(s);
+  sp_String*r=sp_String_new_inline_len(s,len);
+  r->coderange_unknown=unchecked;
+  r->ascii_name=ascii_name;
+  if(bin){r->binary=1;sp_fd_publish(r);}
+  if(a7)sp_fd_mark_ascii7(r);
+  else r->valid_nonascii=valid_nonascii;
+  return r;
+}
 /* sp_String_new_shared for a String no one else holds (a literal's copy, a
    temporary, a plain String a handle parameter reads off the boxed channel):
    the same length and marks, over a payload inside the object. */
@@ -525,36 +568,12 @@ static inline sp_String*sp_String_new_fresh(const char*s){
   /* one representation: a heap byte string a builtin answered is a temporary
      no other name holds; the handle adopts its bytes (sp_String_new_shared) */
   if(((const unsigned char*)s)[-1]==SP_STR_MARKER_HEAP)return sp_String_new_shared(s);
-  int bin=sp_str_is_binary(s);
   int frozen=sp_str_is_frozen_val(s);
   /* (one representation: a literal's bytes are the literal's own handle) */
   sp_String *lh = sp_String_of_literal(s);
   if (lh) return lh;
-  int64_t len=(int64_t)sp_str_byte_len(s);
-  int a7=(len==0)||sp_str_is_ascii7(s);
-  int ascii_name=sp_str_ascii_name(s);
-  int valid_nonascii=sp_str_valid_nonascii(s);
-  sp_String*r=sp_String_new_inline_len(s,len);
-  r->ascii_name=ascii_name;
-  if(bin){r->binary=1;sp_fd_publish(r);}
-  if(a7)sp_fd_mark_ascii7(r);
-  else r->valid_nonascii=valid_nonascii;
+  sp_String *r = sp_String_new_unfrozen(s);
   if(frozen){sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->frozen=1;}
-  return r;
-}
-/* ...and for `+"lit"`: a mutable copy of a literal, which is frozen itself */
-static inline sp_String*sp_String_new_unfrozen(const char*s){
-  if(!s)return NULL;
-  int bin=sp_str_is_binary(s);
-  int64_t len=(int64_t)sp_str_byte_len(s);
-  int a7=(len==0)||sp_str_is_ascii7(s);
-  int ascii_name=sp_str_ascii_name(s);
-  int valid_nonascii=sp_str_valid_nonascii(s);
-  sp_String*r=sp_String_new_inline_len(s,len);
-  r->ascii_name=ascii_name;
-  if(bin){r->binary=1;sp_fd_publish(r);}
-  if(a7)sp_fd_mark_ascii7(r);
-  else r->valid_nonascii=valid_nonascii;
   return r;
 }
 /* force_encoding / encode! on a handle: the ASCII-8BIT tag goes on the

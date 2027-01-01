@@ -234,3 +234,39 @@ a.concat("z" * 90)
 p a.ascii_only?
 b = "b".tr("^a", "é").b
 p b.tr!("a", "é").bytes, b.encoding
+
+# A match and its captures are slices of the subject, including backreferences.
+s = "b".tr("^a", "é")
+m = s.match(/(.)/)
+p m[0].bytes, m[0].ascii_only?, m[0].valid_encoding?
+p m[1].ascii_only?, m.captures[0].ascii_only?, $1.ascii_only?, $&.ascii_only?
+p s.scan(/./)[0].ascii_only?, s.scan(/(.)/)[0][0].ascii_only?
+m = "bab".tr("^a", "é").match(/a/)
+p m.pre_match.ascii_only?, m.post_match.ascii_only?
+m = "A".match(/(x)?A/)
+p m[1], m.captures[0]
+
+# A valid non-ASCII coderange can come from either operand, even for ASCII bytes.
+v = s.tr("^a", "A")
+a = v.dup
+a << v.dup
+p a.bytes, a.ascii_only?
+a = v.dup
+a.concat(v.dup, "x")
+p a.ascii_only?
+a = +"x"
+a << v
+p a.ascii_only?, (v + v).ascii_only?, ("x" + v).ascii_only?
+a = v.dup
+a << "\xff".dup.force_encoding("UTF-8")
+p a.valid_encoding?
+a = +"é"
+a << s
+p a.ascii_only?, a.valid_encoding?
+p ("é" + s).valid_encoding?
+
+# A copy made after retagging still has to check the joined bytes.
+raw = "é".b.dup.force_encoding("UTF-8")
+copy = raw.dup
+copy << s
+p copy.valid_encoding?

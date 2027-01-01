@@ -212,22 +212,21 @@ void sp_strbuf_concat_list(sp_String *s, sp_int argc, const sp_RbVal *args, int 
     if (!prepend && arg.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum out of char range");
     if (!prepend && arg.tag == SP_TAG_INT) {
       const char *ch = sp_int_codepoint_to_str_in(parts->data, arg.v.i);
-      sp_String_append_n(parts, ch, sp_str_byte_len(ch));
+      sp_String_append_bin(parts, ch);
     }
     else if (sp_strface_b_box(arg)) {
       sp_String *part = arg.v.p;
-      sp_strbuf_enc_check(parts, part->data, (size_t)part->len);
-      sp_String_append_n(parts, part->data, (size_t)part->len);
+      sp_String_append_bin(parts, part->data);
     }
     else {
       const char *text = sp_poly_arg_str_chk(arg);
-      sp_strbuf_enc_check(parts, text, sp_str_byte_len(text));
-      sp_String_append_n(parts, text, sp_str_byte_len(text));
+      sp_String_append_bin(parts, text);
     }
   }
-  sp_strbuf_enc_check(s, parts->data, (size_t)parts->len);
-  if (prepend) sp_String_splice_bytes(s, 0, 0, parts->data, 0, parts->len, 0);
-  else sp_String_append_bin(s, parts->data);
+  if (prepend) {
+    sp_strbuf_enc_check(s, parts->data, (size_t)parts->len);
+    sp_String_splice_bytes(s, 0, 0, parts->data, 0, parts->len, 0);
+  } else sp_String_append_bin(s, parts->data);
 }
 
 /* Builtin String#<< on a boxed String handle (without subclass/reopen hooks):

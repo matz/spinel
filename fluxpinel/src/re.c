@@ -33,8 +33,7 @@ static sp_RbVal fx_re_box(mrb_regexp_pattern *p) {
 
 /* A runtime string as a new String value, or nil for NULL. */
 static sp_RbVal fx_re_str(const char *s) {
-  SP_GC_ROOT_STR(s);
-  return s ? fx_new_string_like(s, (const uint8_t *)s, sp_str_byte_len(s)) : sp_box_nil();
+  return sp_box_nullable_str_new(sp_str_dup(s));
 }
 
 static sp_RbVal fx_re_md(sp_MatchData *m) {
@@ -879,14 +878,13 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
     sp_re_set_last_match(pat, s, caps, n);
     int pairs = (n > ncaps ? ncaps : n) / 2;
     if (pairs <= 1) {
-      v = fx_new_string_like(s, (const uint8_t *)s + caps[0], (size_t)(caps[1] - caps[0]));
+      v = sp_box_str_new(sp_str_substr(s, caps[0], caps[1] - caps[0]));
     } else {
       sp_PolyArray *row = sp_PolyArray_new();
       v = sp_box_poly_array(row);
       for (int g = 1; g < pairs; g++)
         sp_PolyArray_push(row, caps[g * 2] < 0 ? sp_box_nil()
-                                               : fx_new_string_like(s, (const uint8_t *)s + caps[g * 2],
-                                                                 (size_t)(caps[g * 2 + 1] - caps[g * 2])));
+                                               : sp_box_str_new(sp_str_substr(s, caps[g * 2], caps[g * 2 + 1] - caps[g * 2])));
     }
     last = pos;
     pos = caps[1];

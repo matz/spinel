@@ -309,17 +309,8 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(s))->next;
     if (o) return o;
   }
-  int bin = sp_str_is_binary(s);
   int frozen = sp_str_is_frozen_val(s);
-  int64_t len = (int64_t)sp_str_byte_len(s);
-  int a7 = (len == 0) || sp_str_is_ascii7(s);
-  int ascii_name = sp_str_ascii_name(s);
-  int valid_nonascii = !a7 && sp_str_valid_nonascii(s);
-  sp_String *r = sp_String_new_inline_len(s, len);
-  r->ascii_name = ascii_name;
-  if (bin) { r->binary = 1; sp_fd_publish(r); }
-  if (a7) sp_fd_mark_ascii7(r);
-  else r->valid_nonascii = valid_nonascii;
+  sp_String *r = sp_String_new_unfrozen(s);
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;
 }

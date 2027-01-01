@@ -26231,6 +26231,8 @@ CplanClassSwitch cplan_class_switch(Compiler *c, int id, int obj, int cid, const
      receiver to class-value dispatch, including its missing-method arm. */
   if (nil_fact_node(c, obj)) return p;
   if (cid < 0 || cid >= c->nclasses || !name) return p;
+  /* (a `class` of the program's own answers any class: the call is on the value it gives) */
+  if (comp_own_class_method_below(c, nt_ref(c->nt, id, "receiver"), cid)) return p;
   int base = call_target(c, id, cid, name, CT_CMETHOD, NULL);
   if (base < 0) return p;
   int nd = 0;

@@ -9236,7 +9236,8 @@ static int emit_obj_class_method_switch_arm(Compiler *c, int id, const NodeTable
     return 1;
   }
   free(plan.arms);
-  if (!class_has_subclass(c, cid)) {
+  /* (nor the accessor of cid's own where a `class` of the program's may answer another) */
+  if (!class_has_subclass(c, cid) && !comp_own_class_method_below(c, recv, cid)) {
     Buf sg_pre = {0}, sgb = {0};
     CgPre sv_pre = cg_pre_enter(&sg_pre, 0);
     int ok = emit_sg_accessor(c, id, cid, c->classes[cid].name, name, argc, argv, &sgb);

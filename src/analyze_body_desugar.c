@@ -1489,7 +1489,7 @@ static int cvr_const_builder(const NodeTable *nt, int id) {
 }
 /* Is recv `self.class`, by Object's own `class`, which can be read twice? */
 static int cvr_self_class(const NodeTable *nt, int recv) {
-  if (!nt_recv_self_class(nt, recv)) return 0;
+  if (!nt_recv_self_class(nt, recv) || an_prog_meta_names_method("class")) return 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_name_is(nt, d, SYM_CLASS)) return 0;
   return 1;
 }

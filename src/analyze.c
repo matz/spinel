@@ -1264,7 +1264,8 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
   else if ((r < 0 || rk == NK_SelfNode) && sc->is_cmethod && sc->class_id >= 0)
     cr_live_add(lv, s, CR_SELF_CALL, NULL, call, sc->class_id, 0);
   else if (rk == NK_CallNode && !sc->is_cmethod && sc->class_id >= 0 && nt_name_is(nt, r, SYM_CLASS) &&
-           nt_ref(nt, r, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SelfNode)
+           nt_ref(nt, r, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SelfNode &&
+           !comp_own_class_method_below(c, r, sc->class_id))   /* (a `class` of its own may answer any class) */
     cr_live_add(lv, s, CR_SELF_CALL, NULL, call, sc->class_id, 0);
   else if ((r >= 0 || s == 0 || cplan_root_scope(c, s)) && !cr_live_recv_instance(lv, id, call)) {
     cr_live_add(lv, s, nt_int(nt, id, "dyn_arm", 0) > 0 || nt_int(nt, id, "dyn_of", -1) >= 0 || (lv->typed && cr_recv_unknown(c, id)) ? CR_ARM_CALL : CR_DYN_CALL, NULL, call, -1, 0);
@@ -46649,7 +46650,7 @@ static int reconcile_call_hits_widened(Compiler *c, int cid, int recv, const cha
     else if (nt_kind(c->nt, recv) == NK_CallNode && nt_name_is(c->nt, recv, SYM_CLASS)) {
       int robj = nt_ref(c->nt, recv, "receiver");
       TyKind rot = comp_ntype(c, robj);
-      if (ty_is_object(rot)) rci = ty_object_class(rot);
+      if (ty_is_object(rot) && !comp_own_class_method_below(c, recv, ty_object_class(rot))) rci = ty_object_class(rot);
     }
     if (rci >= 0) {
       int t = call_target(c, cid, rci, cn, CT_CMETHOD, NULL);

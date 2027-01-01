@@ -11205,7 +11205,7 @@ sp_PolyArray *sp_io_pipe(void) {
    does its own: a close would stop the scheduler or the trap thread, and
    their bytes would go to the file that takes the number. */
 int (*sp_fd_owned_fn)(int);   /* Fluxpinel's own, or NULL */
-static int sp_fd_owned(int fd) {
+int sp_fd_owned(int fd) {
   if (fd < 0) return 0;
 #ifdef SP_THREADS
   extern int sp_sched_owns_fd(int fd);

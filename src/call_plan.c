@@ -18675,6 +18675,7 @@ int cplan_cv_ctor_builds(Compiler *c, int id, int k) {
 int cplan_boxed_aref_builds(Compiler *c, int id, int k) {
   const NodeTable *nt = c->nt;
   if (!c->has_arysub || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_AREF)) return 0;
+  if (c->classes[k].ary_root <= 0) return 0;   /* (asked of every class at every `[]`: the plain ones first) */
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
   if (recv < 0 || nt_ref(nt, id, "block") >= 0 || cplan_held_type(c, recv) != TY_POLY) return 0;
   if (cls_fact_idx(c, recv) < 0 || cls_fact_unbounded(c, recv) || cls_fact_excludes_class_value(c, recv, k)) return 0;

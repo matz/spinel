@@ -5249,7 +5249,7 @@ TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
      answer through the boxed one's nil) */
   if (an_builtin_only || !name || nt_ref(nt, id, "block") >= 0 ||
       is_writer_name(name) || comp_safe_nav(c, id) ||
-      core_method_name_any(name) || object_instance_method_name(name) ||
+      (core_method_name_any(name) && !cplan_recv_all_own(c, id, name)) || object_instance_method_name(name) ||
       nt_str(nt, id, "dyn_name") || nt_int(nt, id, "dyn_arm", 0) ||
       an_user_defines_or_reads(c, "method_missing")) return TY_POLY;
   int npc = 0;
@@ -7481,7 +7481,7 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
         narrow_memo_put(c, bk, (int)bt);
       }
       an_record_poly_builtin_if_unset(c, id, bt);
-      if (!ty_is_unknown_or_void(bt) && bt != r) return TY_POLY;
+      if (!ty_is_unknown_or_void(bt) && bt != r && !cplan_recv_all_own(c, id, name)) return TY_POLY;
       if (ty_is_unknown_or_void(bt) && r != TY_POLY && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT) &&
           poly_recv_builtin_has(c, recv, name))
         return TY_POLY;

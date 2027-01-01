@@ -8782,6 +8782,19 @@ static void emit_bare_cmethod_new_body(Compiler *c, int id, const NodeTable *nt,
 static void emit_bare_cmethod_new_arm(Compiler *c, int id, const NodeTable *nt, Scope *encl,
                                       int new_cls, const char *skey, const char *scls,
                                       int argc, const int *argv, Buf *b) {
+  /* ...and boxing it where the call's value is boxed: the class method
+     spliced into a caller whose result holds more than one class (nokogiri's
+     DocumentFragment.parse, for XML's and HTML4's). The object may be a
+     subclass's, so its own class id boxes it. */
+  if (repr_of(c, id).kind == RK_BOXED && !c->classes[new_cls].is_value_type) {
+    Buf inner = {0};
+    emit_bare_cmethod_new_body(c, id, nt, encl, new_cls, skey, scls, argc, argv, &inner);
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_%s *_t%d = %s; _t%d ? sp_box_obj(_t%d, _t%d->cls_id) : sp_box_nil(); })",
+               c->classes[new_cls].c_name, t, inner.p ? inner.p : "NULL", t, t, t);
+    free(inner.p);
+    return;
+  }
   TyKind nt_ty = repr_as_ty(c, id);
   int sc = ty_is_object(nt_ty) ? ty_object_class(nt_ty) : -1;
   int below = 0;

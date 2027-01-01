@@ -16661,7 +16661,27 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
    method is; a class with no such subclass allocates `base` alone. A site
    class's instance is built for the class the method runs for, which may
    be one made at run time (emit_obj_alloc_expr's `rtid`). */
+static void emit_own_class_alloc_1(Compiler *c, int id, int base, Buf *b);
+/* ...as the class the expression is typed: a class method spliced into its
+   caller for a subclass (an inherited `new` with a block, inlined) allocates
+   the subclass, where its locals hold the class the method was typed for --
+   the subclass's struct starts with that class's layout (nokogiri's
+   DocumentFragment.new from HTML4::DocumentFragment) */
 void emit_own_class_alloc(Compiler *c, int id, int base, Buf *b) {
+  TyKind t = repr_as_ty(c, id);
+  int k = ty_is_object(t) ? ty_object_class(t) : -1;
+  int alloc = base;
+  Scope *s = comp_scope_of(c, id);
+  if (s && s->is_cmethod && g_cg.self.emitting_class_id >= 0) alloc = g_cg.self.emitting_class_id;
+  if (k >= 0 && k != alloc && is_descendant(c, alloc, k) && !comp_ty_value_obj(c, t)) {
+    buf_printf(b, "((sp_%s *)", c->classes[k].c_name);
+    emit_own_class_alloc_1(c, id, base, b);
+    buf_puts(b, ")");
+    return;
+  }
+  emit_own_class_alloc_1(c, id, base, b);
+}
+static void emit_own_class_alloc_1(Compiler *c, int id, int base, Buf *b) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, id);
   Buf sel, cls;   /* (the id it picks by, and a class value: as long as their object's text) */

@@ -35623,7 +35623,13 @@ static const char *ver_core_block_name(Compiler *c, int cls, const char *name, i
     int walk = ir && (ir->op == ITER_OP_EACH || ir->op == ITER_OP_EACH_PAIR || ir->op == ITER_OP_EACH_KEY || ir->op == ITER_OP_EACH_VALUE);
     if (ir && (ir->answer == IA_BLOCKVALS_INPLACE || (ir->answer == IA_RECV && !walk))) return NULL;
   }
-  return poly_blk_prearm_name(nm) ? nm : NULL;
+  /* (the Enumerable forms serve only Array and Hash; a String is no Enumerable, and its own `sum` or `count`
+     ignores or refuses a block: only its walks, `each_char { }`, take the caller's block) */
+  if (root && (sp_streq(root, "Array") || sp_streq(root, "Hash"))) return poly_blk_prearm_name(nm) ? nm : NULL;
+  if (root && sp_streq(root, "String") &&
+      (sp_streq(nm, "each_char") || sp_streq(nm, "each_byte") || sp_streq(nm, "each_line") || sp_streq(nm, "each_codepoint")))
+    return nm;
+  return NULL;
 }
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
    one of Object's own public methods every object answers (builtin_object_method_known), taking ar arguments by its

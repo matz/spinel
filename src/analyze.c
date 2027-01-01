@@ -28412,6 +28412,108 @@ static void desugar_hash_new_read_proc(Compiler *c) {
   free(calls);
 }
 
+/* Is call id one of the method's own block: `yield`, or `b.call`, `b.()`, `b[]`, `b.yield` and `b === x` of its `&b`? */
+static int own_block_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) == NK_YieldNode) return 1;
+  int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, id, "name"), *bn = comp_scope_of(c, id)->blk_param;
+  return nm && bn && sp_streq(nt_str(nt, r, "name"), bn) &&
+         (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "yield") || sp_streq(nm, "==="));
+}
+/* The places in `node` that may run the method's own block: a call of it, or the block passed on, by `&b`, `&`, `...`
+   or a super */
+static int runs_own_block(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
+  if (k == NK_NONE || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  int runs = own_block_call(c, node) || k == NK_ForwardingArgumentsNode || (nt_is_super_kind(k) && nt_ref(nt, node, "block") < 0);
+  if (k == NK_BlockArgumentNode) {
+    int x = nt_ref(nt, node, "expression");
+    const char *bn = comp_scope_of(c, node)->blk_param;
+    if (x < 0 || (bn && nt_kind(nt, x) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, x, "name"), bn))) return 1;
+  }
+  for (int j = 0, nr = nt_num_refs(nt, node); j < nr; j++) runs += runs_own_block(c, nt_ref_at(nt, node, j));
+  for (int j = 0, na = nt_num_arrs(nt, node); j < na; j++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, node, j, &n);
+    for (int i = 0; i < n; i++) runs += runs_own_block(c, v[i]);
+  }
+  return runs;
+}
+/* `yield(1, yield(2, 3))` -> `(t = yield(2, 3); yield(1, t))`: a spliced block has one set of parameters, and the
+   operand that runs the block wrote over those bound ahead of it. The yield around such a one is held too, as its
+   operands are read in order past the statements. `b&.call(...)` holds them only where b is not nil. A yield that is
+   a statement has the writes ahead of it in its list, and stays the method's tail: a call then answers the value of
+   its own block (method_call_ret). */
+static void desugar_nested_yield(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  /* (`defined?` reads the call's own shape, at any depth inside it) */
+  char *defd = sp_xcalloc((size_t)n0 + 1, 1);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int ns = 0, *sub = nt_subtree_ids(nt, &d, 1, &ns);
+    for (int i = 0; i < ns; i++) if (sub[i] < n0) defd[sub[i]] = 1;
+    free(sub);
+  }
+  int *in = sp_xmalloc(sizeof(int) * ((size_t)n0 + 1));   /* (the list a node is a statement of, or -1) */
+  for (int id = 0; id < n0; id++) in[id] = -1;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    int n = 0;
+    const int *v = nt_arr(nt, st, "body", &n);
+    for (int i = 0; i < n; i++) if (v[i] >= 0 && v[i] < n0) in[v[i]] = st;
+  }
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (defd[id] || (k != NK_YieldNode && k != NK_CallNode) || !own_block_call(c, id)) continue;
+    int n = 0, held = 0, en = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    for (int i = 0; i < n && !held; i++) {
+      if (n > 1) held = runs_own_block(c, av[i]) > !i;
+      else if (nt_kind(nt, av[0]) == NK_KeywordHashNode) {
+        const int *el = nt_arr(nt, av[0], "elements", &en);
+        for (int j = 0; j < en && en > 1 && !held; j++) held = runs_own_block(c, el[j]) > !j;
+      }
+    }
+    if (!held) continue;
+    int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
+    int safe = k == NK_CallNode && nt_safe_nav(nt, id);
+    if (np > 0 && in[id] >= 0 && !safe) {
+      int bn = 0, m = 0;
+      const int *v = nt_arr(nt, in[id], "body", &bn);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + np));
+      for (int i = 0; i < bn; i++) {
+        if (v[i] == id) for (int j = 0; j < np; j++) nb[m++] = pre[j];
+        nb[m++] = v[i];
+      }
+      nt_node_set_arr(nt, in[id], "body", nb, m);
+      free(nb);
+      comp_stamp_nodes_from(c, base, id);
+    }
+    else if (np > 0) {
+      pre[np] = nt_clone_node(nt, id);
+      int body = ast_stmts(nt, pre, np + 1);
+      if (safe) {
+        int b = nt_ref(nt, id, "receiver"), nil = nt_new_node(nt, "NilNode"), none = ast_stmts(nt, &nil, 1), other = nt_new_node(nt, "ElseNode");
+        nt_set_safe_nav(nt, pre[np], 0);
+        nt_node_set_ref(nt, other, "statements", body);
+        int is = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, is, "predicate", sd_bcall(nt, "nil?", nt_clone_subtree(nt, b), NULL, 0));
+        nt_node_set_ref(nt, is, "statements", none);
+        nt_node_set_ref(nt, is, "subsequent", other);
+        body = ast_stmts(nt, &is, 1);
+      }
+      sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
+      nt_node_set_ref(nt, id, "body", body);
+      comp_stamp_nodes_from(c, base, id);
+    }
+    free(pre);
+  }
+  free(in);
+  free(defd);
+}
+
 /* `recv.upcase(*a)` and the other case mappings: the receiver is taken once, ahead of the splat, which may
    rebind what it reads or change its String in place. Held in a local, the String is the receiver's own
    (the alias analysis shares it), so the splat's changes show and a rebinding does not. */
@@ -35688,6 +35790,7 @@ static void an_phase_desugar_register(Compiler *c) {
      raise NameError until its header runs, so presence must be known
      before moving a block expression across its receiver or arguments. */
   AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c, 0, c->nt->count));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
+  an_work_step(c, "desugar_nested_yield", desugar_nested_yield);   /* yield(1, yield(2, 3)) -> (t = yield(2, 3); yield(1, t)) */
   an_work_step(c, "desugar_hash_new_read_proc", desugar_hash_new_read_proc);   /* Hash.new { } where a default_proc is read */
   AN_STEP_V("desugar_case_splat_recv", desugar_case_splat_recv(c));   /* recv.upcase(*a): the receiver first */
   an_work_step(c, "build_node_class_map", comp_build_node_class_map);

@@ -3817,8 +3817,10 @@ static const LowerRow lower_rows[] = {
     "__enumw_select", "builtins/enumerator" },
   { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_sum0", "builtins/enumerator" },
-  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS | LR_NO_SPLAT, 0, 0, 0,
     "__enumw_sum1", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sum_splat", "builtins/enumerator" },
   /* a Proc or a Method for the pattern of a query is called with each
      element (Proc#===, Method#===) */
   { LR_QUANT_CALLABLE, "any?", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, 0,

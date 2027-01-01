@@ -1158,6 +1158,7 @@ int block_site_values(Compiler *c, const BlockSig *s, const int *av, int ac, int
 int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit fn, void *ctx);
 int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int rest, int rix,
                              BlockValueVisit fn, void *ctx);
+int block_param_element_sources(Compiler *c, Scope *sc, const char *nm, int (*fn)(Compiler *, int, void *), void *ctx);
 int block_settle_types(Compiler *c, int blk, const BlockSig *s,
                        const TyKind *pos, const char *absent, const TyKind *kws);
 int infer_block_params(Compiler *c);
@@ -1843,6 +1844,7 @@ int an_spread_waiting_printf(Compiler *c, int rest);
 typedef struct { int n, slot[CORE_N]; } SplatClassVals;
 int splat_may_be_class_method(Compiler *c, int recv, const char *nm, SplatClassVals *v);
 int send_family_user_answers(Compiler *c, int id, int recv, const char *name);   /* may a method of the program's named name (send, __send__, public_send) answer call id on recv? */
+int spl_part_empty_keywords(Compiler *c, int id);   /* a send's arm m(*a, **k) -> k.empty? ? m(*a) : m(*a, **k) */
 int dsend_kwless_fallback(Compiler *c, int id);   /* an arm of a send's held kwless list (kwsplat_hold_kwless_list) */
 void rest_param_copy_name(char *out, size_t cap, const char *rp);   /* the local the reads of an assigned *rest move to */
 int fwd_fixed_call_arity(const NodeTable *nt, const char *name);   /* the one positional count every call of a `...` forwarder passes, -1 when they differ or pass a splat or keywords, -2 for no call */
@@ -2146,6 +2148,8 @@ int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_record_to_h_super(Compiler *c);
+int desugar_record_sent_initialize(Compiler *c);
+int program_calls_initialize(const NodeTable *nt);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_class_new_self_super(Compiler *c);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
@@ -2206,6 +2210,7 @@ int backprop_call_target(Compiler *c, int call_id);
 typedef struct { int *cls, n, one; } IvarSlots;
 int ivar_src_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl);
 int ivar_value_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl);
+int ivar_given_values(Compiler *c, int cls, const char *ivn, int (*each)(Compiler *, int, void *), void *ud);
 void ivar_slots_free(IvarSlots *sl);
 /* the ivars a zero-argument getter's tail and every `return` hand back
    (`@x`, `@x ||= v`, `@x = v`), their count; 0 when an exit is anything

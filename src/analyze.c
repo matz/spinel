@@ -688,6 +688,80 @@ int an_prog_gives_by_value(void) {
   return g_given_by_value;
 }
 
+/* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
+   dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
+   CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
+   out, as before it. */
+static int spawn_opts_listed(const char *s) {
+  static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
+  return 0;
+}
+static int spawn_opts_name(const NodeTable *nt, int n) {
+  const char *s = an_literal_name(nt, n);
+  return !s || spawn_opts_listed(s);   /* (a name made at run time may be any of them) */
+}
+/* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
+   attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
+   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
+static int spawn_opts_methods_touched(const NodeTable *nt) {
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *n = nt_str(nt, id, "name");
+      if (n && !nt_str(nt, id, "synth") && spawn_opts_listed(n)) return 1;
+    }
+    else if (k == NK_UndefNode) {
+      int argc = 0;
+      const int *argv = nt_arr(nt, id, "names", &argc);
+      for (int i = 0; i < argc; i++) if (spawn_opts_name(nt, argv[i])) return 1;
+    }
+    else if (k == NK_AliasMethodNode) {
+      if (spawn_opts_name(nt, nt_ref(nt, id, "new_name"))) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, id, "name");
+      int argc = 0, first = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if (argc > 1 && is_send_family(m)) {
+        m = an_literal_name(nt, argv[0]);
+        first = 1;
+      }
+      if (!m) continue;
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      int members = is_record_class_builder(rn, m);
+      if (is_define_method_name(m) || is_define_singleton_method_name(m) || is_alias_method_name(m)) {
+        if (first < argc && spawn_opts_name(nt, argv[first])) return 1;
+        continue;
+      }
+      if (!members && strncmp(m, "attr", 4) && !is_method_removal_name(m)) continue;
+      for (int i = first; i < argc; i++) {
+        NodeKind ak = nt_kind(nt, argv[i]);
+        if (members && !nt_is_str_or_sym_kind(ak) && ak != NK_SplatNode) continue;
+        if (spawn_opts_name(nt, argv[i])) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+int an_spawn_check_keys(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  AnMainCaches *am = an_main_get(c);
+  if (am->spawn_opts.nt != nt || am->spawn_opts.count != nt->count ||
+      am->spawn_opts.version != nt->version || am->spawn_opts.edits != nt->edits) {
+    am->spawn_opts.check = !spawn_opts_methods_touched(nt);
+    am->spawn_opts.nt = nt;
+    am->spawn_opts.count = nt->count;
+    am->spawn_opts.version = nt->version;
+    am->spawn_opts.edits = nt->edits;
+  }
+  return am->spawn_opts.check;
+}
+
 static int cr_class_is_ancestor(Compiler *c, int sup, int cls) {
   for (int k = cls, hops = 0; k >= 0 && k < c->nclasses && hops < c->nclasses; k = c->classes[k].parent, hops++)
     if (k == sup) return 1;

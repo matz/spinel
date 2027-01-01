@@ -6143,6 +6143,7 @@ static sp_Enumerator *sp_enum_named_src(sp_Enumerator *e);
 static int sp_enum_gsub_pairs(sp_Enumerator *e);
 int sp_enum_with_index_streams(sp_Enumerator *e) {
   if (sp_enum_hash_each(e)) return 1;
+  if (e && sp_enum_ary_streams(e)) return 1;   /* (the block may change the Array) */
   if (!e || !e->gen || e->items || !e->meth) return 0;
   /* (a bsearch is steered by the block's answers too, an Array's through sp_enum_ary_bsearch) */
   if (strcmp(e->meth, "bsearch") == 0) return 1;
@@ -6159,6 +6160,7 @@ int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cu
   sp_EnumRunStep step = sp_enum_run_pull(run, fiber, cursor, feed, &v);
   if (step == SP_ENUM_RUN_YIELD) { *out = v; return 1; }
   if (step == SP_ENUM_RUN_RETURN) *ret = v;
+  else if (sp_enum_ary_streams(run)) *ret = sp_enum_source_answer(run);
   return 0;
 }
 sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_GC_ROOT(e);

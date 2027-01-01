@@ -533,7 +533,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
 - **One constant pool.** Each file has a prism parser of its own. A node
   names a local, a method or a constant by an id in the constant pool of
   its parser, so all the parsers share one pool (`L.pool`). The pool only
-  grows, and an id stays valid.
+  grows, and an id stays valid. Once the parse finishes, the source keeps
+  the newline offsets, starting line and encoding. Fluxpinel releases the
+  parser before calling `Warning.warn`.
 - **File of a node.** A source keeps its bytes, and a node points into
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
@@ -577,7 +579,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     It stays the last step of a require, so a library of spinel or of
     Fluxpinel comes before a gem of the lock. A binary of `xpin compile`
     does not search: the build finds the gems, and the binary has their
-    files (section 3.3.21).
+    files (section 3.3.21). `Bundler.require` reads
+    `.bundle/spinel.require`, which `xpin bundle` writes (section 3.3.20).
   - Any other name is a LoadError. spinel refuses it at compile time under
     `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in
@@ -1034,7 +1037,7 @@ The build kit is the set of files that such a build needs.
 - **No CRuby.** The interpreter runs the tools of the kit, as the second
   stage of a bootstrap build does (section 3.3.11).
 - **A build with `EMBED=1` has no kit.** `xpin build` prints one line
-  there and exits with status 2.
+  there and exits with status 2. `xpin bundle` needs no kit and runs.
 - `xpin doctor` tells whether the C compiler and `kit.conf` are there.
 
 ### 3.3.15 xpin build
@@ -1347,7 +1350,7 @@ such method from the source, and runs it on the native object.
 - **`make host`.** A host build of the Makefile has no
   `fx_kernel_sources`, and no fill.
 
-### 3.3.20 xpin init, xpin add and xpin console
+### 3.3.20 xpin init, xpin add, xpin console and xpin bundle
 
 - **`xpin init` and `xpin add`.** The spin of the build kit does the
   work (`lib/fluxpinel/xpin/spin.rb`), so `spin.toml` and `spin.lock`
@@ -1370,6 +1373,15 @@ such method from the source, and runs it on the native object.
   - `ARG` is an option of IRB.
 - **The check.** `test/xpin.rb` runs the three commands. A session of
   IRB reads its lines from stdin there.
+
+`xpin bundle` (`lib/fluxpinel/xpin/bundle.rb`) runs a script in the `ruby`
+of `PATH`, which must be CRuby. CRuby's Bundler reads the `Gemfile`, and
+the script writes `.bundle/spinel.require` beside it: a line with the
+version of the format and the name of the `Gemfile`, then the name, the
+groups and the `require:` of each gem. It reads the text of the `Gemfile`
+with prism first, and stops at the forms whose gems can change while the
+`Gemfile` does not; the check is not complete. `Bundler.require`
+(`lib/bundler/setup.rb` and `lib/bundler/require_file.rb`) reads the file.
 
 ### 3.3.21 xpin compile
 
@@ -2859,6 +2871,19 @@ owns the socket, and gives each line to the session.
     - `undef` and `remove_method`
     - `prepend`, `include` and `extend`: each method of the module counts,
       also a method that the script defines in the module later
+  - A method of the kernel can make the change for the script. Its text
+    goes to the interpreter with `xpin compile --select`. Such a change
+    asks too:
+    - `include` or `prepend` of a module that the script gives
+      (`def self.helpers(m) = include(m)`), a module of the script or of
+      the kernel
+    - `define_method` and the like with a name that the script gives (the
+      `set` of Sinatra)
+    - The change counts as one of the script when an argument of the call is
+      no literal and no constant, and a script called the method
+      (`fx_host_given`). The value can come from the kernel all the same
+      (`def self.quiet = set(:klass, 1)`, called by a script): that is an
+      error too.
   - A change is an error when it replaces or hides a method that the class
     has:
     - a method from the source of the kernel: from the class, a
@@ -2868,14 +2893,22 @@ owns the socket, and gives each line to the session.
     - a method from a builtin class (`==`, `to_s`)
   - A `def` of the top level is an error when the kernel has a top-level
     method of that name.
+  - A method that the run made is not compiled: a second `set` of a new name
+    is no error.
   - A new name is no error, and an `include` of a module whose methods are
     all behind the methods of the class is none. A class of the script
     under a class of the kernel can define each method. A hook that does
     nothing in CRuby (`inherited`, `method_added`) can be defined too.
   - The code of the kernel itself is no error (`fx_host_own_code`):
     - a file that spinel compiled, when a script loads it and its content
-      is the same (`sp_ext_compiled_source`)
-    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes
+      is the same (`sp_ext_compiled_source`, and `fx_host_kernel_file` for a
+      file of which `xpin compile --select` gave spinel a changed copy)
+    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes,
+      where no script gives the name or the module. This one gives a
+      different result with no message: when the kernel itself calls
+      `helpers` or `set` and hides a compiled method, compiled code keeps
+      the old method. A method that a script wrote in the module is an
+      error here too.
     - a package of spinel, `lib/` of Fluxpinel, and the libraries of
       `--irb`
   - **A builtin method.** The same changes are an error on a builtin class

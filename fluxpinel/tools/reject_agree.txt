@@ -318,7 +318,6 @@ macro_block_write
 macro_extend_in_branch
 macro_generated_call
 macro_generated_writer
-macro_hidden_alias
 macro_hidden_define
 macro_hook_send
 macro_lambda_assign

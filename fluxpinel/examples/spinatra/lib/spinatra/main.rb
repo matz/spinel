@@ -23,8 +23,9 @@
 #
 # `helpers` with a block is a class_eval of the block, in the way of
 # Sinatra. Spinel compiles that call in a program that has no def in a
-# block of its own. The block is one of the file that the program loads,
-# so the interpreter runs it and has its methods.
+# proc, in a lambda or in a block that a method stores. The block is one
+# of the file that the program loads, so the interpreter runs it and has
+# its methods. This file gives `helpers` of spinatra.rb the modules too.
 
 require_relative "../spinatra"
 

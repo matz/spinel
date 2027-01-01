@@ -1,0 +1,12 @@
+"mine a"
+"mine b"
+"sent c"
+"sent d"
+private method 'public_method' called for an instance of OwnPublicMethod
+private method 'public_send' called for an instance of OwnPublicSend
+"own g"
+private method 'method' called for an instance of OwnMethod
+"own g"
+private method 'singleton_method' called for an instance of OwnSingletonMethod
+"own g"
+private method 'instance_method' called for an instance of OwnInstanceMethod

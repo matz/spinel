@@ -1,0 +1,32 @@
+NoMethodError
+7
+nil
+true
+[nil, true]
+"<>"
+nil
+"nil"
+nil
+true
+NoMethodError
+nil
+nil
+3
+false
+[3, false]
+"<4>"
+5
+5
+5
+nil
+"nil"
+nil
+3
+1.5
+nil
+"nil"
+[1, "nil"]
+[2, "nil"]
+4
+10
+45

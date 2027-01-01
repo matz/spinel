@@ -1,0 +1,19 @@
+sq
+cu
+9
+9
+8
+8
+b(a(x))
+> buy
+< buy
+2 tea
+> each_item
+tea
+< each_item
+base
+base!
+own!
+<nick>
+<BOB>
+super: no superclass method 'gone' for an instance of Bare

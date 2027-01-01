@@ -1,0 +1,7 @@
+[Foo, 1]
+[Integer, 2]
+[Q, 3]
+[String, 4]
+[Comparable, 5]
+[:mod, Foo, [:a]]
+1

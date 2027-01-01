@@ -45,6 +45,15 @@ class IO
       raise NotImplementedError, "IO.popen with mode #{mode.inspect}: only UTF-8 and BINARY are read as they are"
     end
     raise ArgumentError, "invalid access mode #{access}" unless %w[r w rb wb rt wt r+ w+ rb+ wb+ r+b w+b].include?(access)
+    bin = opts.delete(:binmode)
+    text = opts.delete(:textmode)
+    binary = access.include?("b")
+    textual = access.include?("t")
+    raise ArgumentError, "textmode specified twice" if textual && !text.nil?
+    if (binary && !text.nil?) || ((textual || text) && !bin.nil?)
+      raise ArgumentError, "both textmode and binmode specified"
+    end
+    raise ArgumentError, "binmode specified twice" if binary && !bin.nil?
     both = access.include?("+")
     writes = access.start_with?("w") && !both
     # an Array command may lead with an env Hash and end with an options Hash
@@ -83,6 +92,8 @@ class IO
       child, io = writes ? [r, w] : [w, r]
     end
     pid = begin
+      io.binmode if binary || bin
+      io.set_encoding(enc) if enc
       # (Spinel's own spawn of IO.popen: it takes the keys that are no spawn
       # option, as CRuby's popen, and a program's own Process.spawn never runs)
       if both
@@ -100,7 +111,6 @@ class IO
     end
     child.close
     io.sync = true if writes || both
-    io.binmode if access.include?("b") || (enc && %w[BINARY ASCII-8BIT].include?(enc.upcase))
     # (the handle the close reaps the child through, as an IO)
     Process.__sp_popen_attach(io, pid)
   end

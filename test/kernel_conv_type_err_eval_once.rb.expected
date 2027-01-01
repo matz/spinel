@@ -1,0 +1,4 @@
+int_sym 1 can't convert Symbol into Integer
+flt_sym 2 can't convert Symbol into Float
+int_bool 3 can't convert true into Integer
+flt_bool 4 can't convert true into Float

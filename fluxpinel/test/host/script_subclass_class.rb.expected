@@ -74,6 +74,18 @@ kind_when 1| 2
 kind_later| NotImplementedError FxAsks.kind_later takes a copy of an object of Bare, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
 responds_any| NotImplementedError FxAsks.responds_any takes a copy of an object of Stack, and can ask it for respond_to?, which a plain Array answers otherwise: give it a plain Array (to_a)
 responds_any Bare| true
+exc_readers Bare| [false, false, false, false]
+exc_readers Stack| [false, false, false, false]
+exc_readers NoKey| [false, true, false, true]
+exc_readers NoName| [true, false, false, true]
+exc_readers KeyError| [false, true, false, true]
+exc_readers Integer| [false, false, false, false]
+raised Class| ["TypeError", "exception class/object expected"]
+raised Bare| ["TypeError", "exception class/object expected"]
+raised Class| ["TypeError", "exception class/object expected"]
+raised Module| ["TypeError", "exception class/object expected"]
+raised Class| ["NoKey", "NoKey"]
+raised NoName| ["NoName", "m"]
 -- the object, of a static type
 text| ["Name", "Name", "Name", true, false, 7]
 text plain| ["String", "String", "String", true, true, nil]

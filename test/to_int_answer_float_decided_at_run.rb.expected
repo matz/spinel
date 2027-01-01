@@ -1,0 +1,11 @@
+TypeError: can't convert Late to Integer (Late#to_int gives Float)
+TypeError: can't convert Late to Integer (Late#to_int gives Float)
+TypeError: can't convert Late to Integer (Late#to_int gives Float)
+TypeError: can't convert Late to Integer (Late#to_int gives Float)
+TypeError: can't convert Late to Integer (Late#to_int gives Float)
+TypeError: can't convert Late to Integer (Late#to_int gives Float)
+[1, 2]
+TypeError: can't convert Mix to Integer (Mix#to_int gives Float)
+TypeError: can't convert Mix to Integer (Mix#to_int gives NilClass)
+TypeError: can't convert Mix to Integer (Mix#to_int gives String)
+RangeError: bignum too big to convert into 'long'

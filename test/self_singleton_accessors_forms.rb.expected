@@ -1,0 +1,55 @@
+[2, [1]]
+[3, [1, 2]]
+false
+true
+true
+protected method 'keys' called for #<P:XX>
+protected method 'keys' called for #<P:XX>
+3
+4
+6
+11
+11
+[4, [10, 3]]
+true
+true
+false
+[6, 4]
+[true, true, false]
+40
+40
+40
+[1, 2]
+[:@cur, :@keys, :@log, :@log2]
+false
+false
+40
+true
+40
+1
+4
+77
+false
+FrozenError
+can't modify frozen P: #<P:XX
+1
+false
+true
+true
+2
+true
+true
+P
+[:cur2]
+true
+true
+"method"
+nil
+undefined method 'cur=' for an instance of P
+:cur=
+true
+5
+false
+false
+3
+3

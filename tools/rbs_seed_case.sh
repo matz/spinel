@@ -141,6 +141,12 @@ if "$SPINEL" test/rbs-seed/nested_array_ivar.rb --rbs test/rbs-seed/sig -o "$tmp
   else echo "rbs-seed-test: FAIL (nested array seed binary exited non-zero)"; ok=0; fi;
 else echo "rbs-seed-test: FAIL (nested array seed binary did not build)"; ok=0; fi;
 ;;
+nested_seed_row_reaches_extension)
+if "$SPINEL" test/rbs-seed/nested_seed_row_reaches_extension.rb --rbs test/rbs-seed/sig -o "$tmp/nsre" >"$tmp/nsre.err" 2>&1 &&
+   "$tmp/nsre" > "$tmp/nsre.out" 2>/dev/null && cmp -s "$tmp/nsre.out" test/rbs-seed/nested_seed_row_reaches_extension.expected; then
+  ! grep -q 'did not converge' "$tmp/nsre.err" || { echo "rbs-seed-test: FAIL (a seeded table's row that may reach a C extension was widened and typed again every round)"; ok=0; };
+else echo "rbs-seed-test: FAIL (nested_seed_row_reaches_extension did not build or printed other output)"; sed -n 1,5p "$tmp/nsre.err"; ok=0; fi;
+;;
 nested_array_empty_rows)
 "$SPINEL" test/rbs-seed/nested_array_empty_rows.rb --rbs test/rbs-seed/sig \
   -c --no-line-map -o "$tmp/ner.c" 2>"$tmp/ner.err";
@@ -176,6 +182,11 @@ if "$SPINEL" test/rbs-seed/boxed_row_then_conflict.rb --rbs test/rbs-seed/sig -o
   echo "rbs-seed-test: FAIL (an Integer row and a Float row after a boxed row met an Array[Array[Integer]] seed and were not refused)"; ok=0;
 elif ! grep -q 'seed contradicted' "$tmp/brc.err"; then
   echo "rbs-seed-test: FAIL (the rows after a boxed row refused for another reason)"; sed -n 1,2p "$tmp/brc.err"; ok=0; fi;
+;;
+seeded_param_behind_version_entry)
+"$SPINEL" test/rbs-seed/seeded_param_behind_version_entry.rb --rbs test/rbs-seed/sig -o "$tmp/spve" >"$tmp/spve.err" 2>&1 &&
+  "$tmp/spve" > "$tmp/spve.out" 2>/dev/null && cmp -s "$tmp/spve.out" test/rbs-seed/seeded_param_behind_version_entry.expected ||
+  { echo "rbs-seed-test: FAIL (a declared Array parameter behind a version entry was widened for a C extension, and its caller's Array refused)"; sed -n 1,5p "$tmp/spve.err"; ok=0; };
 ;;
 nested_array_literal_rows_conflict)
 if "$SPINEL" test/rbs-seed/nested_array_literal_rows_conflict.rb --rbs test/rbs-seed/sig -o "$tmp/nlrc" >"$tmp/nlrc.err" 2>&1; then
@@ -604,6 +615,13 @@ if "$SPINEL" test/rbs-seed/strict_rbs_const_object_index.rb --rbs test/rbs-seed/
   "$tmp/sci" > "$tmp/sci.out" 2>/dev/null &&
   cmp -s "$tmp/sci.out" test/rbs-seed/strict_rbs_const_object_index.expected || { echo "rbs-seed-test: FAIL (strict_rbs_const_object_index output mismatch)"; ok=0; };
 else echo "rbs-seed-test: FAIL (strict_rbs_const_object_index: --strict-rbs took an object's [] for a Struct's)"; sed -n 1,5p "$tmp/sci.err"; ok=0; fi;
+;;
+strict_rbs_guarded_to_i)
+if "$SPINEL" test/rbs-seed/strict_rbs_guarded_to_i.rb --rbs test/rbs-seed/sig --strict-rbs \
+     -o "$tmp/sgt" >"$tmp/sgt.err" 2>&1; then
+  "$tmp/sgt" > "$tmp/sgt.out" 2>/dev/null &&
+  cmp -s "$tmp/sgt.out" test/rbs-seed/strict_rbs_guarded_to_i.expected || { echo "rbs-seed-test: FAIL (strict_rbs_guarded_to_i output mismatch)"; ok=0; };
+else echo "rbs-seed-test: FAIL (strict_rbs_guarded_to_i: --strict-rbs refused to_i behind is_a?(Integer))"; sed -n 1,5p "$tmp/sgt.err"; ok=0; fi;
 ;;
 strict_rbs_dynamic_new)
 if "$SPINEL" test/rbs-seed/strict_rbs_dynamic_new.rb --rbs test/rbs-seed/sig --strict-rbs \

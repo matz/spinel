@@ -235,8 +235,9 @@ typedef struct {
   long taken;        /* chunks this worker started allocating into since the last release */
   int taken_cls[SP_SLAB_NCLS];   /* the same, per class: what each class will need again next cycle */
   int kept_cls[SP_SLAB_NCLS];    /* reserve allowed at the last release */
+  int released;      /* cycle of this worker's last release */
   int sweeping;      /* a sweep of this worker's chunks is running (the release waits it out) */
-  char _pad[64 - ((16 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + 2 * sizeof(int)) + sizeof(void *) + sizeof(long) + sizeof(int) + sizeof(sp_slab_count)) % 64)];
+  char _pad[64 - ((16 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + 2 * sizeof(int)) + sizeof(void *) + sizeof(long) + 2 * sizeof(int) + sizeof(sp_slab_count)) % 64)];
 } sp_slab_worker;
 _Static_assert(offsetof(sp_slab_worker, alloc_count) == 0, "alloc_count must be first in sp_slab_worker");
 _Static_assert(sizeof(sp_slab_worker) % 64 == 0, "sp_slab_worker must be a multiple of 64 bytes");
@@ -1865,6 +1866,10 @@ static inline int sp_slab_chunk_empty(sp_slab_chunk *ch) {
 unsigned long long sp_slab_rel_calls = 0, sp_slab_rel_walked = 0, sp_slab_rel_madv = 0;
 double sp_slab_rel_madv_t = 0, sp_slab_rel_sort_t = 0;
 static double sp_slab_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
+/* A worker may return from a native call many times after one full sweep. */
+int sp_slab_release_due(int wid) {
+  return sp_slab_on > 0 && wid >= 0 && wid < SP_SLAB_NWK && sp_slab_wk[wid].released != sp_gc_cycle;
+}
 /* One worker's lists, released by their OWNER (or, for a slot no worker
    runs, by the collector under the barrier), right after its own sweep: the
    walk, the sort and the madvise calls that the collector used to do for
@@ -1881,9 +1886,10 @@ static double sp_slab_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTO
    chunks the pool would carve for someone else. The empty pool is shared,
    so it takes the slab lock. */
 void sp_slab_release_worker(int wid) {
-  if (sp_slab_on <= 0 || wid < 0 || wid >= SP_SLAB_NWK) return;
+  if (!sp_slab_release_due(wid)) return;
   sp_slab_worker *wk = &sp_slab_wk[wid];
   if (SP_ATOMIC_LOAD(&wk->sweeping, __ATOMIC_ACQUIRE)) return;
+  wk->released = sp_gc_cycle;
   wk->taken = 0;
   if (sp_gc_ph_on) sp_slab_rel_calls++;
   sp_slab_chunk *give = NULL;

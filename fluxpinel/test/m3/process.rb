@@ -24,6 +24,23 @@ t("units") do
   end
 end
 t("bad unit") { Process.clock_gettime(Process::CLOCK_MONOTONIC, :hour) }
+t("str unit") { Process.clock_gettime(Process::CLOCK_MONOTONIC, "second") }
+t("int unit") { Process.clock_gettime(Process::CLOCK_MONOTONIC, 123) }
+t("nil unit") { Process.clock_gettime(Process::CLOCK_MONOTONIC, nil).class }
+t("bad clock sym") do
+  begin
+    Process.clock_gettime(:CLOCK_NOPE)
+  rescue SystemCallError => e
+    e.class
+  end
+end
+t("getsid err") do
+  begin
+    Process.getsid(-1)
+  rescue SystemCallError => e
+    e.class
+  end
+end
 t("clock_getres") { Process.clock_getres(Process::CLOCK_MONOTONIC, :nanosecond).class }
 t("times") do
   x = Process.times
@@ -33,4 +50,4 @@ t("priority") { Process.getpriority(Process::PRIO_PROCESS, 0).class }
 t("groups") { Process.groups.class }
 t("GC.start") { [GC.start, GC.start(full_mark: true, immediate_sweep: false)] }
 t("GC.stat") { [GC.stat.class, GC.total_time.class] }
-t("respond_to?") { [Process.respond_to?(:pid), GC.respond_to?(:total_time), GC.respond_to?(:nope)] }
+t("respond_to?") { [Process.respond_to?(:pid), Process.respond_to?(:getrlimit), Process.respond_to?(:setrlimit), GC.respond_to?(:total_time), GC.respond_to?(:nope)] }

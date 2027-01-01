@@ -1,0 +1,32 @@
+"k-k"
+"m+m"
+["k-k", "m+m", "c"]
+"k-k"
+"m+m"
+["k-k", "m+m", nil]
+["www", "vvvv"]
+#<Pair p>
+["pp", "ppp", "vvvv", "b", "c"]
+["www", "vvvv"]
+#<Pair p>
+["pp", "ppp", "vvvv", "b", nil]
+["nn", "n:n", "www", "vvvv"]
+["nn", "qq", "qqq"]
+10..20
+[1, 10..20, :b]
+"literal"
+["literal", "b", "c"]
+[]
+[3]
+10..20
+[1, 10..20, :b]
+"literal"
+["literal", "b", "c"]
+[]
+[3]
+10..20
+[1, 10..20, :b]
+"literal"
+["literal", "b", "c"]
+[]
+[3]

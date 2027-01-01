@@ -1725,10 +1725,10 @@ pid_t getppid(void) {
   return (pid_t)ppid;
 }
 pid_t getpgrp(void) { return (pid_t)GetCurrentProcessId(); }
-pid_t getpgid(pid_t pid) { return pid == 0 ? (pid_t)GetCurrentProcessId() : pid; }
+pid_t getpgid(pid_t pid) { if (pid < 0) { errno = ESRCH; return -1; } return pid == 0 ? (pid_t)GetCurrentProcessId() : pid; }
 int setpgid(pid_t pid, pid_t pgid) { (void)pid; (void)pgid; return 0; }
 pid_t setsid(void) { return (pid_t)GetCurrentProcessId(); }
-pid_t getsid(pid_t pid) { return pid == 0 ? (pid_t)GetCurrentProcessId() : pid; }
+pid_t getsid(pid_t pid) { if (pid < 0) { errno = ESRCH; return -1; } return pid == 0 ? (pid_t)GetCurrentProcessId() : pid; }
 
 pid_t sp_w32_fork(void) { errno = ENOSYS; return -1; }
 int fchdir(int fd) { (void)fd; errno = ENOSYS; return -1; }

@@ -99,6 +99,8 @@ static sp_bool sp_open_hash_pairs_in(sp_RbVal a, sp_RbVal b) {
 static int sp_open_container_eq_by(sp_RbVal a, sp_RbVal b, sp_bool *eq, int own) {
   a = sp_arr_res(a); b = sp_arr_res(b);
   if (a.tag != SP_TAG_OBJ || b.tag != SP_TAG_OBJ || (!own && sp_open_plain_array(a) && sp_open_plain_array(b))) return 0;
+  { sp_RbVal u; if (a.cls_id == SP_BUILTIN_OPENSTRUCT && !own && sp_poly_is_user_obj(b) && sp_poly_user_cmp("==", a, b, &u)) { *eq = sp_poly_truthy(u); return 1; } }
+  sp_ostruct_sub_pair(&a, &b);
   int ary = sp_poly_is_array_kind(a.cls_id) && sp_poly_is_array_kind(b.cls_id);
   int hash = !ary && sp_poly_is_hash_kind(a.cls_id) && sp_poly_is_hash_kind(b.cls_id);
   if (!ary && !hash && !(a.cls_id == SP_BUILTIN_OPENSTRUCT && b.cls_id == SP_BUILTIN_OPENSTRUCT)) return 0;

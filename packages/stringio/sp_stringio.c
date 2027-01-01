@@ -153,7 +153,9 @@ static int sio_has_high(const char *d, int64_t n) {
   for (int64_t i = 0; i < n; i++) if ((unsigned char)d[i] >= 0x80) return 1;
   return 0;
 }
-static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int line) {SP_GC_ROOT(sio);
+/* A US-ASCII or BINARY operand leaves a US-ASCII String's name as it is. */
+static int sio_keeps_name(const char *str) { return sp_str_ascii_name(str) || sp_str_is_binary(str); }
+static int64_t sio_write_enc(sp_StringIO *sio, const char *d, int64_t dl, int line, int keeps) {SP_GC_ROOT(sio);
   /* an empty write is 0 once the stream takes writes, as CRuby's strio_write
      answers before it asks for a modifiable String: no "\0" up to a position
      past the end, no move to the end in append mode */
@@ -180,6 +182,10 @@ static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int lin
       sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
     retag = 1;
   }
+  /* a US-ASCII String of ASCII that takes bytes above it is no longer one */
+  int plain = sio_sh(sio)->str && sio_sh(sio)->str->ascii_name && !keeps && sio_has_high(d, dl) &&
+              ((sio_sh(sio)->mode & SIO_APPEND) || sio_sh(sio)->pos == sio_sh(sio)->str->len) &&
+              !sio_has_high(sio_sh(sio)->str->data, sio_sh(sio)->str->len);
   char *copy = NULL;
   if (!sio_trylock(sio)) {
     if (dl > 0) {
@@ -207,12 +213,16 @@ static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int lin
   if (sio_sh(sio)->pos > sio->len) sio->len = sio_sh(sio)->pos;
   sio->buf[sio->len] = '\0';
   if (retag) sio_sh(sio)->str->binary = 1;
+  if (plain) sio_sh(sio)->str->ascii_name = 0;
   sio_publish(sio);
   sio_unlock(sio);
   free(copy);
   return total;
 }
+static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int line) { return sio_write_enc(sio, d, dl, line, 0); }
 static int64_t sio_write(sp_StringIO *sio, const char *d, int64_t dl) { return sio_write_ln(sio, d, dl, 0); }
+/* ...the bytes of the String str, in its encoding */
+static int64_t sio_write_str(sp_StringIO *sio, const char *str, int64_t dl, int line) { return sio_write_enc(sio, str, dl, line, sio_keeps_name(str)); }
 
 /* the bytes of a shared handle (sio_sh(s)->str) are the handle's: it keeps them
    alive and frees them */
@@ -491,13 +501,13 @@ static void sio_thru_vals(sp_StringIO *s, sp_int n, sp_RbVal *v, int is_puts) {S
   for (sp_int i = 0; i < n; i++) { if (is_puts) sio_thru_puts(s, v[i]); else sio_thru_write(s, v[i], "print"); }
 }
 static void sio_thru_ors(sp_StringIO *s) {SP_GC_ROOT(s); if (sp_ors) sio_thru_write(s, sp_box_str_new(sp_ors), "print"); }
-sp_int sp_StringIO_write(sp_StringIO *s, const char *str) { return sio_write(s, str, (int64_t)sp_str_byte_len(str)); }
-void sp_StringIO_puts(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_puts(s, sp_box_str_new(str)); return; } sio_write_ln(s, str, (int64_t)sp_str_byte_len(str), 1); }
+sp_int sp_StringIO_write(sp_StringIO *s, const char *str) { return sio_write_str(s, str, (int64_t)sp_str_byte_len(str), 0); }
+void sp_StringIO_puts(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_puts(s, sp_box_str_new(str)); return; } sio_write_str(s, str, (int64_t)sp_str_byte_len(str), 1); }
 void sp_StringIO_puts_empty(sp_StringIO *s) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(SPL("\n")), "puts"); return; } sio_write(s, "\n", 1); }
 /* what #print writes last: `$\`, when the program assigned one */
 static void sio_print_ors(sp_StringIO *s) { if (sp_ors) sio_write(s, sp_ors, (int64_t)sp_str_byte_len(sp_ors)); }
-void sp_StringIO_print(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(str), "print"); sio_thru_ors(s); return; } sio_write(s, str, (int64_t)sp_str_byte_len(str)); sio_print_ors(s); }
-sp_int sp_StringIO_putc(sp_StringIO *s, sp_int ch) { char c = (char)(ch & 0xFF); sio_write(s, &c, 1); return ch; }
+void sp_StringIO_print(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(str), "print"); sio_thru_ors(s); return; } sio_write_str(s, str, (int64_t)sp_str_byte_len(str), 0); sio_print_ors(s); }
+sp_int sp_StringIO_putc(sp_StringIO *s, sp_int ch) { char c = (char)(ch & 0xFF); sio_write_enc(s, &c, 1, 0, 1); return ch; }
 /* Is the buffer binary: the shared handle's own mark, or a borrowed
    String's header */
 static int sio_is_binary(sp_StringIO *s) {
@@ -648,14 +658,14 @@ sp_bool sp_StringIO_isatty(sp_StringIO *s) { (void)sio_sh(s); return 0; }
 const char *sp_StringIO_putc_s(sp_StringIO *s, const char *str) {SP_GC_ROOT(s);SP_GC_ROOT_STR(str);
   if (!str) { sio_check_write(s); sp_raise_nil_to_int(0); }
   int64_t l = (int64_t)sp_str_byte_len(str);
-  if (l > 0) sio_write(s, str, sio_char_len(str, l, sp_str_is_binary(str)));
+  if (l > 0) sio_write_str(s, str, sio_char_len(str, l, sp_str_is_binary(str)), 0);
   else sio_check_write(s);   /* putc("") writes nothing, but asks first */
   return str; }
 sp_int sp_StringIO_lineno(sp_StringIO *s) { return sio_sh(s)->lineno; }
 sp_int sp_StringIO_zero(sp_StringIO *s) { (void)sio_sh(s); return 0; }
 
 /* << writes and returns the receiver (chainable), unlike write's byte count. */
-sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(str), "<<"); return s; } sio_write(s, str, (int64_t)sp_str_byte_len(str)); return s; }
+sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(str), "<<"); return s; } sio_write_str(s, str, (int64_t)sp_str_byte_len(str), 0); return s; }
 
 /* One line from the stream, read as CRuby's strio_getline reads it. `sep` NULL
    is nil (read to the end); "" is paragraph mode; a `limit` above zero ends
@@ -969,7 +979,7 @@ static int64_t sio_write_val_a(sp_StringIO *s, sp_RbVal v, int is_puts, int ary_
     int found = 0;
     sp_RbVal r = sp_builtin_display_fn(v, 0, &found);
     const char *rt = found ? sp_rbval_string_bytes(r) : NULL;
-    if (rt) { SP_GC_ROOT_RBVAL(r); return sio_write_ln(s, rt, (int64_t)sp_str_byte_len(rt), is_puts); }
+    if (rt) { SP_GC_ROOT_RBVAL(r); return sio_write_str(s, rt, (int64_t)sp_str_byte_len(rt), is_puts); }
     /* (a bare Object's #to_s of the program's that gave no String has run once: Object's text, as
        Kernel#puts writes it, without a second call through sp_poly_to_s_bytes) */
     if (found && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT) {
@@ -980,9 +990,10 @@ static int64_t sio_write_val_a(sp_StringIO *s, sp_RbVal v, int is_puts, int ary_
   char ibuf[24];
   const char *t = NULL;
   size_t n = 0;
+  int keeps = 0;
   if (sp_rbval_is_string(v)) {
     t = sp_rbval_string_bytes(v);
-    if (t) n = sp_str_byte_len(t);
+    if (t) { n = sp_str_byte_len(t); keeps = sio_keeps_name(t); }
   }
   else switch (v.tag) {
     case SP_TAG_INT: {
@@ -1021,7 +1032,7 @@ static int64_t sio_write_val_a(sp_StringIO *s, sp_RbVal v, int is_puts, int ary_
   }
   /* terminated unless THIS value's bytes already end with a newline */
   if (!t) { t = ""; n = 0; }
-  return sio_write_ln(s, t, (int64_t)n, is_puts);
+  return sio_write_enc(s, t, (int64_t)n, is_puts, keeps);
 }
 
 static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) { return sio_write_val_a(s, v, is_puts, 0); }

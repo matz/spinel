@@ -14,6 +14,12 @@
    0 up to this one is a class of the kernel. */
 #define FX_CLS_BASE (4 * SP_SCLASS_OFF)
 
+/* Builtin classes Fluxpinel names that have no numeric id in
+   SP_BUILTIN_CLASSES(X) sit at FX_EXTRA_BUILTIN_BASE and down, clear of
+   Spinel's SP_BUILTIN_CLASS_ID_LO/SP_BUILTIN_CLASS_ID_SPAN range and
+   SP_CLASS_NIL_ID (-900). */
+#define FX_EXTRA_BUILTIN_BASE (-500)
+
 /* The ids of the exception classes that only the runtime names (LoadError,
    Math::DomainError, ...) count down from here, below the builtin table. */
 #define FX_EXC_CLS_BASE (-1000)

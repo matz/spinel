@@ -1,0 +1,25 @@
+-> Calc#add
+-> Calc#neg
+3
+-4
+-> Text#up
+-> Text#up
+"A"
+-> Text#each_word
+x
+y
+sq
+area
+area
+9
+9
+6
+6
+12
+"y(x(3))"
+"y(x(-3))"
+-> Loud#hi
+-> Loud#low
+"hi a"
+4
+"hi b"

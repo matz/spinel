@@ -1,0 +1,39 @@
+["one", "", "two"]
+"onetwo"
+nil
+true
+true
+true
+"found"
+false
+false
+false
+16
+1
+"arm64"
+"unix"
+false
+true
+13
+0
+"issue"
+"example.test"
+false
+127
+"issue"
+"example.test"
+false
+128
+"issue"
+"example.test"
+true
+255
+"issue"
+"example.test"
+true
+257
+flags must be an Integer between 0 and 255
+flags must be an Integer between 0 and 255
+flags must be an Integer between 0 and 255
+length of tag must be between 1 and 15
+length of tag must be between 1 and 15

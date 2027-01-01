@@ -1,0 +1,23 @@
+{"a":1,"b":null,"3":[1.5,true,false]}
+[1,2]
+["a","b\n"]
+[]
+null
+1
+1.25
+"sym"
+["plain"]
+{"k":[1]}
+{"a":1}
+{"a":1}
+[1,2]
+[1]
+[9]
+[1]|{"z":1}
+[1]tail
+UTF-8
+app [1]
+[1]
+report 1
+JSON::GeneratorError: NaN not allowed in JSON
+JSON::NestingError: nesting of 100 is too deep. Did you try to serialize objects with circular references?

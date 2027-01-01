@@ -2,16 +2,24 @@
  * deterministic Init registrations bind the same zero-based function slots. */
 #ifdef SP_CEXT
 #include "sp_cext.h"
+#include "sp_exc.h"
 #include "sp_string.h"
 #include "sp_str.h"
 #include "sp_enum.h"
+#include "sp_io.h"
+#include <ruby/io.h>
+#include "sp_hash.h"
 #include <ruby/encoding.h>
+#include <ruby/io.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <math.h>
 #include "sp_setjmp.h"
 #include "sp_exc_ctx.h"
@@ -57,11 +65,14 @@ typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
 
+enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2 };
+
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
                                  int argc, const sp_RbVal *args, sp_Proc *block,
                                  sp_int *raw) {
+#ifdef SP_THREADS
     unsigned depth = sp_cext_lock_suspend();
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -72,8 +83,13 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+#endif
     sp_RbVal result;
-    if (raw) {
+    if (kind == CEXT_OBJECT_TO_INT) {
+        result = sp_box_int(sp_cext_object_to_int(receiver));
+    } else if (kind == CEXT_HASH_GET) {
+        result = sp_cext_hash_get(receiver, args[0]);
+    } else if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
         if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ)
             sp_cext_yield_last(block,_sp_proc_poly_args[argc-1].cls_id);
@@ -82,8 +98,10 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     } else {
         result = sp_cext_dispatch_fn(kind, key, receiver, argc, args, block);
     }
+#ifdef SP_THREADS
     SP_GC_ROOT_RBVAL(result);
     sp_exc_disarm(); sp_cext_lock_resume(depth);
+#endif
     return result;
 }
 
@@ -91,21 +109,41 @@ static const char *class_name(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);
     if (r.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module expected");
     if (r.cls_id == SP_CLASS_BY_NAME) return r.v.s;
+    if (r.cls_id < 0 && sp_builtin_class_to_s(r.v.i)[0]) return sp_builtin_class_to_s(r.v.i);
     if (sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)r.v.i);
     sp_raise_cls("TypeError", "unknown C extension class");
 }
+void rb_timespec_now(struct timespec *ts) {
+    if (clock_gettime(CLOCK_REALTIME, ts)) rb_sys_fail("clock_gettime");
+}
+VALUE rb_time_new(time_t sec, long usec) {
+    return sp_cext_value(sp_box_timev(sp_timev_add_units(sp_timev_at_int(sec), usec, 1000)));
+}
+VALUE rb_time_nano_new(time_t sec, long nsec) {
+    return sp_cext_value(sp_box_timev(sp_timev_add_units(sp_timev_at_int(sec), nsec, 1)));
+}
+VALUE rb_time_timespec_new(const struct timespec *ts, int offset) {
+    sp_Time t = sp_timev_add_units(sp_timev_at_int(ts->tv_sec), ts->tv_nsec, 1);
+    if (offset == INT_MAX - 1) t = sp_timev_utc(t);
+    else if (offset != INT_MAX) t = sp_timev_getlocal_off(t, offset);
+    return sp_cext_value(sp_box_timev(t));
+}
+
 VALUE rb_obj_class(VALUE object) {
     return sp_cext_value(sp_cext_object_class(sp_cext_rbval(object)));
 }
-const char *rb_class2name(VALUE klass) {
+VALUE rb_class_real(VALUE klass) {
     sp_RbVal value=sp_cext_rbval(klass);
     /* CRuby skips singleton classes. A modeled class/module singleton's
      * real ancestor is Class/Module, not the attached object's class name. */
     if(value.tag==SP_TAG_CLASS && sp_sclass_id_p(value.cls_id)) {
         sp_Class attached={sp_sclass_base_id(value.cls_id),NULL};
-        return sp_class_is_module_fn && sp_class_is_module_fn(attached) ? "Module" : "Class";
+        return sp_class_is_module_fn && sp_class_is_module_fn(attached) ? rb_cModule : rb_cClass;
     }
-    return class_name(klass);
+    return klass;
+}
+const char *rb_class2name(VALUE klass) {
+    return class_name(rb_class_real(klass));
 }
 VALUE rb_mod_name(VALUE klass) {
     sp_RbVal value=sp_cext_rbval(klass);
@@ -113,10 +151,16 @@ VALUE rb_mod_name(VALUE klass) {
     if(!sp_cext_mod_name_fn) sp_raise_cls("RuntimeError","C extension class name hook is missing");
     return sp_cext_value(sp_box_nullable_str_new(sp_cext_mod_name_fn(sp_unbox_class(value))));
 }
-static VALUE lookup(const char *name) {
+static sp_RbVal find_class(const char *name) {
     if (!sp_cext_class_lookup_fn) sp_raise_cls("RuntimeError", "C extension class hook is missing");
-    return sp_cext_value(sp_cext_class_lookup_fn(name));
+    return sp_cext_class_lookup_fn(name);
 }
+sp_RbVal sp_cext_class_lookup(const char *name) {
+    sp_RbVal klass = find_class(name);
+    if (klass.tag == SP_TAG_NIL) sp_raise_cls("NameError", "unknown C extension class");
+    return klass;
+}
+static VALUE lookup(const char *name) { return sp_cext_value(sp_cext_class_lookup(name)); }
 /* Paths the running Init has defined, so rb_const_defined answers as the
  * recorder did: from the extension's own definitions and the builtins it
  * knows, never from the program's Ruby state. */
@@ -197,19 +241,30 @@ VALUE rb_struct_new(VALUE klass, ...) {
     rb_raise(rb_eNotImpError, "rb_struct_new of a class rb_struct_define did not make, or of over 15 members");
 }
 VALUE sp_cext_struct_get(VALUE value, int index) {
+    VALUE field = sp_cext_range_field(sp_cext_rbval(value), index);
+    if (field != Qundef) return field;
     VALUE at = INT2FIX(index);
     return rb_funcallv(value, rb_intern("[]"), 1, &at);
 }
-static void bind_function(VALUE (*fn)(ANYARGS)) {
+static void check_recorded(const char *kind, const char *name, const char *const *names, size_t index) {
+    if (!names) return;
+    const char *expected = names[index];
+    if (name == expected || (name && expected && !strcmp(name, expected))) return;
+    rb_raise(rb_eRuntimeError, "C extension Init defined the %s %s where the recorder saw %s",
+             kind, name ? name : "allocator", expected ? expected : "allocator");
+}
+static void bind_function(const char *name, VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");
+    check_recorded("method", name, binding->function_names, next_function);
     binding->functions[next_function++] = fn;
 }
-void rb_define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity) { (void)owner;(void)name;(void)arity;bind_function(fn); }
+void rb_define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity) { (void)owner;(void)arity;bind_function(name,fn); }
+void rb_define_protected_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a);rb_define_method(o,n,f,a); }
-void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) { (void)o;bind_function((VALUE (*)(ANYARGS))fn); }
+void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) { (void)o;bind_function(NULL,(VALUE (*)(ANYARGS))fn); }
 void rb_define_alias(VALUE o,const char *n,const char *old) { (void)o;(void)n;(void)old; }
 void rb_define_attr(VALUE o,const char *n,int r,int w) { (void)o;(void)n;(void)r;(void)w; }
 void rb_prepend_module(VALUE o,VALUE m) {
@@ -230,18 +285,25 @@ const char *sp_cext_builtin_name(const char *name) {
 static const char *const recorder_builtins[] = {"Exception","StandardError","RuntimeError","TypeError",
     "ArgumentError","RangeError","NoMemoryError","SystemCallError","NotImplementedError","LoadError","EOFError",
     "FrozenError",NULL};
-int rb_const_defined(VALUE outer,ID id) {
+static int init_const_defined(VALUE outer,ID id,int inherit) {
     const char *name=rb_id2name(id);
     if(!name)rb_raise(rb_eArgError,"unknown constant ID");
-    if(!binding)rb_raise(rb_eRuntimeError,"rb_const_defined outside Init is unsupported");
-    if(sp_cext_builtin_name(name))return 1;
-    for(int i=0;recorder_builtins[i];i++)if(!strcmp(recorder_builtins[i],name))return 1;
-    char *full=qualified(outer,name);int found=0;
+    if(!binding)rb_raise(rb_eRuntimeError,"%s outside Init is unsupported",inherit?"rb_const_defined":"rb_const_defined_at");
+    char *full=qualified(outer,name);int found=sp_cext_builtin_name(inherit?name:full)!=NULL;
+    for(int i=0;recorder_builtins[i] && !found;i++)found=!strcmp(recorder_builtins[i],inherit?name:full);
     for(size_t i=0;i<init_path_count && !found;i++)found=!strcmp(init_paths[i].path,full);
     free(full);return found;
 }
+void rb_const_set(VALUE owner,ID id,VALUE value) {
+    const char *name=rb_id2name(id);
+    if(!name)rb_raise(rb_eArgError,"unknown constant ID");
+    rb_define_const(owner,name,value);
+}
+int rb_const_defined(VALUE outer,ID id) { return init_const_defined(outer,id,1); }
+int rb_const_defined_at(VALUE outer,ID id) { return init_const_defined(outer,id,0); }
 void rb_define_const(VALUE o,const char *n,VALUE v) {
     if(!binding || next_constant>=binding->constant_count)sp_raise_cls("RuntimeError","C constant definitions outside Init are unsupported");
+    check_recorded("constant", n, binding->constant_names, next_constant);
     char *full=qualified(o,n);init_path(full,(long)next_constant);free(full);
     binding->constants[next_constant]=v;
     VALUE *address=&binding->constants[next_constant++];
@@ -249,6 +311,7 @@ void rb_define_const(VALUE o,const char *n,VALUE v) {
 }
 static void sp_cext_init_locked(sp_cext_extension *extension) {
     if (extension->initialized) return;
+    sp_cext_builtin_id_fn = sp_builtin_id_of_name;
     sp_cext_exceptions_init();
 #define BUILTIN(var,name) do { var=lookup(name);rb_gc_register_address(&var); } while(0)
 #define SP_CEXT_INIT(var, name, module) BUILTIN(var,name);
@@ -285,25 +348,37 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     extension->initialized=1;
     sp_cext_arena_restore(mark);
 }
-static sp_cext_data *data_object(VALUE object) {
+static sp_cext_data *data_if_typed(VALUE object) {
     sp_RbVal r=sp_cext_rbval(object);
     if(r.tag!=SP_TAG_OBJ || r.cls_id<0 || !r.v.p || !sp_cext_data_class_fn || !sp_cext_data_class_fn(r.cls_id))
-        rb_raise(rb_eTypeError,"expected TypedData object");
+        return NULL;
     return r.v.p;
+}
+int rb_typeddata_is_kind_of(VALUE value,const rb_data_type_t *type) {
+    sp_cext_data *o=data_if_typed(value);
+    return o && sp_cext_data_is_kind_of(o,type);
+}
+static sp_cext_data *data_object(VALUE object) {
+    sp_cext_data *o=data_if_typed(object);
+    if(!o)rb_raise(rb_eTypeError,"expected TypedData object");
+    return o;
 }
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {
+    rb_check_type(klass,T_CLASS);
     if(!strcmp(class_name(klass),"Object"))return sp_cext_value(sp_cext_plain_object_new());
     sp_RbVal value=sp_cext_rbval(klass);
+    if(value.tag==SP_TAG_CLASS && (sp_class_is_module_fn ? sp_class_is_module_fn : sp_builtin_class_is_module)(sp_unbox_class(value)))
+        rb_raise(rb_eTypeError,"wrong argument type Module (expected Class)");
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
         return sp_cext_value(sp_box_obj(sp_cext_class_alloc_fn(value.cls_id),value.cls_id));
-    if(value.tag==SP_TAG_CLASS && value.cls_id>=0)
+    if(value.tag==SP_TAG_CLASS)
         return dispatch(9,"allocate",klass,0,NULL,NULL);
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {
     sp_RbVal k=sp_cext_rbval(klass);
-    if(k.tag!=SP_TAG_CLASS || k.cls_id==SP_CLASS_BY_NAME || !sp_cext_object_alloc_fn ||
+    if(k.tag!=SP_TAG_CLASS || k.cls_id==SP_CLASS_BY_NAME || k.cls_id<0 || !sp_cext_object_alloc_fn ||
        !sp_cext_data_class_fn || !sp_cext_data_class_fn((int)k.v.i)) rb_raise(rb_eTypeError,"class has no TypedData layout");
     void *ptr=sp_cext_object_alloc_fn((int)k.v.i);
     sp_cext_data *o=ptr; o->cext_data=data; o->cext_type=type;
@@ -316,10 +391,14 @@ void *rb_data_typed_object_zalloc(VALUE klass,size_t size,const rb_data_type_t *
     data_object(object)->cext_data=data;
     *value=object;return data;
 }
+static const char *type_word(VALUE value) {
+    return value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_obj_classname(value);
+}
 void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
-    sp_cext_data *o=data_object(value);
-    if(!sp_cext_data_is_kind_of(o,type))rb_raise(rb_eTypeError,"wrong TypedData type");
-    return o->cext_data;
+    sp_cext_data *o=data_if_typed(value);
+    if(o && sp_cext_data_is_kind_of(o,type))return o->cext_data;
+    const char *actual=o && o->cext_type ? o->cext_type->wrap_struct_name : type_word(value);
+    rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",actual,type->wrap_struct_name);
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
@@ -391,16 +470,14 @@ long rb_num2long(VALUE value) {
         }
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
     }
-    if(number.tag==SP_TAG_OBJ && number.cls_id>=0)return (long)sp_cext_object_to_int(number);
+    if(number.tag==SP_TAG_OBJ && number.cls_id>=0)
+        return (long)call_ruby_unlocked(CEXT_OBJECT_TO_INT, NULL, number, 0, NULL, NULL, NULL).v.i;
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion from nil to integer");
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",number.v.b?"true":"false");
     rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",rb_class2name(rb_obj_class(value)));
 }
 int rb_num2int(VALUE value) {
-    long number=rb_num2long(value);
-    if(number>INT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'int'",number);
-    if(number<INT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'int'",number);
-    return (int)number;
+    return rb_long2int(rb_num2long(value));
 }
 /* NUM2LL: CRuby's rb_num2ll names the kind it cannot convert */
 long long rb_num2ll(VALUE value) {
@@ -415,12 +492,6 @@ long long rb_num2ll(VALUE value) {
     if(number.tag==SP_TAG_BIGINT && sp_bigint_bit_length((sp_Bigint *)number.v.p)>=64)
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
     return (long long)rb_num2long(value);
-}
-unsigned int rb_num2uint(VALUE value) {
-    long number=rb_num2long(value);
-    if(number>(long)UINT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'unsigned int'",number);
-    if(number<INT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'unsigned int'",number);
-    return (unsigned int)number;
 }
 short rb_num2short(VALUE value) {
     long number=rb_num2long(value);
@@ -442,9 +513,8 @@ char rb_num2chr(VALUE value) {
 /* NUM2ULONG / NUM2ULL as CRuby's rb_num2ulong / rb_num2ull: a negative number
  * down to the signed minimum wraps, a Bignum or a Float up to the unsigned
  * maximum converts, past either end raises CRuby's RangeError */
-static unsigned long long num2unsigned(VALUE value,const char *type) {
-    sp_RbVal number=integer_part(value);
-    value=sp_cext_value(number);
+static unsigned long long num2unsigned(sp_RbVal number,const char *type) {
+    VALUE value=sp_cext_value(number);
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion of nil into Integer");
     if(number.tag==SP_TAG_BIGINT) {
         sp_Bigint *b=(sp_Bigint *)number.v.p;
@@ -468,6 +538,15 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
         float_out_of_range(d,strcmp(type,"unsigned long") ? type : "integer");
     }
     return (unsigned long long)rb_num2long(value);
+}
+unsigned int rb_num2uint(VALUE value) {
+    sp_RbVal number=integer_part(value);
+    unsigned long long n=num2unsigned(number,"unsigned long");
+    int negative=number.tag==SP_TAG_BIGINT ? sp_bigint_sign((sp_Bigint *)number.v.p)<0 :
+                 number.tag==SP_TAG_FLT ? number.v.f<=-1.0 : (long long)n<0;
+    if(negative && (long long)n<INT_MIN)rb_raise(rb_eRangeError,"integer %lld too small to convert to 'unsigned int'",(long long)n);
+    if(!negative && n>UINT_MAX)rb_raise(rb_eRangeError,"integer %llu too big to convert to 'unsigned int'",n);
+    return (unsigned int)n;
 }
 static sp_RbVal integer(VALUE value) {
     sp_RbVal number=sp_cext_rbval(value);
@@ -529,7 +608,7 @@ long long rb_big2ll(VALUE value) {
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
     return negative ? (long long)(0ULL-low) : (long long)low;
 }
-unsigned long long rb_big2ull(VALUE value) { integer(value); return num2unsigned(value,"unsigned long long"); }
+unsigned long long rb_big2ull(VALUE value) { return num2unsigned(integer(value),"unsigned long long"); }
 /* Keep the Bignum tag until rb_big_norm, including for a small integer. */
 VALUE rb_int2big(intptr_t n) {
     return sp_cext_value((sp_RbVal){SP_TAG_BIGINT,0,{.p=sp_bigint_new_int(n)}});
@@ -542,8 +621,8 @@ VALUE rb_big_norm(VALUE v) {
     return number.tag==SP_TAG_BIGINT ? sp_cext_value(sp_box_bigint(number.v.p)) : v;
 }
 VALUE rb_dbl2big(double d) { return sp_cext_value(sp_cext_double_to_integer(d)); }
-unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
-unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
+unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(integer_part(value),"unsigned long"); }
+unsigned long long rb_num2ull(VALUE value) { return num2unsigned(integer_part(value),"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {
     if(number<=(unsigned long long)INT64_MAX)return sp_cext_value(sp_box_int((int64_t)number));
     /* past the word: twice its upper 63 bits, plus its low bit */
@@ -599,6 +678,28 @@ struct timespec rb_time_timespec_interval(VALUE v) { return time_parts(v, 1); }
 struct timeval rb_time_timeval(VALUE v) { return as_timeval(time_parts(v, 0)); }
 struct timeval rb_time_interval(VALUE v) { return as_timeval(time_parts(v, 1)); }
 
+extern double sp_poly_Float(sp_RbVal);
+VALUE rb_Float(VALUE v) {
+    if(RB_TYPE_P(v,T_OBJECT) && rb_obj_respond_to(v,rb_intern("to_f"),1)) {
+        VALUE result=rb_funcall(v,rb_intern("to_f"),0);
+        if(RB_TYPE_P(result,T_FLOAT))return result;
+        const char *name=rb_obj_classname(v);
+        rb_raise(rb_eTypeError,"can't convert %s to Float (%s#to_f gives %s)",name,name,rb_obj_classname(result));
+    }
+    return DBL2NUM(sp_poly_Float(sp_cext_rbval(v)));
+}
+double rb_big2dbl(VALUE v) { return rb_num2dbl(v); }
+double rb_float_value(VALUE v) { return rb_num2dbl(v); }
+extern sp_float sp_str_to_f_cruby(const char *);
+extern sp_float sp_str_to_f_strict(const char *);
+double rb_str_to_dbl(VALUE value,int strict) {
+    const char *bytes=RSTRING_PTR(value);
+    return strict ? sp_str_to_f_strict(bytes) : sp_str_to_f_cruby(bytes);
+}
+double rb_cstr_to_dbl(const char *text,int strict) {
+    if(!strict)return sp_str_to_f_cruby(text);
+    return rb_str_to_dbl(rb_utf8_str_new_cstr(text),strict);
+}
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_cext_rbval(v))); }
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }
@@ -625,6 +726,59 @@ static void bytes_reverse(unsigned char *p,size_t n,size_t size) {
             p[i*size+j]=p[(n-1-i)*size+j];
             p[(n-1-i)*size+j]=b;
         }
+}
+sp_Bigint *sp_bigint_from_le_bytes(int, const unsigned char *, size_t);
+VALUE rb_integer_unpack(const void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
+    pack_check(numwords,wordsize,nails,flags,INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST|
+        INTEGER_PACK_MSBYTE_FIRST|INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER|
+        INTEGER_PACK_2COMP|INTEGER_PACK_NEGATIVE|INTEGER_PACK_FORCE_BIGNUM|INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION);
+    const unsigned char *in=words;
+    const int native=1;
+    int little=flags&INTEGER_PACK_NATIVE_BYTE_ORDER ? *(const unsigned char *)&native : !!(flags&INTEGER_PACK_LSBYTE_FIRST);
+    size_t width=wordsize-nails/8;
+    if(numwords*width>=SIZE_MAX/2)rb_raise(rb_eArgError,"integer too large");
+    unsigned char local[32], *bytes=local;
+    VALUE storage;
+    if(numwords*width>=sizeof local)bytes=sp_cext_allocv(&storage,1,numwords*width+1);
+
+    /* Gather the payload bits from least significant to most significant.
+     * The high nails of each word do not contribute to the sign. */
+    size_t n=0;
+    unsigned bits=0, pending=0;
+    for(size_t i=0;i<numwords;i++) {
+        size_t word=flags&INTEGER_PACK_MSWORD_FIRST ? numwords-1-i : i;
+        for(size_t j=0;j<width;j++) {
+            unsigned b=in[word*wordsize+(little ? j : wordsize-1-j)];
+            unsigned take=j+1==width ? 8-nails%8 : 8;
+            pending|=(b&((1u<<take)-1))<<bits;
+            bits+=take;
+            if(bits>=8) { bytes[n++]=(unsigned char)pending;pending>>=8;bits-=8; }
+        }
+    }
+    int two=flags&INTEGER_PACK_2COMP;
+    int negative=flags&INTEGER_PACK_NEGATIVE;
+    if(bits) {
+        if(two && (negative || (pending&(1u<<(bits-1)))))pending|=0xffu<<bits;
+        bytes[n++]=(unsigned char)pending;
+    }
+    if(two && n && (bytes[n-1]&0x80))negative=1;
+    if(two && negative) {
+        unsigned carry=1;
+        for(size_t i=0;i<n;i++) {
+            unsigned b=(bytes[i]^0xff)+carry;
+            bytes[i]=(unsigned char)b;
+            carry=b>>8;
+        }
+        if(carry)bytes[n++]=1;
+    }
+    while(n && !bytes[n-1])n--;
+    if(n<=8 && !(flags&INTEGER_PACK_FORCE_BIGNUM)) {
+        uint64_t low=0;
+        for(size_t i=n;i>0;i--)low=(low<<8)|bytes[i-1];
+        if(!negative)return ULL2NUM(low);
+        if(low<=((uint64_t)1<<63))return LL2NUM((int64_t)(0-low));
+    }
+    return sp_cext_value(sp_box_bigint(sp_bigint_from_le_bytes(negative!=0,bytes,n)));
 }
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
     sp_RbVal number=sp_cext_rbval(value);
@@ -673,18 +827,48 @@ void rb_error_frozen(const char *what) { rb_raise(rb_eFrozenError,"can't modify 
 void rb_check_frozen(VALUE v) { if(OBJ_FROZEN(v))rb_error_frozen_object(v); }
 sp_int sp_poly_object_id(sp_RbVal);
 VALUE rb_obj_id(VALUE value) { return LL2NUM(sp_poly_object_id(sp_cext_rbval(value))); }
+extern void sp_raise_frozen_obj(sp_RbVal, const char *) SP_CEXT_NORETURN;
+VALUE rb_obj_init_copy(VALUE obj, VALUE orig) {
+    if (obj == orig) return obj;
+    if (OBJ_FROZEN(obj))
+        sp_raise_frozen_obj(sp_cext_rbval(obj), sp_sprintf("can't modify frozen %s", rb_obj_classname(obj)));
+    if (rb_obj_class(obj) != rb_obj_class(orig))
+        rb_raise(rb_eTypeError, "initialize_copy should take same class object");
+    return obj;
+}
+void rb_io_check_initialized(rb_io_t *io) {
+    if(!io)sp_raise_cls("IOError","uninitialized stream");
+}
+void rb_io_check_closed(rb_io_t *io) {
+    rb_io_check_initialized(io);
+    if(io->fd<0)sp_raise_cls("IOError","closed stream");
+}
+VALUE rb_io_taint_check(VALUE v) { rb_check_frozen(v);return v; }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
+VALUE rb_io_path(VALUE io) {
+    sp_RbVal value = sp_cext_rbval(io);
+    if (value.tag != SP_TAG_OBJ || value.cls_id != SP_BUILTIN_IO ||
+        !value.v.p || ((sp_File *)value.v.p)->stat_snap)
+        rb_raise(rb_eTypeError, "wrong argument type %s (expected File)", rb_obj_classname(io));
+    const char *path = ((sp_File *)value.v.p)->path;
+    return path && *path ? rb_utf8_str_new_cstr(path) : Qnil;
+}
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_instance_of(VALUE value,VALUE klass) {
     sp_RbVal k=sp_cext_rbval(klass);
     if(k.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"class or module required");
-    if(!sp_class_cmp_fn)sp_raise_cls("RuntimeError","C extension class hook is missing");
-    sp_RbVal order=sp_class_cmp_fn(sp_cext_object_class(sp_cext_rbval(value)),k);
-    return order.tag==SP_TAG_INT && order.v.i==0 ? Qtrue : Qfalse;
+    sp_RbVal c=sp_cext_object_class(sp_cext_rbval(value));
+    if(c.tag!=SP_TAG_CLASS)return Qfalse;
+    if(c.cls_id!=SP_CLASS_BY_NAME && k.cls_id!=SP_CLASS_BY_NAME)
+        return c.cls_id==k.cls_id ? Qtrue : Qfalse;
+    if(sp_sclass_id_p(c.cls_id) || sp_sclass_id_p(k.cls_id))return Qfalse;
+    const char *cn=c.cls_id==SP_CLASS_BY_NAME ? c.v.s : sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)c.v.i) : NULL;
+    const char *kn=k.cls_id==SP_CLASS_BY_NAME ? k.v.s : sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)k.v.i) : NULL;
+    return cn && kn && !strcmp(cn,kn) ? Qtrue : Qfalse;
 }
 VALUE rb_obj_is_proc(VALUE value) {
     sp_RbVal v=sp_cext_rbval(value);
-    return v.tag==SP_TAG_OBJ && v.cls_id==SP_BUILTIN_PROC ? Qtrue : Qfalse;
+    return v.tag==SP_TAG_OBJ && (v.cls_id==SP_BUILTIN_PROC || v.cls_id==SP_BUILTIN_CURRY) ? Qtrue : Qfalse;
 }
 VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {
     sp_RbVal k=sp_cext_rbval(klass);
@@ -719,13 +903,24 @@ void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
 }
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
-VALUE rb_path2class(const char *path) { return lookup(path); }
+VALUE rb_path2class(const char *path) {
+    VALUE klass = sp_cext_value(find_class(path));
+    if (NIL_P(klass)) rb_raise(rb_eArgError, "undefined class/module %s", path);
+    return klass;
+}
+VALUE rb_path_to_class(VALUE path) { return rb_path2class(StringValueCStr(path)); }
 VALUE rb_ary_each(VALUE ary) {
     if(!rb_block_given_p())return rb_funcall(ary,rb_intern("each"),0);
     for(long i=0;i<RARRAY_LEN(ary);i++)rb_yield(rb_ary_entry(ary,i));
     return ary;
 }
-VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
+VALUE rb_ary_delete(VALUE ary,VALUE item) {
+    int matched;
+    sp_RbVal removed=sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item),&matched);
+    if(!matched && current_block)return rb_yield(item);
+    return sp_cext_value(removed);
+}
+void rb_gc(void) { sp_gc_collect_request(); }
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;
 static size_t permanent_n,permanent_cap;
@@ -842,10 +1037,19 @@ int rb_proc_arity(VALUE proc) {
 void rb_ext_ractor_safe(bool safe) { (void)safe; }
 /* StringValue's conversion: what to_str answered (Qundef when the object has
  * no to_str), checked as CRuby's rb_string_value checks it */
-VALUE sp_cext_check_convert(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
-    if(converted==Qnil || rb_type(converted)==type)return converted;
+VALUE sp_cext_convert_must(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
+    if(converted==Qundef) {
+        const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+        int implicit=!strcmp(method,"to_int") || !strcmp(method,"to_ary") || !strcmp(method,"to_str") ||
+                     !strcmp(method,"to_sym") || !strcmp(method,"to_hash") || !strcmp(method,"to_proc") || !strcmp(method,"to_io");
+        rb_raise(rb_eTypeError,implicit ? "no implicit conversion of %s into %s" : "can't convert %s into %s",name,tname);
+    }
+    if(rb_type(converted)==type)return converted;
     const char *name=rb_class2name(rb_obj_class(value));
     rb_raise(rb_eTypeError,"can't convert %s to %s (%s#%s gives %s)",name,tname,name,method,rb_class2name(rb_obj_class(converted)));
+}
+VALUE sp_cext_check_convert(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
+    return NIL_P(converted) ? Qnil : sp_cext_convert_must(value,type,tname,method,converted);
 }
 VALUE rb_any_to_s(VALUE value) {
     sp_RbVal v=sp_cext_rbval(value);
@@ -858,7 +1062,7 @@ VALUE sp_cext_obj_as_string(VALUE value,VALUE converted) {
     return rb_type(converted)==T_STRING ? converted : rb_any_to_s(value);
 }
 VALUE sp_cext_to_str(VALUE value,VALUE converted) {
-    const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+    const char *name=type_word(value);
     if(converted==Qundef)rb_raise(rb_eTypeError,"no implicit conversion of %s into String",name);
     if(rb_type(converted)!=T_STRING)
         rb_raise(rb_eTypeError,"can't convert %s to String (%s#to_str gives %s)",name,name,rb_class2name(rb_obj_class(converted)));
@@ -866,6 +1070,102 @@ VALUE sp_cext_to_str(VALUE value,VALUE converted) {
 }
 void rb_check_arity(int argc,int min,int max) {
     if(argc<min || (max!=UNLIMITED_ARGUMENTS && argc>max))rb_error_arity(argc,min,max);
+}
+/* CRuby's checked send (rb_check_funcall): Qundef says there is no method to
+ * call, and an error raised inside the method goes on */
+struct checked_send { VALUE value; ID method; int argc; VALUE args[2]; };
+static VALUE checked_call(VALUE data) {
+    struct checked_send *c=(struct checked_send *)data;
+    return rb_funcallv(c->value,c->method,c->argc,c->args);
+}
+static VALUE checked_missing(VALUE data,VALUE error) {
+    struct checked_send *c=(struct checked_send *)data;
+    if(!strcmp(rb_obj_classname(error),"NoMethodError") &&
+       rb_funcall(error,rb_intern("name"),0)==ID2SYM(c->method) &&
+       rb_funcall(error,rb_intern("receiver"),0)==c->value) {
+        /* a `super` with no parent method was raised inside a method that is
+         * there, the class's or the object's own */
+        if(!sp_cext_super_error(error))return Qundef;
+    }
+    rb_exc_raise(error);
+}
+static VALUE one_argument(VALUE data,VALUE error) {
+    struct checked_send *c=(struct checked_send *)data;
+    VALUE said=rb_funcall(error,rb_intern("message"),0);
+    if(!strstr(StringValueCStr(said),"(given 2, expected 1)"))rb_exc_raise(error);
+    c->argc=1;
+    return checked_call(data);
+}
+static VALUE checked_send(struct checked_send *c) {
+    return rb_rescue2(checked_call,(VALUE)c,checked_missing,(VALUE)c,rb_eStandardError,(VALUE)0);
+}
+/* the Method of a hook that the object's class has in place of Kernel's, else
+ * nil; nil too where the lookup fails, as with a `method` of the program's own */
+static VALUE hook_lookup(VALUE data) {
+    struct checked_send *c=(struct checked_send *)data;
+    VALUE m=rb_funcall(c->value,rb_intern("method"),1,c->args[0]);
+    return rb_funcall(m,rb_intern("owner"),0)==rb_mKernel ? Qnil : m;
+}
+static VALUE hook_none(VALUE data,VALUE error) { (void)data; (void)error; return Qnil; }
+static VALUE own_hook(VALUE value,const char *name) {
+    struct checked_send c={value,0,0,{ID2SYM(rb_intern(name)),Qnil}};
+    return rb_rescue2(hook_lookup,(VALUE)&c,hook_none,(VALUE)&c,rb_eStandardError,(VALUE)0);
+}
+/* A to_str or to_s as CRuby converts with it: a respond_to? of the class's own
+ * that answers false stops it, and so does such a respond_to_missing? where
+ * there is no method; else the method, private too, or method_missing */
+static VALUE checked_conversion(VALUE value,ID method) {
+    VALUE sym=ID2SYM(method), hook=Qnil;
+    struct checked_send ask={value,rb_intern("respond_to?"),2,{sym,Qtrue}};
+    int object=rb_obj_is_kind_of(value,rb_cObject)==Qtrue;
+    if(object)hook=own_hook(value,"respond_to?");
+    else {
+        /* a BasicObject has a respond_to? only where its class defines one,
+         * and no `method` to ask the arity of: a hook that takes one argument
+         * says so when handed two */
+        VALUE klass=rb_obj_class(value), name=ID2SYM(ask.method);
+        if(RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,name)) ||
+           RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,name))) {
+            VALUE answer=rb_rescue2(checked_call,(VALUE)&ask,one_argument,(VALUE)&ask,rb_eArgError,(VALUE)0);
+            if(!RTEST(answer))return Qundef;
+        }
+    }
+    /* the arity says how many to hand it: an ArgumentError from inside the
+     * hook goes on */
+    if(!NIL_P(hook)) {
+        if(rb_funcall(hook,rb_intern("arity"),0)==INT2FIX(1))ask.argc=1;
+        if(!RTEST(checked_send(&ask)))return Qundef;
+    }
+    /* a respond_to_missing? of the class's own is asked only where there is no
+     * method, and its no stops the conversion. Kernel's respond_to? does both;
+     * past a respond_to? of the class's own, the class is asked. */
+    if(object && !NIL_P(own_hook(value,"respond_to_missing?"))) {
+        if(NIL_P(hook)) {
+            if(!RTEST(rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue)) &&
+             !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
+        } else {
+            VALUE klass=rb_obj_class(value);
+            if(!RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,sym)) &&
+               !RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,sym)) &&
+               !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
+        }
+    }
+    struct checked_send convert={value,method,0,{Qnil,Qnil}};
+    return checked_send(&convert);
+}
+VALUE rb_str_to_str(VALUE v) {
+    if(RB_TYPE_P(v,T_STRING))return v;
+    return sp_cext_to_str(v,checked_conversion(v,rb_intern("to_str")));
+}
+VALUE rb_String(VALUE v) {
+    if(RB_TYPE_P(v,T_STRING))return v;
+    VALUE s=checked_conversion(v,rb_intern("to_str"));
+    if(s!=Qundef && !NIL_P(s))return sp_cext_to_str(v,s);
+    s=checked_conversion(v,rb_intern("to_s"));
+    if(s!=Qundef && RB_TYPE_P(s,T_STRING))return s;
+    const char *name=rb_obj_classname(v);
+    if(s==Qundef)rb_raise(rb_eTypeError,"can't convert %s into String",name);
+    rb_raise(rb_eTypeError,"can't convert %s to String (%s#to_s gives %s)",name,name,rb_obj_classname(s));
 }
 /* rb_scan_args: leading mandatory and optional counts, a rest `*`, trailing
  * mandatory, `:` for keywords (taken as a trailing Hash) and `&` for the
@@ -929,7 +1229,7 @@ void rb_check_type(VALUE value,int type) {
      * C could not use it as one */
     if(actual==type && (type==T_STRING || type==T_ARRAY))rb_raise(rb_eTypeError,"unexpected C extension argument type");
     if(actual==type)return;
-    const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+    const char *name=type_word(value);
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",name,type_name(type));
 }
 extern sp_RbVal sp_kernel_Integer_val(sp_RbVal,sp_int,int);
@@ -1015,9 +1315,13 @@ static VALUE cext_str_new(const char *s,long len,int binary) {
     return sp_cext_value(sp_box_obj(cext_str_alloc(s,len,len,binary),SP_BUILTIN_STRBUF));
 }
 VALUE rb_str_new(const char *s,long len) { return cext_str_new(s,len,1); }
+VALUE rb_str_tmp_new(long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    return rb_str_new(NULL,len);
+}
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 void ruby_xfree(void *pointer) { free(pointer); }
-void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
+void *sp_cext_allocv(volatile VALUE *handle,size_t size,size_t count) {
     size_t alignment=_Alignof(max_align_t);
     if(size && count>((size_t)LONG_MAX-alignment)/size)rb_raise(rb_eArgError,"temporary allocation too large");
     /* The handle is pinned by the invocation arena even when C unwinds
@@ -1026,6 +1330,15 @@ void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
     uintptr_t pointer=(uintptr_t)RSTRING_PTR(*handle);
     return (void *)((pointer+alignment-1)/alignment*alignment);
 }
+void *rb_alloc_tmp_buffer(volatile VALUE *handle,long length) {
+    if(length<0)rb_raise(rb_eArgError,"negative buffer size (or size too big)");
+    return sp_cext_allocv(handle,1,(size_t)length);
+}
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *handle,size_t length,size_t count) {
+    (void)count;
+    return sp_cext_allocv(handle,1,length);
+}
+void rb_free_tmp_buffer(volatile VALUE *handle) { *handle=Qfalse; }
 /* The encodings a String of the program can carry, with CRuby's indexes:
  * ASCII-8BIT or UTF-8 (sp_String.binary); US-ASCII is an encoding no String
  * answers with, so a test for it is false. The UTF-16 pair exists only so
@@ -1073,6 +1386,21 @@ static int string_binary(VALUE value) {
     if(sp_rbval_is_string(r))return sp_str_is_binary(sp_rbval_string_bytes(r));
     rb_raise(rb_eTypeError,"expected a String");
 }
+extern sp_RbVal sp_encoding_compatible(sp_RbVal,sp_RbVal);
+rb_encoding *rb_enc_compatible(VALUE a,VALUE b) {
+    sp_RbVal enc=sp_encoding_compatible(sp_cext_rbval(a),sp_cext_rbval(b));
+    if(enc.tag!=SP_TAG_ENCODING)return NULL;
+    return rb_enc_from_index(rb_enc_find_index(enc.v.s));
+}
+rb_encoding *rb_enc_check(VALUE a,VALUE b) {
+    rb_encoding *enc=rb_enc_compatible(a,b);
+    if(enc)return enc;
+    rb_encoding *left=rb_enc_compatible(a,a), *right=rb_enc_compatible(b,b);
+    if(!left || !right)rb_raise(rb_eTypeError,"expected an object with an encoding");
+    const char *first=left==&ascii8bit ? "BINARY (ASCII-8BIT)" : left->name;
+    const char *second=right==&ascii8bit ? "BINARY (ASCII-8BIT)" : right->name;
+    sp_raise_cls("Encoding::CompatibilityError",sp_sprintf("incompatible character encodings: %s and %s",first,second));
+}
 rb_encoding *rb_enc_get(VALUE value) { return string_binary(value) ? &ascii8bit : &utf8; }
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
 VALUE rb_obj_encoding(VALUE value) {
@@ -1118,7 +1446,35 @@ static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
     return cext_str_new(bytes,len,to==&ascii8bit);
 }
 VALUE rb_str_encode(VALUE value,VALUE to,int flags,VALUE options) { (void)flags;(void)options;return string_in_encoding(value,encoding_of(to)); }
-VALUE rb_str_export_to_enc(VALUE value,rb_encoding *to) { return string_in_encoding(value,to); }
+/* Export keeps the original String on a conversion error. Binary export
+ * accepts the bytes as they stand, including non-ASCII text. */
+VALUE rb_str_conv_enc(VALUE value,rb_encoding *from,rb_encoding *to) {
+    if(!to)return value;
+    rb_encoding *current=rb_enc_get(value);
+    if(!from)from=current;
+    if(from==to)return value;
+    if(to!=&ascii8bit && to!=&utf8)rb_raise(rb_eNotImpError,"converting a String to %s is not supported",to->name);
+    if(to==&utf8) {
+        if(from!=&ascii8bit && from!=&usascii)rb_raise(rb_eNotImpError,"converting a String from %s is not supported",from->name);
+        if(!sp_str_ascii_only(RSTRING_PTR(value)))return value;
+    }
+    if(current==to)return value;
+    return rb_enc_associate(rb_str_dup(value),to);
+}
+VALUE rb_str_export(VALUE value) {
+    rb_encoding *to = rb_default_external_encoding();
+    const char *bytes = RSTRING_PTR(value);
+    rb_encoding *from = sp_str_ascii_name(bytes) ? &usascii : rb_enc_get(value);
+    if (from == to) return value;
+    if (to != &ascii8bit && to != &utf8 && to != &usascii)
+        rb_raise(rb_eNotImpError, "converting a String to %s is not supported", to->name);
+    /* Binary export preserves bytes. A failed conversion keeps the input. */
+    if (to != &ascii8bit && !sp_str_ascii_only(bytes)) return value;
+    VALUE exported = cext_str_new(bytes, RSTRING_LEN(value), to == &ascii8bit);
+    if (to == &usascii) sp_String_force_encoding(string(exported), SP_STR_US_ASCII);
+    return exported;
+}
+VALUE rb_str_export_to_enc(VALUE value,rb_encoding *to) { return rb_str_conv_enc(value,NULL,to); }
 static sp_String *string(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_STRBUF)return r.v.p;
@@ -1210,6 +1566,10 @@ unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *length,rb_enc
     if(length)*length=n;
     return cp;
 }
+VALUE rb_str_to_interned_str(VALUE value) {
+    if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
+    return sp_cext_value(sp_cext_intern_string(RSTRING_PTR(value)));
+}
 VALUE rb_str_new_frozen(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     sp_RbVal r=sp_cext_rbval(value);
@@ -1270,7 +1630,20 @@ long sp_cext_string_len(VALUE v) {
     if(sp_rbval_is_string(r))return (long)sp_str_byte_len(sp_rbval_string_bytes(r));
     return (long)string(v)->len;
 }
-VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
+/* The String keeps its encoding whatever the bytes, which are C's memory and have no header to ask */
+VALUE rb_str_cat(VALUE v,const char *s,long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    sp_String *to=string(v);
+    if(sp_String_is_immutable(to))sp_raise_frozen_str(to->data);
+    if(!len || !s) { sp_fd_sync_binary(to);return v; }
+    const int ascii=(to->len==0 || sp_fd_is_ascii7(to)) && len<=64 && sp_bytes_all_ascii7_small(s,(size_t)len);
+    if(len>INT64_MAX/2-64-to->len)rb_raise(rb_eArgError,"string size too big");
+    int64_t end=to->len+len;
+    sp_fd_append_len(to,s,len);
+    if(to->len!=end)rb_raise(rb_eNoMemError,"string allocation failed");
+    if(ascii)sp_fd_mark_ascii7(to);
+    return v;
+}
 VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
     if(!encoding)return rb_str_cat(value,bytes,len);
     sp_String *dest=string(value);
@@ -1312,7 +1685,12 @@ VALUE rb_str_times(VALUE str,VALUE count) {
 }
 extern sp_PolyArray *sp_StrArray_to_poly_handles(sp_StrArray *);
 VALUE rb_str_split(VALUE str,const char *sep) {
-    VALUE delim=rb_utf8_str_new_cstr(sep);
+    VALUE delim=rb_str_new_cstr(sep);
+    const char *text=RSTRING_PTR(str);
+    if(!sp_str_is_binary(text)&&!sp_str_ascii_only(text)&&!sp_str_ascii_only(RSTRING_PTR(delim))) {
+        sp_str_check_valid(text);
+        sp_str_enc_incompatible(0);
+    }
     sp_StrArray *parts=sp_str_split_drop_trailing(RSTRING_PTR(str),RSTRING_PTR(delim));
     return sp_cext_value(sp_box_poly_array(sp_StrArray_to_poly_handles(parts)));
 }
@@ -1381,6 +1759,15 @@ VALUE rb_str_substr(VALUE v,long beg,long len) {
 long rb_str_strlen(VALUE v) { return (long)sp_str_length(RSTRING_PTR(v)); }
 VALUE rb_str_length(VALUE v) { return LONG2NUM(rb_str_strlen(v)); }
 long rb_str_offset(VALUE v,long pos) { return (long)sp_utf8_byte_offset(RSTRING_PTR(v),pos); }
+/* Spinel's locale is UTF-8. Binary bytes outside ASCII cannot convert,
+ * so export returns the input unchanged as CRuby does. */
+VALUE rb_str_export_locale(VALUE v) {
+    if(rb_enc_get(v)==&utf8)return v;
+    const char *bytes=RSTRING_PTR(v);long len=RSTRING_LEN(v);
+    for(long i=0;i<len;i++)if((unsigned char)bytes[i]>=0x80)return v;
+    return cext_str_new(bytes,len,0);
+}
+VALUE rb_str_encode_ospath(VALUE path) { return path; }
 VALUE rb_str_dup(VALUE v) {
     const char *bytes=RSTRING_PTR(v);
     return string_like(bytes,RSTRING_LEN(v),bytes);
@@ -1393,6 +1780,7 @@ VALUE rb_str_subseq(VALUE v,long beg,long len) {
     const char *bytes=RSTRING_PTR(v);
     return string_like(bytes+beg,len,bytes);
 }
+VALUE rb_sym_to_s(VALUE symbol) { return rb_str_dup(rb_sym2str(symbol)); }
 VALUE rb_str_replace(VALUE v,VALUE from) {
     sp_String *s=writable_string(v);
     const char *bytes=RSTRING_PTR(from);
@@ -1466,19 +1854,38 @@ VALUE rb_hash_set_ifnone(VALUE hash,VALUE value) {
     sp_cext_hash_set_default(sp_cext_rbval(hash),sp_cext_rbval(value));
     return hash;
 }
+void sp_poly_hash_pair(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
+VALUE rb_extract_keywords(VALUE *hash) {
+    sp_RbVal source = sp_cext_rbval(*hash);
+    sp_int len = sp_cext_hash_len(source);
+    VALUE keywords = len ? Qfalse : *hash;
+    VALUE rest = Qfalse;
+    sp_RbVal key = sp_box_nil(), value = sp_box_nil();
+    SP_GC_ROOT_RBVAL(key);
+    SP_GC_ROOT_RBVAL(value);
+    for (sp_int i = 0; i < len; i++) {
+        sp_poly_hash_pair(source, i, &key, &value);
+        VALUE k = sp_cext_value(key);
+        VALUE *part = SYMBOL_P(k) ? &keywords : &rest;
+        if (!*part) *part = rb_hash_new();
+        rb_hash_aset(*part, k, sp_cext_value(value));
+    }
+    *hash = rest;
+    return keywords;
+}
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
 void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
-    sp_int len=sp_cext_hash_len(sp_cext_rbval(hash));
-    for(sp_int i=0;i<len;i++) {
-        sp_RbVal key,value;
-        sp_cext_hash_entry(sp_cext_rbval(hash),i,&key,&value);
+    (void)sp_cext_hash_len(sp_cext_rbval(hash));
+    int SP_CLEANUP(sp_hash_iter_leave) mark=sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER,sp_cext_rbval(hash).v.p,NULL);
+    sp_RbVal key,value;
+    while(sp_cext_hash_step(sp_cext_rbval(hash),mark,&key,&value)) {
         VALUE k=sp_cext_value(key);
         VALUE v=sp_cext_value(value);
         int answer=each(k,v,arg);
         if(answer==ST_STOP)break;
-        if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_DELETE and ST_REPLACE are not supported");
-        if(sp_cext_hash_len(sp_cext_rbval(hash))!=len)rb_raise(rb_eRuntimeError,"hash modified during iteration");
+        if(answer==ST_DELETE)sp_hash_transform_remove(sp_cext_rbval(hash),sp_cext_rbval(k));
+        else if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_REPLACE is not supported");
     }
 }
 VALUE rb_ary_new_capa(long capacity) {
@@ -1487,7 +1894,7 @@ VALUE rb_ary_new_capa(long capacity) {
     if(capacity>(1L<<20))capacity=(1L<<20);
     return sp_cext_value(sp_box_poly_array(capacity>0?sp_PolyArray_new_cap((sp_int)capacity):sp_PolyArray_new()));
 }
-VALUE rb_ary_push(VALUE v,VALUE item) { sp_PolyArray_push(array(v),sp_cext_rbval(item));return v; }
+VALUE rb_ary_push(VALUE v,VALUE item) { sp_cext_ary_push(sp_cext_rbval(v),sp_cext_rbval(item));return v; }
 VALUE rb_ary_cat(VALUE ary,const VALUE *items,long n) {
     if(n<0)rb_raise(rb_eArgError,"negative array size");
     sp_PolyArray *a=array(ary);
@@ -1514,9 +1921,7 @@ VALUE rb_ary_new_from_args(long n,...) {
     return sp_cext_value(sp_box_poly_array(a));
 }
 VALUE rb_ary_pop(VALUE v) {
-    sp_PolyArray *a=array(v);
-    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
-    return a->len ? sp_cext_value(a->data[--a->len]) : Qnil;
+    return sp_cext_value(sp_cext_ary_pop(sp_cext_rbval(v)));
 }
 VALUE rb_ary_shift(VALUE ary) {
     return sp_cext_value(sp_cext_ary_shift(array(ary)));
@@ -1532,14 +1937,7 @@ VALUE rb_ary_clear(VALUE ary) {
     return ary;
 }
 void rb_ary_store(VALUE v,long index,VALUE item) {
-    sp_PolyArray *a=array(v);
-    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
-    if(index<0)index+=a->len;
-    if(index<0)sp_raise_cls("IndexError","array index too small");
-    sp_RbVal value=sp_cext_rbval(item);
-    while(a->len<index)sp_PolyArray_push(a,sp_box_nil());
-    if(index==a->len)sp_PolyArray_push(a,value);
-    else { sp_gc_wb(a);a->data[index]=value; }
+    sp_cext_ary_store(sp_cext_rbval(v),index,sp_cext_rbval(item));
 }
 VALUE rb_ary_resize(VALUE ary,long size) {
     sp_PolyArray *a=array(ary);
@@ -1592,7 +1990,60 @@ VALUE rb_ary_replace(VALUE a,VALUE b) {
     sp_PolyArray_replace_from(array(a),sp_cext_rbval(b));
     return a;
 }
-VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
+void sp_hash_transform_remove(sp_RbVal, sp_RbVal);
+static void keyword_error(const char *kind,VALUE keys) {
+    VALUE names=rb_str_new_cstr("");
+    long n=RARRAY_LEN(keys);
+    for(long i=0;i<n;i++) {
+        VALUE name=rb_sprintf("%+"PRIsVALUE,rb_ary_entry(keys,i));
+        if(i)rb_str_cat_cstr(names,", ");
+        rb_str_cat(names,RSTRING_PTR(name),RSTRING_LEN(name));
+    }
+    rb_raise(rb_eArgError,"%s keyword%s: %"PRIsVALUE,kind,n>1 ? "s" : "",names);
+}
+static int keyword_key(VALUE key,VALUE value,VALUE keys) {
+    (void)value;
+    rb_ary_push(keys,key);
+    return ST_CONTINUE;
+}
+int rb_get_kwargs(VALUE hash,const ID *ids,int required,int optional,VALUE *values) {
+    int rest=optional<0,found=0;
+    if(rest)optional=-1-optional;
+    if(required<0 || required>INT_MAX-optional)rb_raise(rb_eArgError,"invalid keyword count");
+    int total=required+optional;
+    VALUE missing=Qnil;
+    for(int i=0;i<total;i++) {
+        if(i==required && !NIL_P(missing))break;
+        VALUE key=ID2SYM(ids[i]);
+        VALUE v=NIL_P(hash) ? Qundef : rb_hash_lookup2(hash,key,Qundef);
+        if(values)values[i]=v;
+        if(v!=Qundef) {
+            found++;
+            if(values)sp_hash_transform_remove(sp_cext_rbval(hash),sp_cext_rbval(key));
+        } else if(i<required) {
+            if(NIL_P(missing))missing=rb_ary_new();
+            rb_ary_push(missing,key);
+        }
+    }
+    if(!NIL_P(missing))keyword_error("missing",missing);
+    if(!rest && !NIL_P(hash) && RHASH_SIZE(hash)>(size_t)(values ? 0 : found)) {
+        /* A count-only call removes known keys only to report the unknown ones. */
+        if(!values) {
+            for(int i=0;i<total;i++)
+                sp_hash_transform_remove(sp_cext_rbval(hash),sp_cext_rbval(ID2SYM(ids[i])));
+        }
+        VALUE unknown=rb_ary_new();
+        rb_hash_foreach(hash,keyword_key,unknown);
+        keyword_error("unknown",unknown);
+    }
+    return found;
+}
+VALUE rb_hash_aref(VALUE hash,VALUE key) {
+    sp_RbVal h=sp_cext_rbval(hash), k=sp_cext_rbval(key);
+    if(sp_cext_hash_has_default_proc(h))
+        return sp_cext_value(call_ruby_unlocked(CEXT_HASH_GET, NULL, h, 1, &k, NULL, NULL));
+    return sp_cext_value(sp_cext_hash_get(h,k));
+}
 extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal,sp_RbVal);
 extern sp_RbVal sp_poly_slice_or_call(sp_RbVal,sp_RbVal,sp_RbVal);
 VALUE rb_ary_aref(int argc,const VALUE *argv,VALUE v) {
@@ -1604,11 +2055,42 @@ VALUE rb_ary_aref(int argc,const VALUE *argv,VALUE v) {
 }
 VALUE rb_ary_entry(VALUE v,long i) { return sp_cext_value(sp_cext_ary_get(sp_cext_rbval(v),i)); }
 long sp_cext_array_len(VALUE v) { return (long)sp_cext_ary_len(sp_cext_rbval(v)); }
+const VALUE *rb_array_const_ptr(VALUE v) {
+    long n=RARRAY_LEN(v);
+    VALUE handle;
+    VALUE *items=sp_cext_allocv(&handle,sizeof(*items),(size_t)n);
+    for(long i=0;i<n;i++)items[i]=rb_ary_entry(v,i);
+    return items;
+}
 ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);
 }
-const char *rb_id2name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
+const char *rb_id2name(ID id) {
+    const char *name = sp_sym_name_fn ? sp_sym_name_fn((sp_sym)id) : NULL;
+    return name == sp_str_empty ? NULL : name;
+}
+static const char *required_id_name(ID id) {
+    const char *name = rb_id2name(id);
+    if (!name) rb_raise(rb_eArgError, "unknown ID");
+    return name;
+}
+
+void rb_fd_fix_cloexec(int fd) {
+    int flags=fcntl(fd,F_GETFD);
+    if(flags<0)rb_bug("rb_fd_fix_cloexec: F_GETFD failed for %d: %s",fd,strerror(errno));
+    int want=fd<=2 ? flags & ~FD_CLOEXEC : flags | FD_CLOEXEC;
+    if(want!=flags && fcntl(fd,F_SETFD,want)<0)
+        rb_bug("rb_fd_fix_cloexec: F_SETFD failed for %d: %s",fd,strerror(errno));
+}
+int rb_cloexec_open(const char *path,int flags,mode_t mode) {
+    int fd=open(path,flags|O_CLOEXEC,mode);
+    if(fd>=0 && fd<=2)rb_fd_fix_cloexec(fd);
+    return fd;
+}
+int rb_cloexec_fcntl_dupfd(int fd,int minfd) { return fcntl(fd,F_DUPFD_CLOEXEC,minfd); }
+int rb_cloexec_dup(int fd) { return rb_cloexec_fcntl_dupfd(fd,3); }
+
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }
@@ -1733,16 +2215,23 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     }
     return dispatch(2, name, receiver, 1, &value, NULL);
 }
-VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, rb_id2name(id)); }
-VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, rb_id2name(id), value); }
+VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, required_id_name(id)); }
+VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, required_id_name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {
-    const char *name = rb_id2name(id);
+    const char *name = required_id_name(id);
     if (!hidden_ivar(name))
         rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
+VALUE rb_io_print(int argc, const VALUE *argv, VALUE io) {
+    if (!argc) rb_raise(rb_eNotImpError, "rb_io_print: the caller's $_ is unavailable");
+    ID write = rb_intern("write");
+    for (int i = 0; i < argc; i++) rb_funcall(io, write, 1, argv[i]);
+    if (sp_ors) rb_funcall(io, write, 1, sp_cext_value(sp_box_str_new(sp_ors)));
+    return Qnil;
+}
 static long init_constant_slot(VALUE receiver, ID id) {
-    char *full = qualified(receiver, rb_id2name(id));
+    char *full = qualified(receiver, required_id_name(id));
     long slot = -1;
     for (size_t i = init_path_count; i-- > 0;) {
         if (strcmp(init_paths[i].path, full)) continue;
@@ -1763,7 +2252,7 @@ static VALUE constant_get(VALUE receiver, ID id, int inherit) {
         }
         if (slot >= 0) return binding->constants[slot];
     }
-    return dispatch(3, rb_id2name(id), receiver, 0, NULL, NULL);
+    return dispatch(3, required_id_name(id), receiver, 0, NULL, NULL);
 }
 VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
@@ -1861,15 +2350,20 @@ static sp_RbVal catch_under(sp_RbVal tag, sp_RbVal (*fn)(void *), void *p) {
     if (!sp_cext_catch_fn || !sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
     return sp_cext_catch_fn(tag, fn, p);
 }
+VALUE rb_catch_obj(VALUE tag, rb_block_call_func_t fn, VALUE data) {
+    CatchBody body = {fn, tag, data};
+    return sp_cext_value(catch_under(sp_cext_rbval(tag), catch_body, &body));
+}
 VALUE rb_catch(const char *tag, rb_block_call_func_t fn, VALUE data) {
-    VALUE symbol = ID2SYM(rb_intern(tag));
-    CatchBody body = {fn, symbol, data};
-    return sp_cext_value(catch_under(sp_cext_rbval(symbol), catch_body, &body));
+    return rb_catch_obj(ID2SYM(rb_intern(tag)), fn, data);
+}
+void rb_throw_obj(VALUE tag, VALUE value) {
+    if (!sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
+    sp_cext_throw_fn(sp_cext_rbval(tag), sp_cext_rbval(value));
+    abort();
 }
 void rb_throw(const char *tag, VALUE value) {
-    if (!sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
-    sp_cext_throw_fn(sp_box_sym((sp_sym)rb_intern(tag)), sp_cext_rbval(value));
-    abort();
+    rb_throw_obj(ID2SYM(rb_intern(tag)), value);
 }
 /* rb_block_call runs its call under a catch whose tag is the block call
  * itself, so rb_iter_break leaves the iteration as a Ruby break does: the
@@ -1897,7 +2391,7 @@ VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block
     sp_Proc *block = callback_proc(fn, data);
     SP_GC_ROOT(block);
     sp_RbVal tag = sp_box_obj(block->cap, SP_BUILTIN_OBJECT);
-    IterCall call = {receiver, rb_id2name(id), argc, argv, block, tag, iteration};
+    IterCall call = {receiver, required_id_name(id), argc, argv, block, tag, iteration};
     IterCall *volatile outer = iteration;
     const int roots = sp_gc_nroots;
     jmp_buf frame;

@@ -74799,7 +74799,12 @@ static void mm_sends_gather(Compiler *c, NodeTable *nt) {
     s->n[s->len++] = n;
   }
 }
-/* Does subtree n put the local vn by: in an Array, a Hash or an instance variable, or with `<<` or push? */
+/* A call that puts its arguments by in a collection of its receiver's */
+static int mm_keeping_call(const char *nm) {
+  static const char *const K[] = { "<<", "push", "append", "unshift", "prepend", "insert", "add", "[]=", "store", NULL };
+  return nm && str_in(nm, K);
+}
+/* Does subtree n put the local vn by: in an Array, a Hash or an instance variable, or with a call such as `<<` or `[]=`? */
 static int mm_puts_by(const NodeTable *nt, int n, const char *vn) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
@@ -74808,7 +74813,7 @@ static int mm_puts_by(const NodeTable *nt, int n, const char *vn) {
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
     int an = 0;
-    const int *av = cn && (sp_streq(cn, "<<") || sp_streq(cn, "push")) ? nt_call_args(nt, n, &an) : NULL;
+    const int *av = mm_keeping_call(cn) ? nt_call_args(nt, n, &an) : NULL;
     for (int i = 0; i < an; i++)
       if (nt_kind(nt, av[i]) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, av[i], "name"), vn)) return 1;
   }

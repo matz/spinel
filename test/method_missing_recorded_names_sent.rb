@@ -30,3 +30,25 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# kept by a Hash's store, or by another call that puts it by
+class Table
+  def initialize = @calls = {}
+  def method_missing(name, *args)
+    @calls[name] = args
+    self
+  end
+  def respond_to_missing?(*) = true
+  def replay(target) = @calls.reduce(target) { |t, (n, a)| t.public_send(n, *a) }
+end
+p Table.new.rjust(6, ".").swapcase.tr("B", "b").replay("abc"), Table.new.rotate(1).last(2).replay([1, 2, 3])
+class Names
+  def initialize = @names = []
+  def method_missing(name)
+    @names.append(name)
+    self
+  end
+  def respond_to_missing?(*) = true
+  def replay(target) = @names.reduce(target) { |t, n| t.public_send(n) }
+end
+p Names.new.succ.next.chop.replay("az"), Names.new.minmax.sum.pred.replay([4, 9])

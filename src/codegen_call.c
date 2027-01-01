@@ -22933,10 +22933,6 @@ int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Bu
   if (g_argov.n > argov_mark) view_unbind(argov_mark);
   return 0;
 }
-/* nonzero while a setter call is re-entered for its own emission, its value
-   already arranged (the `def x=` value-position arm); the emission may go
-   through a copy of the node, so a depth rather than the node id */
-/* g_setter_value_inner lives in g_cg.arm (codegen_internal.h) */
 
 /* Every String a call's operands convert to is declared in a rooted temp in
    front of the call, inside one statement expression, so a #to_path that
@@ -24391,7 +24387,7 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
 
 /* The call at the root of call id's receiver when that is a path of constants (`own(x)::Inner`) the plan resolves
    to one class method with no read of the receiver, else -1 */
-static int call_recv_path_root_call(Compiler *c, int id) {
+int call_recv_path_root_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
   if (r < 0 || nt_kind(nt, r) != NK_ConstantPathNode) return -1;
@@ -25464,6 +25460,8 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a class method called through a path that starts with a call (`own(x)::Inner.hi`): the plan binds the method
      by the class the path names, and the receiver is not emitted, so the call under it runs here */
   int root = call_recv_path_root_call(c, id);
+  /* (the writer's call of an assignment, which ran it: emit_setter_assign_value) */
+  if (g_arm.effect_id == id) root = -1;
   if (root >= 0) { buf_puts(b, "("); emit_path_root_effect(c, root, b); buf_puts(b, ", "); }
   emit_call_unwrapped(c, id, b);
   if (root >= 0) buf_puts(b, ")");

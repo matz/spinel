@@ -14138,6 +14138,8 @@ sp_RbVal sp_poly_arr_take_m(sp_RbVal v, sp_int n, int promote) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p &&
       !sp_srange_value(v.v.p).last && !sp_srange_value(v.v.p).sym)
     return sp_box_str_array(sp_srange_first_n(v, n, 1));
+  /* (a Range of Symbols answers Symbols, through the Enumerator of its walk) */
+  if (sp_poly_srange_endless(v)) v = sp_box_obj(sp_srange_endless_enum(v, 1), SP_BUILTIN_ENUMERATOR);
   /* an Enumerator runs only as far as n: an endless one never ends */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
     return sp_box_poly_array(sp_enum_take_boxed(v, n));

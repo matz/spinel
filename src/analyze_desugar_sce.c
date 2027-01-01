@@ -2375,7 +2375,7 @@ static int dmu_defines(const NodeTable *nt, int node, int want) {
       if (an != 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
       if (want & DMU_DEFINES) n = 1;
     }
-    else if (nm && sp_streq(nm, "define_singleton_method") && (want & DMU_DEFINES)) {
+    else if (nm && sp_streq(nm, "define_singleton_method") && (want & DMU_DEFINES) && !prog_defines_method_named(nt, nm)) {
       /* (the frame's own class method: `define_singleton_method("from_#{u}") { }`) */
       int an = 0, recv = nt_ref(nt, node, "receiver"), blk = nt_ref(nt, node, "block");
       (void)nt_call_args(nt, node, &an);
@@ -2562,7 +2562,7 @@ static void dmu_fold_names(Compiler *c, int node) {
   const char *fn = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   int fr = fn ? nt_ref(nt, node, "receiver") : -1;
   if (fn && ((sp_streq(fn, "define_method") && fr < 0) || sp_streq(fn, "const_set") ||
-             (sp_streq(fn, "define_singleton_method") && (fr < 0 || nt_kind(nt, fr) == NK_SelfNode)))) {
+             (sp_streq(fn, "define_singleton_method") && (fr < 0 || nt_kind(nt, fr) == NK_SelfNode) && !prog_defines_method_named(nt, fn)))) {
     int args = nt_ref(nt, node, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     NodeKind k = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;

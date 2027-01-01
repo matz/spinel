@@ -1,0 +1,18 @@
+[package]
+name = "nokogiri"
+
+# Pre-installed spin package: ships with the compiler, versioned with it.
+# `require "nokogiri"` -- nokogiri 1.20.0 (vendored, MIT, LICENSE), its C
+# extension compiled from source against the system libxml2, libxslt and
+# libexslt (pkg-config) by the C extension layer (#7210), with the gumbo
+# HTML5 parser nokogiri ships compiled beside it (ext/gumbo, Apache-2.0).
+# The HAVE_* flags are what the gem's extconf.rb sets for libxml2 2.14 or later.
+
+[cext.nokogiri]
+init = "Init_nokogiri"
+require = "nokogiri/nokogiri"
+sources = ["ext/nokogiri/*.c", "ext/gumbo/*.c"]
+cflags = ["-Iext/nokogiri", "-Iext/gumbo", "-DHAVE_XMLCTXTSETOPTIONS", "-DHAVE_XMLCTXTGETOPTIONS", "-DHAVE_XMLSWITCHENCODINGNAME", "-DHAVE_XMLADDIDSAFE", "-DHAVE_RB_CATEGORY_WARNING"]
+libs = ["libxml-2.0", "libxslt", "libexslt"]
+# What Init runs of the libraries, as CRuby runs it; NOKOGIRI_LIBXML_MEMORY_MANAGEMENT picks libxml2's allocator
+init_imports = ["getenv", "xmlMemSetup", "xmlInitParser", "exsltRegisterAll", "xmlHasFeature", "xsltExtModuleFunctionLookup"]

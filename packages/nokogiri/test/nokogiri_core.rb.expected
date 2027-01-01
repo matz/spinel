@@ -1,0 +1,54 @@
+library
+book,book,magazine
+2
+b1,b2
+Dune,Solaris
+12.50
+en
+Wired
+22.49
+2.0
+{"xmlns:dc" => "http://purl.org/dc/elements/1.1/"}
+0
+b2
+library
+library,document
+title,price
+/library/book[1]
+id,lang
+true
+false
+<library xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <book lang="de"><dc:title>Dune</dc:title><cost>10</cost><year>1965 &amp; &lt;later&gt;</year></book>
+  <novel id="b2" lang="pl"><dc:title>Solaris</dc:title><price>12.50</price></novel><book id="b3"><title>Neuromancer</title></book>
+  <!-- a comment -->
+  
+</library>
+1:3
+SyntaxError 1
+T
+/i.png
+1|2|3
+2
+3
+1
+a b
+/x
+One<br>two
+<ul class="list">
+<li data-n="1">1</li>
+<li data-n="2">2</li>
+<li data-n="3">3</li>
+</ul>
+Onetwo123 link
+3
+bold
+<b>bold</b> and <i>it</i>
+x,y
+<x a="1"/><y/>
+3
+1
+3
+3,2,1
+2
+Array

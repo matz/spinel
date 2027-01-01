@@ -143,11 +143,11 @@ endif
 ifeq ($(origin SP_ORIG_LIBRARY_PATH),undefined)
   export SP_ORIG_LIBRARY_PATH := $(LIBRARY_PATH)
 endif
-SP_PROBE_VARS := OPENSSL_AVAILABLE OPENSSL_PREFIX OPENSSL_CPPFLAGS OPENSSL_LDFLAGS LIBFFI_CPPFLAGS LIBFFI_LIBDIR FFI_AVAILABLE SQLITE3_CFLAGS SQLITE3_LIBS SQLITE3_AVAILABLE RT_NO_SPEC_CALLS
+SP_PROBE_VARS := OPENSSL_AVAILABLE OPENSSL_PREFIX OPENSSL_CPPFLAGS OPENSSL_LDFLAGS LIBFFI_CPPFLAGS LIBFFI_LIBDIR FFI_AVAILABLE SQLITE3_CFLAGS SQLITE3_LIBS SQLITE3_AVAILABLE LIBXML2_AVAILABLE RT_NO_SPEC_CALLS
 SP_PROBE_OVERRIDDEN := $(filter-out undefined file,$(foreach v,$(SP_PROBE_VARS),$(origin $(v))))
 SP_USE_PROBE_CACHE := $(if $(SP_PROBE_CACHE),$(if $(filter openssl-prefix-show,$(MAKECMDGOALS)),,$(if $(SP_PROBE_OVERRIDDEN),,1)))
 SP_PROBE_SRC_FILES := $(sort $(filter-out lib/spinel_rt_responds_generated.h,$(wildcard lib/*.h lib/spinel/*.h packages/openssl/*.[ch] packages/ffi/*.[ch])) $(PLATFORM_HDRS))
-SP_PROBE_KEY := $(if $(SP_USE_PROBE_CACHE),$(shell { printf '%s\n' '$(subst ','\'',$(CC)|$(SEC_FLAGS)|$(PLATFORM_FLAGS)|$(SPINEL_INT_BITS)|$(HOST_UNAME)|$(SP_ORIG_CPATH)|$(SP_ORIG_LIBRARY_PATH)|$(C_INCLUDE_PATH)|$(SDKROOT)|$(HOMEBREW_PREFIXES)|$(HOMEBREW_PREFIX)|$(PKG_CONFIG_PATH)|$(PKG_CONFIG_LIBDIR)|$(PATH))'; cat $(SP_PROBE_SRC_FILES) 2>/dev/null; } | cksum | awk '{print $$1 "-" $$2}'))
+SP_PROBE_KEY := $(if $(SP_USE_PROBE_CACHE),$(shell { printf '%s\n' '$(subst ','\'',$(SP_PROBE_VARS)|$(CC)|$(SEC_FLAGS)|$(PLATFORM_FLAGS)|$(SPINEL_INT_BITS)|$(HOST_UNAME)|$(SP_ORIG_CPATH)|$(SP_ORIG_LIBRARY_PATH)|$(C_INCLUDE_PATH)|$(SDKROOT)|$(HOMEBREW_PREFIXES)|$(HOMEBREW_PREFIX)|$(PKG_CONFIG_PATH)|$(PKG_CONFIG_LIBDIR)|$(PATH))'; cat $(SP_PROBE_SRC_FILES) 2>/dev/null; } | cksum | awk '{print $$1 "-" $$2}'))
 SP_USE_PROBE_CACHE := $(if $(SP_PROBE_KEY),$(SP_USE_PROBE_CACHE))
 ifneq ($(SP_USE_PROBE_CACHE),)
   -include $(SP_PROBE_CACHE)
@@ -202,6 +202,8 @@ ifneq ($(if $(SP_USE_PROBE_CACHE),$(strip $(SP_CACHED_PROBE_KEY)),__no_cache__),
   SQLITE3_CFLAGS := $(shell pkg-config --cflags sqlite3 2>/dev/null)
   SQLITE3_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
   SQLITE3_AVAILABLE := $(shell $(SP_ORIG_ENV_SH) d=$$(mktemp -d) && printf '\043include <sqlite3.h>\nint main(void){return sqlite3_libversion_number()==0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(SQLITE3_CFLAGS) $$d/p.c $(SQLITE3_LIBS) -o $$d/p >/dev/null 2>&1 && echo yes; rm -rf $$d)
+  # nokogiri's extension: libxml2 2.13 or later (xmlCtxtSetOptions), libxslt and libexslt
+  LIBXML2_AVAILABLE := $(shell $(SP_ORIG_ENV_SH) pkg-config --atleast-version=2.13 libxml-2.0 2>/dev/null && pkg-config --exists libxslt libexslt 2>/dev/null && echo yes)
   # GCC 16 at -O2 turns a call through a function pointer loaded from a structure
   # into a direct reference to the function it guesses is stored there. The
   # reference holds the function's section in the link: through a Hash's default
@@ -223,6 +225,7 @@ ifneq ($(if $(SP_USE_PROBE_CACHE),$(strip $(SP_CACHED_PROBE_KEY)),__no_cache__),
       printf 'SQLITE3_CFLAGS := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_CFLAGS))'; \
       printf 'SQLITE3_LIBS := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_LIBS))'; \
       printf 'SQLITE3_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_AVAILABLE))'; \
+      printf 'LIBXML2_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(LIBXML2_AVAILABLE))'; \
       printf 'RT_NO_SPEC_CALLS := %s\n' '$(call sp_mk_sh_val,$(RT_NO_SPEC_CALLS))'; \
     } > "$$t" && mv "$$t" '$(subst ','\'',$(SP_PROBE_CACHE))' || rm -f "$$t" ) 2>/dev/null)
   endif
@@ -292,8 +295,12 @@ BUNDLED_CEXT_PKGS := racc
 ifeq ($(SQLITE3_AVAILABLE),yes)
 BUNDLED_CEXT_PKGS += sqlite3
 endif
+# nokogiri's is built where pkg-config finds libxml2 2.13+, libxslt and libexslt
+ifeq ($(LIBXML2_AVAILABLE),yes)
+BUNDLED_CEXT_PKGS += nokogiri
+endif
 BUNDLED_CEXT_STAMPS := $(foreach p,$(BUNDLED_CEXT_PKGS),packages/$(p)/build/cext/complete)
-BUNDLED_CEXT_LOADERS := packages/racc/racc/cparse.rb packages/sqlite3/sqlite3/sqlite3_native.rb
+BUNDLED_CEXT_LOADERS := packages/racc/racc/cparse.rb packages/sqlite3/sqlite3/sqlite3_native.rb packages/nokogiri/nokogiri/nokogiri.rb
 define BUNDLED_CEXT_RULE
 packages/$(1)/build/cext/complete: packages/$(1)/spin.toml $$(wildcard packages/$(1)/ext/*.c packages/$(1)/ext/*/*.c packages/$(1)/ext/*/*.h) bin/spinel-cext-build lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a tools/cext-build.rb tools/cext-record.rb tools/cext/recorder.c include/ruby.h include/ruby/spinel_record.h include/ruby/encoding.h
 	bin/spinel-cext-build --bundle packages/$(1) packages/$(1)/build/cext "$$(CC)"

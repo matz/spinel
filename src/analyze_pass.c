@@ -24553,6 +24553,7 @@ static int spliced_rest_join(Compiler *c, int call_id, int mi, const int *argv, 
     NodeKind ak = nt_kind(nt, argv[s]);
     if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ForwardingArgumentsNode) { j = TY_POLY; break; }
     TyKind t = infer_type(c, argv[s]);
+    if (t == TY_UNKNOWN && node_is_empty_container(c, argv[s])) t = TY_POLY;
     if (t == TY_UNKNOWN) continue;
     if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING) || value_may_be_range(c, argv[s])) { j = TY_POLY; break; }
     j = j == TY_UNKNOWN || j == t ? t : TY_POLY;

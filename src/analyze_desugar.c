@@ -37528,6 +37528,7 @@ static void hwi_write_params(Compiler *c, int blk) {
   for (int j = base; j < nt->count; j++) c->nscope[j] = bscope;
 }
 
+static int od_no_body(NodeTable *nt, int id, const char *cnt, int want);
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` (or
    define_singleton_method's) in a class or module body, where <proc> is a
    value only the run holds (a call's result, a constant, an ivar): the
@@ -37559,6 +37560,9 @@ static void hwi_write_params(Compiler *c, int blk) {
 
      $__spinel_dmp_T = <method>
      define_singleton_method(:m) { |*a, **k, &b| $__spinel_dmp_T.call(*a, **k, &b) }
+
+   A `&` of a value that may be nil raises CRuby's ArgumentError for it,
+   behind the store: `$__spinel_dmp_T ? nil : raise(...)`.
 
    Any other Method or UnboundMethod maker's value is left to the routes
    that take it. A define_singleton_method on another receiver than self
@@ -37631,7 +37635,7 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
   int st = nt_ref(tmp, tmp->root_id, "statements");
   int ns = 0; const int *ss = st >= 0 ? nt_arr(tmp, st, "body", &ns) : NULL;
   if (ns != 2 + keyed) { nt_free(tmp); return 0; }
-  int pre[2] = { -1, -1 }, npre = 1 + keyed;
+  int pre[3] = { -1, -1, -1 }, npre = 1 + keyed;
   for (int k = 0; k < npre; k++) pre[k] = comp_import_subtree(c, tmp, ss[k]);
   int pc = comp_import_subtree(c, tmp, ss[npre]);
   nt_free(tmp);
@@ -37662,6 +37666,14 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
     int ib = pbn == 1 ? nt_ref(nt, pbs[0], "receiver") : -1;
     int ian = 0; const int *iav = ib >= 0 ? nt_call_args(nt, ib, &ian) : NULL;
     if (ian != 2 || nt_kind(nt, iav[0]) != NK_LocalVariableReadNode || nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+  }
+  /* (`&nil` is no block at all) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && !meth && !keyed && !dmp_local_holds_proc(c, nt, body, i, src)) {
+    int base = nt->count;
+    int rd = in_def ? ast_lvar_read(nt, g) : nt_new_node(nt, "GlobalVariableReadNode");
+    if (!in_def) nt_node_set_str(nt, rd, "name", g);
+    pre[npre++] = mm_if_call(nt, id, rd, nt_new_node(nt, "NilNode"), od_no_body(nt, id, NULL, 0), NULL);
+    for (int j = base; j < nt->count; j++) nt_copy_loc(nt, j, id);
   }
   comp_grow_node_arrays(c);
   for (int k = 0; k < npre; k++) nt_node_set_int(nt, pre[k], "dmp_write", 1);
@@ -71932,6 +71944,65 @@ int desugar_object_definers(Compiler *c) {
       changed = 1;
     }
   od_facts_free(&f);
+  free(par);
+  return changed;
+}
+/* Is self a class or module at define_method call id, which stands on it: in the body of a `class` or `module`, in a
+   def of its class side, or in a block there whose self is the same? */
+static int od_self_is_module(const NodeTable *nt, const int *par, int id) {
+  for (int c = id, p = par[id]; p >= 0; c = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode) return 1;
+    if (k == NK_SingletonClassNode) return nt_kind(nt, nt_ref(nt, p, "expression")) == NK_SelfNode;
+    if (k == NK_DefNode) {
+      int r = nt_ref(nt, p, "receiver"), q = r < 0 ? par[p] : -1;
+      if (q >= 0 && nt_kind(nt, q) == NK_StatementsNode) q = par[q];
+      /* (`def self.m`, or a def in `class << self`) */
+      if (r >= 0 ? nt_kind(nt, r) != NK_SelfNode : q < 0 || nt_kind(nt, q) != NK_SingletonClassNode) return 0;
+    }
+    else if (k == NK_CallNode && nt_ref(nt, p, "block") == c && nt_kind(nt, c) == NK_BlockNode) {
+      const char *nm = nt_str(nt, p, "name");
+      if (!nm || is_eval_exec_family(nm) || is_send_family(nm) || sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) return 0;
+    }
+  }
+  return 0;
+}
+/* `define_method(:m)` and `define_singleton_method(:m)` with no block, or with `&nil`, as a class macro's copy has it
+   where its caller gives no block: `(name; raise(ArgumentError, ...))`. Left as it was, the call made no method, or
+   one with no body, and nothing raised. */
+int desugar_blockless_definers(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, *par = NULL;
+  static const char *const names[] = { "define_method", "define_singleton_method", NULL };
+  for (int q = 0; names[q]; q++) {
+    int own = -1;
+    for (int id = an_calls_named_first(c, names[q]), next; id >= 0; id = next) {
+      next = an_calls_named_next(id);
+      if (id >= n0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+      int an = 0, recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), on_self = od_on_self(nt, recv);
+      const int *av = nt_call_args(nt, id, &an);
+      if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_KeywordHashNode) continue;
+      if (blk >= 0) {
+        int ex = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+        if (ex < 0 || nt_kind(nt, ex) != NK_NilNode) continue;
+      }
+      if (!on_self && (q == 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)))) continue;
+      if (own < 0) own = od_binds_name(nt, n0, names[q]);
+      if (own) break;
+      if (!par) par = an_build_parent_index(nt, n0);
+      if (!par) return changed;
+      if (q == 0 && !od_self_is_module(nt, par, id)) continue;
+      int st[3], ns = 0, base = nt->count;
+      if (!on_self) st[ns++] = recv;
+      od_operand(nt, av[0], st, &ns);
+      st[ns++] = od_no_body(nt, id, NULL, 0);
+      int body = ast_stmts(nt, st, ns);
+      for (int j = base; j < nt->count; j++) nt_copy_loc(nt, j, id);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", body);
+      changed = 1;
+    }
+  }
   free(par);
   return changed;
 }

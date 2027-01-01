@@ -158,3 +158,22 @@ end
 def help_f(a, k) = a.fetch(k) { begin; return; rescue; check(false); end }
 t { help_f([1.5], 0) }
 t { help_f([1.5], 3) }
+
+# a redo runs the block again
+def redo_a(a, k)
+  n = 0
+  a.fetch(k) { n += 1; redo if n < 3; puts n; return }
+end
+def redo_b(a, k)
+  n = 0
+  a.fetch(k) { n += 1; redo if n < 3; begin; raise "q"; rescue; check(false); end }
+end
+def redo_c(h, k)
+  n = 0
+  h.fetch(k) { n += 1; redo if n < 3; raise "n#{n}" }
+end
+[1, 5].each do |k|
+  t { redo_a([7, 8], k) }
+  t { redo_b([7, 8], k) }
+  t { redo_c({ 1 => 2 }, k) }
+end

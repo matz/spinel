@@ -120,3 +120,10 @@ lead
 nil
 1.5
 nil
+8
+8
+2
+3
+nil
+RuntimeError: check
+RuntimeError: n3

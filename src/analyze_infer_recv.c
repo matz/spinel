@@ -583,12 +583,13 @@ static int value_comes_leaf(const VpLeaf *lf, void *ud) {
          (program_has_basic_object(c) && elab_names_method(c, "method_missing"));
 }
 /* Does literal block blk, which answers a miss (`h.fetch(k) { raise KeyError }`), never hand its call a value: does each
-   of its last values raise, exit or return (cplan_diverges)? The call is then the element alone. One with a `next` or a
-   `break` anywhere in it is not asked. */
+   of its last values raise, exit or return (cplan_diverges)? The call is then the element alone. One with a `next`, a
+   `break` or a `redo` anywhere in it is not asked. */
 int miss_block_gives_no_value(Compiler *c, int blk) {
   const NodeTable *nt = c->nt;
   int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
-  if (body < 0 || nt_subtree_has_kind(nt, body, NK_NextNode) || nt_subtree_has_kind(nt, body, NK_BreakNode)) return 0;
+  if (body < 0 || nt_subtree_has_kind(nt, body, NK_NextNode) || nt_subtree_has_kind(nt, body, NK_BreakNode) ||
+      nt_subtree_has_kind(nt, body, NK_RedoNode)) return 0;
   ValueComes v = { c, nt_is_block_kind(nt_kind(nt, for_frame_of(nt, comp_parent_map(c), blk))) };
   return !for_each_value_position(nt, body, VP_AND_LEFT | VPS_ALL, value_comes_leaf, &v);
 }

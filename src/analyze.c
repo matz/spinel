@@ -2471,6 +2471,19 @@ void compute_reachable(Compiler *c, int typed) {
   }
   cr_implied_end();
 }
+/* May a <=> of the program's answer an object: a def of the name, from scope s on by link, or a method an alias names
+   so? Comparable reads the answer through its > and < (rb_cmpint, sp_poly_cmp_ans), which the program need not name. */
+static int cr_cmp_answers_object(Compiler *c, int typed, int s, const int *link) {
+  for (; s >= 0; s = link[s])
+    if (!typed || ty_is_object(c->scopes[s].ret) || c->scopes[s].ret == TY_POLY) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int i = 0; i < c->classes[k].naliases; i++) {
+      if (!c->classes[k].alias_new[i] || !sp_streq(c->classes[k].alias_new[i], "<=>")) continue;
+      int mi = comp_method_in_chain(c, k, "<=>", NULL);
+      if (mi >= 0 && (!typed || ty_is_object(c->scopes[mi].ret) || c->scopes[mi].ret == TY_POLY)) return 1;
+    }
+  return 0;
+}
 typedef struct {
   Compiler *c;
   int typed;
@@ -2998,6 +3011,7 @@ static void cr_mark_implicit_ast_calls(CrReachCtx *R) {
         if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Range")) { has_range = 1; break; }
     if (has_range) { cr_mark_name(R, "coerce"); cr_mark_name(R, "<=>"); }
   }
+  if (cr_cmp_answers_object(c, typed, cr_sn_first(R, "<=>"), R->sn_link)) { cr_mark_name(R, ">"); cr_mark_name(R, "<"); }
   cr_drain_bfs(R);
 
   if (cr_nt_has_kind(nt, NK_ArrayPatternNode) || cr_nt_has_kind(nt, NK_FindPatternNode))
@@ -3074,7 +3088,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     else if (sp_streq(nm, "Rational") && nt_ref(nt, id, "receiver") < 0) has_krat = 1;
     else if (sp_streq(nm, "Float")) has_kflt = 1;
     else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || (!has_hmerge && sub_with_replacement(nt, id, nm)) || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
-             sp_streq(nm, "replace") ||
+             sp_streq(nm, "replace") || nt_is_hash_brackets(nt, id) ||
              ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "arguments") >= 0) ||
              sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
     else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
@@ -16791,12 +16805,14 @@ static int pf_in_class_dispatch(Compiler *c, const Scope *src) {
   if (src->is_cmethod || sp_streq(src->name, "initialize")) return 0;
   /* a Struct's generated each/each_pair is copied into every struct class, so
      a struct subclass always "overrides" it; those copies are one method, and
-     their bodies read desugared accumulators a clone does not carry */
-  if (c->classes[src->class_id].is_struct) return 0;
+     their bodies read desugared accumulators a clone does not carry. One the
+     program wrote is another method, which such a copy needs a clone beside */
+  int made = c->classes[src->class_id].is_struct && scope_is_struct_synth(c, src->idx);
   for (int k = 0; k < c->nclasses; k++) {
     if (k == src->class_id) continue;
     if (!is_descendant(c, k, src->class_id) && !is_descendant(c, src->class_id, k)) continue;
-    if (comp_method_in_class(c, k, src->name) >= 0) return 1;
+    int kmi = comp_method_in_class(c, k, src->name);
+    if (kmi >= 0 && !(made && scope_is_struct_synth(c, kmi))) return 1;
     /* (an alias bound by name in a class below stands as that class's own method: over src's, or as src under the
        name of another method above) */
     const ClassInfo *kc = &c->classes[k];
@@ -22279,16 +22295,25 @@ const int *an_instance_lookup_prelude(Compiler *c, int site, int *count) {
   return body;
 }
 
-/* The names a method of the program's with no named `&` parameter answers
-   to: its def's, and any an alias, or an alias of that one, gives it. */
-static void bo_dropping_names(Compiler *c, ANameHash *names) {
+/* A method without a named & parameter may drop the block operand.
+   One with defaults can run them before the operand is bound. Hold an
+   acting block before either kind of call, including through aliases. */
+static int bo_has_defaults(const NodeTable *nt, int params) {
+  int child;
+  for (NtChildIter it = nt_children(nt, params); nt_child_next(nt, &it, &child); ) {
+    NodeKind k = nt_kind(nt, child);
+    if (k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) return 1;
+  }
+  return 0;
+}
+static void bo_ordered_names(Compiler *c, ANameHash *names) {
   const NodeTable *nt = c->nt;
   anh_add(names, "");   /* (no name: the set is collected) */
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn || anh_has(names, dn)) continue;
     int params = nt_ref(nt, d, "parameters"), bp = params >= 0 ? nt_ref(nt, params, "block") : -1;
-    if (bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode && nt_str(nt, bp, "name")) continue;
+    if (bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode && nt_str(nt, bp, "name") && !bo_has_defaults(nt, params)) continue;
     anh_add(names, dn);
   }
   for (int i = 0; i < names->n; i++)
@@ -22316,16 +22341,15 @@ static int bo_calls_builtin(Compiler *c, int id, const char *name) {
   return !self || self->class_id < 0 ||
          (!act_has_override(c, self->class_id, name, self->is_cmethod) && !act_has_override(c, self->class_id, name, 0));
 }
-/* May call `id` reach a method of the program's that takes no `&` parameter,
-   and so leave its acting block expression `be` (-1 for none) unrun: a call
-   of one of `names` (bo_dropping_names, collected at the first ask), or a
-   send of a name the run gives. Any other call keeps its form: a builtin's
+/* Can call `id` drop its acting block operand or bind defaults first?
+   Check dynamic sends, methods with ordered operands and builtins
+   that can ignore a block. Any other call keeps its form: a builtin's
    (`puts("a", &e)`, `attr_reader(:a, &e)`, `Struct.new(:a, &e)`) is known
    by it, in parentheses no more, and so is a call `defined?` reads. Nor is
    a mixin or `binding`, which runs the operand or is refused for it, nor a
    sequence that ends in `true` or `false`, whose conversion is the
    literal's. */
-static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
+static int bo_needs_order(Compiler *c, int id, int be, ANameHash *names) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (be < 0 || !name || is_mixin_call(name) || sp_streq(name, "binding")) return 0;
@@ -22344,7 +22368,7 @@ static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
     name = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   }
   if (name) {
-    if (!names->n) bo_dropping_names(c, names);
+    if (!names->n) bo_ordered_names(c, names);
     /* (a builtin that takes the block and leaves it unused drops it in its arm, beside a method of the name that runs it) */
     if ((!anh_has(names, name) && !builtin_read_ignores_block(name)) || bo_calls_builtin(c, id, name)) return 0;
   }
@@ -22424,8 +22448,8 @@ static int bo_spreads_held(Compiler *c) {
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
    the order of function arguments to the compiler: `run(say(1), &blk(1))`
    printed the block's side effect first. When the block expression can act
-   and something ahead of it can too, or the method called may take no block
-   (bo_may_be_dropped), the call becomes
+   and something ahead of it can too, or the callee can drop it or run a default
+   (bo_needs_order), the call becomes
      (__bo_N_0 = recv; __bo_N_1 = arg; ...; __bo_N_b = expr; __bo_N_0.m(__bo_N_1, ..., &__bo_N_b))
    so the order is the statements'. A safe navigation guards the argument
    statements and call with a nil test on the held receiver. An operand
@@ -22464,11 +22488,18 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     /* `&s` reads s after the operands ahead of it, and one of them may
        rebind it (`m((s = :downcase), &s)`): a block made from it keeps what
        it read, so s is read in its turn */
-    int lread = nt_kind(nt, be) == NK_LocalVariableReadNode;
+    int read = nt_paren_single(nt, be);
+    int lread = nt_kind(nt, read) == NK_LocalVariableReadNode;
+    /* A default can invoke a closure which replaces the caller's block
+       variable. Snapshot a mutable read after the explicit arguments,
+       even when the call spells no assignment to it. */
+    int capture = (lread || nt_kind(nt, read) == NK_InstanceVariableReadNode) &&
+                  bo_read_rebound(c, read, id) &&
+                  (is_super ? !bo_in_defined(nt, id) : bo_needs_order(c, id, be, &names));
     int ign = !seq && !lread && !is_super && bo_builtin_ignores(c, id, be);
-    if (!seq && !lread && !ign && !bo_may_act(c, be)) continue;
+    if (!seq && !lread && !capture && !ign && !bo_may_act(c, be)) continue;
     /* An inlined parent can yield several times. Evaluate the block operand once, after the arguments. */
-    Scope *in = is_super && (seq || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
+    Scope *in = is_super && (seq || capture || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
     int wr = -1;
     int once = in && in->class_id >= 0 && class_super_index(c, in->class_id, &wr) >= 0;
     /* (`defined?` runs no operand, and answers for the bare `super` alone) */
@@ -22481,7 +22512,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     int ahead = bo_may_act(c, recv), plain = 1, last_kw_effect = -1;
     /* (the reads ahead the block expression may change: held in their turn) */
     int effect = !seq && !lread && bo_may_act(c, be) ? be : -1;
-    int rb_recv = bo_read_rebound(c, recv, effect), rebound = rb_recv;
+    int rb_recv = bo_read_rebound(c, recv, effect), rebound = rb_recv || capture;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av0[k]);
       if (ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
@@ -22505,8 +22536,8 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
       }
     }
     if (lread && !seq && !bo_may_act(c, be)) {
-      const char *bn = nt_str(nt, be, "name");
-      int rebinds = bn && rr_writes_var(nt, recv, "LocalVariable", bn);
+      const char *bn = nt_str(nt, read, "name");
+      int rebinds = capture || (bn && rr_writes_var(nt, recv, "LocalVariable", bn));
       for (int k = 0; bn && k < an && !rebinds; k++) rebinds = rr_writes_var(nt, av0[k], "LocalVariable", bn);
       if (!rebinds) continue;
     }
@@ -22516,9 +22547,9 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
        receiver and a literal name. */
     int lookup = !is_super && is_instance_method_name(nt_str(nt, id, "name"));
     /* An ordinary << can lower to a mutation that ignores the block, and
-       a method that takes none leaves the operand out of its call.
+       a method may drop the operand or run a default before it.
        Evaluate its block operand even when nothing ahead of it acts. */
-    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !ign && !once && !bo_may_be_dropped(c, id, effect, &names))) continue;
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !ign && !once && !bo_needs_order(c, id, effect, &names))) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
@@ -22534,18 +22565,23 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     if (!bo_hoist_init(&h, c, sc, id, seq, lread, nops)) { free(av); continue; }
     /* A sequence can reassign even a plain read: capture the receiver and
        arguments before it, inside the call's own evaluation site. */
-    int kw_effect = last_kw_effect >= 0 ? nt_argv_kwh(nt, av, an) : -1;
+    int kwh = nt_argv_kwh(nt, av, an);
+    int kw_effect = last_kw_effect >= 0 ? kwh : -1;
+    int late_splat = kwh >= 0 && blockarg_plain_read(nt, be) && call_reads_splat_late(c, av, an, kwh);
     int nrecv = bo_hoist(&h, recv, safe || rb_recv || bo_read_rebound(c, recv, kw_effect) || bo_later_arg_rebinds(c, recv, av, 0, an));
     int nhead = h.ns;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
       if (ak == NK_SplatNode) {
-        /* Expansion is part of evaluating the argument. Holding only the
-           source lets &expr mutate the elements or run before to_a.
-           Reuse [*source] lowering, leaving anonymous forwarding alone. */
-        if (nt_ref(nt, av[k], "expression") >= 0) {
-          int list = nt_new_node(nt, "ArrayNode");
-          nt_node_set_arr(nt, list, "elements", &av[k], 1);
+        /* Leave anonymous forwarding alone. An acting block operand
+           needs the expanded list before it can mutate the source. */
+        int x = nt_ref(nt, av[k], "expression");
+        if (x >= 0) {
+          /* With a plain block read and plain keywords, a lone splat
+             converts here but spreads after the following positionals.
+             Keep the converted Array itself for the argument binder. */
+          int late = late_splat && k + 2 < an;
+          int list = late ? sd_bcall(nt, "__splat_list", -1, &x, 1) : ast_array(nt, &av[k], 1);
           int held = bo_hoist(&h, list, 1);
           av[k] = nt_new_node(nt, "SplatNode");
           nt_node_set_ref(nt, av[k], "expression", held);
@@ -22591,7 +22627,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
         be = ps[pn - 1];
       }
     }
-    int nbe = bo_hoist(&h, be, 0);
+    int nbe = bo_hoist(&h, be, capture);
     if (ign) {
       h.stm[h.ns++] = bo_convert(nt, nbe);
       nt_node_set_ref(nt, id, "block", -1);
@@ -31977,6 +32013,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
   FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
   FP_MUT(undo_enum_direct_calls, ANPF_NONE),  /* __enum_m(x, a) { } -> x.m(a) { }, x boxed since */
+  FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self, ahead of the pass that gives an Enumerable call its self */
   FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
   FP_TREE(give_native_self_calls_a_receiver),  /* native class: implicit self -> self.m */
   FP_TREE(give_exception_self_calls_a_receiver),  /* exception class: message on implicit self -> self.message */
@@ -32034,7 +32071,6 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_open_block_ensure, ANPF_NONE),  /* File.open { } / Dir.open { } close on every exit */
   FP_MUT(desugar_dir_surface, ANPF_NONE),  /* Dir.foreach{} -> entries.each{}, chdir{} splice, ... */           /* C.class_eval { v } -> (->(){v}).call */
   FP_MUT(desugar_enumerable_chain, ANPF_NONE),  /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
-  FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self */
   FP_MUT(desugar_public_send_recv, ANPF_NONE),  /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
   FP_MUT(desugar_send_block_top_def, ANPF_NONE),  /* o.send(:top, a) { } -> (o; top(a) { }) */
   FP_MUT(desugar_record_value_aliases, ANPF_NONE),
@@ -32121,6 +32157,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_TREE(desugar_cmethod_cvar_reflection),  /* class_variable_get(:@@x) in def self.m -> K.class_variable_get */
   FP_MUT(desugar_array_at, ANPF_NONE),  /* a.at(i) -> a[i] */
   FP_MUT(desugar_array_first_last, ANPF_NONE),  /* arr.first -> arr[0], arr.last -> arr[-1] */
+  FP_MUT(desugar_hash_brackets_value, ANPF_NONE),  /* Hash[x], x no Array or Hash -> the runtime's reading of it */
   FP_MUT(desugar_to_h_block, ANPF_NONE),  /* recv.to_h{|e|[k,v]} -> recv.map{...}.to_h */
   FP_MUT(desugar_unpack_block, ANPF_NONE),  /* s.unpack(f){|v|..} -> (s.unpack(f).each{|v|..}; nil) */
   /* The callable pass holds effectful arguments ahead of &expr.
@@ -37226,6 +37263,12 @@ static void an_phase_value_types(Compiler *c) {
     else if (lt == TY_POLY) vt_drop_boxed_fact_classes(c, st[n - 1]);
   }
   vt_drop_init_self_captures(c);
+  /* a <=> that asks == again compares under the recursion guard
+     (sp_cmp_eq_outer), which knows an object by its address: each box of a
+     by-value one is a new object */
+  for (int q = 0; q < c->nclasses; q++)
+    if (c->classes[q].is_value_type && class_is_comparable(c, q) && ic_method_asks_eq(c, cplan_op_hook(c, q, "<=>", 1).mi))
+      c->classes[q].is_value_type = 0;
   /* a class whose ivars' listing order is observed and not proven keeps the
      rank of each first assignment (ivar_order), which a by-value struct
      cannot: it, and the value types of its family, take the pointer layout */

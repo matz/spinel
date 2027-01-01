@@ -1214,24 +1214,21 @@ static void emit_cdp_test(Compiler *c, const ConstDefinedPresence *p, Buf *b) {
   }
   if (total > 1) buf_puts(b, ")");
 }
-/* Evaluate the final segment `leaf` of a qualified path inside resolved class
-   `cur` (which does not fall back to Object unless `cur` is Object). */
 static void emit_const_defined_qual_leaf(Compiler *c, int cur, const char *leaf, int own, Buf *b) {
-  int obj_ci = comp_core_class(c, CORE_OBJECT);
-  if (cur == CG_OBJECT || (obj_ci >= 0 && cur == obj_ci)) {
-    int ok = own ? const_defined_own(c, cur, leaf) : const_defined_from(c, cur, leaf);
-    if (!ok) { buf_puts(b, "0"); return; }
-    ConstDefinedPresence cdp = const_defined_presence(c, cur, leaf, own);
-    if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
-    else buf_puts(b, "1");
-    const_defined_presence_free(&cdp);
-    return;
+  ConstDefinedLeaf p = const_defined_qualified_leaf(c, cur, leaf, own);
+  int fallback = p.fallback.always || cdp_has_check(&p.fallback);
+  if (fallback) buf_puts(b, "(");
+  if (cdp_has_check(&p.match)) emit_cdp_test(c, &p.match, b);
+  else buf_puts(b, p.match.always ? "1" : "0");
+  if (fallback) {
+    buf_puts(b, " || (!");
+    emit_cdp_test(c, &p.shadow, b);
+    if (!p.fallback.always) { buf_puts(b, " && "); emit_cdp_test(c, &p.fallback, b); }
+    buf_puts(b, "))");
   }
-  if (!const_defined_in_chain(c, cur, leaf, own)) { buf_puts(b, "0"); return; }
-  ConstDefinedPresence cdp = const_defined_presence_chain(c, cur, leaf, own);
-  if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
-  else buf_puts(b, "1");
-  const_defined_presence_free(&cdp);
+  const_defined_presence_free(&p.match);
+  const_defined_presence_free(&p.shadow);
+  const_defined_presence_free(&p.fallback);
 }
 /* Select each prefix segment of a qualified `const_defined?` path (`A::B::C`)
    at runtime: the first present candidate class takes precedence (hiding
@@ -9448,6 +9445,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT)) &&
                             !((rt == TY_PROC || rt == TY_CURRY) && comp_proc_method_redefined(c, name) &&
                               !comp_proc_call_runs_itself(c, id, name));
+        /* (nor past an undef on the receiver's class below Object) */
+        if (!planned && ty_is_object(rt) && cplan_undef_stops_object(c, id, ty_object_class(rt), name)) builtin_first = 1;
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (!planned && oc_mi3 >= 0 && root_guard_marked(c, name)) {
           if (g_arm.root_split == id + 1) oc_mi3 = -1;

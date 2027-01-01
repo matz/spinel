@@ -44999,11 +44999,13 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        raised NoMethodError for an Array's own tally */
     /* (and one with no receiver, `__send__(:partition) { }` in a class with an #each: it gets its self there) */
     /* (`send(:send, :tally)`: by the last name) */
-    if (cn0 && is_send_family(cn0)) {
+    /* (`recv.to_enum(:group_by).each { }` too, which desugar_to_enum makes `recv.group_by.each { }`) */
+    int te = cn0 && each_site && (sp_streq(cn0, "to_enum") || sp_streq(cn0, "enum_for")) && nt_ref(nt, cn0_call, "receiver") >= 0;
+    if (cn0 && (is_send_family(cn0) || te)) {
       int sac; const int *sav = nt_call_args(nt, cn0_call, &sac);
-      for (int k = 0; k < sac && is_send_family(cn0); k++) {
+      for (int k = 0; k < sac && (is_send_family(cn0) || (te && k == 0)); k++) {
         NodeKind sk = nt_kind(nt, sav[k]);
-        const char *sent = sk == NK_SymbolNode || sk == NK_StringNode ? sym_or_str_literal(nt, sav[k]) : NULL;
+        const char *sent = sk == NK_SymbolNode || (sk == NK_StringNode && !te) ? sym_or_str_literal(nt, sav[k]) : NULL;
         if (!sent) break;
         cn0 = sent;
         send_site = 1;

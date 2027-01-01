@@ -541,7 +541,6 @@ typedef struct {
 } CgKwCall;
 typedef struct {
   int ie_poly_node;
-  int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
@@ -1915,6 +1914,7 @@ void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, cons
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
 int setter_arg_rereads(Compiler *c, int arg);
+int call_recv_path_root_call(Compiler *c, int id);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */

@@ -32030,7 +32030,8 @@ static void cpoly_user_arms(Compiler *c, int id, const char *name, int argc, con
        dispatch writes after the user arms: no user arm for it */
     TyKind wret = repr_poly_result_slot(is_scalar_ret(ret) ? ret : TY_POLY);
     int wr_empty = is_setter_val && kws.pos_argc == 1 && kws.splat_a < 0 &&
-                   (atmp_ty[0] == TY_POLY || atmp_ty[0] == TY_POLY_POLY_HASH) && an_bare_empty_container(c, argv[0]);
+                   (atmp_ty[0] == TY_POLY || atmp_ty[0] == TY_POLY_ARRAY || atmp_ty[0] == TY_POLY_POLY_HASH) &&
+                   an_bare_empty_container(c, argv[0]);
     attr_wr = poly_writer_attr_arms(c, id, name, argc, kws.pos_argc, kws.kwh, kws.splat_a, wret,
                                     kws.pos_argc == 1 ? poly_arg_temp_ty(c, name, kws.pos_argc, argv[0]) : TY_POLY,
                                     is_setter_val && !wr_empty, &wbase);

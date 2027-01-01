@@ -54,6 +54,60 @@ ensure
   b.close
 end
 
+# A timed-out SSL_write can leave a partly sent record inside libssl.
+# Spinel discards that connection. With ruby/openssl 4.1.0, a different
+# string of the same size can instead complete the old record.
+def check_tls_timeout
+  a, b = UNIXSocket.pair
+  server_ctx = OpenSSL::SSL::SSLContext.new
+  server_ctx.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
+  client_ctx = OpenSSL::SSL::SSLContext.new
+  client_ctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+  server = OpenSSL::SSL::SSLSocket.new(b, server_ctx)
+  client = OpenSSL::SSL::SSLSocket.new(a, client_ctx)
+  begin
+    client.connect(timeout: -1)
+    raise "negative TLS timeout"
+  rescue ArgumentError
+  end
+  client.timeout = false
+  begin
+    client.connect
+    raise "invalid IO timeout"
+  rescue TypeError
+  end
+  client.timeout = 5
+  t = Thread.new { server.accept(timeout: 5) }
+  client.connect
+  t.value
+
+  client.timeout = 0.05
+  server.timeout = 5
+  data = "A" * 1024
+  sent = 0
+  begin
+    1024.times { sent += client.syswrite(data) }
+    raise "send buffer never filled"
+  rescue IO::TimeoutError
+  end
+  while sent > 0
+    sent -= server.sysread(1024).bytesize
+  end
+  begin
+    client.syswrite("B" * 1024)
+    raise "reused a pending write"
+  rescue OpenSSL::SSL::SSLError => e
+    raise unless e.message == "not connected"
+  end
+  client.close
+  raise "lost ownership" if a.closed?
+  server.close
+ensure
+  a.close
+  b.close
+end
+check_tls_timeout if defined?(OpenSSL::NativeTLS)
+
 def check_dtls
   ctx = OpenSSL::SSL::SSLContext.dtls
   ctx.verify_mode = OpenSSL::SSL::VERIFY_NONE

@@ -1171,7 +1171,15 @@ module OpenSSL
           end
           want = Native.want
           if want == 1 || want == 2
-            wait_for_io(want, deadline)
+            # After WANT_WRITE or WANT_READ, SSL_write must retry the
+            # same bytes. A new write could complete the abandoned record
+            # and report its length as a successful write of different data.
+            begin
+              wait_for_io(want, deadline)
+            rescue Exception
+              discard_connection
+              raise
+            end
           else
             reason = Native.last_error
             finish_alpn_error
@@ -1411,9 +1419,19 @@ module OpenSSL
       private
 
       def operation_deadline(seconds)
-        return -1.0 unless seconds
+        # TLS passes the interval to IO#wait_readable or #wait_writable.
+        # DTLS first clamps it to the time left on the handshake timer.
+        unless seconds
+          if !@context.proto_dtls && timeout == false
+            raise TypeError, "can't convert false into time interval"
+          end
+          return -1.0
+        end
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         interval = 0.0 + seconds
+        if !@context.proto_dtls && interval < 0.0
+          raise ArgumentError, "time interval must not be negative"
+        end
         interval > 0.0 ? now + interval : now
       end
 
@@ -1589,6 +1607,14 @@ module OpenSSL
         key
       end
 
+      def discard_connection
+        clear_alpn_token
+        if @handle >= 0
+          NativeTLS.discard(@handle)
+          @handle = -1
+        end
+      end
+
       # Both blocking handshakes, after their first step: wait on the
       # descriptor in the direction the last step asked for, then take the
       # next. A failure gives the slot back before it raises.
@@ -1605,11 +1631,6 @@ module OpenSSL
               reason = Native.last_error
               err = @alpn_error
               @alpn_error = nil
-              clear_alpn_token
-              if @handle >= 0
-                NativeTLS.discard(@handle)
-                @handle = -1
-              end
               raise err, cause: err.cause if err
               raise SSLError, "#{what} returned an error: #{reason}"
             end
@@ -1626,11 +1647,7 @@ module OpenSSL
             want = Native.want
           end
         rescue Exception
-          clear_alpn_token
-          if @handle >= 0
-            NativeTLS.discard(@handle)
-            @handle = -1
-          end
+          discard_connection
           raise
         end
         clear_alpn_token

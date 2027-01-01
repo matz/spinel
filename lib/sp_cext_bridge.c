@@ -117,6 +117,12 @@ VALUE rb_time_timespec_new(const struct timespec *ts, int offset) {
     return sp_cext_value(sp_box_timev(t));
 }
 
+VALUE rb_singleton_class(VALUE object) {
+    sp_RbVal v = sp_cext_rbval(object);
+    if (v.tag != SP_TAG_CLASS || v.cls_id == SP_CLASS_BY_NAME || sp_sclass_id_p(v.cls_id))
+        rb_raise(rb_eNotImpError, "rb_singleton_class requires a modeled class or module");
+    return sp_cext_value(sp_box_class((sp_Class){sp_sclass_id(v.cls_id), NULL}));
+}
 VALUE rb_obj_class(VALUE object) {
     return sp_cext_value(sp_cext_object_class(sp_cext_rbval(object)));
 }

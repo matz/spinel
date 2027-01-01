@@ -15206,6 +15206,12 @@ void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
   size_t o = 0;
   int quote = !is_sym || strlen(kn) != len || !sp_sym_simple_text_p(kn);
+  /* (a Symbol no quote goes around is its text, which no escape is in: most keys, asked at every call's layout) */
+  if (!quote && len + 2 <= n) {
+    out[0] = ':';
+    memcpy(out + 1, kn, len + 1);
+    return;
+  }
   o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
   const unsigned char *end = (const unsigned char *)kn + len;
   int unicode = !is_sym;

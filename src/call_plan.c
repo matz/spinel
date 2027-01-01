@@ -16426,6 +16426,19 @@ static int ct_lookup_object_top(Compiler *c, int id, int cls, const char *name, 
   if (one && ti >= 0 && ((c->scopes[ti].blk_param && c->scopes[ti].blk_param[0]) || c->scopes[ti].yields)) return mi;
   return ti >= 0 && c->scopes[ti].class_id < 0 ? ti : mi;
 }
+/* See call_plan.h. */
+int cplan_reader_live(Compiler *c, int id, int cls, const char *name, int sg) {
+  if (id < 0 || cls < 0 || !name) return 1;
+  if (!sg && (ct_struct_member(c, cls, name) >= 0 || elab_instance_settled(c, cls, name, 1))) return 1;
+  const LrDef *ds[2], *d;
+  ElabMeet m;
+  int framed = elab_plan_enter(c, id);
+  elab_call_meet(c, id, cls, name, sg, ct_meet_how(c, id), &m, ds, 2);
+  int none = m.at == ELAB_NO || (m.at == ELAB_UNKNOWN && m.win == ELAB_YES &&
+                                (m.n == 0 || elab_method_at(c, cls, name, sg, m.w.from, &d) == ELAB_NO));
+  if (framed) elab_plan_leave(c);
+  return !none;
+}
 /* The accessor an ask of CT_ATTR finds (ML_ATTR) as it stands at call id: the record holds the attr_* calls of a name
    as versions (ct_attr_version), so where none has run by id's point and the class has no Struct or Data member of the
    name, the ask answers none (MLW_RECORD). Where the name has versions otherwise, the answer is the table's, reported
@@ -16824,6 +16837,14 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   /* (or an undef of the class's own method that the record proves has run there: none, ct_undef_proved_at) */
   if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags) ||
                  ct_undef_proved_at(c, id, cls, name, flags))) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
+    r = -1;
+  }
+  /* (a send of a name Kernel has a private function of, ahead of the attr_* call that makes the class's reader of it:
+     Kernel's, which the send reaches) */
+  else if (r >= 0 && id >= 0 && !(flags & (CT_CMETHOD | CT_TOP | CT_REACH | CT_CAPTURE)) &&
+           (is_kernel_module_function(name) || kernel_private_method(name)) && ct_calls(c, id, name) &&
+           !cplan_call_enforces_vis(c, id) && cplan_accessor_unmade(c, id, cls, name, r)) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
   }
@@ -25320,6 +25341,44 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
 int cplan_kernel_owned_in_tree(Compiler *c, int id) {
   return cplan_kernel_owned(c, id, ie_class_of(c, id), -1);
 }
+/* Does call id, a send of `name`, pass it an argument written out, which no reader takes? */
+static int ct_send_passes_args(Compiler *c, int id, const char *name) {
+  const char *own = nt_str(c->nt, id, "name");
+  int n;
+  const int *v = nt_call_args(c->nt, id, &n);
+  if (!own || sp_streq(own, name)) return 0;
+  for (int i = 1; v && i < n; i++) if (nt_kind(c->nt, v[i]) != NK_SplatNode) return 1;
+  return 0;
+}
+/* Does a class below cls answer `name` by another method than mi, the one cls does? */
+static int ct_below_has_own(Compiler *c, int cls, const char *name, int mi) {
+  for (int a = 0; a < c->nclasses; a++) {
+    if (a == cls || !is_descendant(c, a, cls)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int r = call_target(c, -1, a, name, 0, &ml);
+    if (r >= 0 ? r != mi : ml.kind == ML_ATTR) return 1;
+  }
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_accessor_unmade(Compiler *c, int id, int cls, const char *name, int mi) {
+  if (id < 0 || cls < 0 || mi < 0 || c->scopes[mi].is_cmethod) return 0;
+  const Scope *s = &c->scopes[mi];
+  if (!scope_of_accessor(s) && (s->class_id < 0 || !elab_inst_attr_late(c, s->class_id, name))) return 0;
+  if (ct_struct_member(c, cls, name) >= 0 || elab_instance_settled(c, cls, name, 1)) return 0;
+  /* (a send's arguments are refused by the entry whether the reader is made or not: where it may not be, they are the
+     function's. A bare call's entry has the function for its else arm) */
+  if (ct_send_passes_args(c, id, name)) return !cplan_reader_live(c, id, cls, name, 0);
+  /* (a self of a class below that has its own is not the function's) */
+  if (ct_below_has_own(c, cls, name, mi)) return 0;
+  const LrDef *ds[2];
+  ElabMeet m;
+  int framed = elab_plan_enter(c, id);
+  elab_call_meet(c, id, cls, name, 0, ct_meet_how(c, id), &m, ds, 2);
+  if (framed) elab_plan_leave(c);
+  /* (not one that runs on both sides of the attr_* call, which cplan_reader_live answers 0 too: the entry's cells tell) */
+  return m.at == ELAB_NO || (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 0);
+}
 /* See call_plan.h. */
 int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) {
   /* (the arm a bare call's split gives the selves whose own class defines the name, desugar_bare_kernel_split: the
@@ -25330,7 +25389,9 @@ int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) 
      includes; a blank slate reaches none of them) */
   if (ty_is_object(rt)) {
     int ci = ty_object_class(rt);
-    return !class_is_blank_slate(c, ci) && call_target(c, id, ci, name, 0, NULL) < 0 && !cplan_root_answers(c, id, ci, name, NULL);
+    return !class_is_blank_slate(c, ci) && call_target(c, id, ci, name, 0, NULL) < 0 &&
+           !(call_attr_target(c, id, ci, name, CT_ATTR, NULL) && cplan_reader_live(c, id, ci, name, 0)) &&
+           !cplan_root_answers(c, id, ci, name, NULL);
   }
   if (rt != TY_NIL && rt != TY_POLY && rt != TY_UNKNOWN) return 0;
   /* (a nil, boxed or untyped receiver may hold an instance of any class. A call that enforces visibility,

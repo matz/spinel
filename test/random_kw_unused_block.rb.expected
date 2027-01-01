@@ -21,3 +21,14 @@ no implicit conversion of Integer into Proc
 2
 2
 3
+TypeError: no implicit conversion of Integer into Proc
+to_int
+1
+TypeError: no implicit conversion of Integer into Proc
+NoMethodError: private method 'rand' called for an instance of String
+no implicit conversion of Integer into Proc
+to_int
+1
+TypeError: no implicit conversion of Integer into Proc
+NoMethodError: private method 'rand' called for an instance of String
+2

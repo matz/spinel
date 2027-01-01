@@ -101,6 +101,8 @@ part_1a() {
   grep -Fq 'static sp_PtrArray * cst_SHAPES' "$tmp/opf.c" && grep -Fq 'static sp_PolyArray * cst_A3' "$tmp/opf.c" || { echo "infer-test: FAIL (an Array of one class's different subclasses stayed boxed, or one with an Integer beside them was narrowed)"; ok=0; };
   "$SPINEL" test/object_array_constant_copy.rb -c --no-line-map -o "$tmp/occ.c" >/dev/null 2> "$tmp/occ.err" || { echo "infer-test: FAIL (compile object_array_constant_copy)"; ok=0; };
   ! grep -q 'did not converge' "$tmp/occ.err" && grep -Fq 'static sp_PtrArray * cst_CELLS' "$tmp/occ.c" || { echo "infer-test: FAIL (a push to a copy of a constant's object table asked for its literal boxed every round: the fixpoint ran to its cap)"; ok=0; };
+  compile_c test/object_array_constant_empty.rb oce.c || return 1
+  grep -Fq 'static sp_PtrArray * cst_ONE' "$tmp/oce.c" && grep -Fq 'static sp_PolyArray * cst_AS4' "$tmp/oce.c" || { echo "infer-test: FAIL (a constant written [] and filled with one class's objects stayed boxed, or one of two unrelated classes was narrowed)"; ok=0; };
   compile_c test/dynamic_new_unreached_initialize.rb dnu.c
   assert_struct Holder dnu.c 'sp_Base * iv_model;' "a new on an unpinned receiver bound the initialize of a class it cannot reach"
   compile_c test/dynamic_new_unreached_initialize_any.rb dna.c

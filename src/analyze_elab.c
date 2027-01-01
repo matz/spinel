@@ -42161,6 +42161,21 @@ static int lr_words_after_first_body(Compiler *c, const LrHist *h, int words) {
   }
   return 0;
 }
+/* A visibility word before the lone overriding definition makes a
+   forwarding entry of its own. Only a word at the start of the first
+   class body is known to precede every reader of that entry. */
+int elab_initial_word_vis(Compiler *c, const ElabVersion *ev) {
+  int cls = elab_version_owner(c, ev);
+  if (cls < 0 || cls >= c->nclasses || !ev->v->may || ev->v->kind != LR_DEF) return -1;
+  const LrHist *h = &c->lrec->hist[ev->hist];
+  if (h->b || h->n != 2 || ev->v != &h->v[1]) return -1;
+  const LrDef *w = h->v;
+  if (w->kind != LR_VIS || w->may || w->body || w->unplaced || w->absent || w->cut || w->gate ||
+      elab_point_partial(c, w->node)) return -1;
+  int n = 0;
+  const int *body = nt_arr(c->nt, nt_ref(c->nt, c->classes[cls].def_node, "body"), "body", &n);
+  return n && body[0] == w->node ? w->vis : -1;
+}
 /* Is a private or protected word among h's (the refusals a call tests, cplan_forwarding_vis_cond), and, with body,
    is the name called in a def, block or lambda body, which may run before the words? */
 static int lr_words_private_read(Compiler *c, const LrHist *h, int words, int body) {

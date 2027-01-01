@@ -11092,6 +11092,16 @@ static int ver_lone_closed_late(Compiler *c, int rcls, int sg, const char *name,
   int vis = elab_version_vis(c, &vs[0]);
   return vs[0].v->kind == LR_DEF && vs[0].v->body && (ver_closed_to(vis, face) || vis == SP_VIS_PROTECTED);
 }
+/* A subclass can change the visibility of the inherited arm without
+   changing the visibility of the parent's own definition. */
+static int ver_arm_vis(Compiler *c, int cls, int sg, const ElabVersion *vs, int nv, int i) {
+  if (!sg && i == 1 && nv == 2 && vs[1].v->kind == LR_DEF &&
+      elab_version_owner(c, vs) == cls && vs[0].hist != vs[1].hist) {
+    int vis = elab_initial_word_vis(c, vs);
+    if (vis >= 0) return vis;
+  }
+  return elab_version_vis(c, &vs[i]);
+}
 /* ...or are its versions some closed to a call of face, a protected one
    to any, some open, each with the visibility its arm takes (`private def
    m` and a body's public `def m`)? */
@@ -11101,7 +11111,7 @@ static int ver_faces_split(Compiler *c, int rcls, int sg, const char *name, int 
   if (rcls < 0 || rcls >= c->nclasses || c->classes[rcls].is_builtin_const || !elab_method_vis_varies(c, name)) return 0;
   for (int i = 0, nv = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS); i < nv; i++) {
     if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
-    int v = elab_version_vis(c, &vs[i]);
+    int v = ver_arm_vis(c, rcls, sg, vs, nv, i);
     v = v < 0 ? vs[i].v->vis : v;
     /* (a protected one for any face: ct_call_face closes it to the callers it is closed to, ver_protected_closed) */
     if (ver_closed_to(v, face) || v == SP_VIS_PROTECTED) closed = 1;
@@ -11219,6 +11229,7 @@ static int caller_may_be_kind_of(Compiler *c, int caller, int owner) {
 static int ver_class_may_protect(Compiler *c, int a, const char *name) {
   ElabVersion vs[VER_MAX_ARMS];
   int n = elab_history_versions(c, a, 0, name, vs, VER_MAX_ARMS);
+  if (n == 1 && elab_initial_word_vis(c, vs) == SP_VIS_PROTECTED) return 1;
   for (int i = 0; i < n; i++) {
     if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
     int v = elab_version_vis(c, &vs[i]);
@@ -11643,6 +11654,10 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (ver_face_raise(face) && own < 0 && ix >= 0 && c->ver_entries[ix].anyform) nface = VF_NONE, nix = ix;
     int runs = in && (comp_scope_may_run(c, (int)(in - c->scopes)) ||
                       (rcls >= 0 && ct_builtin_copy(c, in) && !is_builtin_reopen(c->classes[rcls].name)));
+    /* A send can first reach this body after entry demand. Its super
+       still needs the miss arm of a lone conditional definition. */
+    if (!runs && site && nc == 1 && chain.def && mi >= 0 &&
+        nt_pass_flag(c->nt, c->scopes[mi].def_node, NT_PF_COND_LONE)) runs = 1;
     /* A type probe for a presence test on a lone def needs no callable entry. */
     if (runs && nt_pass_flag(c->nt, id, NT_PF_RT_PROBE) && ver_plain_fallback(c, rcls, flags, name) >= 0) runs = 0;
     if (none && settled && runs && c->ver_built && !ml->survey &&
@@ -13305,20 +13320,37 @@ int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int m
   return presence_target_cells(c, id, e, &ml, cls, 1, name, mask, own, out);
 }
 /* The same projection decides both the generated test and whether a
-   reader requests a store. An inherited fallback is absent on an own list. */
+   reader requests a store. An own list keeps a local forwarding entry. */
 static int plain_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask,
                                 int fallback, CplanCells *out) {
-  if (side & CT_OWN) fallback = VER_FINDS_NONE;
+  if ((side & CT_OWN) && fallback == VER_FINDS_PUBLIC) fallback = VER_FINDS_NONE;
   if (!presence_cells_of(c, cls, 0, name, mask, PRES_CHAIN, fallback, 0, out)) return 0;
   out->n = 1;
   if (fallback == VER_FINDS_NONE && ct_runs_at_point_only(c, id) && !elab_runs_again(c, id) &&
       elab_own_defs_all_after(c, cls, name, id)) out->ans[0] = 0;
   return 1;
 }
+/* With an undef ahead of a conditional ancestor, neither table
+   answers for the other. Read the ordered cells up to the final miss. */
+static int presence_undef_chain(Compiler *c, int cls, unsigned side, const char *name) {
+  if (cls < 0 || (side & (CT_CMETHOD | CT_TOP)) || !elab_name_has_undef(c, name)) return 0;
+  const struct VerChainSlot *s = ver_chain_slot(c, cls, 0, name);
+  if (!s->undef || s->n < 2 || s->body || s->removed || s->late != 2) return 0;
+  const ElabVersion *vs = s->versions;
+  int last = elab_version_owner(c, &vs[s->n - 1]);
+  if (last < 0 || last == cls || elab_vis_word_on_chain(c, cls, 0, name, 0)) return 0;
+  for (int i = 0; i < s->n; i++) {
+    const LrDef *v = vs[i].v;
+    if ((v->kind != LR_DEF && v->kind != LR_UNDEF) || v->unplaced || v->body || elab_point_partial(c, v->node)) return 0;
+  }
+  return ver_plain_fallback(c, last, 0, name) == VER_FINDS_NONE;
+}
 /* List queries do not consult respond_to_missing?. */
 static int presence_cells_at(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   MethodLookup ml = { .def_class = -1 };
   if (id < 0 || cls < 0 || (side & (CT_CMETHOD | CT_TOP))) return 0;
+  if (presence_undef_chain(c, cls, side, name))
+    return presence_cells_of(c, cls, 0, name, mask, (side & CT_OWN) ? PRES_OWN : PRES_CHAIN, VER_FINDS_NONE, 0, out);
   int fallback = ver_plain_fallback(c, cls, side, name);
   if (fallback >= 0) return plain_presence_cells(c, id, cls, side, name, mask, fallback, out);
   /* (nor an alias the class's own statements make, which its own table does not hold: the chain's ask, whose
@@ -13520,10 +13552,10 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
     ok = presence_module_cells(c, id, cls, name, mask, own, out);
   if (!ok && !cm && !chain && own) ok = presence_own_copy_cells(c, id, cls, side, name, mask, out);
   if (!ok || out->n <= 0) return 0;
-  /* An inherited def already live when the class was made belongs to
-     its chain list even before the class defines its own method. */
+  /* The plain projection already distinguished an inherited method
+     from a local forwarding entry for the requested list. */
   if (list && cm) out->els = cside_builtin_singleton(c, cls, name, own);
-  else if (list && out->els && (own || ver_plain_fallback(c, cls, side, name) != VER_FINDS_PUBLIC)) out->els = 0;
+  else if (list && out->els && ver_plain_fallback(c, cls, side, name) < 0) out->els = 0;
   return 1;
 }
 /* What class cls holds of qm on its instance side where call id runs, as the call plan answers it (side: CT_REACH to
@@ -16996,7 +17028,8 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
     if (ny == 1 && !pr_struct_member(c, cls, name)) return PR_ABSENT;
   }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
-  if (ver_plain_fallback(c, cls, side, name) >= 0 && !respond_to_missing_answers(c, id, cls))
+  if ((ver_plain_fallback(c, cls, side, name) >= 0 || presence_undef_chain(c, cls, side, name)) &&
+      !respond_to_missing_answers(c, id, cls))
     return PR_CELLS;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
   int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);
@@ -35300,7 +35333,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
     vis &= vs[i].v->vis == vs[0].v->vis;
     arm[na] = (DispArm){ sel[na], vs[i].n, name, vs[i].cell + 1, -obj };   /* (-1: an Object version's `self.name` call, made below) */
     /* (a face no visibility closes takes no visibility arm: ver_face_closes) */
-    int fv = ver_face_closes(face) ? elab_version_vis(c, &vs[i]) : SP_VIS_PUBLIC;
+    int fv = ver_face_closes(face) ? ver_arm_vis(c, rcls, sg, vs, nv, i) : SP_VIS_PUBLIC;
     avis[na] = (VerArmVis){ fv >= 0 && ver_closed_to(fv, face) ? fv : 0, fv < 0 ? face : 0 };
     to[na++] = s;
     if (nt_int(c->nt, c->scopes[s].def_node, "concat_builtin_version", 0)) fallback = s;
@@ -38503,6 +38536,14 @@ static int ver_plain_fallback(Compiler *c, int cls, unsigned side, const char *n
   if (c->classes[cls].def_node < 0 || p->hist == v->hist || p->v->kind != LR_DEF || p->v->may || p->v->body || p->v->scope <= 0 ||
       elab_version_vis(c, p) != SP_VIS_PUBLIC || ver_behind_target(c, -1, 0, name, v->v->scope) != p->v->scope ||
       elab_cmp(elab_point_done(c, p->v->node), elab_point_from(c, c->classes[cls].def_node)) != PROG_BEFORE) return -1;
+  /* Visibility words are absent from the version array. Only a
+     forwarding entry established before any reader has a fixed answer. */
+  if (elab_vis_word_on_chain(c, cls, 0, name, 0)) {
+    int vis = elab_initial_word_vis(c, v);
+    if (vis < 0) return -1;
+    if (vis == SP_VIS_PRIVATE) return VER_FINDS_PRIVATE;
+    if (vis == SP_VIS_PROTECTED) return VER_FINDS_PROTECTED;
+  }
   return VER_FINDS_PUBLIC;
 }
 /* Does define_method call `dm` take named keyword parameters, which its
@@ -39815,6 +39856,7 @@ static void pres_entry(Compiler *c, int id, const char *nm, int k, unsigned side
     ver_need_history_guard(c, k, 0, nm);
   if (presence_own_copy(c, id, k, side, nm)) ver_need_history_guard(c, k, 0, nm);
 }
+static void ver_need_chain_guard(Compiler *c, int cls, const char *name);
 static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   VerDemand *d = arg;
   if (k < 0 || k >= c->nclasses) return;
@@ -39834,16 +39876,16 @@ static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned fla
   unsigned side = presence_reader_side(c->nt, id, &mask, &list);
   CplanCells cs;
   if (fallback >= 0) {
-    /* The only possible definition is public, so either include_all
-       value tests the same version. An own query also covers a
-       dynamic inherit flag when the inherited answer is fixed. */
-    if (!mask) mask = 7;
+    /* A public override and a nonpublic forwarding entry differ only
+       for a visibility-sensitive reader. Keep that test for a capture. */
+    if (!mask) mask = 1;
     if (plain_presence_cells(c, id, k, side, nm, mask, fallback, &cs) && !cplan_cells_fixed(&cs)) {
       ver_need_history_guard(c, k, 0, nm);
       ver_read_cells(c, id, &cs, cs.n);
     }
     return;
   }
+  if (presence_undef_chain(c, k, flags, nm)) ver_need_chain_guard(c, k, nm);
   pres_entry(c, id, nm, k, side, list, d);
   if (presence_word(c->nt, id)) {
     if (presence_cells_at(c, id, k, 0, nm, 7, &cs)) ver_read_cells(c, id, &cs, presence_tests(&cs));

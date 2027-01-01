@@ -3116,6 +3116,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/conditional_nested_capture_include.rb [promote] rc=1
 spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/const_defined_builtin_self_flag.rb [default] rc=1
+spinel: test/reject/const_defined_builtin_self_flag.rb:4: unsupported call: node N (CallNode `const_defined?`) recv=SelfNode/ty48 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_defined_builtin_self_flag.rb [promote] rc=1
+spinel: test/reject/const_defined_builtin_self_flag.rb:4: unsupported call: node N (CallNode `const_defined?`) recv=SelfNode/ty48 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/const_defined_singleton_const_refused.rb [default] rc=1
 spinel: test/reject/const_defined_singleton_const_refused.rb:8: unsupported const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_defined?`) recv=CallNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written

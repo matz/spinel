@@ -8370,7 +8370,10 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int named = rvk0 == NK_ConstantReadNode && rk1 != CG_NONE;
     int flagged = argc == 2 && (rtconst_calls(c) || named) &&
                   (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
-    int self_flag = sp_streq(nm, "const_defined?") && rvk0 == NK_SelfNode && argc == 2 &&
+    /* (not a builtin's self: the arms would be dropped and the call answer false, emit_cls_value_const_defined) */
+    int self_k = rvk0 != NK_SelfNode ? -1 : rk1 >= 0 ? rk1 : class_body_self_ci(c, recv);
+    int self_flag = sp_streq(nm, "const_defined?") && self_k >= 0 && self_k < c->nclasses &&
+                    !c->classes[self_k].is_builtin_const && argc == 2 &&
                     (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
     if (sp_streq(nm, "const_defined?") && argc != 1 && !sock) {
       if (cbt && own_only && !rtconst_calls(c)) {

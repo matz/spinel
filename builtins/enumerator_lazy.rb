@@ -9,7 +9,9 @@
 # keeps the one before it. Forcing one walks the source with a Proc made of the
 # stages' blocks. A value comes with whether it packs the values of one yield
 # (`yield 1, 2`): as in CRuby, map's block gets them apart, a filter's packed.
-# :pair marks the two values a stage makes (with_index), which each packs too.
+# :pair marks the two values a stage makes (with_index), which each packs too,
+# and the values of one yield once a filter has handed them on. nil marks a
+# yield of no value, which each gives its block as none.
 class Enumerator
   class Lazy
     include Enumerable
@@ -39,6 +41,8 @@ class Enumerator
       @__sp_name = name
       @__sp_fn = fn
       @__sp_n = n
+      @__sp_ext = nil
+      @__sp_ran = 0
       self
     end
 
@@ -52,18 +56,18 @@ class Enumerator
         src = @__sp_src
         # (a boxed Range up to Float::INFINITY has no walk of its own)
         src = (src.begin..) if src.is_a?(Range) && src.end == Float::INFINITY && src.begin.is_a?(Integer)
-        case src
-        when Array, Range, Hash
+        # (a subclass may have an each of its own)
+        if src.instance_of?(Array) || src.instance_of?(Range) || src.instance_of?(Hash)
           src.each { |x| sink.call(x, false) }
         else
-          src.each { |*a| a.size > 1 ? sink.call(a, true) : sink.call(a[0], false) }
+          src.each { |*a| a.size > 1 ? sink.call(a, true) : sink.call(a[0], a.empty? ? nil : false) }
         end
       when "map", "collect"
         up.__sp_run(proc { |x, m| sink.call(m ? fn.call(*x) : fn.call(x), false) })
       when "select", "filter", "find_all"
-        up.__sp_run(proc { |x, m| sink.call(x, m) if fn.call(x) })
+        up.__sp_run(proc { |x, m| sink.call(x, m ? :pair : false) if fn.call(x) })
       when "reject"
-        up.__sp_run(proc { |x, m| sink.call(x, m) unless fn.call(x) })
+        up.__sp_run(proc { |x, m| sink.call(x, m ? :pair : false) unless fn.call(x) })
       when "filter_map"
         up.__sp_run(proc { |x, m|
           v = m ? fn.call(*x) : fn.call(x)
@@ -73,23 +77,24 @@ class Enumerator
         up.__sp_run(proc { |x, m|
           v = m ? fn.call(*x) : fn.call(x)
           if v.is_a?(Lazy)
-            v.__sp_run(proc { |y, k| sink.call(y, k == true) })
+            v.__sp_run(proc { |y, k| sink.call(y, false) })
           elsif !v.is_a?(Array) && v.respond_to?(:force) && v.respond_to?(:each)
             v.each { |*y| sink.call(y.size > 1 ? y : y[0], y.size > 1) }
           else
             list = __sp_ary(v)
+            list = [*list] if list && !list.instance_of?(Array)
             list ? list.each { |y| sink.call(y, false) } : sink.call(v, false)
           end
         })
       when "compact"
-        up.__sp_run(proc { |x, m| sink.call(x, m) unless x.nil? })
+        up.__sp_run(proc { |x, m| sink.call(x, m ? :pair : false) unless x.nil? })
       when "uniq"
         seen = {}
         up.__sp_run(proc { |x, m|
           key = fn ? fn.call(x) : x
           unless seen.key?(key)
             seen[key] = true
-            sink.call(x, m)
+            sink.call(x, m ? :pair : false)
           end
         })
       when "drop"
@@ -98,21 +103,21 @@ class Enumerator
           if left > 0
             left -= 1
           else
-            sink.call(x, m)
+            sink.call(x, m ? :pair : false)
           end
         })
       when "drop_while"
         on = false
         up.__sp_run(proc { |x, m|
           on = true unless on || (m ? fn.call(*x) : fn.call(x))
-          sink.call(x, m) if on
+          sink.call(x, m ? :pair : false) if on
         })
       when "take_while"
         tag = Object.new
         catch(tag) do
           up.__sp_run(proc { |x, m|
             throw tag unless m ? fn.call(*x) : fn.call(x)
-            sink.call(x, m)
+            sink.call(x, m ? :pair : false)
           })
         end
       when "zip"
@@ -120,7 +125,7 @@ class Enumerator
         i = -1
         up.__sp_run(proc { |x, m|
           i += 1
-          sink.call([x] + with.map { |a| __sp_zip_at(a, i) }, m && :pair)
+          sink.call([x] + with.map { |a| __sp_zip_at(a, i) }, m ? :pair : false)
         })
       when "chunk_while", "slice_when"
         joins = @__sp_name == "chunk_while"
@@ -135,9 +140,91 @@ class Enumerator
           end
         })
         sink.call(part, false) unless part.empty?
+      when "grep"
+        pat = @__sp_n
+        up.__sp_run(proc { |x, m| (fn ? sink.call(fn.call(x), false) : sink.call(x, m ? :pair : false)) if pat === x })
+      when "grep_v"
+        pat = @__sp_n
+        up.__sp_run(proc { |x, m| (fn ? sink.call(fn.call(x), false) : sink.call(x, m ? :pair : false)) unless pat === x })
+      when "chunk"
+        part = nil
+        key = nil
+        up.__sp_run(proc { |x, m|
+          k = fn.call(x)
+          # (only a Symbol is one of the special keys: another value may say it equals them)
+          own = k.is_a?(Symbol) && k.to_s.start_with?("_") ? k : nil
+          raise "symbols beginning with an underscore are reserved" if own && own != :_alone && own != :_separator
+          if part && !k.nil? && own.nil? && key == k
+            part << x
+          else
+            full = part
+            was = key
+            part = nil
+            sink.call([was, full], false) if full
+            if own == :_alone
+              sink.call([k, [x]], false)
+            elsif !k.nil? && own != :_separator
+              key = k
+              part = [x]
+            end
+          end
+        })
+        sink.call([key, part], false) if part
+      when "slice_before"
+        pat = @__sp_n
+        part = []
+        up.__sp_run(proc { |x, m|
+          # (the first value is asked about too)
+          cut = fn ? fn.call(x) : pat === x
+          if cut && !part.empty?
+            full = part
+            part = [x]
+            sink.call(full, false)
+          else
+            part << x
+          end
+        })
+        sink.call(part, false) unless part.empty?
+      when "slice_after"
+        pat = @__sp_n
+        part = []
+        up.__sp_run(proc { |x, m|
+          part << x
+          if fn ? fn.call(x) : pat === x
+            full = part
+            part = []
+            sink.call(full, false)
+          end
+        })
+        sink.call(part, false) unless part.empty?
+      when "cycle"
+        n = @__sp_n[0]
+        n = __sp_count(n) unless n.nil?
+        return nil if n && n <= 0
+        all = []
+        up.__sp_run(proc { |x, m|
+          all << [x, m.nil? ? nil : false]
+          sink.call(x, m.nil? ? nil : false)
+        })
+        return nil if all.empty?
+        while n.nil? || (n -= 1) > 0
+          all.each { |x, m| sink.call(x, m) }
+        end
+      when "each_entry"
+        up.__sp_run(proc { |x, m| sink.call(x, m.nil? ? nil : false) })
+      when "+"
+        @__sp_ran = 1
+        up.__sp_run(sink)
+        @__sp_ran = 2
+        # (+ asks each of the other, Enumerable or not)
+        other = @__sp_n
+        other = Lazy.allocate.__sp_init(other, nil, "", nil, nil) unless Lazy === other
+        other.__sp_run(sink)
+      when "reverse_each"
+        up.to_a.reverse_each { |x| sink.call(x, false) }
       when "each_with_object", "with_object"
         memo = @__sp_n
-        up.__sp_run(proc { |x, m| sink.call([x, memo], :pair) })
+        up.__sp_run(proc { |x, m| sink.call([x, memo], true) })
       when "each_slice"
         n = @__sp_n
         part = []
@@ -177,7 +264,7 @@ class Enumerator
         catch(tag) do
           up.__sp_run(proc { |x, m|
             left -= 1
-            sink.call(x, m)
+            sink.call(x, m ? :pair : false)
             throw tag if left <= 0
           })
         end
@@ -348,7 +435,7 @@ class Enumerator
     def each(&b)
       return self unless b
       return @__sp_src.each(&b) unless @__sp_up
-      __sp_run(proc { |x, m| m == true ? b.call(*x) : b.call(x) })
+      __sp_run(proc { |x, m| m == true ? b.call(*x) : m.nil? ? b.call : b.call(x) })
       __sp_walked
     end
 
@@ -391,6 +478,21 @@ class Enumerator
       when "take"
         s = up.size
         s && s < @__sp_n ? s : s && @__sp_n
+      when "each_entry", "reverse_each" then up.size
+      when "+"
+        s = up.size
+        return s if s.is_a?(Float) && s.infinite?
+        return nil unless s.is_a?(Integer)
+        n = @__sp_n.respond_to?(:size) ? @__sp_n.size : nil
+        return n if n.is_a?(Float) && n.infinite?
+        n.is_a?(Integer) ? s + n : nil
+      when "cycle"
+        n = @__sp_n[0]
+        n = __sp_count(n) unless n.nil?
+        s = up.size
+        return s if s.nil? || s == 0
+        return Float::INFINITY if n.nil?
+        n <= 0 ? 0 : s * n
       end
     end
 
@@ -399,10 +501,11 @@ class Enumerator
 
     def inspect
       return "#<Enumerator::Lazy: #{@__sp_src.inspect}>" unless @__sp_up
+      return "#<Enumerator::Lazy: #<Enumerator::Chain: [#{@__sp_up.inspect}, #{@__sp_n.inspect}]>>" if @__sp_name == "+"
       args =
         case @__sp_name
-        when "zip" then @__sp_n.map { |a| a.inspect }.join(", ")
-        when "each_with_object", "with_object" then @__sp_n.inspect
+        when "zip", "cycle" then @__sp_n.map { |a| a.inspect }.join(", ")
+        when "each_with_object", "with_object", "grep", "grep_v" then @__sp_n.inspect
         else @__sp_n ? @__sp_n.inspect : ""
         end
       "#<Enumerator::Lazy: #{@__sp_up.inspect}:#{@__sp_name}#{"(#{args})" unless args.empty?}>"
@@ -425,22 +528,64 @@ class Enumerator
       memo
     end
 
-    def cycle(*a, &b) = b ? super : __sp_absent("cycle")
-    def reverse_each(*a, &b) = b ? super : __sp_absent("reverse_each")
+    def cycle(*a, &b)
+      return super if b
+      raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1
+      __sp_stage("cycle", nil, a)
+    end
 
-    # Enumerable's would answer an Array or walk an endless source
-    def chunk(*, &b) = __sp_absent("chunk")
-    def eager(*, &b) = __sp_absent("eager")
-    def each_entry(*, &b) = __sp_absent("each_entry")
-    def grep(*, &b) = __sp_absent("grep")
-    def grep_v(*, &b) = __sp_absent("grep_v")
-    def next(*, &b) = __sp_absent("next")
-    def next_values(*, &b) = __sp_absent("next_values")
-    def peek(*, &b) = __sp_absent("peek")
-    def peek_values(*, &b) = __sp_absent("peek_values")
-    def rewind(*, &b) = __sp_absent("rewind")
-    def slice_after(*, &b) = __sp_absent("slice_after")
-    def slice_before(*, &b) = __sp_absent("slice_before")
-    def +(other) = __sp_absent("+")
+    def reverse_each(*a, &b)
+      return super if b
+      a.empty? ? __sp_stage("reverse_each", nil, nil) : __sp_absent("reverse_each")
+    end
+
+    def each_entry(*a, &b)
+      return __sp_absent("each_entry") unless a.empty?
+      return __sp_stage("each_entry", nil, nil) unless b
+      __sp_run(proc { |x, m| m.nil? ? b.call : b.call(x) })
+      self
+    end
+
+    def grep(pattern, &b) = __sp_stage("grep", b, pattern)
+    def grep_v(pattern, &b) = __sp_stage("grep_v", b, pattern)
+
+    def chunk(&b) = b ? __sp_stage("chunk", b, nil) : __sp_absent("chunk")
+
+    def slice_before(*a, &b)
+      raise ArgumentError, "wrong number of arguments (given #{a.size}, expected #{b ? 0 : 1})" if a.size != (b ? 0 : 1)
+      __sp_stage("slice_before", b, a[0])
+    end
+
+    def slice_after(*a, &b)
+      raise ArgumentError, "both pattern and block are given" if b && !a.empty?
+      raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1)" if !b && a.size != 1
+      __sp_stage("slice_after", b, a[0])
+    end
+
+    def eager = to_enum(:each) { size }
+
+    # (the place that next and peek read from)
+    def __sp_place = @__sp_ext ||= eager
+    def next = __sp_place.next
+    def next_values = __sp_place.next_values
+    def peek = __sp_place.peek
+    def peek_values = __sp_place.peek_values
+
+    def rewind
+      # (the stages CRuby makes of an Enumerator on the Lazy before ask it; those of a block of their own do not)
+      case @__sp_name
+      when "" then @__sp_src.rewind if @__sp_src.respond_to?(:rewind)
+      when "each_entry", "cycle", "reverse_each", "each_slice", "each_cons", "each_with_object", "with_object" then @__sp_up.rewind
+      when "+"
+        # (the sides walked so far, the last first)
+        @__sp_n.rewind if @__sp_ran > 1 && @__sp_n.respond_to?(:rewind)
+        @__sp_up.rewind if @__sp_ran > 0
+        @__sp_ran = 0
+      end
+      @__sp_ext = nil
+      self
+    end
+
+    def +(other) = __sp_stage("+", nil, other)
   end
 end

@@ -1150,7 +1150,17 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b);
    the RuntimeError it raises where no exception is being handled has it,
    and one it raises again keeps its own (sp_raise_cls takes no frame for a
    re-raise). */
+static int emit_op_kernel_raise_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
+  /* (the LocalJumpError of a call that needs a block, ast_kernel_raise: its reason, as a yield with none has) */
+  if (!nt_int(c->nt, x->id, "raise_noreason", 0)) return emit_op_kernel_raise_at(c, x, b);
+  Buf call = {0};
+  int r = emit_op_kernel_raise_at(c, x, &call);
+  if (r) buf_printf(b, "(sp_exc_stage_key(sp_box_sym(sp_sym_intern(\"noreason\"))), %s)", call.p ? call.p : "");
+  free(call.p);
+  return r;
+}
+static int emit_op_kernel_raise_at(Compiler *c, const BopCtx *x, Buf *b) {
   Buf site = {0};
   if (x->recv >= 0 || !emit_raise_site(c, x->id, NULL, &site)) {
     free(site.p);

@@ -1101,6 +1101,8 @@ static void sp_io_rbuf_fill_wait(sp_File *f, int fd, int timed) {
   else sp_io_rbuf_park(f, fd);
 }
 
+static int sp_io_tty_poll_vtime(int fd);
+static int sp_io_tty_background(int fd);
 /* One read of a handle with own_buf, which answers EAGAIN rather than
    sleep. A socket's recv(2) says MSG_DONTWAIT itself rather than trust the
    descriptor's O_NONBLOCK, which a spawn on another thread can clear at any
@@ -1114,7 +1116,10 @@ static void sp_io_rbuf_fill_wait(sp_File *f, int fd, int timed) {
    the same way. */
 static ssize_t sp_io_own_read(sp_File *f, int fd, void *buf, size_t n) {
   if (f->own_buf == SP_OWN_SOCK) return recv(fd, buf, n, SP_MSG_DONTWAIT);
-  if (!sp_io_own_nb(f, fd)) {
+  /* (a terminal whose read waits for no byte, or read from the background, answers by itself, where a poll
+     would wait for a byte: sp_io_wait_readable_probe) */
+  int answers = f->own_buf == SP_OWN_TTY && (sp_io_tty_poll_vtime(fd) >= 0 || sp_io_tty_background(fd));
+  if (!answers && !sp_io_own_nb(f, fd)) {
     struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
     int ready = poll(&p, 1, 0);
     if (ready == 0) { errno = EAGAIN; return -1; }
@@ -1632,8 +1637,8 @@ static int sp_io_tty_background(int fd) {
 }
 static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
   if (!f || !SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)) return 1;
-  /* a handle with own_buf parks in its reads (sp_io_rbuf_fill) */
-  if (f->own_buf) return 1;
+  /* a handle with own_buf parks in its reads (sp_io_rbuf_fill); a terminal's wait of VTIME is found here */
+  if (f->own_buf && f->own_buf != SP_OWN_TTY) return 1;
   if (!sp_io_parkable(f)) return 1;
   FILE *fp = sp_io_use(f);
   size_t buffered = sp_io_pending(f);
@@ -9127,6 +9132,12 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
     int fd = fileno(fp);
     setvbuf(fp, NULL, (on || f->wown || sp_io_nb_now_fd(f, fd) || isatty(fd)) ? _IONBF : _IOFBF, 0);
     if (pos >= 0) fseeko(fp, pos, SEEK_SET);
+    /* sync is about writes alone in CRuby: a read still takes all that has
+       arrived. Unbuffered, stdio left the rest with the terminal, and macOS
+       echoes that again, and holds it back until a newline, when raw mode
+       ends. (Not stdin, whose stream the bare gets and the children share.) */
+    if (on && !f->own_buf && fp != stdin && isatty(fd) && sp_io_mode_allows(f, 0) && !sp_io_pending(f) && !sp_io_stdio_forced())
+      f->own_buf = SP_OWN_TTY;
   }
   sp_io_leave(f);
   sp_io_stdout_raw_note(f);

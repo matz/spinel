@@ -10,8 +10,6 @@ analyze.o                    arm_arg_local                        codegen_fold.o
 analyze.o                    proc_param_name                      codegen.o
 analyze.o                    scope_creates_returning_proc         codegen.o
 analyze.o                    zsuper_param_source                  codegen_fold.o
-analyze_cext.o               emit_str_literal                     codegen_util.o
-analyze_cext.o               mc_method                            codegen_util.o
 analyze_cls.o                arm_arg_param                        codegen_fold.o
 analyze_desugar.o            emit_c_escaped                       codegen_util.o
 analyze_infer.o              arm_arg_param                        codegen_fold.o
@@ -34,8 +32,6 @@ call_plan.o                  call_static_arity_error              codegen_fold.o
 call_plan.o                  diag_user_defines                    codegen_call.o
 call_plan.o                  dispatch_count_misfits               codegen_fold.o
 call_plan.o                  dsend_table_cells                    codegen_dsend.o
-call_plan.o                  emit_owner_class_test                codegen_call_method.o
-call_plan.o                  emit_poly_native_splat_arm           codegen_call.o
 call_plan.o                  emit_self_class_body                 codegen_util.o
 call_plan.o                  exc_um_reentered                     codegen_call_exception.o
 call_plan.o                  exc_um_state_reader                  codegen_call_exception.o
@@ -69,11 +65,7 @@ call_plan.o                  str_mut_var_recv                     codegen_util.o
 call_plan.o                  unsup_message                        codegen_util.o
 call_plan.o                  user_answers_call                    codegen_call.o
 emit_types.o                 g_nd                                 codegen_util.o
-holder.o                     emit_const_cmx_slot_read             codegen_util.o
-holder.o                     emit_const_slot_read                 codegen_util.o
-holder.o                     emit_local_ref                       codegen_util.o
 holder.o                     g_cg                                 codegen_util.o
-holder.o                     iv_c                                 codegen_util.o
 order_plan.o                 builtin_read_runs_no_code            codegen_stmt.o
 repr.o                       g_cg                                 codegen_util.o
 repr.o                       implicit_self_reader_cid             codegen_call.o

@@ -870,9 +870,9 @@ static int emit_ie_own_split(Compiler *c, int id, int recv, Buf *b) {
 enum { IEOP_NONE = 0, IEOP_EVAL, IEOP_EXEC };
 
 static void emit_ie_no_block_raise(Compiler *c, int id, int is_exec, Buf *b) {
-  buf_printf(b, "(sp_raise_cls(\"%s\", \"%s\"), ",
-             is_exec ? "LocalJumpError" : "ArgumentError",
-             is_exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+  buf_puts(b, "(");
+  emit_no_block_raise(is_exec, b);
+  buf_puts(b, ", ");
   emit_ie_param_default(c, repr_as_ty(c, id), b);
   buf_puts(b, ")");
 }
@@ -1050,8 +1050,9 @@ static int emit_ie_nonobj_block_arg(Compiler *c, int id, const NodeTable *nt, in
     emit_indent(g_pre, g_indent);
     emit_root_ptr(g_pre, "sp_Proc", tp, g_cg.yield.proc_ref, "\n");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, nexec ? "LocalJumpError" : "ArgumentError",
-               nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+    buf_printf(g_pre, "if (!_t%d) { ", tp);
+    emit_no_block_raise(nexec, g_pre);
+    buf_puts(g_pre, "; }\n");
     char ref[64]; snprintf(ref, sizeof ref, "%s(_t%d, _t%d)", ie_bind_fn(nt, id), tp, tr);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref;
     if (nexec) emit_yield_proc_call(c, id, t, b, g_indent, 1);
@@ -2989,10 +2990,13 @@ static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
   free(rb.p); free(ab.p);
   /* a #== answering a boxed value is read for its truth, as rb_equal does */
   /* The condition path also reads scalar and nullable answers by their truth. */
-  int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
-                                              mi, c->scopes[mi].ret, -1));
-  emit_as_equality(c, id, 1, b);
-  view_pop(c, ret);
+  /* (asked first of the delegate's emitter, which tests a receiver that may be nil before it runs an == of any kind) */
+  if (!emit_delegated_equality(c, id, 0, b)) {
+    int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
+                                                mi, c->scopes[mi].ret, id));
+    emit_as_equality(c, id, 1, b);
+    view_pop(c, ret);
+  }
   buf_puts(b, ")");
   return 1;
 }
@@ -3218,7 +3222,8 @@ static int emit_obj_proc_case_eq(Compiler *c, int id, int pr, const char *pn,
     buf_printf(&pb3, "; sp_penum_call1((sp_Proc *)_t%d.v.p, _t%d); }", tp3, th3);
   }
   else {
-    buf_printf(&pb3, "sp_penum_call1((sp_Proc *)_t%d.v.p, ", tp3);
+    buf_printf(&pb3, "%s((sp_Proc *)_t%d.v.p, ",
+               nt_kind(c->nt, pv[0]) == NK_KeywordHashNode ? "sp_penum_call_kw" : "sp_penum_call1", tp3);
     buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()");
   }
   free(hb3.p);
@@ -3511,7 +3516,12 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     }
   }
   /* An object that does not define #=== inherits Kernel#===, which delegates
-     to #== (#3018, #4023). */
+     to #==. Both infer as Bool, so the node's cached type stays right when we
+     re-dispatch under the #== name (#3018). Not when a subclass defines
+     #===: the object may be that subclass, and the call dispatches at run
+     time, its other classes answering Kernel#=== (#4023). Delegated here,
+     the subclass's #=== was skipped, and the analysis, which types that
+     dispatch boxed, disagreed with the Bool written. */
   if (is_case_eq(vnm) && recv >= 0 && ty_is_object(rt)) {
     int eac = 0; call_args(nt, id, &eac);
     if (eac == 1 &&
@@ -3519,7 +3529,11 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(rt), "==="))) {
       if (emit_case_eq_identity(c, id, recv, b)) return 1;
       if (emit_delegated_equality(c, id, 0, b)) return 1;
+      /* (read for its truth, whatever kind the classes below answer, as emit_case_eq_identity reads it) */
+      int eci = ty_object_class(rt), emi = cplan_implied_target(c, id, -1, eci, "==", 0, NULL);
+      int eret = emi >= 0 ? view_push(c, id, dispatch_ret_over(c, eci, "==", 0, emi, c->scopes[emi].ret, id)) : -1;
       emit_as_equality(c, id, 1, b);
+      if (eret >= 0) view_pop(c, eret);
       return 1;
     }
   }

@@ -1,0 +1,6 @@
+[:key, [], {}]
+[:key, [1], {b: 2}]
+[:key, [3], {}]
+"no method name given"
+true
+true

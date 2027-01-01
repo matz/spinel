@@ -9762,6 +9762,11 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
     /* ...and so is #to_r past sp_int a big Rational (sp_str_to_r_v) */
     if (g_promote_mode && sp_streq(name, "to_r") && argc == 0) { *out = TY_POLY; return 1; }
+    /* setbyte answers the value it is given, which may be a Bignum or no Integer */
+    if (argc == 2 && sp_streq(name, "setbyte") && nt_ref(nt, id, "block") < 0) {
+      TyKind v = infer_type(c, argv[1]);
+      if (v != TY_INT && v != TY_UNKNOWN) { *out = TY_POLY; return 1; }
+    }
     /* builtin-op rows (builtin_ops.c): the calls typed by name, arity, block
        form and, for the rows that guard it, the argument's kind (casecmp's
        and lines' separator) */

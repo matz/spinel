@@ -16342,6 +16342,13 @@ sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v) {
   return v;
 }
 
+sp_int sp_poly_low_byte(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  SP_OWN_INT(v);
+  if (v.tag == SP_TAG_BIGINT && v.v.p) return (sp_int)(sp_bigint_low_u64((sp_Bigint *)v.v.p) & 0xff);
+  return sp_poly_to_int_arg(v);
+}
+
 sp_int sp_int_clamp_range_ck(sp_int v, sp_Range r) {
   /* a Float end: exclusive cannot clamp, and clamping to it answers the Float */
   if (SP_UNLIKELY(r.fe)) {

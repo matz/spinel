@@ -1,0 +1,17 @@
+6
+3
+8
+[:mm, :inject, [3], 3]
+[2, 3]
+[:mm, :map, [1, 2], 1]
+[:mm, :map, [], 1]
+[ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:mm, :join, [[:mm, :join, [3, 1], 1], 2], 1]
+[:mm, :join, [[:mm, :join, [1, 2], 1], 5], 1]
+[:mm, :inject, [3]]
+[[:mm, :tap_it, [1]], [:mm, :tap_it, [2]]]
+[:mm, :map, [1]]
+2
+:none
+:none

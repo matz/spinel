@@ -38998,7 +38998,7 @@ static int lr_hist_cond_accessor(Compiler *c, const LrHist *h) {
    are methods of their own, elab_replaced_attrs, whose entry tells by the cells whether one ran. Where calls alone
    meet it, not one whose first is made before any code of the program's can meet an instance of the class,
    elab_accessor_first: a call of the name ahead of the class's creation is another class's) */
-static int lr_hist_late_accessor(Compiler *c, const LrHist *h) {
+static int lr_hist_late_accessor_own(Compiler *c, const LrHist *h) {
   LoadRecord *r = c->lrec;
   if (h->late != 2 || h->a < 0 || h->b) return 0;
   const LrDef *f = lr_first_version(h);
@@ -39007,6 +39007,22 @@ static int lr_hist_late_accessor(Compiler *c, const LrHist *h) {
   if (!elab_accessor_first(c, node, h->name, cls)) return 1;
   for (int i = 0; i + 1 < r->nlate_refl; i += 2)
     if (r->late_refl[i] == hi && elab_accessor_site_met(c, node, cls, r->late_refl[i + 1])) return 1;
+  return 0;
+}
+/* (...or a class's own accessor of a name that is such a one above it: the ancestor's is a method, which a call on a
+   receiver of the ancestor's type dispatches by the methods below it, so the one that overrides it is a method too) */
+static int lr_hist_late_accessor(Compiler *c, const LrHist *h) {
+  LoadRecord *r = c->lrec;
+  if (lr_hist_late_accessor_own(c, h)) return 1;
+  if (h->a < 0 || h->b) return 0;
+  const LrDef *f = lr_first_version(h);
+  if (!f || (f->kind != LR_READER && f->kind != LR_WRITER) || f->body) return 0;
+  const LrVers *x = lr_vers(r, h->name);
+  if (!x || x->late != 2) return 0;
+  for (int a = lr_super(c, h->a), d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
+    const LrHist *u = lr_hist(r, a, 0, h->name, 0);
+    if (u && lr_hist_late_accessor_own(c, u)) return 1;
+  }
   return 0;
 }
 /* (or a to_ary: the conversion a multiple assignment, a block's parameters, Array() and the Array methods ask for is
@@ -42230,6 +42246,21 @@ static int lr_words_after_first_body(Compiler *c, const LrHist *h, int words) {
     if (a < 0 || a >= np || a != first) return 1;
   }
   return 0;
+}
+/* A visibility word before the lone overriding definition makes a
+   forwarding entry of its own. Only a word at the start of the first
+   class body is known to precede every reader of that entry. */
+int elab_initial_word_vis(Compiler *c, const ElabVersion *ev) {
+  int cls = elab_version_owner(c, ev);
+  if (cls < 0 || cls >= c->nclasses || !ev->v->may || ev->v->kind != LR_DEF) return -1;
+  const LrHist *h = &c->lrec->hist[ev->hist];
+  if (h->b || h->n != 2 || ev->v != &h->v[1]) return -1;
+  const LrDef *w = h->v;
+  if (w->kind != LR_VIS || w->may || w->body || w->unplaced || w->absent || w->cut || w->gate ||
+      elab_point_partial(c, w->node)) return -1;
+  int n = 0;
+  const int *body = nt_arr(c->nt, nt_ref(c->nt, c->classes[cls].def_node, "body"), "body", &n);
+  return n && body[0] == w->node ? w->vis : -1;
 }
 /* Is a private or protected word among h's (the refusals a call tests, cplan_forwarding_vis_cond), and, with body,
    is the name called in a def, block or lambda body, which may run before the words? */

@@ -1,0 +1,73 @@
+[]
+nil
+nil
+3
+[:@tag]
+7
+"instance-variable"
+2458851
+#<Date: 2020-01-02 ((2458851j,0s,0n),+0s,2299161j)>
+[:@tag, :@jd]
+"s"
+"s"
+nil
+"2021-02-03"
+2021
+2
+3
+["own", [1, 2], nil]
+"carnival"
+[:@label, :@day, :@year]
+Holiday
+["own", [1, 2], nil]
+3
+4
+[nil, nil, nil]
+Holiday
+false
+"2021-02-03"
+"own"
+true
+false
+3
+2
+[9, [1, 2], :m]
+[:@label, :@day, :@year, :@month]
+:m
+9
+3
+[:@label, :@year, :@month]
+"instance variable @jd not defined"
+"2022-03-04T05:06:07+00:00"
+5
+6
+7
+:x
+[:@hour]
+(0/1)
+[:@hour, :@min2]
+6
+4
+4
+[[:@tag, :@jd], [:@label, :@year, :@month], [:@hour, :@min2]]
+true
+true
+true
+true
+[:@day_fraction, :@start, :@year, :@month, :@day, :@jd]
+true
+#<Date: 2020-01-03 ((2458852j,0s,0n),+0s,2299161j)>
+2299161.0
+2
+true
+true
+true
+true
+[:@day_fraction, :@start, :@year, :@month, :@day, :@jd, :@sec_fraction, :@of, :@sec, :@min, :@hour]
+true
+#<DateTime: 2020-01-03T03:04:05+02:00 ((2458852j,3845s,0n),+7200s,2299161j)>
+2299161.0
+2
+3
+(1/12)
+(0/1)

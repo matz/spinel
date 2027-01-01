@@ -127,7 +127,7 @@ RUBY
 units for rebuilds that compile only the units an edit changed; release
 builds stay a single unit.
 
-`./spinel` is a single native binary (`build/spinel`; the repo-root
+`./spinel` is a single native binary (`bin/spinel`; the repo-root
 `spinel` is a convenience symlink `make` creates) that parses, infers
 types, emits C, invokes `cc` to link it, and can run the result -- no shell
 wrapper or chained helper binaries, no network, no manifest knowledge
@@ -320,8 +320,6 @@ type-mismatch detection at compile time.
 for O(n) in-place append. `+`, interpolation, `tr`, `ljust`/`rjust`/`center`,
 and all standard methods work on both. Character comparisons like
 `s[i] == "c"` are optimized to direct char array access (zero allocation).
-Chained concatenation (`a + b + c + d`) collapses to a single malloc
-via `sp_str_concat4` / `sp_str_concat_arr` -- N-1 fewer allocations.
 Loop-local `str.split(sep)` reuses the same `sp_StrArray` across
 iterations (csv_process: 4 M allocations eliminated).
 
@@ -400,9 +398,6 @@ Whole-program type inference drives several compile-time optimizations:
   correctly disables the hoist.
 - **Method inlining**: short methods (≤3 statements, non-recursive)
   get `static inline` so gcc can inline them at call sites.
-- **String concat chain flattening**: `a + b + c + d` compiles to a
-  single `sp_str_concat4` / `sp_str_concat_arr` call -- one malloc
-  instead of N-1 intermediate strings.
 - **Bigint auto-promotion**: loops with `x = x * y` or fibonacci-style
   `c = a + b` self-referential addition auto-promote to bigint.
 - **Bigint `to_s`**: divide-and-conquer O(n log²n) via mruby-bigint's
@@ -430,7 +425,7 @@ Whole-program type inference drives several compile-time optimizations:
 
 ```
 spinel                Single binary: parse + analyze + codegen + cc driver
-                      (repo-root symlink to build/spinel)
+                      (repo-root symlink to bin/spinel)
 src/spinel_parse.c    Frontend: libprism → NodeTable
 src/node_table.c      The in-memory NodeTable and its --dump-ast printer
 src/analyze*.c        Whole-program type inference
@@ -441,8 +436,8 @@ src/unit_cache.c      Object cache, parallel cc and link for --incremental
 lib/spinel_rt.h       Runtime library header (GC, arrays, hashes, strings)
 lib/sp_*.c            Out-of-line runtime (bigint, GC, fiber, I/O, time, ...)
 lib/regexp/           Built-in regexp engine; all linked into libspinel_rt.a
-test/                 2,959 feature tests
-benchmark/            61 benchmarks
+test/                 Over 22,000 feature tests
+benchmark/            75 benchmarks
 docs/                 User docs (require, FFI, RBS, limitations); internals/ for compiler structure
 Makefile              Build automation
 ```
@@ -454,7 +449,8 @@ classes, `def`, `attr_accessor`, `if`/`case`/`while`,
 `each`/`map`/`select`, `yield`, blocks (including `...` argument
 forwarding), `begin`/`rescue`, String/Array/Hash operations, File I/O.
 
-No dynamic metaprogramming or `eval`. Compile-time class-body
+No run-time `eval`, and only limited dynamic metaprogramming (see
+[Limitations](#limitations)). Compile-time class-body
 declarations with compile-time-known literal inputs are supported for
 Struct-style method synthesis.
 
@@ -496,7 +492,7 @@ or refining one piece of the static model:
 The codegen stage runs in the same process on the same `Compiler`,
 then emits one C file:
 
-- It emits the preamble (`#include "sp_runtime.h"`, the per-program
+- It emits the preamble (`#include "spinel_rt.h"`, the per-program
   runtime helpers gated on the analysis flags, the sp_Class tables for
   hierarchy-using programs, the symbol intern table, class structs and
   constructors, forward declarations), walks every reachable method /
@@ -506,7 +502,7 @@ then emits one C file:
   handful of lines of C; a program that touches Method instances, hash
   literals, the class hierarchy, etc. gets the matching runtime blocks.
 
-The runtime is split between a header (`lib/sp_runtime.h`: GC,
+The runtime is split between a header (`lib/spinel_rt.h`: GC,
 array/hash/string implementations, inline hot paths) and out-of-line
 sources (`lib/sp_*.c`, `lib/regexp/`) archived into `libspinel_rt.a`.
 Generated C includes the header and links the archive; `--gc-sections`
@@ -557,7 +553,7 @@ spinel app.rb -S            # print the C to stdout
 ```
 
 The output is one self-contained `.c` file. A downstream consumer
-compiles it against the `lib/` headers (`sp_runtime.h` and friends) and
+compiles it against the `lib/` headers (`spinel_rt.h` and friends) and
 links `libspinel_rt.a` (the out-of-line runtime: bigint, regexp, GC,
 fiber, I/O); `--gc-sections` then drops whatever the program doesn't
 use. No CRuby and no `spinel` binary are needed on the target machine.
@@ -601,10 +597,12 @@ gets in the way of a POSIX change it may be removed. See
 
 - **No eval**: `eval`, `instance_eval("str")`, `class_eval("str")`
   (the block forms *are* compiled)
-- **No dynamic metaprogramming**: `method_missing`, `define_method` /
-  `send` with a runtime-computed name (a literal `send(:name)` and
-  literal `define_method` do work)
-- **No encoding**: assumes UTF-8/ASCII
+- **Limited dynamic metaprogramming**: `define_method` needs a name known
+  at compile time (a literal, or one built in a loop over literals). A
+  `send` with a runtime-computed name reaches the methods whose names the
+  program's code holds. `method_missing` works
+- **Few encodings**: a String is UTF-8, US-ASCII or ASCII-8BIT (binary);
+  there is no transcoding to others such as UTF-16
 - **No general lambda calculus**: deeply nested `-> x { }` with `[]` calls
 
 A few cases deliberately diverge from CRuby because the CRuby behavior needs a

@@ -42,6 +42,10 @@ t("kind_when 1") { FxAsks.kind_when(Bare.new, 1) }
 t("kind_later") { FxAsks.kind_later(Bare.new, Array) }
 t("responds_any") { FxAsks.responds_any(s, :size) }
 t("responds_any Bare") { FxAsks.responds_any(Bare.new, :size) }
+class NoKey < KeyError; end
+class NoName < NameError; end
+[Bare.new, s, NoKey.new, NoName.new, KeyError.new, 1].each { |x| t("exc_readers #{x.class}") { FxAsks.exc_readers(x) } }
+[Bare, Bare.new, Stack, Comparable, NoKey, NoName.new("m")].each { |x| t("raised #{x.class}") { FxAsks.raised(x) } }
 puts "-- the object, of a static type"
 n = with(Name.new("ab"))
 t("text") { FxAsks.text(n) }

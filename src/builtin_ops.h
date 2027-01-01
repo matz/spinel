@@ -614,6 +614,10 @@ static inline int bop_is_array_pack_buffer(const char *name) {
    one lookup, so they cannot disagree about a call's count. The first row of `name`
    (its facts, flags and result, are the name's: every row of a name states the same), or NULL. */
 const BuiltinOp *bop_kernel_fn_named(const char *name);
+/* Is name a Kernel function that a method of the program's can call for its caller with the arguments it was given: one
+   that reads neither its caller's frame nor a block, but open, whose block is handed on (puts, format, rand, gets,
+   sleep, exit, system)? */
+int bop_kernel_fn_passed_on(const char *name);
 const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int stage);
 /* ...in order, for a check that walks them (builtin_ops_arity_check): row i, NULL past the last */
 const BuiltinOp *bop_kernel_fn_row(int i);

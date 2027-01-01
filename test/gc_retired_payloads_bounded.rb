@@ -1,4 +1,4 @@
-# spinel: not-cruby -- GC.stat["retired_bytes"] and ["threshold"] are Spinel's own counters; CRuby has neither
+# spinel: not-cruby -- GC.stat[:retired_bytes] and [:threshold] are Spinel's own counters; CRuby has neither
 # A String that grows past its payload moves to a fresh block and retires the
 # old one, which only a full cycle frees. A full cycle used to become due once
 # the retired blocks passed a fixed 16 MB, so a program with a few MB live
@@ -19,7 +19,7 @@ while i < 40_000
   100.times { s << PIECE }            # a 10 KB page grown by appending
   keep[i % 2000] = s if i % 50 == 0
   if i % 200 == 0
-    r = GC.stat["retired_bytes"]
+    r = GC.stat[:retired_bytes]
     peak = r if r > peak
   end
   i += 1
@@ -28,5 +28,5 @@ end
 # Pages were retired, and full cycles freed them long before 16 MB piled up.
 p peak > 0
 p peak < 8 * 1024 * 1024
-p GC.stat["full_runs"] > 0
+p GC.stat[:full_runs] > 0
 p keep.length

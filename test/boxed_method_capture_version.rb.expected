@@ -1,0 +1,80 @@
+[NameError, "undefined method 'sum2' for class 'Integer'"]
+[:p, 1]
+[:p, 5]
+-1
+P
+:sum2
+6
+P
+UnboundMethod
+[[:opt, :a]]
+[:p, 1]
+[:p, 5]
+-1
+P
+:sum2
+6
+Q
+UnboundMethod
+[[:opt, :a]]
+[:r, [], 1]
+[:r, [5], 1]
+-1
+R
+:sum2
+12
+R
+UnboundMethod
+[[:rest, :a], [:key, :k]]
+[:p, 1]
+[:p, 5]
+-1
+P
+:sum2
+6
+P
+UnboundMethod
+[[:opt, :a]]
+:p2
+0
+P
+17
+[]
+"wrong number of arguments (given 0, expected 2)"
+2
+Q
+20
+[[:req, :x], [:req, :y]]
+[:r, [], 1]
+-1
+R
+12
+[[:rest, :a], [:key, :k]]
+:p2
+0
+P
+17
+[]
+true
+false
+"#<Method: P#sum2(a=...) test/boxed_method_capture_version.rb:6>"
+"#<Method: Q(P)#sum2(a=...) test/boxed_method_capture_version.rb:6>"
+[[:p, 1], [:p, 2]]
+[:p, 3]
+2
+:p2
+:p2
+[:p, :r]
+[:p, :r]
+[[:r, :r], [:r, :r]]
+[:p, :r, nil]
+[:p, :r]
+:p
+:r
+:p2
+:p2
+[:p, 1]
+[:r, [], 1]
+[NameError, "undefined method 'lone' for class 'Integer'"]
+[NameError, "undefined method 'lone' for class 'String'"]
+[NameError, "undefined method 'lone' for class 'NilClass'"]

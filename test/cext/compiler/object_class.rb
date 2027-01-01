@@ -36,3 +36,8 @@ end
   name = CextObjectClass.name(klass)
   p [path.sub(/0x\h+/, "0x"), name, path.frozen?, name.frozen?]
 end
+
+p CextObjectClass.real(ClassScope::Child) == ClassScope::Child
+p CextObjectClass.real(ClassScope) == ClassScope
+p CextObjectClass.real(ClassScope::Parent.singleton_class) == Class
+p CextObjectClass.real(ClassScope.singleton_class) == Module

@@ -148,6 +148,10 @@ enum {
 #undef X
   SP_BCLS_END_
 };
+/* Numeric id range of SP_BUILTIN_CLASSES(X): -LO .. -(LO + SPAN - 1).
+   Shared by lib/sp_exc.c and Fluxpinel so neither hardcodes the span. */
+#define SP_BUILTIN_CLASS_ID_LO   100
+#define SP_BUILTIN_CLASS_ID_SPAN 96
 /* The class id of builtin class `n`, -1 for a name that has none (a row of
    id 0, or no row). The id of a builtin's class value, which the class-value
    switches (a new, a class method) arm on. Looked up through a hash of the

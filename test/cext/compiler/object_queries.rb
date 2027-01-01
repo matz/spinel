@@ -46,3 +46,14 @@ class IdentityOverride
 end
 value = IdentityOverride.new
 p q.identity(value) == value.__id__
+p q.is_proc(proc { |a, b| a + b }.curry), q.is_proc(->(a, b) { a + b }.curry.(1))
+class WeirdCmp
+  def self.<=>(_other) = nil
+  def self.==(_other) = false
+end
+class AlwaysEq
+  def self.<=>(_other) = 0
+  def self.==(_other) = true
+end
+p q.instance(WeirdCmp.new, WeirdCmp), q.instance(WeirdCmp.new, Base)
+p q.instance(AlwaysEq.new, AlwaysEq), q.instance(AlwaysEq.new, Base)

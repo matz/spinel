@@ -1,4 +1,11 @@
 # ObjectSpace.each_object over the classes and modules.
+# Enumerate before referencing a nested builtin by its constant.
+names = ObjectSpace.each_object(Class).map(&:name)
+p names.count("Math::DomainError"), names.count("Process::Status"), names.count("Process::Tms")
+p names.count("File::Stat"), names.count("Thread::Mutex"), names.count("Socket::Option")
+require "socket"
+p ObjectSpace.each_object(Class).count { |c| c.name == "Socket::Option" }
+
 class A; end
 class B < A; end
 module M; end

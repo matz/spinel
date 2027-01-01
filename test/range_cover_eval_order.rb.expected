@@ -1,0 +1,6 @@
+true
+[:r1, :a1]
+true
+[:r2, :a2]
+false
+[:r3, :a3]

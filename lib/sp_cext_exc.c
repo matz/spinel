@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
@@ -19,16 +20,18 @@ void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *, const char *, void *);
 int sp_cext_handled_push(void *);
 void sp_cext_handled_restore(int);
+void sp_cext_resume_unwind(void);
 int sp_cext_exception_p(sp_RbVal);
 sp_RbVal sp_cext_box_exception(void *);
 void sp_cext_exception_caught(void *);
 
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError, rb_eLoadError;
+VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
+void (*sp_cext_warn_fn)(const char *) = NULL;
 sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *) = NULL;
 
 static VALUE named_class(const char *name) {
@@ -46,6 +49,7 @@ void sp_cext_exceptions_init(void) {
     rb_eRangeError = named_class(&("\xff" "RangeError")[1]);
     rb_eNoMemError = named_class(&("\xff" "NoMemoryError")[1]);
     rb_eSystemCallError = named_class(&("\xff" "SystemCallError")[1]);
+    rb_eNameError = named_class(&("\xff" "NameError")[1]);
     rb_eNotImpError = named_class(&("\xff" "NotImplementedError")[1]);
     rb_eLoadError = named_class(&("\xff" "LoadError")[1]);
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
@@ -55,6 +59,7 @@ static const char *class_name(VALUE klass) {
     sp_RbVal v = sp_cext_rbval(klass);
     if (v.tag == SP_TAG_CLASS) {
         if (v.cls_id == SP_CLASS_BY_NAME) return v.v.s;
+        if (v.cls_id < 0 && sp_builtin_class_to_s(v.v.i)[0]) return sp_builtin_class_to_s(v.v.i);
         if (sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)v.v.i);
     }
     sp_raise_cls("TypeError", "exception class required");
@@ -63,6 +68,12 @@ static sp_Exception *exception(VALUE value) {
     sp_RbVal v = sp_cext_rbval(value);
     if (sp_cext_exception_p(v)) return v.v.p;
     sp_raise_cls("TypeError", "exception object required");
+}
+/* is this the error of a `super` with no parent method? */
+int sp_cext_super_error(VALUE value) {
+    sp_Exception *e = exception(value);
+    const char *said = sp_exc_raise_msg(e);
+    return said && !strncmp(said, "super: ", 7);
 }
 static VALUE box_exception(sp_Exception *e) {
     return sp_cext_value(sp_cext_box_exception(e));
@@ -90,7 +101,15 @@ VALUE rb_exc_new_str(VALUE klass, VALUE message) {
     StringValue(message);
     const char *text = sp_exc_msg_given(RSTRING_PTR(message));
     SP_GC_ROOT_STR(text);
-    return new_exception(class_name(klass), text);
+    /* "" and a String with a NUL travel as other bytes: the exception is
+     * handed the String itself, a frozen literal too */
+    sp_RbVal value = sp_cext_rbval(message);
+    sp_String *owner = value.tag == SP_TAG_OBJ && value.cls_id == SP_BUILTIN_STRBUF ?
+        value.v.p : NULL;
+    SP_GC_ROOT(owner);
+    VALUE error = new_exception(class_name(klass), text);
+    sp_exc_attach_msg(sp_cext_rbval(error).v.p, owner);
+    return error;
 }
 const char *sp_poly_to_s(sp_RbVal);
 const char *sp_poly_inspect(sp_RbVal);
@@ -116,6 +135,7 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
         const char *start = p++;
         int plus = 0;
         while (*p && strchr("-+ #0", *p)) { if (*p == '+') plus = 1; p++; }
+        const char *width = p;
         int star = 0;
         if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++;
         if (*p == '.') { p++; if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++; }
@@ -148,11 +168,32 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
         for (int i = 0; i < star; i++) widths[i] = va_arg(args, int);
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
-            if (bytes && strcmp(spec, "%" PRIiPTR) && strcmp(spec, "%+" PRIiPTR))
+            if (bytes && strcmp(spec + (modifier - start), PRIiPTR))
                 sp_raise_cls("ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
             const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
-            append(&out, &length, &capacity, text, sp_str_byte_len(text));
+            const char *dot = memchr(width, '.', (size_t)(modifier - width));
+            long field = *width == '*' ? widths[0] : strtol(width, NULL, 10);
+            long limit = !dot ? -1 : dot[1] == '*' ? widths[star - 1] : strtol(dot + 1, NULL, 10);
+            if (field > INT_MAX || field < -INT_MAX || limit > INT_MAX) {
+                free(out);
+                sp_raise_cls("ArgumentError", "VALUE field too long");
+            }
+            size_t n = sp_str_byte_len(text);
+            if (limit >= 0 && (size_t)limit < n) n = (size_t)limit;
+            size_t pad = (size_t)labs(field) > n ? (size_t)labs(field) - n : 0;
+            int left = field < 0 || memchr(start, '-', (size_t)(width - start));
+            if (left) append(&out, &length, &capacity, text, n);
+            if (pad) {
+                char fill[128];
+                memset(fill, !left && memchr(start, '0', (size_t)(width - start)) ? '0' : ' ', sizeof fill);
+                while (pad) {
+                    size_t chunk = pad < sizeof fill ? pad : sizeof fill;
+                    append(&out, &length, &capacity, fill, chunk);
+                    pad -= chunk;
+                }
+            }
+            if (!left) append(&out, &length, &capacity, text, n);
             continue;
         }
         char piece[512]; int n;
@@ -221,6 +262,20 @@ void rb_enc_raise(rb_encoding *encoding, VALUE klass, const char *fmt, ...) {
     sp_exc_attach_msg(exception(error), sp_cext_rbval(message).v.p);
     rb_exc_raise(error);
 }
+void rb_name_error(ID id, const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    size_t bytes;
+    const char *s = format(fmt, args, &bytes); va_end(args);
+    SP_GC_ROOT_STR(s);
+    VALUE message = rb_str_new(s, (long)bytes);
+    const char *text = sp_exc_msg_given(RSTRING_PTR(message));
+    SP_GC_ROOT_STR(text);
+    VALUE error = new_exception("NameError", text);
+    sp_Exception *e = exception(error);
+    sp_exc_attach_msg(e, sp_cext_rbval(message).v.p);
+    e->xname = sp_cext_rbval(ID2SYM(id));
+    rb_exc_raise(error);
+}
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);
     va_list args; va_start(args, fmt);
@@ -238,7 +293,16 @@ void rb_loaderror(const char *fmt, ...) {
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 static void print_warning(const char *fmt, va_list args) {
     const char *message = format(fmt, args, NULL);
-    fprintf(stderr, "warning: %s\n", message);
+    if (!sp_cext_warn_fn) { fprintf(stderr, "warning: %s\n", message); return; }
+    SP_GC_ROOT_STR(message);
+    size_t n = sp_str_byte_len(message);
+    char *line = sp_str_alloc(n + 10);
+    memcpy(line, "warning: ", 9);
+    memcpy(line + 9, message, n);
+    line[n + 9] = '\n';
+    line[n + 10] = 0;
+    SP_GC_ROOT_STR(line);
+    sp_cext_warn_fn(line);
 }
 void rb_warn(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
@@ -273,14 +337,24 @@ void rb_exc_raise(VALUE value) {
     sp_fiber_reraise(e->cls_name, sp_exc_raise_msg(e), e);
     abort();
 }
+VALUE rb_make_backtrace(void) { return sp_cext_value(sp_cext_backtrace()); }
 VALUE rb_errinfo(void) { return errinfo; }
 void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);
     sp_cext_set_errinfo(value);
 }
-VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
+/* CRuby's tags: what rb_protect answers, and rb_jump_tag passes on */
+enum { TAG_RETURN = 1, TAG_BREAK = 2, TAG_RAISE = 6, TAG_THROW = 7, TAG_FATAL = 8 };
+static int unwind_tag(int kind) {
+    /* (a top-level proc's return, which ends the script, is SP_UNWIND_EXIT) */
+    return kind == SP_UNWIND_THROW ? TAG_THROW : kind == SP_UNWIND_BREAK ? TAG_BREAK :
+           kind == SP_UNWIND_PROCRET || kind == SP_UNWIND_EXIT ? TAG_RETURN : TAG_FATAL;
+}
+/* rb_protect; a throw, a break or a return that left the body is in *left */
+static VALUE protect(VALUE (*body)(VALUE), VALUE argument, int *state, sp_unwind_state *left) {
     sp_cext_exceptions_init();
-    const int roots = sp_gc_nroots;
+    const int roots = sp_gc_nroots, handled = sp_rescue_sp;
+    left->kind = SP_UNWIND_NONE;
     /* The body may store handles in the caller's struct for cleanup. The
        result can be an opaque C pointer, so it is not read as a VALUE. */
     sp_cext_arena_mark checkpoint = sp_cext_arena_snapshot();
@@ -293,26 +367,54 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
         sp_exc_disarm();
         sp_cext_arena_restore(checkpoint);
         sp_gc_nroots = roots;
-        if (state) *state = 0;
+        *state = 0;
         return result;
     }
+    *left = sp_unwind_pause();
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
     sp_exc_disarm();
     sp_cext_arena_restore(checkpoint);
     sp_gc_nroots = roots;
+    sp_rescue_sp = handled;
+    if (left->kind != SP_UNWIND_NONE) {
+        sp_cext_jumped = (sp_cext_jump){left->kind, left->target, left->exc_top, left->home};
+        *state = unwind_tag(left->kind);
+        return Qnil;
+    }
     SP_GC_ROOT_STR(message);
     SP_GC_ROOT(object);
     if (!object) object = sp_cext_rbval(new_exception(cls, message)).v.p;
     sp_cext_exception_caught(object);
     sp_cext_set_errinfo(box_exception(object));
-    if (state) *state = !strcmp(cls, "fatal") ? 8 : 6; /* TAG_FATAL / TAG_RAISE */
+    *state = !strcmp(cls, "fatal") ? TAG_FATAL : TAG_RAISE;
     return Qnil;
 }
-void rb_jump_tag(int state) { if (state) rb_exc_raise(errinfo); }
+VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
+    int tag;
+    sp_unwind_state left;
+    VALUE result = protect(body, argument, &tag, &left);
+    if (state) *state = tag;
+    return result;
+}
+void rb_jump_tag(int state) {
+    if (!state) return;
+    if (sp_cext_jumped.kind != SP_UNWIND_NONE && state == unwind_tag(sp_cext_jumped.kind)) {
+        sp_unwind_restore_jump(&sp_cext_jumped);
+        sp_cext_resume_unwind();
+    }
+    rb_exc_raise(errinfo);
+}
 VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE ensure_arg) {
     int state;
-    VALUE result = rb_protect(body, arg, &state);
+    sp_unwind_state left;
+    VALUE result = protect(body, arg, &state, &left);
+    if (left.kind != SP_UNWIND_NONE) {
+        SP_GC_ROOT_RBVAL(left.value);
+        ensure(ensure_arg); /* An exit here supersedes the body's. */
+        sp_unwind_restore(&left);
+        sp_cext_resume_unwind();
+    }
     VALUE raised = errinfo;
     sp_RbVal saved = sp_cext_rbval(raised);
     SP_GC_ROOT_RBVAL(saved);
@@ -327,8 +429,10 @@ static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VAL
     sp_cext_exceptions_init();
     sp_RbVal prior = sp_cext_rbval(errinfo); SP_GC_ROOT_RBVAL(prior);
     int state;
-    VALUE result = rb_protect(body, arg, &state);
+    sp_unwind_state left;
+    VALUE result = protect(body, arg, &state, &left);
     if (!state) { if (classes) va_end(*classes); return result; }
+    if (left.kind != SP_UNWIND_NONE) { if (classes) va_end(*classes); rb_jump_tag(state); }
     sp_Exception *e = exception(errinfo);
     int matches = 0;
     if (classes) {
@@ -356,6 +460,12 @@ VALUE rb_rescue2(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE)
     return rescue(body, arg, handler, handler_arg, Qnil, &classes);
 }
 
+sp_Exception *sp_syserr_new_v(sp_int, const sp_RbVal *);
+void rb_sys_fail_str(VALUE message) {
+    int error = errno;
+    sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
+    rb_exc_raise(box_exception(sp_syserr_new_v(2, args)));
+}
 void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);

@@ -131,6 +131,21 @@ if [ $ok -eq 1 ]; then
   else echo "ext-test: FAIL (late_new host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
 fi;
 if [ $ok -eq 1 ]; then
+  if ! "$SPINEL" test/ext/class_from_host.rb -c --no-line-map --ext-init Init_ext_class_from_host \
+      --ext-entry ExtClassFromHost.sample,ExtClassFromHost.build,ExtClassFromHost.look -o "$tmp/ch.c" >/dev/null 2>&1; then
+    echo "ext-test: FAIL (class_from_host emission)"; ok=0;
+  elif $CC -O1 -w $PLATFORM_FLAGS -Ilib -I"$tmp" test/ext/class_from_host_host.c "$tmp/ch.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/chhost" 2>"$tmp/cc.err"; then
+    "$tmp/chhost" > "$tmp/out" 2>&1; rc=$?;
+    printf 'Item\n' | cmp -s - "$tmp/out" && [ $rc -eq 0 ] ||
+      { echo "ext-test: FAIL (class_from_host host output mismatch, or status $rc)"; cat "$tmp/out"; ok=0; };
+  else echo "ext-test: FAIL (class_from_host host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
+fi;
+if [ $ok -eq 1 ]; then
+  "$SPINEL" test/ext/class_scalar_entry.rb -c --no-line-map --ext-init Init_ext_class_scalar_entry \
+      --ext-entry ExtClassScalarEntry.run -o "$tmp/cs.c" >/dev/null 2>&1 && grep -Eq 'sp_int iv_n\b' "$tmp/cs.c" ||
+    { echo "ext-test: FAIL (an entry that takes an Integer bound every initialize to a new on an unpinned class)"; ok=0; };
+fi;
+if [ $ok -eq 1 ]; then
   if ! "$SPINEL" test/ext/no_poly.rb -c --no-line-map --ext-init Init_ext_no_poly \
       -o "$tmp/np.c" >/dev/null 2>&1; then
     echo "ext-test: FAIL (no_poly emission)"; ok=0;
@@ -151,6 +166,16 @@ if [ $ok -eq 1 ]; then
     printf 'b? -> true\nk -> 3\nnew/0 k/0 b?/0\n' | cmp -s - "$tmp/out" && [ $rc -eq 0 ] ||
       { echo "ext-test: FAIL (reopen_include host output mismatch, or status $rc)"; cat "$tmp/out"; ok=0; };
   else echo "ext-test: FAIL (reopen_include host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
+fi;
+if [ $ok -eq 1 ]; then
+  if ! "$SPINEL" test/ext/top_def_over_kernel.rb -c --no-line-map --ext-init Init_ext_top_def \
+      --ext-class ExtTopDef -o "$tmp/tk.c" >/dev/null 2>&1; then
+    echo "ext-test: FAIL (top_def_over_kernel emission)"; ok=0;
+  elif $CC -O1 -w $PLATFORM_FLAGS -Ilib -I"$tmp" test/ext/top_def_over_kernel_host.c "$tmp/tk.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/tkhost" 2>"$tmp/cc.err"; then
+    "$tmp/tkhost" > "$tmp/out" 2>&1; rc=$?;
+    printf 'x -> 9\ny -> 4\nremake -> 3\ny -> 300\n' | cmp -s - "$tmp/out" && [ $rc -eq 0 ] ||
+      { echo "ext-test: FAIL (top_def_over_kernel host output mismatch, or status $rc)"; cat "$tmp/out"; ok=0; };
+  else echo "ext-test: FAIL (top_def_over_kernel host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
 fi;
 if [ $ok -eq 1 ]; then
   if ! "$SPINEL" test/ext/rbs_object_array.rb -c --no-line-map --ext-init Init_ext_geo \

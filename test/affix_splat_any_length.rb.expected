@@ -1,0 +1,81 @@
+true
+true
+true
+false
+true
+false
+true
+false
+true
+true
+false
+false
+true
+true
+true
+false
+true
+false
+false
+true
+true
+false
+true
+true
+false
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+true
+NoMethodError: undefined method 'start_with?' for an instance of Integer
+say 5
+say 1
+say 12
+say 2
+true
+say 5
+say 14
+true
+"tag 14"
+true
+true
+true
+say 12
+"tag 13"
+say 12
+true
+"pair he lo"
+true
+true
+wrong number of arguments (given 14, expected 2)
+:received
+1
+[1, :kept]
+:missing
+true
+false
+false
+true
+:received
+8
+[8, :kept]
+:missing
+true
+false
+false
+true
+:received
+9
+[9, :kept]
+:missing
+true
+false
+false
+true
+"wrong number of arguments (given 12, expected 1..9)"
+12
+[12, :kept]
+:missing
+true
+false
+false
+true

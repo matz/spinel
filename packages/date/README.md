@@ -16,6 +16,11 @@ implementation, with the changes below.
 Changes from that commit, each answering as before, so the compiler can
 type and share what the code holds (to be offered upstream):
 
+- the fields of Date and DateTime are named `@__sp_...`, which Spinel keeps
+  out of `instance_variables` and the other reflection, as the C extension
+  has no instance variables. A program that reopens or subclasses Date has
+  its own `@jd`, `@year` and so on. DateTime's readers are written out for
+  this;
 - a Date's Julian day, cutover and DateTime's time fields are stored as
   `Integer(...)` / `Float(...)` / `Rational(...)` of what they are given;
 - `initialize_copy` reads the copied fields through protected readers, and

@@ -564,7 +564,7 @@ static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const 
     int cp = nt_ref(t, id, "constant_path");
     char rel[256];
     int rooted = 0;
-    if (cp >= 0 && cbs_path_text(t, cp, rel, sizeof rel, &rooted)) {
+    if (cp >= 0 && nt_const_path_text(t, cp, rel, sizeof rel, NT_CP_WRITE | NT_CP_TARGET, &rooted)) {
       int w;
       if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
       else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
@@ -594,7 +594,7 @@ static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const 
     int tgt = (k == NK_ConstantPathTargetNode) ? id : nt_ref(t, id, "target");
     char rel[256];
     int rooted = 0;
-    if (tgt >= 0 && cbs_path_text(t, tgt, rel, sizeof rel, &rooted)) {
+    if (tgt >= 0 && nt_const_path_text(t, tgt, rel, sizeof rel, NT_CP_WRITE | NT_CP_TARGET, &rooted)) {
       int w;
       if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
       else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
@@ -1921,7 +1921,7 @@ static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
 }
 /* the def, class, module or file whose locals node id names: one a def's receiver, a class's path or superclass, or
    a `class <<`'s object reads is the frame's around it */
-static int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
+int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
   int a = par[id];
   for (int from = id; a >= 0 && par[a] >= 0; from = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
@@ -2789,29 +2789,6 @@ static void dmu_wide_build(Compiler *c, DmuWide *x) {
   }
   free(lfile); free(ltarget); free(loose); free(seen);
 }
-/* a constant path's text (`A::B`), rooted or not: 1, or 0 where it is no
-   path of constants alone */
-int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
-  if (p < 0 || cap == 0) return 0;
-  NodeKind k = nt_kind(nt, p);
-  const char *nm = nt_str(nt, p, "name");
-  if (!nm) return 0;
-  size_t nlen = strlen(nm);
-  if (k == NK_ConstantReadNode) {
-    if (nlen + 1 > cap) return 0;
-    memcpy(buf, nm, nlen + 1);
-    return 1;
-  }
-  if (k != NK_ConstantPathNode) return 0;
-  int par = nt_ref(nt, p, "parent");
-  buf[0] = '\0';
-  if (par >= 0 && !dmu_path_text(nt, par, buf, cap)) return 0;
-  size_t blen = strlen(buf), sep = par >= 0 ? 2 : 0;
-  if (blen + sep + nlen + 1 > cap) return 0;
-  if (sep) { buf[blen++] = ':'; buf[blen++] = ':'; }
-  memcpy(buf + blen, nm, nlen + 1);
-  return 1;
-}
 /* the full name of class or module definition k ("A::B"): 1, or 0 where a
    singleton class or a path that is not constants alone is around it */
 int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap) {
@@ -2821,18 +2798,14 @@ int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t
     if (ak == NK_SingletonClassNode) return 0;
     if (!nt_is_class_or_mod_kind(ak)) continue;
     char seg[512];
-    int cp = nt_ref(nt, a, "constant_path");
-    if (!dmu_path_text(nt, cp, seg, sizeof seg)) return 0;
+    int cp = nt_ref(nt, a, "constant_path"), rooted = 0;
+    if (!nt_const_path_text(nt, cp, seg, sizeof seg, 0, &rooted)) return 0;
     size_t slen = strlen(seg), blen = strlen(buf), sep = blen ? 2 : 0;
     if (slen + sep + blen + 1 > cap) return 0;
     memmove(buf + slen + sep, buf, blen + 1);
     memcpy(buf, seg, slen);
     if (sep) { buf[slen] = ':'; buf[slen + 1] = ':'; }
-    if (nt_kind(nt, cp) == NK_ConstantPathNode) {   /* (`class ::A`: rooted) */
-      int r = cp;
-      while (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") >= 0) r = nt_ref(nt, r, "parent");
-      if (nt_kind(nt, r) == NK_ConstantPathNode) break;
-    }
+    if (rooted) break;
   }
   return 1;
 }
@@ -2939,7 +2912,7 @@ static int dmu_wide_const(Compiler *c, DmuWide *x, int ref) {
     int pp = nt_ref(nt, ref, "parent");
     char pt[512];
     if (pp < 0) { if (top_n == 1) { for (int i = 0; i < nw; i++) if (wo[i] < 0) w = ws[i]; } else ok = 0; }
-    else if (!dmu_path_text(nt, pp, pt, sizeof pt)) ok = 0;
+    else if (!nt_const_path_text(nt, pp, pt, sizeof pt, 0, NULL)) ok = 0;
     else {
       int hit = 0;
       for (int i = 0; i < nw; i++) if (wo[i] >= 0 && dmu_path_suffix(wp[i], pt)) { w = ws[i]; wn = i; hit++; }
@@ -6717,34 +6690,6 @@ static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *t
   return r;
 }
 
-/* A constant path's text as the program spells it (`A::B`, `::C` with
-   *rooted set): a path it can't spell is 0. */
-int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted) {
-  if (p < 0 || cap == 0) return 0;
-  NodeKind k = nt_kind(nt, p);
-  const char *nm = nt_str(nt, p, "name");
-  /* (a builder's write is its own name, its path target a path) */
-  if (k == NK_ConstantWriteNode) k = NK_ConstantReadNode;
-  if (k == NK_ConstantPathTargetNode) k = NK_ConstantPathNode;
-  if (!nm || (!nt_is_const_ref_kind(k))) return 0;
-  size_t len = 0, sep = 0;
-  if (k == NK_ConstantPathNode) {
-    int par = nt_ref(nt, p, "parent");
-    if (par < 0) { *rooted = 1; buf[0] = '\0'; }
-    else {
-      if (!cbs_path_text(nt, par, buf, cap, rooted)) return 0;
-      len = strlen(buf);
-      sep = 2;
-    }
-  }
-  else buf[0] = '\0';
-  size_t nlen = strlen(nm);
-  if (len + sep + nlen + 1 > cap) return 0;
-  if (sep) { buf[len++] = ':'; buf[len++] = ':'; }
-  memcpy(buf + len, nm, nlen + 1);
-  return 1;
-}
-
 /* `self.class` in an instance method of a reopened builtin -- a Hash, an
    Array, a String -- is that builtin: no program class may derive from one
    (the declaration is refused), so self is never anything else. Spelled as
@@ -7508,19 +7453,28 @@ static const char *fw_arg_name(const NodeTable *nt, int call, int k) {
   const int *a = nt_call_args(nt, call, &n);
   return k < n ? an_literal_name(nt, a[k]) : NULL;
 }
-/* May a block reach the method `name`: does the program give one to a call of the name, by a send too, or to another
-   name of it (an alias, a delegator's), take the method as an object, or run a super in a def of the name? */
-static int fw_name_given_block(Compiler *c, const int *par, int par_n, const char *name, int depth) {
+/* Does call id pass a block, or keywords (`keywords`), or a `...` that may hold either? */
+static int fw_call_gives(const NodeTable *nt, int id, int keywords) {
+  int n = 0;
+  const int *a = nt_call_args(nt, id, &n);
+  if (n > 0 && nt_kind(nt, a[n - 1]) == NK_ForwardingArgumentsNode) return 1;
+  if (!keywords) return nt_ref(nt, id, "block") >= 0;
+  return n > 0 && nt_kind(nt, a[n - 1]) == NK_KeywordHashNode;
+}
+/* May a block, or keywords (`keywords`), reach the method `name`: does the program give one to a call of the name, by a
+   send too, or to another name of it (an alias, a delegator's), take the method as an object, or run a super in a def of
+   the name? */
+static int fw_name_given(Compiler *c, const int *par, int par_n, const char *name, int keywords, int depth) {
   static const char *const sends[] = { "send", "__send__", "public_send" };
   static const char *const takes[] = { "method", "public_method", "instance_method", "public_instance_method" };
   static const char *const renames[] = { "alias_method", "def_delegator", "def_instance_delegator", "def_single_delegator" };
   const NodeTable *nt = c->nt;
   if (depth > 8) return 1;
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
-    if (nt_ref(nt, id, "block") >= 0) return 1;
+    if (fw_call_gives(nt, id, keywords)) return 1;
   for (int i = 0; i < 3; i++)
     for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_ref(nt, id, "block") < 0) continue;
+      if (!fw_call_gives(nt, id, keywords)) continue;
       const char *nm = fw_arg_name(nt, id, 0);
       if (!nm || sp_streq(nm, name)) return 1;
     }
@@ -7533,13 +7487,13 @@ static int fw_name_given_block(Compiler *c, const int *par, int par_n, const cha
     for (int id = an_calls_named_first(c, renames[i]); id >= 0; id = an_calls_named_next(id)) {
       const char *old = fw_arg_name(nt, id, 1), *nw = fw_arg_name(nt, id, i ? 2 : 0);
       if (old && nw && sp_streq(old, name) && !sp_streq(nw, name) &&
-          fw_name_given_block(c, par, par_n, nw, depth + 1)) return 1;
+          fw_name_given(c, par, par_n, nw, keywords, depth + 1)) return 1;
     }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
     int on = nt_ref(nt, id, "old_name"), nn = nt_ref(nt, id, "new_name");
     const char *old = on >= 0 ? an_literal_name(nt, on) : NULL, *nw = nn >= 0 ? an_literal_name(nt, nn) : NULL;
     if (old && nw && sp_streq(old, name) && !sp_streq(nw, name) &&
-        fw_name_given_block(c, par, par_n, nw, depth + 1)) return 1;
+        fw_name_given(c, par, par_n, nw, keywords, depth + 1)) return 1;
   }
   static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
   for (int i = 0; i < 2; i++)
@@ -7553,8 +7507,10 @@ static int fw_name_given_block(Compiler *c, const int *par, int par_n, const cha
 }
 
 /* Synthesize one forwarding DefNode: `als` delegating to `meth` of `r`,
-   handing on the block of its call where one may be given (`given`). */
-static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, const char *meth, size_t ml,
+   handing on the block of its call where one may be given (`given`), and
+   its keywords as keywords where one is given some (`keywords`), as
+   Forwardable's own, marked ruby2_keywords, does. */
+static int fw_build_def(NodeTable *nt, int given, int keywords, const char *r, size_t rl, const char *meth, size_t ml,
                         const char *als, size_t al, int single, int at) {
   int d = fw_new_at(nt, "DefNode", at);
   nt_node_set_str(nt, d, "name", als);
@@ -7582,13 +7538,18 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
     if (ml == al && memcmp(meth, als, al) == 0 && rl > 0 && (r[0] == '@' || r[0] == '_' || (r[0] >= 'a' && r[0] <= 'z')))
       nt_node_set_int(nt, d, "fw_same", 1);
     int blk = given || (ml == 4 && memcmp(meth, "each", 4) == 0) || (ml > 5 && memcmp(meth, "each_", 5) == 0);
+    if (keywords) {
+      int kp = fw_new_at(nt, "KeywordRestParameterNode", at);
+      nt_node_set_str(nt, kp, "name", "_fw_k");
+      nt_node_set_ref(nt, ps, "keyword_rest", kp);
+    }
     if (blk) {
       int bp = fw_new_at(nt, "BlockParameterNode", at);
       nt_node_set_str(nt, bp, "name", "_fw_b");
       nt_node_set_ref(nt, ps, "block", bp);
-      nt_node_set_str(nt, d, "locals", "_fw_a,_fw_b");
+      nt_node_set_str(nt, d, "locals", keywords ? "_fw_a,_fw_k,_fw_b" : "_fw_a,_fw_b");
     } else {
-      nt_node_set_str(nt, d, "locals", "_fw_a");
+      nt_node_set_str(nt, d, "locals", keywords ? "_fw_a,_fw_k" : "_fw_a");
     }
     int arm[2] = { -1, -1 };
     for (int wb = 0; wb < 1 + blk; wb++) {
@@ -7600,9 +7561,20 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
       int sp = fw_new_at(nt, "SplatNode", at);
       nt_node_set_ref(nt, sp, "expression", fw_new_lvar(nt, "_fw_a", at));
       int c1 = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, sp, 0, at);
+      int c2 = -1;   /* the call where keywords came */
+      if (keywords) {
+        int s2 = fw_new_at(nt, "SplatNode", at), as = fw_new_at(nt, "AssocSplatNode", at);
+        nt_node_set_ref(nt, s2, "expression", fw_new_lvar(nt, "_fw_a", at));
+        nt_node_set_ref(nt, as, "value", fw_new_lvar(nt, "_fw_k", at));
+        int args[2] = { s2, fw_new_at(nt, "KeywordHashNode", at) };
+        nt_node_set_arr(nt, args[1], "elements", &as, 1);
+        c2 = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, s2, 0, at);
+        nt_node_set_arr(nt, nt_ref(nt, c2, "arguments"), "arguments", args, 2);
+        nt_node_set_int(nt, c2, "fw_keywords", 1);
+      }
       if (wb) {
-        int cs[2] = { c0, c1 };
-        for (int k = 0; k < 2; k++) {
+        int cs[3] = { c0, c1, c2 };
+        for (int k = 0; k < 2 + keywords; k++) {
           int ba = fw_new_at(nt, "BlockArgumentNode", at);
           nt_node_set_ref(nt, ba, "expression", fw_new_lvar(nt, "_fw_b", at));
           nt_node_set_ref(nt, cs[k], "block", ba);
@@ -7614,6 +7586,16 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
       int el = fw_new_at(nt, "ElseNode", at);
       nt_node_set_ref(nt, el, "statements", fw_new_stmts(nt, c1, at));
       nt_node_set_ref(nt, f, "subsequent", el);
+      if (keywords) {
+        int kf = fw_new_at(nt, "IfNode", at), ke = fw_new_at(nt, "ElseNode", at);
+        int none = fw_new_call(nt, fw_new_lvar(nt, "_fw_k", at), "empty?", -1, 0, at);
+        nt_mark_builtin_call(nt, none);
+        nt_node_set_ref(nt, kf, "predicate", none);
+        nt_node_set_ref(nt, kf, "statements", fw_new_stmts(nt, f, at));
+        nt_node_set_ref(nt, ke, "statements", fw_new_stmts(nt, c2, at));
+        nt_node_set_ref(nt, kf, "subsequent", ke);
+        f = kf;
+      }
       arm[wb] = f;
     }
     if (blk) {
@@ -7635,20 +7617,9 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
 }
 
 static size_t fw_const_accessor(const NodeTable *nt, int id, char *buf, size_t cap) {
-  if (id < 0 || cap == 0) return 0;
-  int p = id;
-  while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
-  if (p >= 0 && nt_kind(nt, p) != NK_ConstantReadNode) return 0;
-  if (p < 0 && nt_kind(nt, id) != NK_ConstantPathNode) return 0;
-  buf[0] = '\0';
-  size_t off = 0;
-  if (p < 0) {
-    if (cap < 3) return 0;
-    buf[0] = ':'; buf[1] = ':'; buf[2] = '\0';
-    off = 2;
-  }
-  const_path_written(nt, id, buf + off, cap - off);
-  return buf[off] ? strlen(buf) : 0;
+  return nt_const_path_text(nt, id, buf, cap,
+                            NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT | NT_CP_PREFIX_ROOT, NULL)
+             ? strlen(buf) : 0;
 }
 
 static size_t fw_owner_path(const NodeTable *nt, const int *par, int par_n, int stmts_id, char *buf, size_t cap) {
@@ -8014,34 +7985,30 @@ static int fw_body_class_body(const NodeTable *nt, int list_id, const char *owne
    parents via `par[]`), e.g. "API::Sub" or "" at top level. Returns 1 on fit,
    0 if the prefix overflows `cap` (leaving `buf` empty). */
 int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, char *buf, size_t cap) {
+  if (!cap) return 0;
   buf[0] = '\0';
   if (!par || id < 0 || id >= par_n) return 1;
-  const char *segs[16];
-  char segbuf[16][128];
-  int ns = 0;
+  /* Parents arrive inside out. Keep the completed suffix at the end so
+     each namespace can use all remaining space, regardless of depth. */
+  size_t start = cap;
   for (int p = par[id]; p >= 0 && p < par_n; p = par[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (pk != NK_ClassNode && pk != NK_ModuleNode) continue;
     int cp = nt_ref(nt, p, "constant_path");
-    if (cp < 0) continue;
-    if (ns >= 16) return 0;
-    segbuf[ns][0] = '\0';
-    fw_const_accessor(nt, cp, segbuf[ns], sizeof segbuf[ns]);
-    const char *s = segbuf[ns];
-    int anchored = (s[0] == ':' && s[1] == ':');
-    if (anchored) s += 2;
-    if (*s) segs[ns++] = s;
-    if (anchored) break;
+    size_t sep = start < cap ? 2 : 0;
+    if (start <= sep) { buf[0] = '\0'; return 0; }
+    int rooted = 0;
+    if (!nt_const_path_text(nt, cp, buf, start - sep, NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT, &rooted))
+      return 0;
+    size_t len = strlen(buf);
+    start -= sep;
+    if (sep) memcpy(buf + start, "::", sep);
+    start -= len;
+    memmove(buf + start, buf, len);
+    if (rooted) break;
   }
-  size_t o = 0;
-  for (int i = ns - 1; i >= 0; i--) {
-    size_t l = strlen(segs[i]);
-    size_t sep = o > 0 ? 2 : 0;
-    if (o + sep + l >= cap) { buf[0] = '\0'; return 0; }
-    if (sep) { memcpy(buf + o, "::", 2); o += 2; }
-    memcpy(buf + o, segs[i], l); o += l;
-  }
-  buf[o] = '\0';
+  memmove(buf, buf + start, cap - start);
+  buf[cap - start] = '\0';
   return 1;
 }
 
@@ -8050,30 +8017,20 @@ int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, 
 static void fw_decl_qual_path(const NodeTable *nt, const int *par, int par_n, int node, char *buf, size_t cap) {
   buf[0] = '\0';
   NodeKind k = nt_kind(nt, node);
-  char local[256] = "";
-  if (k == NK_ClassNode || k == NK_ModuleNode) {
-    int cp = nt_ref(nt, node, "constant_path");
-    if (cp >= 0) fw_const_accessor(nt, cp, local, sizeof local);
-  } else if (k == NK_ConstantWriteNode) {
-    const char *wn = nt_str(nt, node, "name");
-    if (wn) snprintf(local, sizeof local, "%s", wn);
-  } else if (k == NK_ConstantPathWriteNode) {
-    int tgt = nt_ref(nt, node, "target");
-    if (tgt >= 0) fw_const_accessor(nt, tgt, local, sizeof local);
-  }
-  if (!local[0]) return;
-  if (local[0] == ':' && local[1] == ':') {
-    snprintf(buf, cap, "%s", local + 2);
-    return;
-  }
-  char pre[256];
-  if (!fw_enclosing_prefix(nt, par, par_n, node, pre, sizeof pre)) { buf[0] = '\0'; return; }
-  if (pre[0]) {
-    if (strlen(pre) + 2 + strlen(local) >= cap) { buf[0] = '\0'; return; }
-    snprintf(buf, cap, "%s::%s", pre, local);
-  } else {
-    snprintf(buf, cap, "%s", local);
-  }
+  int cp = node, rooted = 0;
+  unsigned flags = NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT;
+  if (k == NK_ClassNode || k == NK_ModuleNode) cp = nt_ref(nt, node, "constant_path");
+  else if (k == NK_ConstantPathWriteNode) cp = nt_ref(nt, node, "target");
+  else if (k == NK_ConstantWriteNode) flags = NT_CP_WRITE;
+  else return;
+  /* The root marker controls lookup but takes no space in the identity. */
+  char local[256];
+  if (!nt_const_path_text(nt, cp, local, sizeof local, flags, &rooted)) return;
+  if (!rooted && !fw_enclosing_prefix(nt, par, par_n, node, buf, cap)) return;
+  size_t pre = strlen(buf), sep = pre ? 2 : 0, len = strlen(local);
+  if (pre + sep + len >= cap) { buf[0] = '\0'; return; }
+  if (sep) memcpy(buf + pre, "::", sep);
+  memcpy(buf + pre + sep, local, len + 1);
 }
 
 /* Check whether RHS `v` (written at `w`) defines a class/module constant. */
@@ -8270,14 +8227,16 @@ static int fw_try_delegator(Compiler *c, NodeTable *nt, const int *par, int par_
     char *rcopy = sp_xmalloc(rl + 1);
     memcpy(rcopy, r, rl); rcopy[rl] = '\0';
     if (!plural) {
-      int def = fw_build_def(nt, fw_name_given_block(c, par, par_n, names[n - 1], 0), rcopy, rl, names[0], strlen(names[0]),
+      int def = fw_build_def(nt, fw_name_given(c, par, par_n, names[n - 1], 0, 0),
+                             fw_name_given(c, par, par_n, names[n - 1], 1, 0), rcopy, rl, names[0], strlen(names[0]),
                              names[n - 1], strlen(names[n - 1]), single, stmt);
       SP_VEC_ENSURE(*out, *capout, *nout + 1, 16);
       (*out)[(*nout)++] = def;
     } else {
       for (int i = 0; i < n; i++) {
         if (is_forwardable_reserved_name(names[i])) continue;
-        int def = fw_build_def(nt, fw_name_given_block(c, par, par_n, names[i], 0), rcopy, rl, names[i], strlen(names[i]),
+        int def = fw_build_def(nt, fw_name_given(c, par, par_n, names[i], 0, 0),
+                               fw_name_given(c, par, par_n, names[i], 1, 0), rcopy, rl, names[i], strlen(names[i]),
                                names[i], strlen(names[i]), single, stmt);
         SP_VEC_ENSURE(*out, *capout, *nout + 1, 16);
         (*out)[(*nout)++] = def;
@@ -8524,7 +8483,10 @@ static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int pa
       }
       if (ext) return 1;
       if (ck == NK_ClassNode && sup_cls >= 0) cls = sup_cls;
-    } else if (ext) return 1;
+    } else {
+      /* Without an owner identity we cannot rule out a singleton override. */
+      return 0;
+    }
   } else if (ext) return 1;
   for (int hop = 0; hop < 16 && cls >= 0 && nt_kind(nt, cls) == NK_ClassNode; hop++) {
     int sup = nt_ref(nt, cls, "superclass");
@@ -9399,7 +9361,9 @@ static int lvw_body_of(const Lvw *x, int id) {
 /* The class constant `con`, read in the body of class at, names; -1 for one the program does not open */
 static int lvw_resolve(const Lvw *x, int con, int at) {
   char t[512], full[1100], pre[512];
-  if (con < 0 || !dmu_path_text(x->nt, con, t, sizeof t)) return -1;
+  int rooted = 0;
+  if (con < 0 || !nt_const_path_text(x->nt, con, t, sizeof t, 0, &rooted)) return -1;
+  if (rooted) return anh_find(&x->paths, t);
   snprintf(pre, sizeof pre, "%s", at >= 0 ? x->paths.key[at] : "");
   for (;;) {
     snprintf(full, sizeof full, "%s%s%s", pre, *pre ? "::" : "", t);

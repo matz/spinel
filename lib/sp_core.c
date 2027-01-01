@@ -147,11 +147,16 @@ sp_float sp_str_to_f_cruby(const char *s) {
   while (isspace((unsigned char)*p)) p++;
   if ((*p == '+' || *p == '-') && p[1] == '0' && (p[2] == 'x' || p[2] == 'X'))
     return sp_signed_hex_float(p);
-  /* copy the leading numeric run, dropping `_` that sit between two digits */
-  char buf[512];
+  /* copy the leading numeric run, dropping `_` that sit between two digits;
+     a run that may not fit the local buffer takes one of its own */
+  char local[512];
+  size_t len = strlen(p), cap = sizeof local;
+  char *buf = len < cap ? local : malloc(len + 1);
+  if (buf && buf != local) cap = len + 1;
+  else buf = local;
   size_t n = 0;
-  if (*p == '+' || *p == '-') { if (n < sizeof buf - 1) buf[n++] = *p; p++; }
-  for (; *p && n < sizeof buf - 1; p++) {
+  if (*p == '+' || *p == '-') { if (n < cap - 1) buf[n++] = *p; p++; }
+  for (; *p && n < cap - 1; p++) {
     if ((*p >= '0' && *p <= '9') || *p == '.' || *p == 'e' || *p == 'E' ||
         *p == '+' || *p == '-') {
       buf[n++] = *p;
@@ -168,6 +173,7 @@ sp_float sp_str_to_f_cruby(const char *s) {
   buf[n] = 0;
   double d = 0.0;
   sp_read_float(buf, NULL, &d);   /* locale-independent parse */
+  if (buf != local) free(buf);
   return d;
 }
 

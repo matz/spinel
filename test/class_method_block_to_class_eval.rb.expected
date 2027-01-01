@@ -1,0 +1,41 @@
+MODULAR
+true
+false
+[:run, :shout]
+[:helpers]
+[:helpers]
+"first a"
+"second a"
+"last a"
+2
+4
+3
+false
+1
+2
+modular 
+[:shout]
+:between
+[:hidden]
+5
+:none
+:last
+["Modular", 4]
+modular X
+two x
+modular X3
+:h
+:h
+NoMethodError
+4
+false
+[[Modular, 2, "sin"], :done, [Modular, 0, "sin"], :done, [Two, 0, "sin"], :done, [Three, 0, "sin"], :done]
+2
+false
+in block
+in 'block in <class:Bad>'
+1
+"o3"
+7
+"f2"
+[:formatted, :open, :then, :z]

@@ -1,0 +1,1 @@
+Acc.set(:kind, "set")

@@ -42,5 +42,12 @@ warnings "$tmp/e.err" > "$tmp/e.got"
 echo "spinel: -e:1: warning: key :a is duplicated and overwritten on line 1" > "$tmp/e.want"
 cmp -s "$tmp/e.got" "$tmp/e.want" || { fail "-e warnings"; diff "$tmp/e.want" "$tmp/e.got"; }
 
+# Not the parser's: a constant read through a variable is warned about only where no builtin the variable
+# may hold has it.
+"$SPINEL" "$dir/const_through_value.rb" -c -o "$tmp/c.c" 2>"$tmp/c.err" || fail "const_through_value.rb did not compile"
+warnings "$tmp/c.err" > "$tmp/c.got"
+echo "spinel: $dir/const_through_value.rb:5: warning: uninitialized constant E: defined nowhere in the program (raises NameError when reached)" > "$tmp/c.want"
+cmp -s "$tmp/c.got" "$tmp/c.want" || { fail "constants through a variable"; diff "$tmp/c.want" "$tmp/c.got"; }
+
 [ $ok = 1 ] && echo "parse-warnings-test: OK"
 [ $ok = 1 ]

@@ -1,0 +1,50 @@
+:own
+4
+:own
+4
+:own
+4
+9
+:own
+8
+:own
+7
+[9, 2]
+[:ox, [2]]
+9
+:own
+9
+:own
+:own
+:own
+9
+"undefined method 'class_eval' for an instance of Integer"
+"undefined method 'class_eval' for an instance of Integer"
+:own
+a C4
+b own
+9
+[:ev, "K5"]
+4
+nil
+[[1, 9]]
+[:ev, "K5"]
+[5, [:ev, "K5"]]
+2
+1
+9
+[9, 3]
+[:own, 0]
+[:ox, [1, 2]]
+[:own, 0]
+[:ox, [1, 2]]
+5
+[5, 3]
+9
+[:own, 0]
+2
+100
+1
+[[101, 102], [:own, 0]]
+:own
+9

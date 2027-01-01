@@ -243,7 +243,6 @@ typedef enum {
   EXCM_FULL_MESSAGE,
   EXCM_MESSAGE,
   EXCM_TO_S,
-  EXCM_TO_STR,
   EXCM_INSPECT,
   EXCM_EXCEPTION,
   EXCM_BACKTRACE,
@@ -258,7 +257,6 @@ static ExcMethod exc_method_kind(const char *m) {
     {"full_message",     EXCM_FULL_MESSAGE},
     {"message",          EXCM_MESSAGE},
     {"to_s",             EXCM_TO_S},
-    {"to_str",           EXCM_TO_STR},
     {"inspect",          EXCM_INSPECT},
     {"exception",        EXCM_EXCEPTION},
     {"backtrace",        EXCM_BACKTRACE},
@@ -288,7 +286,6 @@ static int emit_exc_acc_row(Compiler *c, int id, int recv, const char *m,
     {"freeze",  "((sp_Exception *)sp_gc_freeze((void *)(", ")))",        EXC_ACC_BASE},
     {"dup",     "sp_exc_dup((sp_Exception *)(",            "))",         EXC_ACC_BASE},
     {"clone",   "sp_exc_clone((sp_Exception *)(",          "))",         EXC_ACC_BASE},
-    {"inspect", "sp_exc_inspect_v((void *)(",              "))",         EXC_ACC_BASE | EXC_ACC_SUB},
     {"cause",   "((sp_Exception *)(",                      "))->cause",  EXC_ACC_SUB},
     {"cause",   "sp_exc_cause(",                           ")",          EXC_ACC_BASE | EXC_ACC_ANY_ARGC},
   };
@@ -298,14 +295,28 @@ static int emit_exc_acc_row(Compiler *c, int id, int recv, const char *m,
     if (argc != 0 && !(T[i].flags & EXC_ACC_ANY_ARGC)) continue;
     if (xc >= 0 && cplan_has_method(c, id, xc, m, 0)) return 0;
     if (exc_state_reader(c, id, m, argc) && cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN) return 0;
-    /* (a super's is Exception's own, whatever the class defines) */
-    int own = sp_streq(m, "inspect") && cplan_builtin_call(c, id);
-    buf_puts(b, own ? "sp_exc_inspect((void *)(" : T[i].pre);
+    buf_puts(b, T[i].pre);
     emit_expr(c, recv, b);
     buf_puts(b, T[i].post);
     return 1;
   }
   return 0;
+}
+
+static void emit_exc_inspect_call(Compiler *c, int id, int recv, Buf *b) {
+  int t = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_Exception *_t%d = (sp_Exception *)(%s);\n", t, rb.p ? rb.p : "NULL");
+  free(rb.p);
+  char call[64];
+  if (cplan_builtin_call(c, id) || !exc_has_user_inspect(c)) {
+    snprintf(call, sizeof call, "sp_exc_inspect((void *)_t%d)", t);
+    emit_exc_text_answer(c, id, call, b);
+    return;
+  }
+  snprintf(call, sizeof call, "sp_user_exc_inspect_v(_t%d)", t);
+  emit_exc_answer(c, id, call, b);
 }
 
 static void emit_exc_gated_acc(Compiler *c, int recv, const char *m, const char *accfn, Buf *b) {
@@ -443,6 +454,10 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
     return 1;
   }
   if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_SUB, xc, b)) return 1;
+  if (mk == EXCM_INSPECT && argc == 0 && nt_ref(nt, id, "block") < 0 && !cplan_has_method(c, id, xc, name, 0)) {
+    emit_exc_inspect_call(c, id, recv, b);
+    return 1;
+  }
   const char *accfn = argc == 0 && nt_ref(nt, id, "block") < 0 ? exc_gated_acc_fn(name) : NULL;
   if (accfn && !call_answers(c, id, xc, name, 0, NULL)) {
     emit_exc_gated_acc(c, recv, name, accfn, b);
@@ -476,7 +491,7 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
     emit_exc_render_text(c, id, recv, 1, mk == EXCM_FULL_MESSAGE, argc, argv, b);
     return 1;
   }
-  if (mk == EXCM_MESSAGE || mk == EXCM_TO_S || mk == EXCM_TO_STR) {
+  if (mk == EXCM_MESSAGE || mk == EXCM_TO_S) {
     CallPlan render = cplan_exception_render(c, id, xc);
     if (render.mi >= 0) {
       emit_exc_own_render(c, id, recv, xc, &render, b);
@@ -783,8 +798,7 @@ static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod m
     if (argc == 1) { emit_exc_exception(c, recv, argv[0], b); return 1; }
     break;
   case EXCM_MESSAGE:
-  case EXCM_TO_S:
-  case EXCM_TO_STR: {
+  case EXCM_TO_S: {
     int t = hoist_exc_recv(c, recv);
     char e[48]; snprintf(e, sizeof e, "_t%d", t);
     buf_printf(b, "(_t%d ? ", t);
@@ -803,11 +817,9 @@ static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod m
   case EXCM_DETAILED_MESSAGE:
     emit_exc_render_text(c, id, recv, 0, mk == EXCM_FULL_MESSAGE, argc, argv, b);
     return 1;
-  case EXCM_INSPECT: {
-    int t = hoist_exc_recv(c, recv);
-    buf_printf(b, "%s((void *)_t%d)", cplan_builtin_call(c, id) ? "sp_exc_inspect" : "sp_exc_inspect_v", t);
+  case EXCM_INSPECT:
+    emit_exc_inspect_call(c, id, recv, b);
     return 1;
-  }
   case EXCM_CLASS: {
     int t = hoist_exc_recv(c, recv);
     if (g_cgp.needs_class_machinery)
@@ -919,6 +931,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   if (rt == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc) &&
       emit_exc_user_method_reenter(c, id, name, recv, argc, argv, b)) return 1;
   if (mk != EXCM_MESSAGE && mk != EXCM_TO_S &&
+      !(mk == EXCM_INSPECT && argc == 0 && nt_ref(nt, id, "block") < 0) &&
       emit_exc_reopened_arms(c, id, name, mk, recv, argc, rt, b)) return 1;
   if (rt == TY_EXCEPTION && emit_exc_base_arms(c, id, name, mk, recv, argc, argv, b)) return 1;
   return 0;
@@ -1004,8 +1017,10 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   }
   char frame[320];
   NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
-  if (ok == NK_DefNode) {
-    const char *mn = nt_str(nt, owner, "name");
+  if (ok == NK_DefNode && nt_str(nt, owner, "bt_frame")) { snprintf(frame, sizeof frame, "%s", nt_str(nt, owner, "bt_frame")); blocks += !blocks; }
+  else if (ok == NK_DefNode) {
+    const char *mn = nt_str(nt, owner, "bt_name");   /* (the method it is a copy of: desugar_block_to_class_eval) */
+    if (!mn) mn = nt_str(nt, owner, "name");
     if (!mn) mn = "";
     int copied = strncmp(mn, "__main ", 7) == 0;   /* (a copy of a top-level def, main's or a class's: tpo_copies) */
     if (copied) mn += 7;

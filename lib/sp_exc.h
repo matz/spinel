@@ -133,6 +133,7 @@ extern sp_RbVal (*sp_missing_name_fn)(sp_int);
 void sp_exc_stage_name_id(sp_int id);
 void sp_exc_stage_name_str(const char *nm);   /* NameError#name, a String */
 void sp_exc_stage_name_bytes(const char *nm); /* NameError#name, a length-bearing Ruby String */
+void sp_exc_stage_name_counted(const char *nm);   /* a Symbol name with its byte length */
 
 int sp_exc_cls_matches(const char *raised, const char *target);
 /* Does the builtin exception class `cid` descend from the builtin exception

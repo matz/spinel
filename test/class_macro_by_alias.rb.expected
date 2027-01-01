@@ -1,0 +1,11 @@
+[:a, 1, 2]
+[:b, 5, 0]
+[:a, 5, 0]
+[:base, :chained]
+:base
+:chained
+[:old]
+:old
+[:sub, :new]
+:a
+:a?

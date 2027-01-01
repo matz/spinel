@@ -49,6 +49,9 @@ post("/posts/:id") do
   "made post #{params["id"]} with #{params["title"]}"
 end
 
+# the value is the status, the headers and the body
+put("/posts/:id") { [202, { "x-post" => params["id"] }, "kept post #{params["id"]}"] }
+
 # the body is views/page.erb in views/layout.erb
 get("/pages/:id") do
   title = POSTS[params["id"]]
@@ -58,7 +61,7 @@ get("/pages/:id") do
   erb :page, locals: { title: title, tags: %w[ruby spinel] }
 end
 
-get("/old/:id") { redirect "/posts/#{params["id"]}" }
+get("/old/:id") { redirect "/posts/#{params[:id]}" }
 
 get("/admin/stats") { "#{POSTS.size} posts of #{settings.title}" }
 

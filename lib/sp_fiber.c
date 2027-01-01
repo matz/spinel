@@ -253,6 +253,8 @@ void sp_exc_ctx_mark(void *p);
 void sp_exc_arm(jmp_buf b);
 void sp_exc_disarm(void);
 const char *sp_exc_cur_cls(void);
+int sp_throw_left_walk(void);
+SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val);
 const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);
@@ -1210,7 +1212,7 @@ static void sp_Fiber_fin(void *p) {
   if (f->tsan_fiber) __tsan_destroy_fiber(f->tsan_fiber);
 #endif
 }
-static void sp_Fiber_scan(void*p){sp_Fiber*f=(sp_Fiber*)p;if(f->user_data)sp_gc_mark(f->user_data);if(f->storage)sp_gc_mark(f->storage);if(f->attrs)sp_gc_mark(f->attrs);if(f->tls)sp_gc_mark(f->tls);if(f->consumer)sp_gc_mark(f->consumer);if(f->return_to)sp_gc_mark(f->return_to);if(f->re_owner)sp_gc_mark(f->re_owner);sp_re_slot_mark(f->re_slot);
+static void sp_Fiber_scan(void*p){sp_Fiber*f=(sp_Fiber*)p;sp_mark_rbval(f->thrown);if(f->user_data)sp_gc_mark(f->user_data);if(f->storage)sp_gc_mark(f->storage);if(f->attrs)sp_gc_mark(f->attrs);if(f->tls)sp_gc_mark(f->tls);if(f->consumer)sp_gc_mark(f->consumer);if(f->return_to)sp_gc_mark(f->return_to);if(f->re_owner)sp_gc_mark(f->re_owner);sp_re_slot_mark(f->re_slot);
   /* a reachable suspended fiber keeps what its stack holds (its published
      roots); the running one's roots are live, a dead one's are gone */
   if(f!=sp_fiber_collecting&&f!=sp_fiber_current&&f->state!=3)sp_fiber_mark_roots(f);}
@@ -1226,7 +1228,7 @@ sp_Fiber*sp_Fiber_new(void(*body)(sp_Fiber*)){sp_fiber_fault_arm();sp_Fiber*f=(s
 #else
 #define SP_FIBER_STACK_MAP(sz) mmap(NULL, (sz), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | SP_MAP_STACK | MAP_NORESERVE, -1, 0)
 #endif
-f->stack=sp_stack_cache_take(f->stack_size);if(!f->stack){f->stack=(char*)SP_FIBER_STACK_MAP(_g+f->stack_size);if(f->stack==MAP_FAILED){f->stack=NULL;sp_raise_cls("FiberError","failed to allocate fiber stack");}mprotect(f->stack,_g,PROT_NONE);}}f->state=0;f->transferred=0;f->body=body;f->yielded_value=sp_box_nil();f->resumed_value=sp_box_nil();f->user_data=NULL;f->saved_exc_top=0;f->saved_catch_top=0;f->exc_ctx=sp_exc_ctx_new();f->raised=0;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;f->inject=0;f->inject_defer=0;f->imask=NULL;f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;f->inj_qh=NULL;f->inj_qt=NULL;f->storage=NULL;f->attrs=NULL;f->birth_file=NULL;f->birth_line=0;f->pass_argc=-1;f->pass_kw=0;f->owner=sp_thread_owner_id();f->return_to=NULL;f->thread_main=0;f->blocking=0;f->stack_released=0;f->saved_roots=NULL;f->saved_nroots=0;f->saved_roots_cap=0;sp_fiber_install_gc_hook();if(sp_fiber_current&&sp_fiber_current->storage){SP_GC_ROOT(f);sp_FiberStore*_fst=sp_FiberStore_dup((sp_FiberStore*)sp_fiber_current->storage);sp_gc_wb((void*)f);f->storage=_fst;}
+f->stack=sp_stack_cache_take(f->stack_size);if(!f->stack){f->stack=(char*)SP_FIBER_STACK_MAP(_g+f->stack_size);if(f->stack==MAP_FAILED){f->stack=NULL;sp_raise_cls("FiberError","failed to allocate fiber stack");}mprotect(f->stack,_g,PROT_NONE);}}f->state=0;f->transferred=0;f->body=body;f->yielded_value=sp_box_nil();f->resumed_value=sp_box_nil();f->user_data=NULL;f->saved_exc_top=0;f->saved_catch_top=0;f->exc_ctx=sp_exc_ctx_new();f->raised=0;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;f->thrown=sp_box_nil();f->thrown_tag=NULL;f->threw=0;f->inject=0;f->inject_defer=0;f->imask=NULL;f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;f->inj_qh=NULL;f->inj_qt=NULL;f->storage=NULL;f->attrs=NULL;f->birth_file=NULL;f->birth_line=0;f->pass_argc=-1;f->pass_kw=0;f->owner=sp_thread_owner_id();f->return_to=NULL;f->thread_main=0;f->blocking=0;f->stack_released=0;f->saved_roots=NULL;f->saved_nroots=0;f->saved_roots_cap=0;sp_fiber_install_gc_hook();if(sp_fiber_current&&sp_fiber_current->storage){SP_GC_ROOT(f);sp_FiberStore*_fst=sp_FiberStore_dup((sp_FiberStore*)sp_fiber_current->storage);sp_gc_wb((void*)f);f->storage=_fst;}
 #ifdef SP_TSAN
   if(!sp_fiber_root.tsan_fiber)sp_fiber_root.tsan_fiber=__tsan_get_current_fiber();
   f->tsan_fiber=__tsan_create_fiber(0);f->caller_fiber=NULL;
@@ -1580,6 +1582,7 @@ static inline void sp_fiber_reap_dead(void) {
   if (d) { sp_fiber_dead = NULL; sp_fiber_release_stack(d); }
 }
 static void sp_fiber_trampoline(void){SP_CTX_ENTERED();sp_fiber_reap_dead();sp_Fiber*f=sp_fiber_current;jmp_buf base;if(setjmp(base)==0){sp_exc_arm(base);{int _inj=SP_INJECT_PEEK(f);if(_inj&&_inj!=3)sp_fiber_consume_inject(f);}/* a thread raise (3) defers to the body's first suspension point */f->body(f);sp_exc_disarm();}
+else if((f->threw=sp_throw_left_walk())!=0){}   /* sp_Fiber_resume throws again */
 else{const char*_cc=sp_exc_cur_cls();
   int killed=_cc&&!strcmp(_cc,SP_FIBER_KILL_CLS);
   /* a kill aimed at a main fiber goes on up to it, like an exception */
@@ -1654,7 +1657,9 @@ static void sp_fiber_slots_enter(sp_Fiber *f, sp_Fiber *prev) {
   sp_thread_slots_publish(f->slots_in);
 }
 sp_RbVal sp_Fiber_resume(sp_Fiber*f,sp_RbVal val){SP_GC_ROOT_RBVAL(val);SP_GC_ROOT(f);sp_fiber_check_thread(f);sp_fiber_check_resume(f);f->resumed_value=val;sp_Fiber*prev=sp_fiber_current;sp_fiber_re_switch(prev,f,1);sp_fiber_save_roots(prev);sp_fiber_restore_roots(f);if(!prev->exc_ctx)prev->exc_ctx=sp_exc_ctx_new();sp_exc_ctx_save(prev->exc_ctx);sp_exc_ctx_load(f->exc_ctx);f->resumer=prev;sp_fiber_slots_enter(f,prev);sp_fiber_current=f;SP_TSAN_SET_CALLER(f,prev);SP_TSAN_SWITCH(f);if(f->state==0){f->state=1;sp_ctx_make(&f->ctx,f->stack+sp_fiber_guard(),f->stack_size,sp_fiber_trampoline);sp_ctx_swap(&f->caller_ctx,&f->ctx);}
-else{f->state=1;sp_ctx_swap(&f->caller_ctx,&f->ctx);}f->resumer=NULL;sp_fiber_re_switch(f,prev,0);sp_exc_ctx_save(f->exc_ctx);sp_exc_ctx_load(prev->exc_ctx);if(f->state!=3)sp_fiber_save_roots(f);sp_fiber_restore_roots(prev);sp_fiber_current=prev;sp_thread_slots_publish(prev->slots_in);sp_fiber_reap_dead();if(f->raised){f->raised=0;const char*rc=f->raised_cls;const char*rm=f->raised_msg;void*ro=f->raised_obj;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;sp_fiber_reraise(rc,rm,ro);}return f->yielded_value;}
+else{f->state=1;sp_ctx_swap(&f->caller_ctx,&f->ctx);}f->resumer=NULL;sp_fiber_re_switch(f,prev,0);sp_exc_ctx_save(f->exc_ctx);sp_exc_ctx_load(prev->exc_ctx);if(f->state!=3)sp_fiber_save_roots(f);sp_fiber_restore_roots(prev);sp_fiber_current=prev;sp_thread_slots_publish(prev->slots_in);sp_fiber_reap_dead();
+  if(SP_UNLIKELY(f->threw)){int kind=f->threw-1;f->threw=0;sp_throw(f->thrown_tag,kind,f->thrown);}
+  if(f->raised){f->raised=0;const char*rc=f->raised_cls;const char*rm=f->raised_msg;void*ro=f->raised_obj;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;sp_fiber_reraise(rc,rm,ro);}return f->yielded_value;}
 /* Fiber.yield is only valid inside a fiber entered via #resume. The root fiber
    was never resumed, and a fiber entered via #transfer has no resumer to return
    to (its caller_ctx is unset) -- yielding from either would swap to a garbage

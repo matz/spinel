@@ -238,6 +238,7 @@ static void fx_fiber_body(sp_Fiber *f) {
     FxCaught c = fx_caught();
     fx_fiber_end_frames(fs);
     if (d->kind == FX_FIB_THREAD) fx_lock_set_depth(0);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();   /* a throw that leaves a walk's fiber */
     fx_reraise(c);
   }
   fx_fiber_end_frames(fs);

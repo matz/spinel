@@ -3122,6 +3122,7 @@ sp_unwind_state sp_unwind_pause(void) {
   };
   if (state.kind == SP_UNWIND_BREAK) state.value = sp_brk_val[state.target];
   if (state.kind == SP_UNWIND_PROCRET) state.value = state.home->val;
+  if (state.kind == SP_UNWIND_WALK) state.value = sp_fiber_current->thrown;
   sp_unwind_kind = SP_UNWIND_NONE;
   return state;
 }
@@ -3133,6 +3134,7 @@ void sp_unwind_restore(const sp_unwind_state *state) {
   sp_unwind_home = state->home;
   if (state->kind == SP_UNWIND_BREAK) sp_brk_val[state->target] = state->value;
   if (state->kind == SP_UNWIND_PROCRET) state->home->val = state->value;
+  if (state->kind == SP_UNWIND_WALK) { sp_gc_wb(sp_fiber_current); sp_fiber_current->thrown = state->value; }
   /* A throw delivers the most recent value written to its catch slot, even
      if that later throw was canceled before reaching the catch. */
 }
@@ -3193,6 +3195,33 @@ SP_NORETURN void sp_throw_boxed(sp_RbVal tagv, sp_RbVal val) {
   sp_throw(tag, kind, val);
 }
 
+/* Whether a throw that no catch of the running fiber takes has its catch in
+   a fiber that walks an Enumerator through this one. CRuby runs each, map or
+   to_a in the caller's fiber; #next has a fiber of its own, which a throw
+   does not leave. */
+static int sp_throw_past_walk(const char *tag, int kind) {
+  for (sp_Fiber *f = sp_fiber_current; f && f->walk && f->resumer; f = f->resumer) {
+    const sp_exc_ctx_t *x = (const sp_exc_ctx_t *)f->resumer->exc_ctx;
+    for (int i = x ? x->cn - 1 : -1; i >= 0; i--) {
+      const char *t = x->cf[i].tag;
+      int k = x->cf[i].tag_kind;
+      if (k == 3 && t && sp_String_of_literal(((const sp_String *)(const void *)t)->data)) {
+        t = ((const sp_String *)(const void *)t)->data;
+        k = 2;
+      }
+      if (k == kind && (kind ? t == tag : strcmp(t, tag) == 0)) return 1;
+    }
+  }
+  return 0;
+}
+/* Whether a throw ended the walk's fiber: the kind of its tag + 1, else 0 */
+int sp_throw_left_walk(void) {
+  if (sp_unwind_kind != SP_UNWIND_WALK) return 0;
+  sp_unwind_kind = SP_UNWIND_NONE;
+  sp_gc_wb(sp_fiber_current);
+  sp_fiber_current->thrown_tag = (const char *)sp_unwind_home;
+  return sp_unwind_target + 1;
+}
 SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
   if (kind == 3 && tag && sp_String_of_literal(((sp_String *)tag)->data)) {
     tag = ((sp_String *)tag)->data;
@@ -3219,6 +3248,14 @@ SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
       longjmp(sp_catch_stack[i], 1);
     }
     i--;
+  }
+  /* the fiber runs its ensures and ends, and its resumer throws again */
+  if (sp_throw_past_walk(tag, kind)) {
+    sp_gc_wb(sp_fiber_current);
+    sp_fiber_current->thrown = val;
+    sp_unwind_kind = SP_UNWIND_WALK; sp_unwind_target = kind; sp_unwind_exc_top = 0;
+    sp_unwind_home = (sp_proc_home *)(uintptr_t)tag;   /* kept with the kind across an ensure */
+    sp_unwind_resume();
   }
   /* a String tag (kind 2, 3) is UncaughtThrowError#tag as a String, and
      the message inspects it as CRuby's does */

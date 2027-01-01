@@ -1,0 +1,43 @@
+ensure
+9
+ensure
+9
+ensure
+9
+ensure
+9
+ensure
+9
+ensure
+9
+ensure
+[1, 2]
+1
+2
+ensure
+"uncaught throw :out"
+:out
+9
+:done
+[1, "two"]
+[1, "two"]
+UncaughtThrowError
+[1, "two"]
+ensure
+9
+:outer
+[[3], [4]]
+ensure
+outer ensure
+9
+"thrown"
+"from ensure"
+"other"
+[:out, "first"]
+ensure
+9
+ensure
+9
+ensure
+"uncaught throw :out"
+600

@@ -5402,16 +5402,12 @@ static sp_RbVal fx_begin(FxFrame *f, const pm_begin_node_t *b) {
     if (sp_unwind_kind != SP_UNWIND_NONE) {
       /* the throw waits while the clause runs, which can catch, throw, rescue
          and switch threads itself; a jump out of the clause replaces it */
-      const int kind = sp_unwind_kind, target = sp_unwind_target, exc_top = sp_unwind_exc_top;
-      __typeof__(sp_unwind_home) const home = sp_unwind_home;
-      sp_unwind_kind = SP_UNWIND_NONE;
+      sp_unwind_state uw = sp_unwind_pause();
+      SP_GC_ROOT_RBVAL(uw.value);
       L.ctl = FX_CTL_NONE;
       fx_eval_stmts(f, b->ensure_clause->statements);
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-      sp_unwind_kind = kind;
-      sp_unwind_target = target;
-      sp_unwind_exc_top = exc_top;
-      sp_unwind_home = home;
+      sp_unwind_restore(&uw);
       sp_unwind_resume();
     }
     c = fx_caught();

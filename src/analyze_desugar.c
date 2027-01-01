@@ -53877,7 +53877,10 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       int nd = bs_bind_dynamic(&b, &s, argn[0], 1, dw);
       int ns = bs_bind_static(&b, &s, argn, 1, 0, sw);
       int cr = bs_new(&b, "ConstantReadNode");
-      if (cr >= 0) nt_node_set_str(nt, cr, "name", "Array");
+      if (cr >= 0) {
+        nt_node_set_str(nt, cr, "name", "Array");
+        nt_node_set_int(nt, cr, "root_anchored", 1);   /* ::Array, past a nested Array */
+      }
       int pred = bs_call(&b, bs_read(&b, argn[0]), "is_a?", &cr, 1);
       if (pred >= 0) nt_mark_builtin_call(nt, pred);
       pro[np++] = bs_if(&b, pred, dw, nd, sw, ns);

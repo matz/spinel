@@ -29076,8 +29076,6 @@ sp_oint sp_poly_str_index_text(sp_RbVal recv, sp_RbVal sub, sp_int start, int fr
 }
 
 sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
-  /* (nil has no value: CRuby's NoMethodError, where it answered nil) */
-  if (v.tag == SP_TAG_NIL) sp_raise_nomethod(sp_nomethod_msg_args("value", v, 0, NULL));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_value((sp_thread *)v.v.p);   /* a green thread carried in a poly slot */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FIBER) {
@@ -29089,6 +29087,7 @@ sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
      any other exception fails there as the call does */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) && v.v.p)
     return sp_exc_throw_value_acc((sp_Exception *)v.v.p);
+  sp_raise_nomethod(sp_nomethod_msg_args("value", v, 0, NULL));
   return sp_box_nil();
 }
 

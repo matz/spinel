@@ -1,0 +1,18 @@
+5
+undefined method 'value' for an instance of Integer
+undefined method 'value' for an instance of String
+undefined method 'value' for an instance of Symbol
+undefined method 'value' for an instance of Float
+undefined method 'value' for nil
+undefined method 'value' for an instance of Array
+undefined method 'value' for an instance of Hash
+9
+4
+undefined method 'value' for an instance of Array
+undefined method 'value' for an instance of Integer
+nil
+undefined method 'value' for an instance of Integer
+undefined method 'value' for an instance of Integer
+undefined method 'value' for an instance of Array
+5
+8

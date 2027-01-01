@@ -13894,6 +13894,12 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
        answer (Exception's message, Struct's each): CRuby's rows alone, not the program's words, private where
        the row or the class's visibility word makes it so */
     const char *root = refl_builtin_root(c, cid);
+    /* A reopened exception is in the program chain itself, so there
+       is no external root. Walk its builtin ancestors for inherited methods. */
+    if (!root && class_is_exc_subclass(c, cid)) {
+      int bv = core_vis_of_bit(refl_builtin_vis(c, cid, qm, 1, 0, NULL));
+      if (bv >= 0) return bv == SP_VIS_PUBLIC ? pr.vis : bv;
+    }
     if (root && *root && builtin_core_class_slot(root) != CORE_OBJECT) {
       int bv = core_vis_of_bit(core_method_vis(root, qm, 1, NULL));
       if (bv >= 0) return bv == SP_VIS_PUBLIC ? pr.vis : bv;

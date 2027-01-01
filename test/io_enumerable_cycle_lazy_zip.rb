@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # cycle, lazy and a bare zip on a boxed File walk its lines, as the other
 # Enumerable methods do; and a typed File's blockless map or select read
 # through with_index or with_object walks them too

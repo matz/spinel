@@ -13596,13 +13596,17 @@ sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) { v = sp_arr_r
   }
 }
 
+/* A boxed Enumerable (including IO) supplies its items, not an Array length. */
+static sp_RbVal sp_zip_receiver(sp_RbVal a) {
+  a = sp_arr_res(a);
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
+  return sp_box_poly_array(sp_poly_arr_recv(a, "zip"));
+}
+
 sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT(ops);
-  /* (a receiver that is no Array, a Hash's, a Range's, a Set's or a Struct's Enumerable#zip, walks its
-     items: its Array length was 0, and the zip answered []) */
-  a = sp_arr_res(a);
-  if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) a = sp_box_poly_array(sp_poly_arr_recv(a, "zip"));
+  a = sp_zip_receiver(a);
   /* Convert each operand once: sp_zip_arg raises CRuby's TypeError for one
      that answers no :each, and every row reads the conversion again. */
   sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
@@ -17659,6 +17663,7 @@ sp_PolyArray *sp_poly_pop_n(sp_RbVal v, sp_int n, int from_front) {
 
 sp_PolyArray *sp_poly_zip_none(sp_RbVal a) {
   SP_GC_ROOT_RBVAL(a);
+  a = sp_zip_receiver(a);
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
   sp_int n = sp_poly_arr_len(a);

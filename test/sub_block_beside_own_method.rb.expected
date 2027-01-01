@@ -1,0 +1,9 @@
+"abbcb"
+[:sub, "b", 2]
+"ab!cb!"
+[:gsub, /b/, "[2]!"]
+"a\"b\"cb"
+[:sub!, "b", ":s"]
+"a\"b\"c\"b\""
+[:gsub!, /b/, "nil"]
+nil

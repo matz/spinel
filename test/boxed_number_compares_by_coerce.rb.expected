@@ -1,0 +1,31 @@
+"less than Mark"
+[:more]
+:at_most
+7
+true
+false
+"less than Mark"
+"less than Mark"
+[:more]
+:at_most
+7
+true
+false
+"less than Mark"
+"less than Own"
+"less than Own"
+"less than Own"
+"own"
+"less than Mark"
+"less than Mark"
+true
+true
+7
+:at_most
+[1, 5]
+[true, true, false]
+false
+false
+true
+7
+true

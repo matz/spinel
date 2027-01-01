@@ -26348,7 +26348,8 @@ int cplan_boxed_cmp_coerces(Compiler *c, int id, const char *name) {
   if (argc != 1) return 0;
   TyKind at = comp_ntype(c, argv[0]);
   if (ty_is_object(at) ? !class_has_coerce_shape(c, id, argv[0], ty_object_class(at))
-                       : at != TY_POLY || !an_user_defines_method(c, "coerce")) return 0;
+                       : at != TY_POLY || !(comp_name_answered(c, "coerce", 0) || comp_name_responder(c, -1, "coerce", 0) >= 0))
+    return 0;   /* (the builtin's own call asks coerce too: an_user_defines_method knows none there) */
   return an_user_ret_disagrees(c, id, name, TY_BOOL) && !comp_value_tested(c, id);
 }
 

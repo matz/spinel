@@ -8721,13 +8721,18 @@ static void emit_bare_cmethod_new_arm(Compiler *c, int id, const NodeTable *nt, 
   /* ...and boxing it where the call's value is boxed: the class method
      spliced into a caller whose result holds more than one class (nokogiri's
      DocumentFragment.parse, for XML's and HTML4's). The object may be a
-     subclass's, so its own class id boxes it. */
+     subclass's, so its own class id boxes it; an exception carries its
+     class's name in place of an id, and the boxing of its type reads it. */
   if (repr_of(c, id).kind == RK_BOXED && !c->classes[new_cls].is_value_type) {
     Buf inner = {0};
     emit_bare_cmethod_new_body(c, id, nt, encl, new_cls, skey, scls, argc, argv, &inner);
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_%s *_t%d = %s; _t%d ? sp_box_obj(_t%d, _t%d->cls_id) : sp_box_nil(); })",
-               c->classes[new_cls].c_name, t, inner.p ? inner.p : "NULL", t, t, t);
+    if (class_is_exc_subclass(c, new_cls)) {
+      emit_boxed_text(c, ty_object(new_cls), inner.p ? inner.p : "NULL", b);
+    } else {
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_%s *_t%d = %s; _t%d ? sp_box_obj(_t%d, _t%d->cls_id) : sp_box_nil(); })",
+                 c->classes[new_cls].c_name, t, inner.p ? inner.p : "NULL", t, t, t);
+    }
     free(inner.p);
     return;
   }

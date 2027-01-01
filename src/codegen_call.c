@@ -17688,30 +17688,57 @@ static int vis_call_operands(Compiler *c, int id, int *ops, char *spread, int ca
   return n;
 }
 /* CRuby evaluates a call's receiver and arguments before it looks the method up, so a word one of them runs is
-   seen by that call. Where one may run code, hold them all in order into out, ahead of the word's test, and bind
-   each for both forms. The g_argov mark to unbind, or -1 where nothing is held. */
-static int vis_stage_operands(Compiler *c, int id, Buf *out) {
+   seen by that call. Hold the operands in order when one may run code, or when both forms would emit the
+   arguments. The g_argov mark to unbind, or -1 where nothing is held. */
+static int vis_stage_operands(Compiler *c, int id, Buf *out, int share_args) {
   char spread[MAX_ARG_OVERRIDE] = {0};
   int ops[MAX_ARG_OVERRIDE], n = vis_call_operands(c, id, ops, spread, MAX_ARG_OVERRIDE), run = 0;
-  for (int i = 0; i < n; i++) run |= vis_operand_may_run(c, ops[i]);
-  if (!run || g_cg.self.inline_recv_expr || g_argov.n + n >= MAX_ARG_OVERRIDE) return -1;
+  if (n < 0 || g_cg.self.inline_recv_expr) return -1;
+  if (!share_args) {
+    for (int i = 0; i < n; i++) run |= vis_operand_may_run(c, ops[i]);
+    if (!run || g_argov.n + n >= MAX_ARG_OVERRIDE) return -1;
+  }
   int sv_argov = g_argov.n;
   Buf pre = {0};
   CgPre sv_p = cg_pre_enter(&pre, g_indent);
-  for (int i = 0; i < n; i++)
-    if (view_slot_for(ops[i]) >= 0) continue;
-    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) {
-      hold_and_bind_pre(c, ops[i], 1);
-      if (spread[i]) emit_splat_copy(c, ops[i], sv_argov);
+  /* Hold values in Ruby order, but publish the bindings only for the
+     dispatch arms. Otherwise a nested argument inherits the bindings of
+     every enclosing call and can exhaust an unrelated emitter's budget. */
+  /* No binding for a zero temp, a nil read for an effect-only operand. */
+  HeldOperand held[MAX_ARG_OVERRIDE] = {0};
+  for (int i = 0; i < n; i++) {
+    int node = ops[i];
+    if (view_slot_for(node) >= 0) continue;
+    int seen = 0;
+    for (int j = 0; j < i; j++) if (ops[j] == node) { seen = 1; break; }
+    if (seen) continue;
+    Repr r = repr_of(c, node);
+    if (!ty_is_nil_void_or_unknown(r.as_ty)) {
+      held[i] = hold_for_binding_pre(c, node, r, 1);
+      if (spread[i]) {
+        /* Snapshot the splat before a later operand can mutate it. */
+        int slot = bind_held_operand(node, held[i]);
+        emit_splat_copy(c, node, slot);
+        spread[i] = view_copied(node);
+        view_unbind(slot);
+      }
     }
-    else if (vis_operand_may_run(c, ops[i])) {   /* (no value to hold: run it, and read nil after) */
+    else if (vis_operand_may_run(c, node)) {
       Buf e = {0};
-      emit_expr(c, ops[i], &e);
+      emit_expr(c, node, &e);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "(void)(%s);\n", e.p ? e.p : "0");
       free(e.p);
-      view_bind(ops[i], "0");
+      held[i].temp = -1;
     }
+  }
+  for (int i = 0; i < n; i++) {
+    if (held[i].temp < 0) view_bind(ops[i], "0");
+    else if (held[i].temp > 0) {
+      bind_held_operand(ops[i], held[i]);
+      if (spread[i]) view_mark_copied(ops[i], sv_argov);
+    }
+  }
   cg_pre_leave(sv_p);
   buf_drain_to(&pre, out);
   return sv_argov;
@@ -17746,7 +17773,7 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
   int forced = cm ? cm_cls >= 0 : 1;
   Buf rpre = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
-  int sv_argov = vis_stage_operands(c, id, &rpre);
+  int sv_argov = vis_stage_operands(c, id, &rpre, 0);
   const char *test = cond[0] ? cond : pcond;
   char both[800];
   if (cond[0] && pcond[0]) {
@@ -23900,40 +23927,58 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_closed): CRuby's
+/* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_refusal): CRuby's
    NoMethodError, 'private method 'name' called for' the receiver, after the receiver and the arguments have run. */
 static void emit_root_word_raise(Compiler *c, int id, Buf *b);
 static int g_root_word_open_id = -1;   /* (the call whose open arm emit_root_word_refusal is emitting) */
 static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
   if (id == g_root_word_open_id) return 0;
-  if (cplan_root_word_closed(c, id)) {
+  const LocalVar *ver, *vis;
+  CplanRootRefusal refuse = cplan_root_word_refusal(c, id, &ver, &vis);
+  if (refuse == CRW_OPEN) return 0;
+  if (refuse == CRW_CLOSED && !ver) {
     emit_root_word_raise(c, id, b);
     return 1;
   }
-  /* (a word under a condition: the raise where its cells say it ran, the call as it was elsewhere; the operands
-     are emitted in both arms, so only where they run nothing else) */
-  const LocalVar *ver, *vis;
-  if (!cplan_root_word_closed_cells(c, id, &ver, &vis) || nt_ref(c->nt, id, "block") >= 0 ||
-      subtree_has_side_effect(c, nt_ref(c->nt, id, "receiver")))
-    return 0;
-  int argc;
-  const int *argv = call_args(c->nt, id, &argc);
-  for (int k = 0; k < argc; k++) if (subtree_has_side_effect(c, argv[k])) return 0;
-  /* (the test, then the call: a comma, so the raise's placeholder need not be of the call's type) */
-  /* (a cell the program's other globals box, --int-overflow=promote's, compares as a boxed Integer) */
-  char vt[160], wt[160];
-  if (repr_slot_kind(c, ver) == RK_BOXED) snprintf(vt, sizeof vt, "sp_poly_eq(gv_%s, sp_box_int(1LL))", ver->name);
-  else snprintf(vt, sizeof vt, "gv_%s == 1LL", ver->name);
-  if (repr_slot_kind(c, vis) == RK_BOXED) snprintf(wt, sizeof wt, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", vis->name, SP_VIS_PRIVATE);
-  else snprintf(wt, sizeof wt, "gv_%s == %dLL", vis->name, SP_VIS_PRIVATE);
-  buf_printf(b, "(((%s && %s) ? (void)(", vt, wt);
-  emit_root_word_raise(c, id, b);
-  buf_puts(b, ") : (void)0), ");
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (ver) {
+    /* The operands must not change the cells between the test and dispatch. */
+    if (nt_ref(c->nt, id, "block") >= 0 || subtree_has_side_effect(c, recv)) return 0;
+    int argc;
+    const int *argv = call_args(c->nt, id, &argc);
+    for (int k = 0; k < argc; k++) if (subtree_has_side_effect(c, argv[k])) return 0;
+  }
+  ViewMark vm = view_mark();
+  Buf pre = {0}, val = {0};
+  CgPre pp = cg_pre_enter(&pre, 0);
+  /* Each arm consumes the arguments. Emitting them in both arms doubles
+     the work at each nested call. The receiver runs before them. */
+  if (nt_ref(c->nt, id, "arguments") >= 0) vis_stage_operands(c, id, &pre, 1);
+  int t = -1;
+  if (refuse != CRW_CLOSED) {
+    t = ran_first_temp_of(recv);
+    if (t < 0) t = hold_and_bind_pre(c, recv, 0);
+  }
+  buf_puts(&pre, "if (");
+  if (t >= 0) buf_printf(&pre, "%s_t%d", refuse == CRW_FALSE ? "!" : "", t);
+  if (ver) {
+    if (t >= 0) buf_puts(&pre, " && ");
+    emit_vis_cell_eq(c, ver, 1, &pre);
+    buf_puts(&pre, " && ");
+    emit_vis_cell_eq(c, vis, SP_VIS_PRIVATE, &pre);
+  }
+  buf_puts(&pre, ") ");
+  emit_root_word_raise(c, id, &pre);
+  buf_puts(&pre, "; ");
   int sv = g_root_word_open_id;
   g_root_word_open_id = id;
-  emit_call(c, id, b);
+  emit_call(c, id, &val);
   g_root_word_open_id = sv;
-  buf_puts(b, ")");
+  cg_pre_leave(pp);
+  view_unwind(vm);
+  buf_printf(b, "({ %s %s; })", pre.p, val.p ? val.p : "0");
+  free(pre.p);
+  free(val.p);
   return 1;
 }
 static void emit_root_word_raise(Compiler *c, int id, Buf *b) {

@@ -15425,7 +15425,7 @@ static int lr_method_change(const char *nm) {
 /* An unrecorded visibility word, or (for a forwarding entry) any other
    edit of the name that the record cannot place. A later pass may have
    expanded a splat since the history was built, so check the node itself. */
-static int lr_unrecorded_change(Compiler *c, const char *name, const LrVers *x, int forwarding) {
+static int lr_unrecorded_change(Compiler *c, const char *name, const LrVers *x, int forwarding, int cls, LoadPoint p) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
   int *ids = NULL, seen = 0;
@@ -15442,6 +15442,10 @@ static int lr_unrecorded_change(Compiler *c, const char *name, const LrVers *x, 
     if (!lr_word_may_name(nt, id, name)) continue;
     for (int i = x ? x->first : -1; i >= 0 && !held; i = r->hist[i].nlink)
       for (int j = 0; j < r->hist[i].n && !held; j++) held = r->hist[i].v[j].node == id;
+    if (!held && cls >= 0) {
+      int owner = lr_word_table(c, lr_par(c, 0), r->n, id);
+      if (!lr_chain_may_hold(c, cls, 0, owner, p)) continue;
+    }
     seen = !held;
   }
   free(ids);
@@ -15458,21 +15462,31 @@ int elab_method_defs_only(Compiler *c, const char *name) {
   return !elab_method_edit_unrecorded(c, name);
 }
 
-/* See analyze.h. */
-int elab_method_vis_unplaced(Compiler *c, const char *name) {
+/* For an instance lookup, only edits on its chain can mask a known absence.
+   A negative cls asks about all tables, as do the name-wide readers. */
+static int lr_vis_unplaced(Compiler *c, const char *name, int cls, LoadPoint p) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
   if (!r || !r->recorded || !name) return 1;
-  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
-    for (int j = 0; j < r->hist[i].n; j++)
-      if (r->hist[i].v[j].kind == LR_VIS && r->hist[i].v[j].unplaced) return 1;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    for (int j = 0; j < h->n; j++) {
+      if (h->v[j].kind != LR_VIS || !h->v[j].unplaced) continue;
+      if (cls < 0 || (!h->b && lr_chain_may_hold(c, cls, 0, h->a, p))) return 1;
+      break;
+    }
+  }
   /* (or one the record holds no entry of: a word in a method body or a block it does not place that is no version,
      `class << self; public :m; end` in a body, a section there) */
-  return lr_unrecorded_change(c, name, x, 0);
+  return lr_unrecorded_change(c, name, x, 0, cls, p);
+}
+/* See analyze.h. */
+int elab_method_vis_unplaced(Compiler *c, const char *name) {
+  return lr_vis_unplaced(c, name, -1, (LoadPoint){ -1, -1, -1 });
 }
 int elab_method_edit_unrecorded(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
-  return !r || !r->recorded || lr_unrecorded_change(c, name, lr_vers(r, name), 1);
+  return !r || !r->recorded || lr_unrecorded_change(c, name, lr_vers(r, name), 1, -1, (LoadPoint){ -1, -1, -1 });
 }
 static const LrDef *lr_alias_vis_source(Compiler *c, const LrHist *h, const LrDef *v, const LrHist **oh, int *unmapped);
 /* See analyze.h. */
@@ -42208,6 +42222,33 @@ int elab_word_vis_before(Compiler *c, int cls, const char *name, int id) {
     changes |= v->vis != base;
   }
   return changes ? h->v[h->n - 1].vis : -1;   /* (a word that keeps the visibility makes no entry) */
+}
+/* See analyze.h. */
+int elab_root_private_word_before(Compiler *c, int id, const char *name, int may) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name) return 0;
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL };
+  for (int u = 0; u < 2; u++) {
+    int k = comp_core_class(c, roots[u]);
+    const LrHist *h = k >= 0 ? lr_hist(r, k, 0, name, 0) : NULL;
+    for (int j = 0; h && j < h->n; j++) {
+      const LrDef *v = &h->v[j];
+      if (v->kind != LR_VIS || v->vis != SP_VIS_PRIVATE || v->node == id ||
+          v->unplaced || v->body || v->absent || v->cut || v->gate)
+        continue;
+      /* A rescued body can run in part even when the record proves this
+         particular visibility word ran before any possible exit. */
+      if (!may && (v->may || elab_point_may(c, v->node) || lr_applied(c, h, v) != 1)) continue;
+      if (elab_order(c, v->node, id) == PROG_BEFORE) return 1;
+    }
+  }
+  return 0;
+}
+/* See analyze.h. */
+int elab_vis_absent_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || p.region < 0 || cls < 0 || !name || lr_vis_unplaced(c, name, cls, p)) return 0;
+  const LrDef *d = NULL;
+  return lr_search(c, cls, 0, name, -1, p, 0, 1, &d, 0) == ELAB_NO;
 }
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
   LoadRecord *r = c->lrec;

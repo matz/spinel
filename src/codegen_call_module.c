@@ -1100,17 +1100,22 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       else buf_puts(b, "0; })");
       return 1;
     }
+    int dir_aref = nt_pass_flag(nt, id, NT_PF_DIR_AREF);
+    if (argc == 0 && dir_aref) {
+      buf_puts(b, "sp_StrArray_new()");
+      return 1;
+    }
     const ModArm *arm = MOD_ARM_FIND(k_dir_arms, name, argc);
     if (arm) {
       if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
       switch (arm->op) {
       case DOP_GLOB:
-        if (argc == 2 && nt_kind(nt, argv[1]) == NK_ConstantPathNode &&
+        if (!dir_aref && argc == 2 && nt_kind(nt, argv[1]) == NK_ConstantPathNode &&
             nt_str(nt, argv[1], "name") && sp_streq(nt_str(nt, argv[1], "name"), "FNM_DOTMATCH")) {
           emit_dir_glob_dot(c, argv[0], b); return 1;
         }
-        /* Dir.glob(pattern, base: dir): a lone base: keyword; nil is the current directory */
-        if (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
+        /* Keep Dir[] on the pattern-list path for the same option checks at every arity. */
+        if (!dir_aref && argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
             !ty_is_array(repr_as_ty(c, argv[0])) && nt_kind(nt, argv[0]) != NK_ArrayNode &&
             repr_of(c, argv[0]).kind != RK_BOXED) {
           int en = 0; (void)nt_arr(nt, argv[1], "elements", &en);
@@ -1124,19 +1129,19 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
         }
         /* Dir.glob(pattern, base:, sort:, flags:) */
-        if (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
+        if (!dir_aref && argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
             emit_dir_glob_options(c, argv[0], argv[1], -1, b)) return 1;
         /* Dir.glob(pattern, flags, base:, sort:): the positional flags beside the keywords */
         if (argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode &&
             nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
-            !nt_pass_flag(nt, id, NT_PF_DIR_AREF) &&
+            !dir_aref &&
             emit_dir_glob_options(c, argv[0], argv[2], argv[1], b)) return 1;
         /* Dir.glob(pattern, flags): a positional flag word with no keyword, which
            sp_dir_glob_keywords reads as flags: does, over a pattern or an Array
            of them. Dir[] (NT_PF_DIR_AREF) keeps its multiple-pattern route. */
         if (argc == 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
             nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
-            !nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
+            !dir_aref) {
           buf_puts(b, "({ ");
           int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_BOXED, NULL, b);
           buf_printf(b, "sp_dir_glob_keywords(_t%d, sp_box_nil(), _t%d, 1, sp_box_nil(), 0); })", first, first + 1);
@@ -1145,30 +1150,16 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* Dir[*pats] / Dir.glob(*pats), and Dir[a, b]: every pattern a splat
            holds or an argument names, gathered into one list for the union.
            Dir[a, b, base:, sort:] (NT_PF_DIR_AREF) hands the list and its
-           keywords to sp_dir_glob_keywords, the keyword values evaluated after
-           the patterns, in source order. */
-        if (argc > 1 || nt_kind(nt, argv[0]) == NK_SplatNode) {
-          int pats = 1, kwh = -1, npat = argc;
-          if (argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
-            kwh = argv[argc - 1]; npat = argc - 1;
-          }
+           keywords to sp_dir_aref, the keyword values evaluated after
+           the patterns, in source order. With only keywords, pass an empty
+           pattern list so the options are still evaluated and checked. */
+        int kwh = dir_aref ? nt_argv_kwh(nt, argv, argc) : -1;
+        if (dir_aref || argc > 1 || nt_kind(nt, argv[0]) == NK_SplatNode) {
+          int pats = 1, npat = argc - (kwh >= 0);
           for (int ai = 0; ai < npat; ai++) {
-            if (nt_kind(nt, argv[ai]) == NK_KeywordHashNode || repr_as_ty(c, argv[ai]) == TY_INT ||
-                nt_kind(nt, argv[ai]) == NK_ConstantPathNode) pats = 0;
-          }
-          int kvals[2], kn = 0, bi = -1, si = -1;
-          if (kwh >= 0) {
-            int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
-            if (en < 1 || en > 2) pats = 0;
-            for (int k = 0; pats && k < en; k++) {
-              int key = nt_kind(nt, els[k]) == NK_AssocNode ? nt_ref(nt, els[k], "key") : -1;
-              int val = key >= 0 ? nt_ref(nt, els[k], "value") : -1;
-              const char *kname = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-              if (!kname || val < 0) pats = 0;
-              else if (sp_streq(kname, "base") && bi < 0) { bi = kn; kvals[kn++] = val; }
-              else if (sp_streq(kname, "sort") && si < 0) { si = kn; kvals[kn++] = val; }
-              else pats = 0;
-            }
+            /* Dir[] has no flags argument. Coerce every positional as a path. */
+            if (nt_kind(nt, argv[ai]) == NK_KeywordHashNode ||
+                (!dir_aref && (repr_as_ty(c, argv[ai]) == TY_INT || nt_kind(nt, argv[ai]) == NK_ConstantPathNode))) pats = 0;
           }
           if (pats) {
             int tl = ++g_tmp;
@@ -1187,18 +1178,11 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
               }
             }
             if (kwh >= 0) {
-              int kt[2];
-              for (int k = 0; k < kn; k++) {
-                kt[k] = ++g_tmp;
-                buf_puts(b, " "); emit_root_boxed_node(c, kvals[k], kt[k], "", b);
-              }
-              buf_printf(b, " sp_dir_glob_keywords(sp_box_poly_array(_t%d), ", tl);
-              if (bi >= 0) buf_printf(b, "_t%d", kt[bi]); else buf_puts(b, "sp_box_nil()");
-              buf_puts(b, ", sp_box_nil(), 0, ");
-              if (si >= 0) buf_printf(b, "_t%d, 1); })", kt[si]); else buf_puts(b, "sp_box_nil(), 0); })");
-              return 1;
-            }
-            buf_printf(b, " sp_dir_glob_multi(sp_box_poly_array(_t%d)); })", tl);
+              int opts = ++g_tmp;
+              buf_puts(b, " "); emit_root_boxed_node(c, kwh, opts, "", b);
+              buf_printf(b, " sp_dir_aref(_t%d, _t%d); })", tl, opts);
+            } else if (dir_aref) buf_printf(b, " sp_dir_aref(_t%d, sp_box_nil()); })", tl);
+            else buf_printf(b, " sp_dir_glob_multi(sp_box_poly_array(_t%d)); })", tl);
             return 1;
           }
         }

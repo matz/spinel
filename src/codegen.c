@@ -2193,7 +2193,7 @@ int call_answers_no_value(Compiler *c, int node) {
      returns: `x = (o.a = v)` is v) */
   size_t nl = strlen(nm);
   if (nl > 1 && nm[nl - 1] == '=' && (is_index_assign(nm) || nm[0] == '_' || (nm[0] >= 'a' && nm[0] <= 'z') ||
-                                      (nm[0] >= 'A' && nm[0] <= 'Z')))
+                                      (nm[0] >= 'A' && nm[0] <= 'Z') || (unsigned char)nm[0] >= 0x80))
     return 0;
   int recv = nt_ref(nt, node, "receiver");
   int mi = -1, cid = -1;

@@ -365,7 +365,7 @@ sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
   e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE; sp_enum_run_clear(e);
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   sp_enum_str(e)->ext = NULL;
-  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
+  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL; sp_enum_str(e)->ary_live = FALSE;
   return e;
 }
 /* The Enumerator a walk reads: e, its items laid out again where the Array
@@ -415,7 +415,7 @@ sp_Enumerator *sp_enum_hash_cursor(sp_Enumerator *e) {
 }
 sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e) {
   if (sp_enum_hash_each(e)) return sp_enum_hash_each_run(e);
-  return sp_enum_ary_walk(e);
+  return sp_enum_ary_run(e);
 }
 static sp_RbVal sp_enum_ary_item(sp_EnumStr *t, sp_int i) {
   if (t->ary_kind == SP_ENUM_ARY_INDEX) return sp_box_int(i);
@@ -438,6 +438,29 @@ int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out) {
 sp_Enumerator *sp_enum_ary_fresh(sp_Enumerator *e) {
   if (!e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_ary_hashed(sp_enum_str(e))) return NULL;
   return sp_enum_ary_rewound(e);
+}
+/* The run of e a block's walk pulls (sp_enum_prepare_run): over an Array's slices, windows or elements from its end a
+   copy that reads each element when its turn comes, as sp_enum_ary_step does for the rest, so one the block adds is
+   walked and one it removes is not */
+sp_Enumerator *sp_enum_ary_run(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_EnumStr *t = sp_enum_str(e);
+  sp_bool own = t->ary_kind == SP_ENUM_ARY_SLICES || t->ary_kind == SP_ENUM_ARY_CONS || t->ary_kind == SP_ENUM_ARY_REV;
+  sp_Enumerator *run = t->ary_live || !own ? NULL : sp_enum_ary_fresh(e);
+  if (!run) return sp_enum_ary_walk(e);
+  sp_enum_str(run)->ary_live = TRUE;
+  return run;
+}
+/* ...its next step: 1 with the value in *out, 0 at the end, -1 where run is no such copy */
+int sp_enum_ary_run_step(sp_Enumerator *run, sp_RbVal *out) {
+  sp_EnumStr *t = sp_enum_str(run);
+  if (!t->ary_live) return -1;
+  /* (reverse_each's steps past the first, whose walk keeps no items) */
+  if (t->ary_kind == SP_ENUM_ARY_REV && run->cursor > 1 && !t->ary_run && !run->gen_finished) {
+    sp_int at = run->cursor - 1, len = sp_enum_ary_len(t->ary);
+    if (at <= len) { run->cursor = at; *out = sp_enum_ary_at(t->ary, at - 1); return 1; }
+  }
+  return sp_enum_ary_pull(run, FALSE, out);
 }
 /* The #size of an Enumerator over an Array, from the Array's length now,
    as CRuby's size functions count it: the elements, or the slices or
@@ -470,6 +493,10 @@ static sp_bool sp_enum_ary_answers_source(sp_Enumerator *e) {
 }
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
+/* Is e over an Array, with a walk that answers the Array? */
+sp_bool sp_enum_ary_streams(sp_Enumerator *e) {
+  return e->str_tail && sp_enum_str(e)->has_ary && !sp_enum_ary_hashed(sp_enum_str(e)) && sp_enum_ary_answers_source(e);
+}
 sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
@@ -514,6 +541,8 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
         if (!g) { SP_GC_ROOT_RBVAL(x); g = sp_PolyArray_new(); SP_GC_ROOT(g); }
         sp_PolyArray_push(g, x);
       }
+      /* (each has ended once a slice is short: one its block adds after that is not read) */
+      if (g && g->len < t->ary_arg) e->cursor = INTPTR_MAX;
     }
     else {
       sp_PolyArray *w = t->ary_win;

@@ -2281,6 +2281,32 @@ static int to_enum_builtin_method(const char *m) {
     "times", "each_byte", NULL };
   return str_in(m, ok);
 }
+/* ...and the names one receiver type answers so: a call of m with `extra` arguments and no block, on a value of type
+   rt (any of them for a boxed one), is `to_enum(:m, ...)` itself. */
+static int to_enum_builtin_of(TyKind rt, int ary, const char *m, int extra) {
+  static const char *const walks[] = {   /* Enumerable's, of an Array, Hash or Range */
+    "each_entry", "map", "collect", "flat_map", "collect_concat", "select", "filter", "reject", "filter_map", "find",
+    "detect", "find_index", "find_all", "group_by", "min_by", "max_by", "minmax_by", "sort_by", "drop_while",
+    "cycle", NULL };
+  static const char *const arys[] = {
+    "map!", "collect!", "select!", "filter!", "reject!", "sort_by!", "delete_if", "keep_if", "index", "rindex",
+    "permutation", NULL };
+  static const char *const hashes[] = {
+    "each_key", "each_value", "transform_values", "transform_values!", "transform_keys", "transform_keys!", "select!",
+    "filter!", "reject!", "delete_if", "keep_if", NULL };
+  static const char *const strs[] = { "each_grapheme_cluster", "each_codepoint", NULL };
+  int any = rt == TY_POLY;
+  if (extra == 1)
+    return ((any || ary) && (sp_streq(m, "combination") || sp_streq(m, "permutation") || sp_streq(m, "repeated_combination") ||
+                             sp_streq(m, "repeated_permutation"))) ||
+           ((any || ary || ty_is_hash(rt) || rt == TY_RANGE) && sp_streq(m, "cycle")) ||
+           ((any || rt == TY_INT) && (sp_streq(m, "upto") || sp_streq(m, "downto")));
+  if (extra) return 0;
+  /* (a Range's has no blockless form here) */
+  if (sp_streq(m, "partition")) return any || ary || ty_is_hash(rt);
+  return ((any || ary || ty_is_hash(rt) || rt == TY_RANGE) && str_in(m, walks)) || ((any || ary) && str_in(m, arys)) ||
+         ((any || ty_is_hash(rt)) && str_in(m, hashes)) || ((any || rt == TY_STRING) && str_in(m, strs));
+}
 
 /* Synthesize, on each user class whose yielding instance method `m` is the
    target of a `to_enum(:m)`/`enum_for(:m)` call, a lazy generator helper
@@ -8344,7 +8370,7 @@ int desugar_to_enum(Compiler *c) {
        returns an Enumerator for them (poly_blockless_enum_name) */
     int blockless_enum = extra == 0 && poly_blockless_enum_name(m) &&
                          (ary || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY);
-    if (is_builtin && recv >= 0 && (to_enum_builtin_method(m) || blockless_enum)) {
+    if (is_builtin && recv >= 0 && (to_enum_builtin_method(m) || blockless_enum || to_enum_builtin_of(rt, ary, m, extra))) {
       int ac; const int *av = nt_call_args(nt, id, &ac);
       if (szb >= 0) ac--;   /* (the size lambda: no argument of m's) */
       int *rest = NULL;

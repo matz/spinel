@@ -1123,6 +1123,8 @@ const char *sp_File_readpartial(sp_File *f, sp_int n);
    ArgumentError, raised before the stream is checked, each in CRuby's words */
 const char *sp_File_readpartial_checked(sp_File *f, sp_int n);
 const char *sp_File_sysread_checked(sp_File *f, sp_int n);
+const char *sp_File_sysread_or_nil(sp_File *f, sp_int n);
+const char *sp_File_sysread_into(sp_File *f, sp_int n, sp_String *buf);
 /* The same read answering NULL at EOF instead of raising: a boxed output
    buffer is emptied before the EOFError (the codegen's output-buffer path). */
 const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n);
@@ -10634,11 +10636,15 @@ static SP_O0_INLINE sp_RbVal sp_poly_store(sp_RbVal v, sp_RbVal k, sp_RbVal val)
    hash outer. Codegen yields the rhs separately, so the return is advisory. */
 /* The element at outer[oidx], read the way the container itself indexes: an
    integer names a KEY in a hash, not a position, and reading one as a position
-   answered nil -- the write-back below then replaced the value with it (#3940). */
+   answered nil -- the write-back below then replaced the value with it (#3940).
+   A receiver of any other kind (a String, a Proc, a MatchData, nil) answers its
+   own [], or raises for having none. */
 static SP_O0_INLINE sp_RbVal sp_poly_slot_inner(sp_RbVal outer, sp_int oidx) {
-  if (outer.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(outer.cls_id))
-    return sp_poly_index_poly(outer, sp_box_int(oidx));
-  return sp_poly_arr_get(outer, oidx);
+  if (outer.tag == SP_TAG_OBJ && sp_poly_is_array_kind(outer.cls_id))
+    return sp_poly_arr_get(outer, oidx);
+  /* (a default block or a Proc may run) */
+  SP_GC_ROOT_RBVAL(outer);
+  return sp_poly_index_poly(outer, sp_box_int(oidx));
 }
 /* Store `res`, what a change through outer[oidx] made of the element
    `inner`, back into outer's slot. An element changed in place (the same
@@ -10650,6 +10656,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_slot_inner(sp_RbVal outer, sp_int oidx) {
    place. */
 static SP_O0_INLINE void sp_poly_slot_store_back(sp_RbVal outer, sp_int oidx, sp_RbVal inner, sp_RbVal res) {
   if (res.tag == inner.tag && res.cls_id == inner.cls_id && res.v.p == inner.v.p) return;
+  /* only a container has a slot: what another receiver's [] answered is no part of it */
+  if (outer.tag != SP_TAG_OBJ || !(sp_poly_is_array_kind(outer.cls_id) || sp_poly_is_hash_kind(outer.cls_id))) return;
   if (outer.tag == SP_TAG_OBJ && outer.cls_id == SP_BUILTIN_POLY_ARRAY && outer.v.p) {
     sp_PolyArray *pa = (sp_PolyArray *)outer.v.p;
     sp_int i = oidx < 0 ? oidx + pa->len : oidx;
@@ -13116,6 +13124,7 @@ sp_StrArray *sp_dir_glob_flags(const char *pattern, const char *base, sp_int fla
    (a match two patterns share kept twice, as CRuby does). */
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given);
+sp_StrArray *sp_dir_aref(sp_PolyArray *patterns, sp_RbVal opts);
 sp_StrArray *sp_dir_glob_dot(const char *pattern);
 /* Dir.entries / Dir.children: every entry of one directory, dotfiles
    included; children drops "." / "..". Sorted for determinism (CRuby

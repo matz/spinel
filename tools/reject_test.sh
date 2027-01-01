@@ -282,7 +282,7 @@ expect_reject test/reject/io_popen.rb \
 
 expect_reject -F test/reject/unsupported_node_kind.rb \
   "FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8" \
-  "a flip-flop compiled" \
+  "a flip-flop with an Integer end compiled" \
   "an unsupported node kind refused without naming it"
 
 expect_tagged_reject reject-time-parse "compiled into a run-time NoMethodError"

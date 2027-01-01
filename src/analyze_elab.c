@@ -15542,19 +15542,32 @@ int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int i
   return 0;
 }
 
+/* Does every def and word of history h run, at a place the record knows? */
+static int lr_hist_words_sure(Compiler *c, const LrHist *h) {
+  for (int j = 0; j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if ((v->kind != LR_DEF && v->kind != LR_VIS) || v->may || v->unplaced || v->body || v->cut || v->gate || v->absent ||
+        v->node < 0 || v->node >= c->node_cap || !lr_path_sure(c, v->node))
+      return 0;
+  }
+  return 1;
+}
+
 /* See analyze.h. */
 int elab_method_vis_words_sure(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
   if (!x) return 0;
   for (int i = x->first; i >= 0; i = r->hist[i].nlink)
-    for (int j = 0; j < r->hist[i].n; j++) {
-      const LrDef *v = &r->hist[i].v[j];
-      if ((v->kind != LR_DEF && v->kind != LR_VIS) || v->may || v->unplaced || v->body || v->cut || v->gate || v->absent ||
-          v->node < 0 || v->node >= c->node_cap || !lr_path_sure(c, v->node))
-        return 0;
-    }
+    if (!lr_hist_words_sure(c, &r->hist[i])) return 0;
   return 1;
+}
+
+/* See analyze.h. */
+int elab_history_words_sure(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  return h && lr_hist_words_sure(c, h);
 }
 
 /* See analyze.h. */
@@ -37017,6 +37030,13 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
   return ci;
 }
 
+/* See analyze_internal.h. */
+void elab_core_class_made(Compiler *c, int cls) {
+  LoadRecord *r = lr_get(c);
+  int core = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
+  if (r && core >= 0) r->core[core] = cls + 1;
+}
+
 /* Ensure the builtin ClassInfo for `leaf` exists before a top-level
    explicit-receiver mixin statement is recorded, unless `leaf` is shadowed
    by a program constant at `node`. */
@@ -37029,9 +37049,7 @@ void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf) {
     if (lr_const_at(c, node, leaf, elab_point_of(c, node), NULL, LR_KEY_CONST) != ELAB_NO) return;
   }
   comp_class_new(c, leaf, -1);
-  int ci = c->nclasses - 1;
-  int core = c->classes[ci].core_slot;
-  if (r && core >= 0) r->core[core] = ci + 1;
+  elab_core_class_made(c, c->nclasses - 1);
 }
 
 /* What a class builder's call makes (EB_*), noted where the builders are

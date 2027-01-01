@@ -1,0 +1,27 @@
+#<Enumerator: [1, 2]:find(nil)>
+nil
+1
+[[1, 0], [2, 1]]
+#<Enumerator: [1, 2]:detect(nil)>
+nil
+1
+[[1, 0], [2, 1]]
+#<Enumerator: #<struct S a=1, b=2>:each>
+2
+1
+[[1, 0], [2, 1]]
+#<Enumerator: #<struct S a=1, b=2>:each_pair>
+2
+[:a, 1]
+[[[:a, 1], 0], [[:b, 2], 1]]
+#<Enumerator: #<struct S a=1, b=2>:each_with_index>
+2
+[1, 0]
+[[[1, 0], 0], [[2, 1], 1]]
+#<Enumerator: [1, 2]:find>
+#<Enumerator: [1, 2]:detect>
+2
+#<Enumerator: #<struct S a=3, b=4>:each_pair>
+#<Enumerator: 1..3:find(nil)>
+#<Enumerator: {a: 1}:detect(nil)>
+#<Enumerator: #<Enumerator: [1, 2]:each>:find(nil)>

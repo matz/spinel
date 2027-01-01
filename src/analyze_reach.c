@@ -2755,6 +2755,11 @@ void compute_instantiated(Compiler *c, int early) {
     const char *name = call_node_own_name(nt, id);
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
+    /* A class selected before a splat length dispatch also builds its subclass. */
+    if (!cv_aref && sp_streq(name, "__class#aref")) {
+      Scope *encl = comp_scope_of(c, id);
+      if (!encl || encl->reachable) cv_aref = 1;
+    }
     /* Marshal.load / Marshal.restore -> any class can be minted. Only from a
        method something reaches: date's `Date._load` loads with Marshal, and
        a program that required date but never called Marshal kept every

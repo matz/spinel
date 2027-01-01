@@ -8143,6 +8143,7 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
 
 typedef struct {
   int arm_t, reject_arm, poly_class_guard, live_subject;
+  int whole;   /* arm_t is the subject itself, boxed: the match asks the pattern's constant too */
   TyKind arm_pt;
   Buf qual_buf, find_subject;
   char qual_ref[24];
@@ -8207,7 +8208,16 @@ static void emit_pm_struct_inline_deconstruct(Compiler *c, TyKind pt, int t, int
 
 /* An Array or a Hash subclass's instance that answers with the builtin's own
    #deconstruct or #deconstruct_keys is the container itself: the arm matches
-   it boxed, as it does one whose class only the run time tells. */
+   it boxed, as it does one whose class only the run time tells. The match then
+   asks the pattern's constant ahead of its values, and a class below that has
+   a method of its own answers with it. */
+static int pm_bsub_subject(Compiler *c, int pat, NodeKind pk, TyKind pt) {
+  if (!ty_is_object(pt)) return 0;
+  int cid = ty_object_class(pt), dc = -1;
+  if (pk == NK_ArrayPatternNode)
+    return comp_ary_is_array_proper(c, cid) && comp_deconstruct_method(c, pat, cid, &dc) < 0 && !comp_deconstruct_missing(c, cid);
+  return pk == NK_HashPatternNode && comp_ary_is_hash(c, cid) && comp_deconstruct_keys_method(c, pat, cid, &dc) < 0;
+}
 static void emit_pm_bsub_subject(Compiler *c, int t, TyKind pt, int indent, PmArm *arm, Buf *b) {
   char src[24];
   snprintf(src, sizeof src, "_t%d", t);
@@ -8218,6 +8228,7 @@ static void emit_pm_bsub_subject(Compiler *c, int t, TyKind pt, int indent, PmAr
   emit_root_rbval(b, arm->arm_t, bx.p, "\n");
   free(bx.p);
   arm->arm_pt = TY_POLY;
+  arm->whole = 1;
 }
 
 /* Materialize any qualifier guard and deconstructed subject for an `in` arm. */
@@ -8226,6 +8237,7 @@ static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind
                                         PmArm *arm, Buf *b) {
   const NodeTable *nt = c->nt;
   g_pm_qual = NULL;
+  if (pm_bsub_subject(c, pat, pk, pt)) { emit_pm_bsub_subject(c, t, pt, indent, arm, b); return; }
   if ((ty_is_object(pt) || pt == TY_MATCHDATA || pt == TY_TIME || pt == TY_TMS) &&
       (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
     int qn = nt_ref(nt, pat, "constant");
@@ -8291,7 +8303,7 @@ static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind
       if (obj_subject_nilable(c, pt)) arm->live_subject = t;
     } else if (c->classes[ty_object_class(pt)].is_struct) {
       emit_pm_struct_inline_deconstruct(c, pt, t, 0, indent, arm, b);
-    } else if (comp_ary_is_array_proper(c, ty_object_class(pt))) emit_pm_bsub_subject(c, t, pt, indent, arm, b);
+    }
   } else if (ty_is_object(pt) && pk == NK_HashPatternNode) {
     int ddef = -1;
     int dm = comp_deconstruct_keys_method(c, pat, ty_object_class(pt), &ddef);
@@ -8344,7 +8356,7 @@ static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind
       if (obj_subject_nilable(c, pt)) arm->live_subject = t;
     } else if (c->classes[ty_object_class(pt)].is_struct) {
       emit_pm_struct_inline_deconstruct(c, pt, t, 1, indent, arm, b);
-    } else if (comp_ary_is_hash(c, ty_object_class(pt))) emit_pm_bsub_subject(c, t, pt, indent, arm, b);
+    }
   } else if (pt == TY_POLY && (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
     int cnode = nt_ref(nt, pat, "constant");
     int ccid = -1;
@@ -8452,7 +8464,7 @@ static void emit_pm_hash_cond(Compiler *c, PmCx *px, int pat, int pred, int t, T
   } else if (arm->arm_pt == TY_POLY) {
     char es[24]; snprintf(es, sizeof es, "_t%d", arm->arm_t);
     Buf pc = {0};
-    emit_pm_hash_cond_poly(c, px, pat, es, arm->arm_t != t, &pc);
+    emit_pm_hash_cond_poly(c, px, pat, es, arm->arm_t != t && !arm->whole, &pc);
     emit_indent(b, indent + 1);
     buf_printf(b, "_t%d = (%s);\n", hcond, pc.p ? pc.p : "0");
     free(pc.p);
@@ -8647,7 +8659,7 @@ static void emit_pm_arm(Compiler *c, PmCx *px, int id, int pred, int cond_node,
     g_pm_hash_sink = b;
     g_pm_hash_sink_indent = indent + 1;
     has_cond = emit_pm_cond_subj(c, px, pat, arm.arm_t, arm.arm_pt,
-                                 arm.arm_t == t && arm.arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
+                                 arm.whole ? -1 : arm.arm_t == t && arm.arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
     g_pm_hash_sink = saved_sink;
     g_pm_hash_sink_indent = saved_sink_indent;
   }

@@ -9587,8 +9587,9 @@ int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int 
     if (vi < 0) continue;
     if (!keyed) {
       if (ml.kind != ML_METHOD && ml.kind != ML_ENTRY) continue;
-      if (vi == pc[i].mi && (op != NTI_MATCHED ||
-          (!c->scopes[vi].yields && ty_is_array(c->scopes[vi].ret)))) continue;
+      /* (the dispatcher leaves a boxed Array as it is, an instance of a class below it among them) */
+      if (vi == pc[i].mi && (op != NTI_MATCHED || (c->classes[pc[i].cls].ary_root <= 0 &&
+          !c->scopes[vi].yields && ty_is_array(c->scopes[vi].ret)))) continue;
     }
     out[n] = pc[i].cls;
     mis[n++] = vi;

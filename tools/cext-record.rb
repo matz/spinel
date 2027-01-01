@@ -102,6 +102,7 @@ module CextRecord
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append rb_Float
+               rb_to_encoding rb_to_encoding_index
                rb_to_symbol
                rb_range_values
                rb_ary_each].freeze
@@ -202,6 +203,7 @@ module CextRecord
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
     rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval
+    rb_to_encoding rb_to_encoding_index
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
     rb_category_warn rb_category_warning
@@ -306,6 +308,9 @@ module CextRecord
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true
+      when "rb_to_encoding", "rb_to_encoding_index"
+        names.concat(%w[__cext_respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_iv_get", "rb_iv_set"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_iv_get" ? 2 : 3)
         name = c_string(args[1], t)

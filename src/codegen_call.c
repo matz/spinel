@@ -28256,7 +28256,57 @@ static int enum_own_outside_brk_wrapper(Compiler *c, int id) {
   return (nt_int(c->nt, id, "enum_own", 0) || nt_int(c->nt, id, "enum_cls_own", 0)) && (id == g_cg.loop.brk_skip_id || !call_breaks(c, id));
 }
 
+/* The program's method m that class k's instances, k itself (side) or a builtin value (k -1) meet, or -1. */
+static int cext_method_met(Compiler *c, int id, int k, int side, const char *m) {
+  int mi = side ? call_target(c, id, k, m, CT_CMETHOD | CT_REACH, NULL) : k >= 0 ? cplan_instance_method(c, id, k, m) : -1;
+  return mi < 0 && (side || k < 0) ? cplan_root_method(c, id, "Object", m, NULL) : mi;
+}
+/* How many arguments the respond_to? of the program that class k's instances, or k itself (side), meet may be given
+   by rb_obj_respond_to: 1, 2, a larger count it requires, or 0 where it is Kernel's or none (a BasicObject's). */
+static int cext_respond_arity(Compiler *c, int id, int k, int side) {
+  int n, mi = cext_method_met(c, id, k, side, "respond_to?");
+  return mi < 0 ? 0 : method_scope_arity(c, mi, &n) && (n == 1 || n > 2) ? n : 2;
+}
+/* Which of the two hooks the program gives them: 1 method_missing, 2 respond_to_missing?, 3 both */
+static int cext_respond_hooks(Compiler *c, int id, int k, int side) {
+  return (cext_method_met(c, id, k, side, METHOD_MISSING_NAME) >= 0) + 2 * (cext_method_met(c, id, k, side, RESPOND_TO_MISSING_NAME) >= 0);
+}
+/* Does the stub of __cext_respond_to? ever ask this of a value: its own respond_to? (ask 1), respond_to_missing? (3)?
+   The call is emitted only then. */
+static int cext_respond_asked(Compiler *c, int id, int ask) {
+  for (int k = -1; k < c->nclasses; k++) for (int side = 0; side < (k < 0 ? 1 : 2); side++)
+    if (ask == 1 ? cext_respond_arity(c, id, k, side) : cext_respond_hooks(c, id, k, side) >= 2) return 1;
+  return 0;
+}
+/* cext_respond_arity, or cext_respond_hooks, of a value read at run time */
+static void emit_cext_respond_query(Compiler *c, int id, int recv, int hooks, Buf *b) {
+  int (*of)(Compiler *, int, int, int) = hooks ? cext_respond_hooks : cext_respond_arity;
+  int tv = ++g_tmp, other = of(c, id, -1, 0);
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+  buf_printf(b, "; sp_int _r%d = %d; ", tv, other);
+  for (int side = 0; side < 2; side++) {
+    Buf arms = {0};
+    for (int k = 0; k < c->nclasses; k++) {
+      int n = of(c, id, k, side);
+      if (n != other) buf_printf(&arms, " case %d: _r%d = %d; break;", k, tv, n);
+    }
+    if (arms.len) {
+      char val[24], key[64];
+      snprintf(val, sizeof val, "_t%d", tv);
+      buf_printf(b, "if (_t%d.tag %s SP_TAG_CLASS) switch (", tv, side ? "==" : "!=");
+      if (side) buf_puts(b, class_value_key(c, -1, val, key, sizeof key));
+      else emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, "respond_to?"), b);
+      buf_printf(b, ") {%s default: break; } ", arms.p);
+    }
+    free(arms.p);
+  }
+  buf_printf(b, "_r%d; })", tv);
+}
 static int emit_cext_call(Compiler *c, int id, Buf *b) {
+  int ask = c->n_cext_extensions ? nt_int(c->nt, id, "cext_respond_ask", 0) : 0;
+  if (ask && !cext_respond_asked(c, id, ask)) {
+    buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(0)" : "0"); return 1;
+  }
   if (c->n_cext_extensions && nt_int(c->nt, id, "cext_const_read", 0)) {
     if (nt_int(c->nt, id, "cext_const_missing", 0)) {
       int ac = 0; const int *av = call_args(c->nt, id, &ac);
@@ -28283,6 +28333,10 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       if (argc != 1) unsupported_feature(c, id, "invalid C extension boxed result");
       int value = nt_int(c->nt, argv[0], "cext_const_node", 0) - 1;
       emit_boxed(c, value >= 0 ? value : argv[0], b); return 1;
+    }
+    if (cn && !strncmp(cn, "__cext_respond_", 15)) {
+      if (argc != 1) unsupported_feature(c, id, "invalid C extension respond_to? query");
+      emit_cext_respond_query(c, id, argv[0], sp_streq(cn, "__cext_respond_hooks"), b); return 1;
     }
     if (cn && sp_streq(cn, "__cext_init")) {
       int ext = argc == 1 ? nt_int(c->nt, argv[0], "value", -1) : -1;

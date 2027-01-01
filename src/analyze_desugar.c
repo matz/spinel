@@ -31061,6 +31061,28 @@ static int fwd_catch_tag_type(Compiler *c, int id, TyKind *pty) {
   return 1;
 }
 
+/* `raise cls, msg` as Kernel's, at call id's place */
+static int ast_kernel_raise(NodeTable *nt, int id, const char *cls, const char *msg) {
+  int cn = nt_new_node(nt, "ConstantReadNode"), ea[2];
+  nt_node_set_str(nt, cn, "name", cls);
+  ea[0] = cn; ea[1] = ast_str(nt, msg);
+  int er = fwd_new_call(nt, -1, "raise", -1);
+  nt_node_set_ref(nt, er, "arguments", ast_args(nt, ea, 2));
+  nt_node_set_int(nt, er, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, er);
+  nt_copy_loc(nt, er, id);
+  return er;
+}
+/* Call id becomes the parenthesized statements st, its nodes made from `at` on */
+static void call_to_stmts(Compiler *c, int id, const int *st, int ns, int at) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int body = ast_stmts(nt, st, ns);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, at, id);
+}
+
 /* `catch(tag)` with no block, also the arm of a `&b` that holds none: CRuby's LocalJumpError, once the tag has run */
 int desugar_catch_without_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -31071,22 +31093,67 @@ int desugar_catch_without_block(Compiler *c) {
     if (an > 1 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
     int at = nt->count, st[2], ns = 0;
     if (an) st[ns++] = av[0];
-    int cn = nt_new_node(nt, "ConstantReadNode"), ea[2];
-    nt_node_set_str(nt, cn, "name", "LocalJumpError");
-    ea[0] = cn; ea[1] = ast_str(nt, "no block given");
-    int er = fwd_new_call(nt, -1, "raise", -1);
-    nt_node_set_ref(nt, er, "arguments", ast_args(nt, ea, 2));
-    nt_node_set_int(nt, er, "kernel_recv", 1);
-    nt_mark_builtin_call(nt, er);
-    nt_copy_loc(nt, er, id);
-    st[ns++] = er;
-    int body = ast_stmts(nt, st, ns);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", body);
-    comp_grow_node_arrays(c);
-    comp_stamp_nodes_from(c, at, id);
+    st[ns++] = ast_kernel_raise(nt, id, "LocalJumpError", "no block given");
+    call_to_stmts(c, id, st, ns, at);
     changed = 1;
   }
+  return changed;
+}
+
+/* Does node id stand inside a `defined?`, which runs nothing? */
+static int in_defined(Compiler *c, int id) {
+  const int *par = comp_parent_map(c);
+  for (int p = id; p >= 0 && p < c->nt->count; p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_DefinedNode) return 1;
+    if (k == NK_StatementsNode && par[p] >= 0 && nt_kind(c->nt, par[p]) != NK_ParenthesesNode) return 0;
+  }
+  return 0;
+}
+/* instance_exec, instance_eval or one of class_eval's family with no block or with `&nil`, also what a method's `&b`
+   is where its caller gives none: CRuby's error, once the receiver and the arguments have run. An eval form given an
+   argument evaluates a String. */
+int desugar_eval_without_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "instance_exec", "class_exec", "module_exec", "instance_eval", "class_eval", "module_eval", NULL };
+  int changed = 0;
+  int *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !str_in(nm, names)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0) {
+      int e = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+      if (e < 0 || nt_kind(nt, e) != NK_NilNode) continue;
+    }
+    int exec = is_class_exec_name(nm) || sp_streq(nm, "instance_exec");
+    int an = 0; const int *av = call_args(nt, id, &an);
+    if ((an && !exec) || nt_argv_has(nt, av, an, NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    if (program_defines_name(nt, nt->count, nm) || elab_method_versions(c, nm) || in_defined(c, id)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (is_class_eval_family(nm)) {   /* (only a module answers these) */
+      int sc = id < c->node_cap ? c->nscope[id] : -1;
+      if (recv >= 0 ? infer_type(c, recv) != TY_CLASS : sc < 0 || sc >= c->nscopes || !c->scopes[sc].is_cmethod) continue;
+    }
+    int at = nt->count, st[3], ns = 0;
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) st[ns++] = recv;
+    if (an) {
+      int arr = nt_new_node(nt, "ArrayNode");   /* (takes a splat and keywords as the call does) */
+      int *els = sp_xmalloc(sizeof(int) * (size_t)an);
+      av = call_args(nt, id, &an);
+      memcpy(els, av, sizeof(int) * (size_t)an);
+      nt_node_set_arr(nt, arr, "elements", els, an);
+      free(els);
+      st[ns++] = arr;
+    }
+    st[ns++] = exec ? ast_kernel_raise(nt, id, "LocalJumpError", "no block given")
+                    : ast_kernel_raise(nt, id, "ArgumentError", "wrong number of arguments (given 0, expected 1..3)");
+    call_to_stmts(c, id, st, ns, at);
+    changed = 1;
+  }
+  free(calls);
   return changed;
 }
 

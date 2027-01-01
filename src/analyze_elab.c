@@ -38838,7 +38838,7 @@ const char *elab_alias_error_owner(Compiler *c, int cls, int *owner) {
    a call (elab_call_method: a def after it, a name nothing defines; not an
    undef, a name that code the record cannot follow or a version it does not
    place may supply), and no builtin on the chain answers the name
-   (cplan_other_answers, which reads the registered accessors: asked after
+   (cplan_other_answers, or _at: no module a later include brings; it reads the registered accessors: asked after
    them). Such a version is dropped from the
    histories (LrDef.absent) and the statement carries its message, which
    codegen raises where the statement runs. An alias made in a method body
@@ -38890,7 +38890,8 @@ void elab_absent_aliases(Compiler *c) {
         }
       }
       if (!guarded && !stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
-                       cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
+                       (!h->b && h->a >= 0 && !elab_runs_later(c, v->node) ? cplan_other_answers_at(c, h->a, v->target, v->node)
+                                                                           : cplan_other_answers(c, h->a, h->b, v->target, 0)))) continue;
       if (h->a != LR_MAIN && comp_class_anonymous(c, h->a)) continue;
       int owner;
       const char *cn = elab_alias_error_owner(c, h->a, &owner);

@@ -7,6 +7,10 @@ class GlobPattern
   def to_path = "b*".dup
 end
 
+class BadGlobPattern
+  def to_path = "a\0"
+end
+
 class GlobBase
   def to_path
     p :converted
@@ -53,6 +57,16 @@ begin
     p Dir["v*", "b*", "v*"]
     p Dir["b*", "a", "v*", "a"]
     p Dir["v*", "a", GlobPattern.new]
+    begin
+      p Dir["a", BadGlobPattern.new, "v*"]
+    rescue ArgumentError => e
+      p e.message
+    end
+    begin
+      p Dir[BadGlobPattern.new, base: "."]
+    rescue ArgumentError => e
+      p e.message
+    end
     p Dir["a", GlobPattern::VISIBLE]
     p Dir["a", "b*", GlobPattern::VISIBLE]
     begin

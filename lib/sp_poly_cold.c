@@ -18690,6 +18690,7 @@ sp_StrArray *sp_dir_glob_multi(sp_RbVal pats) {
   SP_GC_ROOT(ps);
   for (sp_int i = 0; ps && i < ps->len; i++) {
     const char *pat = sp_poly_arg_path(ps->data[i]); SP_GC_ROOT_STR(pat);
+    sp_file_path_check(pat);
     sp_StrArray *one = sp_dir_glob(pat);
     SP_GC_ROOT(one);
     for (sp_int j = 0; one && j < one->len; j++)
@@ -23868,12 +23869,14 @@ sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flag
     sp_StrArray *out = sp_StrArray_new(); SP_GC_ROOT(out);
     for (sp_int i = 0; i < sp_poly_length(pattern); i++) {
       const char *pi = sp_poly_arg_path(sp_poly_arr_get(pattern, i)); SP_GC_ROOT_STR(pi);
+      sp_file_path_check(pi);
       sp_StrArray *one = sp_dir_glob_flags(pi, bp, f, sv); SP_GC_ROOT(one);
       for (sp_int j = 0; one && j < one->len; j++) sp_StrArray_push_e(out, sp_StrArray_get_e(one, j));
     }
     return out;
   }
   const char *p = sp_poly_arg_path(pattern); SP_GC_ROOT_STR(p);
+  sp_file_path_check(p);
   return sp_dir_glob_flags(p, bp, f, sv);
 }
 

@@ -1154,7 +1154,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            the patterns, in source order. With only keywords, pass an empty
            pattern list so the options are still evaluated and checked. */
         int kwh = dir_aref ? nt_argv_kwh(nt, argv, argc) : -1;
-        if (argc > 1 || kwh >= 0 || nt_kind(nt, argv[0]) == NK_SplatNode) {
+        if (dir_aref || argc > 1 || nt_kind(nt, argv[0]) == NK_SplatNode) {
           int pats = 1, npat = argc - (kwh >= 0);
           for (int ai = 0; ai < npat; ai++) {
             /* Dir[] has no flags argument. Coerce every positional as a path. */

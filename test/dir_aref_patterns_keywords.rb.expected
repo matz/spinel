@@ -17,6 +17,8 @@ true
 ["visible", "b.txt", "visible"]
 ["b.txt", "a", "visible", "a"]
 ["visible", "a", "b.txt"]
+"path name contains null byte"
+"path name contains null byte"
 ["a", "visible"]
 ["a", "b.txt", "visible"]
 "no implicit conversion of Integer into String"

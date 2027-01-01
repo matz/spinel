@@ -28049,14 +28049,16 @@ static int bind_ie_bind(Compiler *c, int id) {
 
 /* A composition can hand either operand the other's boxed result. */
 static int bind_proc_operation(Compiler *c, int id, int recv, const char *name) {
-  if (infer_type(c, recv) != TY_PROC) return 0;
-  if (sp_streq(name, "curry")) return widen_proc_params_poly(c, recv);
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_PROC && rt != TY_CURRY) return 0;
+  if (sp_streq(name, "curry")) return rt == TY_PROC && widen_proc_params_poly(c, recv);
   int n; const int *args = nt_call_args(c->nt, id, &n);
   if (n != 1) return 0;
   TyKind at = infer_type(c, args[0]);
-  if (at != TY_PROC && at != TY_POLY) return 0;
-  int changed = widen_proc_params_poly(c, recv);
-  changed |= at == TY_PROC ? widen_proc_params_poly(c, args[0]) : widen_reaching_literals_poly(c, args[0]);
+  if (at != TY_PROC && at != TY_POLY && at != TY_CURRY) return 0;
+  /* (a curried one's parameters are boxed by its curry) */
+  int changed = rt == TY_PROC && widen_proc_params_poly(c, recv);
+  if (at != TY_CURRY) changed |= at == TY_PROC ? widen_proc_params_poly(c, args[0]) : widen_reaching_literals_poly(c, args[0]);
   return changed;
 }
 
@@ -35997,8 +35999,7 @@ static int curry_proc_base(Compiler *c, int recv, int *arity, TyKind *ret) {
     }
   }
   *arity = rn + po + kreq;
-  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  *ret = bn > 0 ? infer_type(c, bb[bn - 1]) : TY_NIL;
+  *ret = curry_body_ret(c, body);
   return 1;
 }
 

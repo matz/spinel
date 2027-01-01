@@ -8373,6 +8373,7 @@ static TyKind proc_interior_return_ty(Compiler *c, int node, int lam) {
   }
   return r;
 }
+static TyKind proc_body_ret_of(Compiler *c, int body, int lam);
 TyKind proc_node_ret(Compiler *c, int create) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, create);
@@ -8388,6 +8389,12 @@ TyKind proc_node_ret(Compiler *c, int create) {
       return TY_UNKNOWN;
     body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
   }
+  return proc_body_ret_of(c, body, is_lambda_create(c, create));
+}
+/* What the body of a proc answers, over each of its exits; lam: a lambda's or a method's, which a nested proc's
+   `return` leaves */
+static TyKind proc_body_ret_of(Compiler *c, int body, int lam) {
+  const NodeTable *nt = c->nt;
   if (body < 0) return TY_NIL;
   int bn = 0;
   const int *bb = nt_arr(nt, body, "body", &bn);
@@ -8406,7 +8413,7 @@ TyKind proc_node_ret(Compiler *c, int create) {
      `break <expr>` carries a value out of the proc too (loop-bound ones bind to
      the loop, not the proc -- ie_block_break_next_ty stops at nested loops and
      scopes), so fold their types in as well. */
-  TyKind ir = proc_interior_return_ty(c, body, is_lambda_create(c, create));
+  TyKind ir = proc_interior_return_ty(c, body, lam);
   TyKind bnt = ie_block_break_next_ty(c, body);
   if (bnt != TY_UNKNOWN) ir = (ir == TY_UNKNOWN) ? bnt : ty_unify(ir, bnt);
   /* An empty `[]` / `{}` a `next` hands types no kind of its own, so the
@@ -8419,6 +8426,13 @@ TyKind proc_node_ret(Compiler *c, int create) {
   if (ir != TY_UNKNOWN && tail_ty != TY_UNKNOWN && ir != tail_ty)
     return ty_unify(tail_ty, ir);
   return tail_ty;
+}
+TyKind curry_body_ret(Compiler *c, int body) {
+  const int *pm = body >= 0 ? comp_parent_map(c) : NULL;
+  int fn = pm ? pm[body] : -1;
+  int call = fn >= 0 && nt_kind(c->nt, fn) == NK_BlockNode ? pm[fn] : -1;
+  TyKind t = proc_body_ret_of(c, body, call < 0 || is_lambda_create(c, call));
+  return t == TY_INT && !int_body_never_nil(c, body) ? TY_POLY : t;
 }
 static TyKind proc_ret_read(Compiler *c, int node);
 /* (a Bignum a proc answers may be nil, which a Bignum slot reads back as a number: the call is boxed) */

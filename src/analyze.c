@@ -9743,23 +9743,83 @@ static int tk_maybe_nil_block(Compiler *c, NodeTable *nt, int id, int ba) {
 static int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, int n);
 
 /* Return the single binding or the full parameter list for positional
-   destructuring. Leave optional, keyword and block-local handling to the
-   ordinary block path. */
+   destructuring. Leave keyword handling to the ordinary block path. */
 static int tf_block_param(const NodeTable *nt, int blk) {
   int bp = nt_ref(nt, blk, "parameters");
   if (bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode) return -1;
-  int ln = 0; nt_arr(nt, bp, "locals", &ln);
   int pn = nt_ref(nt, bp, "parameters");
-  if (ln || pn < 0 || nt_kind(nt, pn) != NK_ParametersNode) return -1;
+  if (pn < 0 || nt_kind(nt, pn) != NK_ParametersNode) return -1;
   int rn = 0, on = 0, pon = 0, kn = 0;
   const int *rs = nt_arr(nt, pn, "requireds", &rn);
   nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &pon); nt_arr(nt, pn, "keywords", &kn);
-  if (on || kn || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return -1;
+  if (kn || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return -1;
   int rest = nt_ref(nt, pn, "rest");
+  if (on) return rest < 0 || nt_kind(nt, rest) == NK_RestParameterNode ? pn : -1;
   if (rn > 1 || pon || (rn && rest >= 0)) return pn;
   if (rest >= 0) return !rn && nt_kind(nt, rest) == NK_RestParameterNode ? rest : -1;
   if (rn != 1 || (nt_kind(nt, rs[0]) != NK_RequiredParameterNode && nt_kind(nt, rs[0]) != NK_MultiTargetNode)) return -1;
   return rs[0];
+}
+/* Bind the parameter list pn, which has optional parameters, to the one
+   item the block is handed, ahead of blk's body (so that a next or break
+   in a default is the block's). `|a, b = D, *r, c|` becomes
+
+     a, *__tfa = item
+     b = __tfa.size > 1 ? __tfa.shift : D      (1: the parameters after it)
+     *r, c = __tfa
+
+   A lone optional parameter, with or without a rest, takes the item
+   whole: the block then does not spread an Array. */
+static int tf_bind_optionals(NodeTable *nt, int blk, int pn, const char *item, const char *tag) {
+  int rn = 0, on = 0, pon = 0;
+  nt_arr(nt, pn, "requireds", &rn); nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &pon);
+  int rest = nt_ref(nt, pn, "rest"), body = nt_ref(nt, blk, "body"), ns = 0;
+  const char *rest_name = rest >= 0 ? nt_str(nt, rest, "name") : NULL;
+  int *st = sp_xmalloc(sizeof(int) * (size_t)(on + 3));
+  if (on == 1 && !rn && !pon) {
+    st[ns++] = te_lvwrite(nt, nt_str(nt, nt_arr(nt, pn, "optionals", &on)[0], "name"), te_lvread(nt, item));
+    if (rest_name && *rest_name) st[ns++] = te_lvwrite(nt, rest_name, ast_array(nt, NULL, 0));
+  }
+  else {
+    char left[96]; snprintf(left, sizeof left, "__tfa_%s", tag);
+    int *ps = sp_xmalloc(sizeof(int) * (size_t)(rn + pon + 1));
+    /* (the arrays are read again after each new node, which may move them) */
+    int head = nt_new_node(nt, "ParametersNode"), all = nt_new_node(nt, "RestParameterNode");
+    nt_node_set_str(nt, all, "name", left);
+    for (int i = 0; i < rn; i++) ps[i] = nt_arr(nt, pn, "requireds", &rn)[i];
+    nt_node_set_arr(nt, head, "requireds", ps, rn);
+    nt_node_set_ref(nt, head, "rest", all);
+    int mw = nt_new_node(nt, "MultiWriteNode");
+    if (!an_block_param_targets(nt, head, mw)) { free(ps); free(st); return 0; }
+    nt_node_set_ref(nt, mw, "value", te_lvread(nt, item));
+    st[ns++] = mw;
+    for (int i = 0; i < on; i++) {
+      int opt = nt_arr(nt, pn, "optionals", &on)[i];
+      int more = te_call(nt, te_call(nt, te_lvread(nt, left), "size", -1, -1), ">", te_args1(nt, ast_int(nt, pon)), -1);
+      int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+      nt_mark_builtin_call(nt, more);
+      nt_node_set_ref(nt, ifn, "predicate", more);
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, te_call(nt, te_lvread(nt, left), "shift", -1, -1)));
+      nt_node_set_ref(nt, el, "statements", te_stmts1(nt, nt_ref(nt, opt, "value")));
+      nt_node_set_ref(nt, ifn, "subsequent", el);
+      st[ns++] = te_lvwrite(nt, nt_str(nt, opt, "name"), ifn);
+    }
+    if (pon || (rest_name && *rest_name)) {
+      int tail = nt_new_node(nt, "ParametersNode");
+      for (int i = 0; i < pon; i++) ps[i] = nt_arr(nt, pn, "posts", &pon)[i];
+      nt_node_set_arr(nt, tail, rest >= 0 ? "posts" : "requireds", ps, pon);
+      if (rest >= 0) nt_node_set_ref(nt, tail, "rest", rest);
+      mw = nt_new_node(nt, "MultiWriteNode");
+      if (!an_block_param_targets(nt, tail, mw)) { free(ps); free(st); return 0; }
+      nt_node_set_ref(nt, mw, "value", te_lvread(nt, left));
+      st[ns++] = mw;
+    }
+    free(ps);
+  }
+  st[ns++] = body >= 0 ? ast_paren(nt, body) : nt_new_node(nt, "NilNode");
+  nt_node_set_ref(nt, blk, "body", ast_stmts(nt, st, ns));
+  free(st);
+  return 1;
 }
 /* vp_each_jump's callback: the jumps into ud's list (a count first, then
    the ids, when the list has room) */
@@ -9881,7 +9941,7 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val, int walk) {
    Hash#each answers its receiver; each_with_index answers __tfo unless a
    break left it. A `next v` the block owns supplies v through
    tf_block_value. Answers 0, changing nothing, for a block with a redo,
-   optional or keyword parameters, implicit parameters, a mapping argument,
+   keyword parameters, implicit parameters, a mapping argument,
    and transform_keys! asked late (below): those keep the splice. */
 static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -9908,6 +9968,14 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   snprintf(w.n, sizeof w.n, "__tfn_%s", tag); snprintf(w.o, sizeof w.o, "__tfo_%s", tag);
   snprintf(w.v, sizeof w.v, "__tfv_%s", tag); snprintf(w.r, sizeof w.r, "__tfr_%s", tag);
   snprintf(w.i, sizeof w.i, "__tfi_%s", tag);
+  int on = 0;
+  if (param >= 0 && nt_kind(nt, param) == NK_ParametersNode) nt_arr(nt, param, "optionals", &on);
+  if (on) {
+    char item[96]; snprintf(item, sizeof item, "__tf_item_%s", tag);
+    if (!tf_bind_optionals(nt, blk, param, item, tag)) return 0;
+    param = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, param, "name", item);
+  }
   int bval = tf_block_value(nt, blk, tag);
   if (param < 0 || nt_kind(nt, param) != NK_RequiredParameterNode) {
     int target = param;
@@ -9935,6 +10003,12 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   nt_node_set_arr(nt, params, "requireds", ps, 2);
   int bparams = nt_new_node(nt, "BlockParametersNode");
   nt_node_set_ref(nt, bparams, "parameters", params);
+  /* (the block-locals, `|v; t|`, stay the block's) */
+  int ln = 0; const int *ls = nt_arr(nt, nt_ref(nt, blk, "parameters"), "locals", &ln);
+  if (ln) {
+    int *cp = sp_xmalloc(sizeof(int) * (size_t)ln); memcpy(cp, ls, sizeof(int) * (size_t)ln);
+    nt_node_set_arr(nt, bparams, "locals", cp, ln); free(cp);
+  }
   /* Keep a single owner of the body. An orphaned pattern block would
      run the destructuring pass again on these same statements. */
   int walk = blk;
@@ -9968,11 +10042,12 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
      records) are the builtin ones, as CRuby's bang forms use no method a
      subclass defines or a reopened class redefines (as the splice marks
      its two); the block's calls keep their dispatch */
-  const char *own[5] = { w.h, w.n, w.o, w.v, w.r };
+  char left[96]; snprintf(left, sizeof left, "__tfa_%s", tag);
+  const char *own[6] = { w.h, w.n, w.o, w.v, w.r, left };
   for (int j = base0; j < nt->count; j++) {
     int r = nt_kind(nt, j) == NK_CallNode ? nt_ref(nt, j, "receiver") : -1;
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-    for (int o = 0; rn && o < 5; o++)
+    for (int o = 0; rn && o < 6; o++)
       if (sp_streq(rn, own[o])) { nt_mark_builtin_call(nt, j); break; }
   }
   int top[2] = { te_lvwrite(nt, w.h, recv), ast_stmts(nt, st, ns) };
@@ -9998,7 +10073,8 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
     int sc = c->nscope[id];
     if (sc >= 0 && sc < c->nscopes)
       for (int j = base0; j < nt->count; j++)
-        if (nt_kind(nt, j) == NK_LocalVariableWriteNode && c->nscope[j] == sc)
+        if ((nt_kind(nt, j) == NK_LocalVariableWriteNode || nt_kind(nt, j) == NK_LocalVariableTargetNode) &&
+            c->nscope[j] == sc)
           scope_local_intern(&c->scopes[sc], nt_str(nt, j, "name"));
   }
   return 1;

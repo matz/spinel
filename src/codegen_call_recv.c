@@ -622,12 +622,13 @@ static void emit_values_at_boxed(const char *an, const char *pe, const char *vg,
   int k = ++g_tmp;
   buf_printf(b, "{ sp_RbVal _v%d = %s; SP_GC_ROOT_RBVAL(_v%d); sp_RbVal _e%d = sp_poly_frange_ix(_v%d); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
                 " sp_Range _r%d = sp_range_ix(*(sp_Range *)_e%d.v.p); sp_int _n%d = sp_%sArray_length(_t%d);"
-                " sp_int _f%d = _r%d.first == INTPTR_MIN ? 0 : (_r%d.first < 0 ? _r%d.first + _n%d : _r%d.first);",
-             k, val, k, k, k, k, k, k, k, k, an, tr, k, k, k, k, k, k);
-  buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));"
-                " sp_int _l%d = _r%d.last == INTPTR_MAX ? _n%d - 1 : ((_r%d.last < 0 ? _r%d.last + _n%d : _r%d.last) - (_r%d.excl ? 1 : 0));",
-             k, k, k, k, k, k, k, k, k, k);
-  buf_printf(b, " for (sp_int _k%d = _f%d; _k%d <= _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
+                " sp_int _f%d, _l%d;",
+             k, val, k, k, k, k, k, k, k, k, an, tr, k, k);
+  buf_printf(b, " if (!sp_range_values_at_span(_r%d, _n%d, &_f%d, &_l%d))"
+                " sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));",
+             k, k, k, k, k);
+  buf_printf(b, " sp_ary_values_at_chk(sp_%sArray_length(_t%d), _f%d, _l%d);", an, to, k, k);
+  buf_printf(b, " for (sp_int _k%d = _f%d; _k%d < _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
                 " else %s(_t%d, sp_%sArray_%s(_t%d, sp_poly_arg_int_chk(_e%d))); } ",
              k, k, k, k, k, pe, to, an, vg, tr, k, pe, to, an, vg, tr, k);
 }
@@ -4722,15 +4723,11 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "{ sp_Range _t%d = ", traw); emit_expr(c, argv[a], b);
       buf_printf(b, "; sp_Range _t%d = sp_range_ix(_t%d)", trng, traw);
       buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tlen, an, tr);
-      buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
-                    " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
-                 tlo, trng, trng, trng, tlen, trng);
-      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
-                 tlo, traw);
-      buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
-                    " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
-                 thi, trng, tlen, trng, trng, tlen, trng, trng);
-      buf_printf(b, " for (sp_int _t%d = _t%d; _t%d <= _t%d; _t%d++)"
+      buf_printf(b, " sp_int _t%d, _t%d; if (!sp_range_values_at_span(_t%d, _t%d, &_t%d, &_t%d))"
+                    " sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
+                 tlo, thi, trng, tlen, tlo, thi, traw);
+      buf_printf(b, " sp_ary_values_at_chk(sp_%sArray_length(_t%d), _t%d, _t%d);", an, to, tlo, thi);
+      buf_printf(b, " for (sp_int _t%d = _t%d; _t%d < _t%d; _t%d++)"
                     " %s(_t%d, sp_%sArray_%s(_t%d, _t%d)); } ",
                  ti, tlo, ti, thi, ti, pe.p, to, an, vg, tr, ti);
     }
@@ -11896,7 +11893,8 @@ static void emit_struct_values_at(Compiler *c, ClassInfo *sc, int recv,
       int rl4 = nt_ref(nt, argv[a4], "left"), rr4 = nt_ref(nt, argv[a4], "right");
       if ((rl4 >= 0 && nt_kind(nt, rl4) != NK_IntegerNode) ||
           (rr4 >= 0 && nt_kind(nt, rr4) != NK_IntegerNode) ||
-          (rl4 >= 0 && nt_int(nt, rl4, "value", 0) + sc->nmembers < 0)) { ok4 = 0; break; }
+          (rl4 >= 0 && nt_int(nt, rl4, "value", 0) < -sc->nmembers) ||
+          (rr4 >= 0 && nt_int(nt, rr4, "value", 0) >= INTPTR_MAX)) { ok4 = 0; break; }
       long long lo4 = rl4 >= 0 && nt_kind(nt, rl4) == NK_IntegerNode
                         ? nt_int(nt, rl4, "value", 0) : 0;
       long long hi4 = rr4 >= 0 && nt_kind(nt, rr4) == NK_IntegerNode

@@ -11247,16 +11247,11 @@ void sp_MatchData_values_at_range(sp_PolyArray *out, sp_MatchData *m, sp_Range r
   SP_GC_ROOT(out); SP_GC_ROOT(m);
   sp_int count = sp_MatchData_length(m);
   sp_Range r = sp_range_ix(range);
-  sp_int first = r.nobeg ? 0 : r.first;
-  if (first < 0) first += count;
-  if (first < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str_raw(range)));
-  sp_int last = r.noend ? count - 1 : (r.last < 0 ? r.last + count : r.last);
-  if (last < first || (last == first && !r.noend && r.excl)) return;
-  if (!r.noend && r.excl) last--;
-  for (sp_int i = first; ; i++) {
+  sp_int first, end;
+  if (!sp_range_values_at_span(r, count, &first, &end))
+    sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str_raw(range)));
+  for (sp_int i = first; i < end; i++)
     sp_PolyArray_push(out, i < count ? sp_box_nullable_str_new(sp_MatchData_aref(m, i)) : sp_box_nil());
-    if (i == last) break;
-  }
 }
 
 /* One argument of MatchData#values_at, boxed: a Range selects the run of
@@ -11311,14 +11306,12 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
         (idx->data[i].cls_id == SP_BUILTIN_RANGE || idx->data[i].cls_id == SP_BUILTIN_FLOAT_RANGE)) {
       sp_Range r = idx->data[i].cls_id == SP_BUILTIN_FLOAT_RANGE ? sp_frange_ix(*(sp_FloatRange *)idx->data[i].v.p)
                                                                  : sp_range_ix(*(sp_Range *)idx->data[i].v.p);
-      sp_int f = r.nobeg ? 0 : r.first;
-      if (f < 0) f += alen;
-      if (f < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx->data[i])));
-      sp_int e = r.noend ? alen - 1 : (r.last < 0 ? r.last + alen : r.last);
-      if (r.noend || !(r.excl && e == INTPTR_MIN)) {
-        sp_int l = r.noend ? e : e - (r.excl ? 1 : 0);
-        for (sp_int k = f; k <= l; k++) sp_PolyArray_push(out, k < alen ? sp_poly_arr_get(v, k) : sp_box_nil());
-      }
+      sp_int f, end;
+      if (!sp_range_values_at_span(r, alen, &f, &end))
+        sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx->data[i])));
+      sp_ary_values_at_chk(out->len, f, end);
+      for (sp_int k = f; k < end; k++)
+        sp_PolyArray_push(out, k < alen ? sp_poly_arr_get(v, k) : sp_box_nil());
       continue;
     }
     /* a Symbol or true is no offset: it read an element */
@@ -11345,16 +11338,9 @@ sp_PolyArray *sp_struct_values_at(sp_PolyArray *all, sp_PolyArray *keys) {
     if (is_rng) {
       sp_Range r = k.cls_id == SP_BUILTIN_RANGE ? sp_range_ix(*(sp_Range *)k.v.p)
                                                : sp_frange_ix(*(sp_FloatRange *)k.v.p);
-      sp_int beg = r.first, end = r.last;
-      int excl = r.excl != 0, nobeg = r.nobeg, noend = r.noend;
-      if (nobeg) beg = 0;
-      if (noend) { end = -1; excl = 0; }
-      if (beg < 0) {
-        beg += olen;
-        if (beg < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(k)));
-      }
-      if (end < 0) end += olen;
-      if (!excl && end < INTPTR_MAX) end++;
+      sp_int beg, end;
+      if (!sp_range_values_at_span(r, olen, &beg, &end))
+        sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(k)));
       if (end <= beg) continue;
       uintptr_t ulen = (uintptr_t)end - (uintptr_t)beg;
       uintptr_t max_len = (uintptr_t)(INTPTR_MAX / (sp_int)sizeof(sp_RbVal));

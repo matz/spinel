@@ -164,13 +164,8 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          is the Integer 5 (#3837). */
       if (argc == 0) {
         int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
-        int rnode = nt_paren_single(nt, recv);
-        /* A stored Integer end keeps the whole word. */
-        if (at_end && nt_kind(nt, rnode) != NK_RangeNode) {
-          int sl = local_sole_range_shape(c, rnode);
-          int se = sl >= 0 ? nt_ref(nt, sl, "right") : -1;
-          if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && comp_ntype(c, se) == TY_INT) rnode = sl;
-        }
+        /* Use the same literal and constant reads as an_frange_may_int. */
+        int rnode = at_end ? range_lit_node(c, recv) : nt_paren_single(nt, recv);
         /* any other may hold an Integer bound only the run time knows:
            the Integer or the Float, boxed */
         if (nt_kind(nt, rnode) != NK_RangeNode && nt_ref(nt, id, "block") < 0 && an_frange_may_int(c, recv)) { *out = TY_POLY; return 1; }

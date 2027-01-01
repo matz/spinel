@@ -85,6 +85,18 @@ static inline sp_Range sp_frange_ix(sp_FloatRange f){
   sp_oint e=(f.omitted&SP_FRANGE_NO_END)?sp_oint_nil():sp_oint_of((f.omitted&SP_FRANGE_INT_END)?f.int_last:sp_float_arg_i(f.last));
   return sp_range_new_o(b,e,f.excl);
 }
+/* values_at reads [beg, end) without clipping to the sequence length.
+   As in rb_range_component_beg_len, LONG_MAX is already the largest
+   exclusive stop. The caller reports an invalid start with the original key. */
+static inline int sp_range_values_at_span(sp_Range r, sp_int len, sp_int *beg, sp_int *end) {
+  sp_int b = r.nobeg ? 0 : r.first, e = r.noend ? len : r.last;
+  if (b < 0) b += len;
+  if (e < 0) e += len;
+  if (!r.noend && !r.excl && e < INTPTR_MAX) e++;
+  *beg = b;
+  *end = e;
+  return b >= 0;
+}
 /* The end as a number for comparisons, and whether it was excluded as written. */
 static inline sp_float sp_range_end_num(sp_Range r){return r.fe?r.fend:(sp_float)r.last;}
 static inline sp_bool sp_range_excl_end(sp_Range r){return r.fe?r.fe==2:r.excl!=0;}

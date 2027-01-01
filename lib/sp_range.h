@@ -81,9 +81,21 @@ static inline sp_Range sp_range_ix(sp_Range r){
 /* ...and a Float Range as one: each written end through to_int, an absent
    one left open -- a[1.5..2] is a[1..2], an infinite end a RangeError */
 static inline sp_Range sp_frange_ix(sp_FloatRange f){
-  sp_oint b=(f.omitted&SP_FRANGE_NO_BEGIN)?sp_oint_nil():sp_oint_of(sp_float_arg_i(f.first));
-  sp_oint e=(f.omitted&SP_FRANGE_NO_END)?sp_oint_nil():sp_oint_of(sp_float_arg_i(f.last));
+  sp_oint b=(f.omitted&SP_FRANGE_NO_BEGIN)?sp_oint_nil():sp_oint_of((f.omitted&SP_FRANGE_INT_BEGIN)?f.int_first:sp_float_arg_i(f.first));
+  sp_oint e=(f.omitted&SP_FRANGE_NO_END)?sp_oint_nil():sp_oint_of((f.omitted&SP_FRANGE_INT_END)?f.int_last:sp_float_arg_i(f.last));
   return sp_range_new_o(b,e,f.excl);
+}
+/* values_at reads [beg, end) without clipping to the sequence length.
+   As in rb_range_component_beg_len, LONG_MAX is already the largest
+   exclusive stop. The caller reports an invalid start with the original key. */
+static inline int sp_range_values_at_span(sp_Range r, sp_int len, sp_int *beg, sp_int *end) {
+  sp_int b = r.nobeg ? 0 : r.first, e = r.noend ? len : r.last;
+  if (b < 0) b += len;
+  if (e < 0) e += len;
+  if (!r.noend && !r.excl && e < INTPTR_MAX) e++;
+  *beg = b;
+  *end = e;
+  return b >= 0;
 }
 /* The end as a number for comparisons, and whether it was excluded as written. */
 static inline sp_float sp_range_end_num(sp_Range r){return r.fe?r.fend:(sp_float)r.last;}
@@ -371,11 +383,35 @@ const char *sp_range_inspect(sp_Range r);
 
 /* Float/String Range value-type ops -- 0 optcarrot uses, bodies in
    lib/sp_cold.c (see sp_types.h for sp_FloatRange/sp_StrRange). */
-sp_FloatRange sp_frange_new(sp_float f, sp_float l, sp_int e);
+sp_FloatRange sp_frange_new_box(sp_RbVal first, sp_RbVal last, sp_int excl);
+/* A numeric endpoint for comparison, absent or in its original type. */
+typedef struct { int nil, flt; sp_int i; sp_float f; } sp_range_end_t;
+static inline sp_range_end_t sp_frange_lo(sp_FloatRange r) {
+  return (sp_range_end_t){ !!(r.omitted & SP_FRANGE_NO_BEGIN), !(r.omitted & SP_FRANGE_INT_BEGIN), r.int_first, r.first };
+}
+static inline sp_range_end_t sp_frange_hi(sp_FloatRange r) {
+  return (sp_range_end_t){ !!(r.omitted & SP_FRANGE_NO_END), !(r.omitted & SP_FRANGE_INT_END), r.int_last, r.last };
+}
+static inline sp_range_end_t sp_range_hi(sp_Range r) {
+  return (sp_range_end_t){ !r.fe && r.noend, !!r.fe, r.last, r.fend };
+}
+/* Numeric order, or 2 for an unordered pair. */
+static inline int sp_range_end_order(sp_range_end_t a, sp_range_end_t b) {
+  if (!a.flt && !b.flt) return (a.i > b.i) - (a.i < b.i);
+  if ((a.flt && a.f != a.f) || (b.flt && b.f != b.f)) return 2;
+  if (a.flt && b.flt) return (a.f > b.f) - (a.f < b.f);
+  return a.flt ? -sp_int_flt_cmp(b.i, a.f) : sp_int_flt_cmp(a.i, b.f);
+}
+static inline int sp_frange_order(sp_FloatRange r) {
+  return sp_range_end_order(sp_frange_lo(r), sp_frange_hi(r));
+}
 sp_FloatRange sp_frange_new_o(sp_float f, sp_float l, sp_int e, sp_int om);
 sp_bool sp_frange_cover(sp_FloatRange r, sp_float x);
 sp_bool sp_frange_cover_i(sp_FloatRange r, sp_int x);
 sp_bool sp_frange_eq(sp_FloatRange a, sp_FloatRange b);
+static inline sp_bool sp_frange_eql(sp_FloatRange a, sp_FloatRange b) {
+  return !((a.omitted ^ b.omitted) & (SP_FRANGE_INT_BEGIN | SP_FRANGE_INT_END)) && sp_frange_eq(a, b);
+}
 const char *sp_frange_inspect(sp_FloatRange r);
 sp_RbVal sp_box_frange(sp_FloatRange v);
 sp_float sp_frange_max(sp_FloatRange r);

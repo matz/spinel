@@ -122,6 +122,8 @@ TEST_SKIP += $(wildcard packages/pty/test/*.rb)
 # no getifaddrs: Socket.ip_address_list raises ENOSYS; a struct linger is two
 # u_shorts, which Socket::Option.linger's packed data and inspect read as ints
 TEST_SKIP += test/socket_ip_address_list.rb test/socket_option_values.rb
+# setrlimit succeeds and sets no limit
+TEST_SKIP += test/io_close_at_descriptor_limit.rb
 # no job control: SIGSTOP ends a child, so no wait sees one stopped
 TEST_SKIP += test/process_wait_wuntraced.rb test/process_wait_flags_thread.rb
 # FIFOs (File.mkfifo)

@@ -3986,27 +3986,9 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
 
 /* ---- Range ---- */
 
-/* The indexes [*beg, *end) that values_at reads for an Integer Range over
-   n values, as CRuby's rb_range_beg_len with err = 1 reads them: a begin
-   before index 0 raises, and an index past the last reads nil. */
 static void fx_range_span(sp_RbVal r, sp_int n, sp_int *beg, sp_int *end) {
-  const sp_Range *g = (const sp_Range *)r.v.p;
-  sp_int b = g->nobeg ? 0 : g->first, e = g->noend ? -1 : g->last;
-  if (b < 0 && (b += n) < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(r)));
-  if (e < 0) e += n;
-  if (g->noend || !g->excl) e++;
-  *beg = b;
-  *end = e;
-}
-
-/* The methods of an Integer Range with no block. */
-/* The begin or end of a Float Range: nil for an open side, an Integer for
-   an Integer side, else the Float. */
-static sp_RbVal fx_frange_side(const sp_FloatRange *g, int end) {
-  if (g->omitted & (end ? SP_FRANGE_NO_END : SP_FRANGE_NO_BEGIN)) return sp_box_nil();
-  sp_float v = end ? g->last : g->first;
-  if (g->omitted & (end ? SP_FRANGE_INT_END : SP_FRANGE_INT_BEGIN)) return sp_box_int((sp_int)v);
-  return sp_box_float(v);
+  if (!sp_range_values_at_span(sp_range_ix(*(sp_Range *)r.v.p), n, beg, end))
+    sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(r)));
 }
 
 /* The methods of a Float Range that the generated wrappers do not cover:
@@ -4015,41 +3997,17 @@ static sp_RbVal fx_frange_side(const sp_FloatRange *g, int end) {
 static int fx_frange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   const sp_FloatRange *g = (const sp_FloatRange *)r.v.p;
   if (argc == 0) {
-    if (FX_IS("begin")) { *out = fx_frange_side(g, 0); return 1; }
-    if (FX_IS("end")) { *out = fx_frange_side(g, 1); return 1; }
-    if (FX_IS("first") || FX_IS("last")) {
-      int end = FX_IS("last");
-      if (g->omitted & (end ? SP_FRANGE_NO_END : SP_FRANGE_NO_BEGIN))
-        sp_raise_cls("RangeError", end ? "cannot get the last element of endless range"
-                                       : "cannot get the first element of beginless range");
-      *out = fx_frange_side(g, end);
-      return 1;
-    }
+    if (FX_IS("begin")) { *out = sp_frange_begin_box(*g); return 1; }
+    if (FX_IS("end")) { *out = sp_frange_end_box(*g); return 1; }
+    if (FX_IS("first")) { *out = sp_frange_first_box(*g); return 1; }
+    if (FX_IS("last")) { *out = sp_frange_last_box(*g); return 1; }
     if (FX_IS("exclude_end?")) { *out = sp_box_bool(g->excl); return 1; }
-    /* min and max read the sides, in the order of the checks of CRuby's
-       range_min and range_max; minmax calls max first, as CRuby does */
-    if (FX_IS("min") || FX_IS("max") || FX_IS("minmax")) {
-      int nobeg = g->omitted & SP_FRANGE_NO_BEGIN, noend = g->omitted & SP_FRANGE_NO_END;
-      sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
-      if (!FX_IS("min")) {
-        if (noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
-        int c = nobeg ? -1 : g->first > g->last ? 1 : g->first == g->last ? 0 : -1;
-        if (c <= 0) {
-          if (g->excl && !(g->omitted & SP_FRANGE_INT_END))
-            sp_raise_cls("TypeError", "cannot exclude non Integer end value");
-          if (!(g->excl && c == 0)) {
-            if (g->excl) sp_raise_cls("TypeError", "cannot exclude end value with non Integer begin value");
-            hi = fx_frange_side(g, 1);
-          }
-        }
-      }
+    if (FX_IS("min")) { *out = sp_frange_min_box(*g); return 1; }
+    if (FX_IS("max")) { *out = sp_frange_max_box(*g); return 1; }
+    if (FX_IS("minmax")) {
+      sp_RbVal hi = sp_frange_max_box(*g);
       SP_GC_ROOT_RBVAL(hi);
-      if (!FX_IS("max")) {
-        if (nobeg) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
-        if (noend || !(g->first > g->last || (g->excl && g->first == g->last))) lo = fx_frange_side(g, 0);
-      }
-      SP_GC_ROOT_RBVAL(lo);
-      *out = FX_IS("minmax") ? fx_pair(lo, hi) : FX_IS("min") ? lo : hi;
+      *out = fx_pair(sp_frange_min_box(*g), hi);
       return 1;
     }
     if (FX_IS("to_a") || FX_IS("entries")) {
@@ -4072,13 +4030,15 @@ static int fx_frange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     sp_RbVal a = argv[0];
     if (a.tag == SP_TAG_INT) *out = sp_box_bool(sp_frange_cover_i(*g, a.v.i));
     else if (a.tag == SP_TAG_FLT) *out = sp_box_bool(sp_frange_cover(*g, a.v.f));
+    else if (FX_IS("cover?")) *out = sp_box_bool(sp_frange_cover_val(*g, a));
     else *out = sp_box_bool(sp_frange_cover_poly(*g, a));
     return 1;
   }
   if (argc == 1 && (FX_IS("==") || FX_IS("eql?"))) {
     sp_RbVal o = argv[0];
     int same = o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_FLOAT_RANGE && o.v.p &&
-               sp_frange_eq(*g, *(const sp_FloatRange *)o.v.p);
+               (FX_IS("eql?") ? sp_frange_eql(*g, *(const sp_FloatRange *)o.v.p)
+                              : sp_frange_eq(*g, *(const sp_FloatRange *)o.v.p));
     /* == compares the sides as numbers with an Integer Range: (1..5) == (1.0..5.0) */
     if (FX_IS("==") && fx_is_range(o)) {
       SP_GC_ROOT_RBVAL(r);

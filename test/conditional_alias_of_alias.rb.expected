@@ -1,0 +1,13 @@
+:later
+:changed
+true
+true
+:first
+false
+:third
+42
+false
+:unavailable
+[]
+false
+true

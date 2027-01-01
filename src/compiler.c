@@ -5013,6 +5013,28 @@ static int entry_origin_module(const Compiler *c, int e) {
   return om;
 }
 
+/* The visibility of the attribute `name` in the first of cid's ancestors by include to have it, the modules those
+   modules include among them: a later include comes before an earlier one (an attribute's: a module's method the class
+   holds no copy of, an include that added nothing for it, is no answer of the module's); -1 where none has it. The
+   module is stored in *at. */
+static int included_attr_vis(Compiler *c, int cid, const char *name, int depth, int *at) {
+  const ClassInfo *ci = &c->classes[cid];
+  for (int m = ci->nincluded_mods - 1; m >= 0; m--) {
+    int mci = ci->included_mods[m];
+    if (mci < 0 || mci >= c->nclasses) continue;
+    ClassInfo *mc_ = &c->classes[mci];
+    const char *base = NULL;
+    int has = comp_is_reader(mc_, name) || ((base = setter_base(name)) != NULL && comp_is_writer(mc_, base));
+    for (int i = 0; has && i < mc_->nvis; i++)
+      if (sp_streq(mc_->vis_names[i], name)) { *at = mci; return mc_->vis_kinds[i]; }
+    /* (one it declares nothing for is public, unless a module it includes gave it) */
+    int v = depth < c->nclasses && !comp_is_own_reader(mc_, name) ? included_attr_vis(c, mci, name, depth + 1, at) : -1;
+    if (v >= 0) return v;
+    if (has) { *at = mci; return SP_VIS_PUBLIC; }
+  }
+  return -1;
+}
+
 /* An alias is a method of its own: `alias pz z; private :pz` makes only pz
    private, and the alias carries the visibility its target had at the alias
    (register_method_visibility records it), so the alias's own name is looked
@@ -5054,20 +5076,8 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
        no method scope with an origin module: the visibility is the included
        module's own table's (#8201) */
     if (mi < 0) {
-      for (int cid = class_id, g = 0; v < 0 && cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
-        ClassInfo *ci = &c->classes[cid];
-        for (int m = 0; v < 0 && m < ci->nincluded_mods; m++) {
-          int mci = ci->included_mods[m];
-          if (mci < 0 || mci >= c->nclasses) continue;
-          ClassInfo *mc_ = &c->classes[mci];
-          /* (an attribute's: a module's method the class holds no copy of, an include that added nothing for it, is
-             no answer of the module's) */
-          const char *base = NULL;
-          if (!comp_is_reader(mc_, name) && !((base = setter_base(name)) != NULL && comp_is_writer(mc_, base))) continue;
-          for (int i = 0; i < mc_->nvis; i++)
-            if (sp_streq(mc_->vis_names[i], name)) { dc = mci; v = mc_->vis_kinds[i]; break; }
-        }
-      }
+      for (int cid = class_id, g = 0; v < 0 && cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++)
+        v = included_attr_vis(c, cid, name, 0, &dc);
     }
     int om = mi >= 0 && mi < c->nscopes ? c->scopes[mi].origin_module_ci : 0;
     /* (the entry over a module's versions, a def in a begin and one in its rescue: its copies name the module) */
@@ -5080,6 +5090,12 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
           const char *nm = pass ? name : alias;
           for (int i = 0; i < mi_ci->nvis; i++)
             if (sp_streq(mi_ci->vis_names[i], nm)) { dc = mci; v = mi_ci->vis_kinds[i]; break; }
+        }
+        /* (a method that module has from one it includes: what the inner module declares, which the copy there names) */
+        int imi = v < 0 && mci != class_id ? comp_method_in_chain(c, mci, name, NULL) : -1;
+        if (imi >= 0 && c->scopes[imi].origin_module_ci > 0 && c->scopes[imi].origin_module_ci != om) {
+          int idc = -1, iv = comp_method_vis_declared(c, mci, name, &idc);
+          if (iv != SP_VIS_PUBLIC) { v = iv; dc = idc; }
         }
       }
     }

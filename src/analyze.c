@@ -37396,6 +37396,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_hook_defs", desugar_hook_defs(c));   /* hooks << proc { def m }; k.class_eval(&h) -> the def in a method with an arm per class */
   AN_STEP_V("refuse_instance_eval_defs", refuse_instance_eval_defs(c));   /* K.instance_eval { def m } on an unnamed receiver: refused */
   AN_STEP_V("desugar_self_class_eval_blocks", desugar_self_class_eval_blocks(c));   /* class_eval { tag n } in def self.m -> self.instance_exec { tag n } */
+  AN_STEP_V("desugar_builtin_class_eval_body", desugar_builtin_class_eval_body(c));   /* String.class_eval { p name } -> String.instance_eval { p name } */
   AN_STEP_V("desugar_self_eval_block_args", desugar_self_eval_block_args(c));       /* instance_eval(&b) / K.class_eval(&b) in def self.m -> self.instance_eval(&b) */
   desugar_class_reopen(c);               /* class Class / Class.class_eval -> a module */
   AN_STEP_V("desugar_inline_struct_blocks", desugar_inline_struct_blocks(c));      /* Struct.new(:x) { .. } -> (__spinel_struct_1 = Struct.new(:x) { .. }) */

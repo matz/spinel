@@ -33640,8 +33640,12 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[root];
       nt_set_self_receiver(nt, root, sn);
-      /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss) */
-      if (nt_vcall(nt, root)) nt_pass_flag_set(nt, root, NT_PF_RSELF_VCALL);
+      /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss. One a class
+         the boxed self may hold has on its own side is a call on self as written: a call so marked asks no class) */
+      if (nt_vcall(nt, root)) {
+        if (!cls && rci == -2 && ie_class_answers_bare(c, root, nm, -1)) nt_set_vcall(nt, root, 0);
+        else nt_pass_flag_set(nt, root, NT_PF_RSELF_VCALL);
+      }
       changed = 1;
     }
     /* a receiver whose class the run time knows, one that may have a method
@@ -33982,6 +33986,49 @@ static int ie_block_self_calls(Compiler *c, int blk, int body, const char *rcls)
   int prms = nt_ref(c->nt, blk, "parameters");
   return ie_subtree_self_calls(c, body, rcls, 0) | (prms >= 0 ? ie_subtree_self_calls(c, prms, rcls, 0) : 0);
 }
+/* Does the subtree use block parameter bp only as the `&bp` of an instance_eval or instance_exec with a receiver of its
+   own, and yield nothing? */
+int ie_blk_only_evaled(Compiler *c, int n, const char *bp, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  if (depth > 200) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_YieldNode || nt_is_scope_owner_kind(k)) return 0;
+  if (nt_is_lvar_kind(k) && sp_streq(nt_str(nt, n, "name"), bp)) return 0;
+  int skip = -1;
+  if (k == NK_CallNode && is_instance_eval_family(nt_str(nt, n, "name"))) {
+    int r = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
+    int e = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode &&
+        sp_streq(nt_str(nt, e, "name"), bp)) skip = blk;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+      if (ch != skip && !ie_blk_only_evaled(c, ch, bp, depth + 1)) return 0; }
+  return 1;
+}
+/* `o.instance_eval(&b)` on a boxed o, in the method whose block b is (`def ev(o, &b)`): the receiverless calls of the
+   blocks written at the method's calls are o's, as those of a literal block there are. Only where the method does
+   nothing else with b and no other method has its name, so that no such block runs on its maker's self. */
+static int ie_forwarded_block_self_calls(Compiler *c, int id, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int e = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  const Scope *s = comp_scope_of(c, id);
+  if (e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode || !s || s->def_node < 0 || !s->name || !s->blk_param ||
+      !s->blk_param[0] || !sp_streq(nt_str(nt, e, "name"), s->blk_param) || builtin_method_known_any(s->name)) return 0;
+  for (int k = 0; k < c->nscopes; k++)
+    if (&c->scopes[k] != s && c->scopes[k].name && sp_streq(c->scopes[k].name, s->name)) return 0;
+  if (!ie_blk_only_evaled(c, s->body, s->blk_param, 0)) return 0;
+  const char *const names[] = { s->name, NULL };
+  int changed = 0, *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int lb = nt_kind(nt, calls[q]) == NK_CallNode ? nt_ref(nt, calls[q], "block") : -1;
+    int body = lb >= 0 && nt_kind(nt, lb) == NK_BlockNode ? nt_ref(nt, lb, "body") : -1;
+    if (body >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode)) changed |= ie_block_self_calls(c, lb, body, NULL);
+  }
+  free(calls);
+  return changed;
+}
 /* instance_eval / instance_exec with a block on a BUILTIN receiver: splice the
    body inline with self bound to a temp (#2634). User-object receivers keep
    the dedicated codegen path (ie_direct), which handles their ivars/methods.
@@ -34055,6 +34102,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
       int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
       if (body >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode))
         changed |= ie_block_self_calls(c, blk, body, rt == TY_NIL ? "NilClass" : NULL);
+      else if (rt == TY_POLY) changed |= ie_forwarded_block_self_calls(c, id, n0);
       continue;
     }
     /* builtin value receivers only; user objects ride ie_direct, and an

@@ -31996,10 +31996,11 @@ static int psb_opener_key(Compiler *c, int call, PsbSyms *s) {
   return s->okey = key;
 }
 /* the path elems by its number in s, beside the guess it is followed on (past the room, paths share the last) */
+enum { PSB_PATH_SHARED = 63 };
 static int psb_visit_mode(Compiler *c, PsbSyms *s, int elems) {
   int k = 0;
   while (elems && k < s->npath && s->path[k] != elems) k++;
-  if (elems && k == s->npath && k < 62) s->path[s->npath++] = elems;
+  if (elems && k == s->npath && k < PSB_PATH_SHARED - 1) s->path[s->npath++] = elems;
   return (s->spec > 0 ? (int)((unsigned)psb_opener_key(c, s->spec_call, s) << 7) : 0) | (s->part ? 64 : 0) | (elems ? k + 1 : 0);
 }
 static struct PsbIndex *psb_mutation_calls(Compiler *c) {
@@ -32584,8 +32585,9 @@ static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, Psb
     s->spec += guess;
     int mode = psb_visit_mode(c, s, path);
     for (int t = 0; t < ntg; t++) {
-      /* (each block of an `x.each { |a| }` on a receiver of no known class takes what every `each` of the program yields) */
-      if (vo_seen(&s->memo, (VoKey){ VOK_PARAM, 2 * tg[t] + any, mode, NULL }, depth)) continue;
+      /* (each block of an `x.each { |a| }` on a receiver of no known class takes what every `each` of the program yields;
+         PSB_PATH_SHARED is no one path's number) */
+      if ((mode & 63) != PSB_PATH_SHARED && vo_seen(&s->memo, (VoKey){ VOK_PARAM, 2 * tg[t] + any, mode, NULL }, depth)) continue;
       NT_FOREACH_KIND(nt, NK_YieldNode, y) if (psb_node_scope(c, y) == tg[t]) psb_passed(c, y, path, any, s, depth);
       int d = c->scopes[tg[t]].def_node, dp = d >= 0 ? nt_ref(nt, d, "parameters") : -1, bk = dp >= 0 ? nt_ref(nt, dp, "block") : -1;
       if (bk >= 0) psb_calls_of(c, NK_LocalVariableReadNode, nt_str(nt, bk, "name"), tg[t], path, any, s, depth);

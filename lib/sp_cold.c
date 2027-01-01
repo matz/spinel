@@ -6342,6 +6342,13 @@ void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber) {
   sp_unwind_restore(&uw);
 }
 
+sp_RbVal sp_enum_walk_result(sp_Enumerator *e);   /* sp_poly_cold.c */
+/* Is e an Enumerator over an Array or a Hash that a with_index over it reads as it is walked? Not a with_index itself,
+   whose steps' #feed goes to the walk it is over, nor bsearch_index's, whose answers turn the search */
+static sp_bool sp_enum_ary_read_live(sp_Enumerator *e) {
+  if (!e || !e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_str(e)->ary_kind == SP_ENUM_ARY_BSEARCH) return FALSE;
+  return !(sp_enum_str(e)->ary_kind == SP_ENUM_ARY_PAIRS && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR);
+}
 static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
   SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
@@ -6351,6 +6358,7 @@ static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal fe
     /* (an arithmetic sequence's each answers the sequence, its with_index
        the step's receiver) */
     if (step == SP_ENUM_RUN_RETURN) *out = run->walk && run->walk->is_aseq ? sp_aseq_receiver(run->walk) : value;
+    else if (sp_enum_ary_read_live(run->source)) { *out = sp_enum_walk_result(run->source); return SP_ENUM_RUN_RETURN; }
     return step;
   }
   SP_GC_ROOT_RBVAL(value);
@@ -6968,7 +6976,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return sp_enum_inherit_size(r, e);
   }
-  if (e && (e->gen || e->endless)) {
+  /* (any other over an Array or a Hash is read as this one is walked, as a generator is) */
+  if (e && (e->gen || e->endless || sp_enum_ary_read_live(e))) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
     sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));

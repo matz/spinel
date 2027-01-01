@@ -2781,6 +2781,20 @@ static int bam_body_own_method(Compiler *c, int id) {
   nt_set_self_receiver(nt, id, sn);
   return 1;
 }
+/* Does self's class at bare `method(:sym)`, below Object and Kernel, define sym? (not under a run-time condition) */
+static int bam_self_class_defines(Compiler *c, int id, const char *sym) {
+  const Scope *s = comp_scope_of(c, id);
+  int in_def = s && s->def_node >= 0;
+  int k = in_def ? s->class_id : self_class_body(c, id);
+  if (k < 0) return 0;
+  int mi = call_target(c, id, k, sym, CT_CAPTURE | (in_def && !s->is_cmethod ? 0 : CT_CMETHOD), NULL);
+  int owner = mi >= 0 ? c->scopes[mi].class_id : -1;
+  const char *on = owner >= 0 ? c->classes[owner].name : NULL;
+  int dn = owner >= 0 ? c->scopes[mi].def_node : -1;
+  if (dn >= 0 && (nt_pass_flag(c->nt, dn, NT_PF_COND_DEF_REFL) || nt_pass_flag(c->nt, dn, NT_PF_COND_LONE) ||
+                  (nt_pass_flag(c->nt, dn, NT_PF_COND_LONE_DISP) && !nt_int(c->nt, dn, "cond_all_arms", 0)))) return 0;
+  return owner >= 0 && !(on && (is_object_root(on) || sp_streq(on, "Kernel")));
+}
 static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst_pre) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *ksym = method_sym_arg(c, id);
@@ -2788,6 +2802,15 @@ static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst
   if (bam_class_new(c, id, -1, ksym)) return 1;
   if (bam_main_guarded_capture(c, id, ksym)) return 1;
   int kknown = bam_kernel_fn_known(ksym);
+  if (kknown && bam_self_class_defines(c, id, ksym)) {
+    int sn = nt_new_node(nt, "SelfNode");
+    if (sn < 0) return 0;
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    c->node_cbody[sn] = c->node_cbody[id];
+    nt_set_self_receiver(nt, id, sn);
+    return 1;
+  }
   /* in a class method, self is the class: `method(:const_get)` binds Module#const_get to it
      where self can be no other class (`constants.grep(re).flat_map(&method(:const_get))`). */
   int kcls = -1;

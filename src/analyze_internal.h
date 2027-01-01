@@ -525,6 +525,7 @@ int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
 int an_enum_prog_call(Compiler *c, int id, const char *nm);
 int an_enum_reopen_ran(Compiler *c, int id);
+int an_enum_reopen_takes_sub(Compiler *c, int id, TyKind rt, const char *nm);
 int enum_def_supers(const NodeTable *nt, int n);
 /* Split call id, whose name a reopening of Enumerable defines that may run after it, by whether it has: the reopening's
    copy, or the builtin's own (on an object, its class's method or Enumerable's). The first arm, -1 where the order is told. */
@@ -538,6 +539,9 @@ int an_name_binder_free(Compiler *c, const char *name);
    member make a method `name`, nor a method_missing def take its calls (NB_MM: a method_missing counts)? */
 enum { NB_MM = 1, NB_NO_DEFS = 2 };
 int an_name_maker_free(Compiler *c, const char *name, unsigned how);
+/* While held (on), the two above answer from the program as it was when the hold began: for a pass that makes only
+   methods of the compiler's own names, and would read every def and maker again after each one. */
+void an_name_makers_hold(Compiler *c, int on);
 /* Does no object have a method `name`: no core class has it, and the program can make it nowhere? (analyze_method_obj.c) */
 int an_name_never_made(Compiler *c, const char *name);
 int an_native_defines_method(Compiler *c, const char *name);
@@ -590,6 +594,7 @@ int an_block_captures(const NodeTable *nt, int node, int level);
 void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 int an_const_set_call(const NodeTable *nt, int w, const char **name);
 int an_const_set_any(const NodeTable *nt, const int *parent, int n);
+const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 int an_visibility_word(const NodeTable *nt, int id);   /* a bare `private`, `module_function`: its BVIS_*, else 0 */
 int an_reopens_builtin(const Compiler *c, int id);
 int an_subtree_param_named(const NodeTable *nt, int root, const char *name);
@@ -1726,6 +1731,8 @@ int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int desugar_reduce_splat_args(Compiler *c);
+int desugar_zip_splat_args(Compiler *c);
+int zip_splat_splits(Compiler *c, int id);   /* is call id a zip(*a) { } that pass is to tell apart by its count? */
 int desugar_block_capture_wrap(Compiler *c);
 int desugar_user_not_match(Compiler *c);
 int desugar_user_match_operand(Compiler *c);
@@ -2512,6 +2519,7 @@ typedef struct { int *v, n, arms; } SoCalls;
 typedef struct { int k; char *ivn; int v; } IaiMemoSlot;
 
 typedef struct AnMainCaches {
+  struct { const NodeTable *nt; int count; unsigned version; unsigned long edits; int check; } spawn_opts;
   struct { const NodeTable *nt; int count; unsigned version; ANameHash h; } made_spells;
   struct {
     const NodeTable *nt;

@@ -1682,7 +1682,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       case HVM_DEFAULT:
         /* {}.default (empty hash literal with unknown type) always returns nil; a
            boxed hash answers through its face row below, from the copy's default */
-        if (argc == 0 && rt != TY_POLY) {
+        if (argc == 0 && rt != TY_POLY && (ty_is_untyped(rt) || nt_is_hash_kind(nt_kind(nt, recv)))) {
           buf_puts(b, "sp_box_nil()");
           return 1;
         }

@@ -13086,7 +13086,8 @@ static void sp_eqlset_init_cap(sp_EqlSet *s, sp_int est) {
 
 sp_PolyArray *sp_PolyArray_intersect_eql(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
-  if (!a || !b || !a->len || !b->len) return sp_PolyArray_new();
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  if (!a || !a->len || !b->len) return sp_PolyArray_new();
   if (a->len <= SP_ARRAY_SMALL_LEN && b->len <= SP_ARRAY_SMALL_LEN) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
     for (sp_int i = 0; i < a->len; i++) {
@@ -13596,13 +13597,17 @@ sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) { v = sp_arr_r
   }
 }
 
+/* A boxed Enumerable (including IO) supplies its items, not an Array length. */
+static sp_RbVal sp_zip_receiver(sp_RbVal a) {
+  a = sp_arr_res(a);
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
+  return sp_box_poly_array(sp_poly_arr_recv(a, "zip"));
+}
+
 sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT(ops);
-  /* (a receiver that is no Array, a Hash's, a Range's, a Set's or a Struct's Enumerable#zip, walks its
-     items: its Array length was 0, and the zip answered []) */
-  a = sp_arr_res(a);
-  if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) a = sp_box_poly_array(sp_poly_arr_recv(a, "zip"));
+  a = sp_zip_receiver(a);
   /* Convert each operand once: sp_zip_arg raises CRuby's TypeError for one
      that answers no :each, and every row reads the conversion again. */
   sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
@@ -17188,7 +17193,8 @@ void sp_eqlset_grow(sp_EqlSet *s) {
 
 sp_PolyArray *sp_PolyArray_union_eql(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
-  sp_int na = a ? a->len : 0, nb = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int na = a ? a->len : 0, nb = b->len;
   if (na + nb <= SP_ARRAY_SMALL_LEN) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
     sp_RbVal rb = sp_box_poly_array(r);
@@ -17659,6 +17665,7 @@ sp_PolyArray *sp_poly_pop_n(sp_RbVal v, sp_int n, int from_front) {
 
 sp_PolyArray *sp_poly_zip_none(sp_RbVal a) {
   SP_GC_ROOT_RBVAL(a);
+  a = sp_zip_receiver(a);
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
   sp_int n = sp_poly_arr_len(a);
@@ -22653,17 +22660,62 @@ sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a) {
   return sp_box_int(sp_File_fcntl_v(f, first, second));
 }
 
-/* recvfrom_nonblock with its positional arguments gathered in `a` (a splat's
-   among them) and its `exception:` value: converted in the order CRuby
-   converts them, the flags ahead of the length */
-sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait) {
-  SP_GC_ROOT(f); SP_GC_ROOT(a);
-  sp_sock_recvfrom_nb_require(f);
+/* The positional arguments of a socket's recv family, gathered in `a` (a
+   splat's among them): a length, flags and a buffer, converted in the order
+   CRuby converts them, the flags ahead of the length. nil_flags is whether
+   nil is no flags. */
+static sp_String *sp_sock_recv_list(sp_PolyArray *a, int nil_flags, sp_int *len, sp_int *flags) {
+  SP_GC_ROOT(a);
   sp_arity_check(a->len, 1, 3, NULL);
-  sp_int flags = a->len > 1 ? sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 1))) : 0;
-  sp_int len = sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 0)));
+  sp_RbVal fl = a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_int(0);
+  *flags = nil_flags && sp_poly_nil_p(fl) ? 0 : sp_int_to_cint(sp_poly_arg_int_chk(fl));
+  *len = sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 0)));
   sp_RbVal buffer = a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil();
   sp_String *out = sp_poly_nil_p(buffer) ? NULL : sp_poly_arg_str_handle(buffer);
+  if (out && sp_String_is_immutable(out)) sp_raise_frozen_str(out->data);
+  return out;
+}
+/* The payload goes into the buffer where there is one, which keeps its
+   encoding and is what is answered; a stream at its end answers nil and
+   leaves it alone. */
+sp_RbVal sp_sock_recv_args(sp_File *f, sp_PolyArray *a) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  sp_int len, flags;
+  sp_String *out = sp_sock_recv_list(a, 1, &len, &flags);
+  SP_GC_ROOT(out);
+  const char *s = sp_sock_recv_flags(f, len, flags);
+  if (!s) return sp_box_nil();
+  if (out) sp_String_set_bin(out, s);
+  else out = sp_String_new_shared(s);
+  return sp_box_obj(out, SP_BUILTIN_STRBUF);
+}
+sp_RbVal sp_sock_recvfrom_args(sp_File *f, sp_PolyArray *a) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  sp_int len, flags;
+  sp_String *out = sp_sock_recv_list(a, 1, &len, &flags);
+  SP_GC_ROOT(out);
+  sp_PolyArray *pair = sp_sock_recvfrom_flags(f, len, flags);
+  if (!pair) return sp_box_nil();
+  SP_GC_ROOT(pair);
+  if (out) {
+    sp_String_set_bin(out, sp_strbuf_read((sp_String *)sp_PolyArray_get(pair, 0).v.p));
+    sp_PolyArray_set(pair, 0, sp_box_obj(out, SP_BUILTIN_STRBUF));
+  }
+  return sp_box_poly_array(pair);
+}
+/* The same without blocking, with the call's `exception:` value */
+sp_RbVal sp_sock_recv_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(exc);
+  sp_sock_msg_require(f, "recv_nonblock");
+  sp_int len, flags;
+  sp_String *out = sp_sock_recv_list(a, 0, &len, &flags);
+  return sp_sock_recv_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
+}
+sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(exc);
+  sp_sock_recvfrom_nb_require(f);
+  sp_int len, flags;
+  sp_String *out = sp_sock_recv_list(a, 0, &len, &flags);
   return sp_sock_recvfrom_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
 }
 
@@ -23332,6 +23384,10 @@ static double sp_io_wait_seconds(sp_File *f, sp_RbVal v, int nil_ok) {
   if (nil_ok && v.tag == SP_TAG_NIL) return sp_io_timeout_seconds(f);
   if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return sp_io_wait_interval(v);
+}
+/* connect_timeout: as seconds, -1 for nil (no limit) */
+double sp_sock_connect_seconds(sp_RbVal v) {
+  return v.tag == SP_TAG_NIL ? -1.0 : sp_io_wait_interval(v);
 }
 /* IO#wait(events, timeout) answers the mask of the events that are ready, and
    IO#wait(timeout, mode...), whose arguments come in any order and default to
@@ -24737,11 +24793,12 @@ sp_PolyArray *sp_PolyArray_uniq(sp_PolyArray *a) {
   return s.vals;
 }
 sp_bool sp_PolyArray_intersect_p_eql(sp_PolyArray *a, sp_PolyArray *b) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b) return 0;
+  if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?");
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   return sp_poly_intersect_p_eql(sp_box_poly_array(a), sp_box_poly_array(b));
 }
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b) { return sp_PolyArray_intersect_eql(a, b); }
-sp_bool sp_PolyArray_intersect_p(sp_PolyArray *a, sp_PolyArray *b) { if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b) return 0; for (sp_int i = 0; i < a->len; i++) if (sp_PolyArray_include_eql(b, a->data[i])) return 1; return 0; }
+sp_bool sp_PolyArray_intersect_p(sp_PolyArray *a, sp_PolyArray *b) { if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); for (sp_int i = 0; i < a->len; i++) if (sp_PolyArray_include_eql(b, a->data[i])) return 1; return 0; }
 sp_bool sp_poly_intersect_p(sp_RbVal a, sp_RbVal b) {
   sp_PolyArray *pb = sp_poly_to_poly_array(b); SP_GC_ROOT(pb);
   sp_int na = sp_poly_arr_len(a);

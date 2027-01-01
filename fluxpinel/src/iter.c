@@ -2967,7 +2967,7 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_poly_truthy(fx_send(r, "frozen?", 0, NULL)))
       sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Proc: %s", sp_poly_inspect(r)));
     if (p->b.node && fx_r2k_block(p->b.node)) {
-      fx_r2k_note(p->b.node);
+      fx_side(p->b.node)->r2k = 1;
       fx_r2k_used = 1;
     } else if (fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
       sp_RbVal msg = sp_box_str_new(sp_sprintf("warning: Skipping set of ruby2_keywords flag for proc (%s)\n", p->b.node

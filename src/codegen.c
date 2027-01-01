@@ -5419,6 +5419,13 @@ void cm_fold_new_arm(int id, int k) {
     if (r->differ == 3 && r->host_call == id && r->target == k) r->done = 1;
   }
 }
+/* The arms written for call id are thrown away: no copy may count on them. */
+void cm_fold_new_arms_undo(int id) {
+  for (int i = 0; i < g_cmf.narm; i++) {
+    CmFoldArm *r = &g_cmf.arm[i];
+    if (r->differ == 3 && r->host_call == id) r->done = 0;
+  }
+}
 static int cm_fold_ready(int d) { return cm_fold_ready_d(d, 0); }
 
 /* A function's text from its signature sig on, sig as SIG, each marked call
@@ -34203,6 +34210,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
 
 static void prepare_program_emission(Compiler *c) {
   codegen_util_init_refuse_hooks();
+  codegen_view_init();
   g_scopes_settled = 1;   /* scope_is_shadowed may answer from its table now */
   comp_freeze_top_level_names(c);
   emit_types_spliced_reset();

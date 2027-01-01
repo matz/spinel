@@ -2516,6 +2516,7 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
 }
 /* Passes that asked "the calls named m" walked every call per ask (rubys/roundhouse#72). */
 static ANameHash g_cn_names;
+static unsigned g_cn_names_gen;   /* moves where g_cn_names is made again, not where it grows */
 static int *g_cn_first, *g_cn_next, *g_cn_prev, *g_cn_last, *g_cn_bucket, g_cn_cap;
 static const NodeTable *g_cn_nt;
 static unsigned g_cn_ver;
@@ -2630,7 +2631,7 @@ int an_calls_named_first(Compiler *c, const char *name) {
     return k >= 0 ? g_cn_first[k] : -1;
   }
   if (!watched || edited != NT_LOW_UNCHANGED || g_cn_ver != nt->version || g_cn_cnt != nt->count) {
-    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
+    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names); g_cn_names_gen++;
     free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_cap = 64;
     int nn = nt->count > 0 ? nt->count : 1;
@@ -2784,6 +2785,22 @@ static int an_int_cmp(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x > y) - (x < y);
 }
+/* The names of the index that `pred` accepts, by their places in it, each name asked once. NULL where more predicates ask
+   than are kept. */
+typedef struct { int (*pred)(const char *); unsigned gen; int asked, n, cap, *at; } CnAccepted;
+static const CnAccepted *cn_accepted(int (*pred)(const char *)) {
+  static CnAccepted memo[32];
+  CnAccepted *m = memo;
+  while (m < memo + 32 && m->pred && m->pred != pred) m++;
+  if (m == memo + 32) return NULL;
+  if (!m->pred || m->gen != g_cn_names_gen) { m->pred = pred; m->gen = g_cn_names_gen; m->asked = m->n = 0; }
+  for (; m->asked < g_cn_names.n; m->asked++) {
+    if (!pred(g_cn_names.key[m->asked])) continue;
+    SP_VEC_ENSURE(m->at, m->cap, m->n + 1, 32);
+    m->at[m->n++] = m->asked;
+  }
+  return m;
+}
 /* the calls below n0 of the names `names` lists or `pred` accepts (an
    index of the index's names), ascending and each once */
 static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const char *), int n0, int **out) {
@@ -2791,9 +2808,11 @@ static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const c
   an_calls_named_first(c, "");   /* the index of the table as it is */
   int n = 0, cap = 64;
   int *ids = sp_xmalloc(sizeof(int) * (size_t)cap);
-  for (int k = 0; names ? names[k] != NULL : k < g_cn_names.n; k++) {
+  const CnAccepted *ac = names ? NULL : cn_accepted(pred);
+  for (int k = 0; names ? names[k] != NULL : k < (ac ? ac->n : g_cn_names.n); k++) {
     int head = -1;
-    if (names) { int j = anh_find(&g_cn_names, names[k]); head = j >= 0 ? g_cn_first[j] : -1; }
+    if (ac) head = g_cn_first[ac->at[k]];
+    else if (names) { int j = anh_find(&g_cn_names, names[k]); head = j >= 0 ? g_cn_first[j] : -1; }
     else if (pred(g_cn_names.key[k])) head = g_cn_first[k];
     for (int id = head; id >= 0 && id < n0; id = an_calls_named_next(id)) {
       if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -11448,6 +11467,7 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;
+    if ((flags & LR_SPLATS) && k != NK_SplatNode) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == NK_KeywordHashNode || k == NK_BlockArgumentNode)) return 0;
   }
   if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0 &&
@@ -12780,7 +12800,7 @@ void analyze_util_caches_free(Compiler *c) {
     c->an_util = NULL;
   }
   if (g_cn_nt == c->nt) {
-    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
+    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names); g_cn_names_gen++;
     free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_first = g_cn_next = g_cn_prev = g_cn_last = g_cn_bucket = NULL;
     g_cn_cap = 0; g_cn_nt = NULL; g_cn_ver = 0;
@@ -13055,7 +13075,7 @@ typedef struct { int node, next; } MdLink;           /* (next: an index + 1) */
 typedef struct { LoadPoint before; int no_obj, unnamed; SpStrIntMap called; } MdWalk;
 typedef struct {
   const NodeTable *nt;
-  int count, rebound_all, reflect, mm_made, mm_n;
+  int count, rebound_all, rebound_run, reflect, mm_made, mm_n;   /* (rebound_run: rebound_all by a const_set alone) */
   unsigned version;
   unsigned long edits;
   SpStrIntMap rebound;   /* names bound other than by a class header */
@@ -13097,8 +13117,15 @@ static void md_idx_rebound(MdIdx *x, const NodeTable *nt) {
     }
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
-    if (cn && sp_streq(cn, "const_set")) x->rebound_all = 1;
+    if (!cn || !sp_streq(cn, "const_set") || x->rebound_all) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, call, &ac);
+    NodeKind ak = ac >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
+    /* (a literal name, or a splat that may hold one, is counted for every question) */
+    if (ak == NK_SymbolNode || ak == NK_StringNode || ak == NK_SplatNode || ac < 1) { x->rebound_all = 1; x->rebound_run = 0; }
+    else x->rebound_run = 1;
   }
+  if (x->rebound_run) x->rebound_all = 1;
 }
 
 static MdIdx *md_idx(const NodeTable *nt) {
@@ -13156,32 +13183,42 @@ static int md_const_rebound(const NodeTable *nt, const char *n) {
   const MdIdx *x = md_idx(nt);
   return x->rebound_all || sp_strint_get(&x->rebound, n, 0);
 }
+/* ...asked for a question on a builtin class (core): a const_set of a name the run gives does not count, as it
+   raises at the call where the name is a constant already or one a class header of the program spells, so no such
+   header opens a builtin class through it. */
+static int md_const_rebound_for(const NodeTable *nt, const char *n, int core) {
+  const MdIdx *x = md_idx(nt);
+  return (x->rebound_all && !(core && x->rebound_run)) || sp_strint_get(&x->rebound, n, 0);
+}
 
 /* The superclass leaf the program's class headers give class `cur`, in
    *next (NULL: none written, Object's chain). 1 where a header names
    it, 0 where none does, -1 where it cannot be told: a constant bound
    otherwise, a superclass no constant names, headers that disagree. */
-static int md_header_super(const NodeTable *nt, const char *cur,
-                           const char **next) {
+static int md_header_super_for(const NodeTable *nt, const char *cur, const char **next, int core) {
   *next = NULL;
-  if (md_const_rebound(nt, cur)) return -1;
+  if (md_const_rebound_for(nt, cur, core)) return -1;
   int v = sp_strint_get(&md_idx(nt)->header, cur, 0);
   if (v > 1) *next = nt_str(nt, v - 2, "name");
   return v > 1 ? 1 : v;
+}
+static int md_header_super(const NodeTable *nt, const char *cur, const char **next) {
+  return md_header_super_for(nt, cur, next, 0);
 }
 
 /* May the program's class leaf-named `cname` be class `tname` or one of
    its superclasses?  1 where the chain cannot be told. The program's
    headers are read first, so a class of its own that shares a core
    class's name (`N::Time < Base`) is followed; a name no header gives is
-   a core class's, whose superclasses are core classes. */
+   a core class's, whose superclasses are core classes. core: tname is a
+   builtin class (md_const_rebound_for). */
 static int md_class_may_be_super(const NodeTable *nt, const char *tname,
-                                 const char *cname) {
+                                 const char *cname, int core) {
   const char *cur = md_leaf(tname);
   for (int depth = 0; cur && depth < 64; depth++) {
     if (sp_streq(cur, cname)) return 1;
     const char *next;
-    int h = md_header_super(nt, cur, &next);
+    int h = md_header_super_for(nt, cur, &next, core);
     if (h < 0) return 1;
     if (h == 0) return !md_core_name(cur);
     if (!next) return 0;
@@ -13196,7 +13233,7 @@ static int md_class_may_be_super(const NodeTable *nt, const char *tname,
    lands there. C's leaf name; NULL where that is not so, or where the
    name may stand for another class (md_const_rebound). */
 static const char *md_singleton_def_class(const NodeTable *nt,
-                                          const int *par, int call) {
+                                          const int *par, int call, int core) {
   int r = nt_ref(nt, call, "receiver");
   if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return NULL;
   int a = par[call];
@@ -13213,7 +13250,7 @@ static const char *md_singleton_def_class(const NodeTable *nt,
     return NULL;
   int cp = class_def_path(nt, cls);
   const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-  if (!cn || md_const_rebound(nt, cn)) return NULL;
+  if (!cn || md_const_rebound_for(nt, cn, core)) return NULL;
   NodeKind drk = nt_kind(nt, dr);
   if (drk == NK_SelfNode) return cn;
   if (drk == NK_ConstantReadNode && sp_streq(nt_str(nt, dr, "name"), cn))
@@ -13356,7 +13393,7 @@ static int md_send_on_plain_instance(const NodeTable *nt, const int *par, int ca
   if (!cn || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "Kernel") ||
       sp_streq(cn, "Module") || sp_streq(cn, "Class"))
     return 0;
-  return !md_class_may_be_super(nt, cn, "Module") && !md_class_may_be_super(nt, cn, "Class");
+  return !md_class_may_be_super(nt, cn, "Module", 0) && !md_class_may_be_super(nt, cn, "Class", 0);
 }
 
 /* May module `mod` (leaf name) reach class `target`'s ancestors, so that
@@ -13428,7 +13465,7 @@ static int md_includers_may_reach(Compiler *c, const int *par, const char *mod, 
         if (ns == (int)(sizeof set / sizeof set[0])) return 1;
         set[ns++] = on;
         done = 0;
-      } else if (md_class_may_be_super(nt, target, on)) {
+      } else if (md_class_may_be_super(nt, target, on, target && is_builtin_class_name(target))) {
         return 1;
       }
     }
@@ -13442,7 +13479,7 @@ static int md_includers_may_reach(Compiler *c, const int *par, const char *mod, 
    the body's self), maybe the value of an assignment: self is C, and what
    it defines lands there. C's leaf name; NULL where that is not so, or
    where the name may stand for another class (md_const_rebound). */
-static const char *md_class_body_self(const NodeTable *nt, const int *par, int call) {
+static const char *md_class_body_self(const NodeTable *nt, const int *par, int call, int core) {
   static const char *const iters[] = { "each", "each_with_index", "each_with_object", "map", "each_slice", NULL };
   int r = nt_ref(nt, call, "receiver");
   if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return NULL;
@@ -13454,7 +13491,7 @@ static const char *md_class_body_self(const NodeTable *nt, const int *par, int c
       if (nt_ref(nt, cls, "body") != a) return NULL;
       int cp = class_def_path(nt, cls);
       const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-      return cn && !md_const_rebound(nt, cn) ? cn : NULL;
+      return cn && !md_const_rebound_for(nt, cn, core) ? cn : NULL;
     }
     if (k == NK_BlockNode) {
       int owner = par[a], ok = 0;
@@ -13526,17 +13563,18 @@ static int md_call_may_reach(Compiler *c, const int *par, int call,
                              const char *target, LoadPoint before_p) {
   const NodeTable *nt = c->nt;
   if (!target) return 1;
-  const char *cn = md_singleton_def_class(nt, par, call);
-  if (!cn) cn = md_class_body_self(nt, par, call);
+  const int core = is_builtin_class_name(target);
+  const char *cn = md_singleton_def_class(nt, par, call, core);
+  if (!cn) cn = md_class_body_self(nt, par, call, core);
   if (!cn) {
     int own = md_hook_self_owner(nt, par, call);
     const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
     if (!on || md_hook_called_explicitly(c, par, target, before_p)) return 1;
     if (nt_kind(nt, own) == NK_ModuleNode) return md_includers_may_reach(c, par, on, target, before_p);
-    return md_core_name(on) || md_class_may_be_super(nt, target, on);
+    return md_core_name(on) || md_class_may_be_super(nt, target, on, core);
   }
   if (md_core_name(cn)) return 1;
-  return md_class_may_be_super(nt, target, cn);
+  return md_class_may_be_super(nt, target, cn, core);
 }
 
 /* May Ruby itself call a method named n, with no call in the program
@@ -14253,7 +14291,7 @@ static const MdWalk *md_walk(Compiler *c, const int *par, int no_obj, LoadPoint 
       /* Receiverless/self `new` or `allocate` directly in a class body instantiates that class. */
       if ((sp_streq(nm, "new") || sp_streq(nm, "allocate")) &&
           (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode)) {
-        const char *own_c = md_class_body_self(nt, par, id);
+        const char *own_c = md_class_body_self(nt, par, id, 0);
         if (own_c) {
           int def2 = -1, runs2 = md_site_runs(c, par, id, before_p, &def2);
           if (runs2) {

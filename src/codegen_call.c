@@ -10890,12 +10890,21 @@ int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty) {
   return ty_is_array((TyKind)c->scopes[mi].ret) ? mi : -1;
 }
 
-/* The to_ary call text on a class cid object the caller holds (rooted) in
-   selfptr, into out: the class's own conversion, as call id makes it */
-void emit_to_ary_dispatch(Compiler *c, int id, int op, int cid, const char *selfptr, Buf *out) {
-  CallPlan conversion = cplan_conversion(c, id, op, cid, "to_ary");
-  int cv = view_push_conversion(c, id, &conversion);
+/* Keep argument setup and the alias name at this operand's turn,
+   after its receiver is held. */
+void emit_to_ary_dispatch(Compiler *c, int id, int cid, const CallPlan *conversion,
+                          const char *selfptr, Buf *b, Buf *out) {
+  int cv = view_push_conversion(c, id, conversion);
+  Buf pre = {0};
+  CgPre save = cg_pre_enter(&pre, 0);
+  /* This implicit call has no source node. Read the innermost conversion
+     view without stamping the enclosing builtin or a nested call's parent. */
+  int nd_saved = g_nd.call_id; g_nd.call_id = -1;
   emit_dispatch(c, cid, "to_ary", selfptr, -1, -1, out);
+  g_nd.call_id = nd_saved;
+  cg_pre_leave(save);
+  if (pre.len) buf_puts(b, pre.p);
+  free(pre.p);
   view_pop(c, cv);
 }
 
@@ -11031,7 +11040,11 @@ TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty,
   buf_printf(b, "sp_%s *_tq%d = ", c->classes[cid].c_name, ta);
   emit_expr(c, rhs_node, b);
   buf_printf(b, "; SP_GC_ROOT(_tq%d); ", ta);
-  emit_to_ary_dispatch(c, id, rhs_node, cid, selfptr, out);
+  /* A nullable answer can retain the original object. Only take
+     a selected Array result directly when it is known non-nil. */
+  int direct = repr_of_ret(c, &c->scopes[mi]).may_nil ? -1 : mi;
+  CallPlan plan = cplan_to_ary_conversion(c, id, rhs_node, cid, direct);
+  emit_to_ary_dispatch(c, id, cid, &plan, selfptr, b, out);
   return (TyKind)c->scopes[mi].ret;
 }
 
@@ -18310,12 +18323,30 @@ static void emit_hold_receiver(Compiler *c, int recv, int hold, Buf *rb, Buf *b)
   free(rb->p); memset(rb, 0, sizeof *rb);
   buf_printf(rb, "_t%d", t);
 }
+/* A splat's list ta reached the arm for a call nothing takes: a receiver tr whose builtin class has the method, and
+   not for this many arguments, raises ArgumentError with that class's counts, as the call written with them does. */
+static void emit_gathered_count_raises(Compiler *c, int id, const char *nm, int tr, int ta, Buf *b) {
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32]; char ntst[POLY_ARITY_MAX][64];
+  int blk = nt_ref(c->nt, id, "block") >= 0;
+  /* (asked for more arguments than a builtin with an upper bound takes: one without never refuses them) */
+  int n = poly_arity_rows(c, id, nm, blk, 64, 0, 1, tests, exps, ntst);
+  for (int q = 0; q < n; q++) {
+    int lo = 0, hi = 0, got = sscanf(exps[q], "%d..%d", &lo, &hi);
+    if (got < 1) continue;
+    if (got == 1) hi = lo;
+    buf_puts(b, " if ((");
+    buf_printf(b, tests[q], tr, tr, tr);
+    buf_printf(b, ") && (_t%d->len < %d || _t%d->len > %d)) sp_raise_arity(_t%d->len, %d, %d, 0);", ta, lo, ta, hi, ta, lo, hi);
+  }
+}
 /* Stage a list whose final count depends on a splat or keywords. The
    receiver and arguments must survive a conversion of the block argument. */
 static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, const char *text, int tr,
                                        int argc, const int *argv, Buf *b) {
   int ta = ++g_tmp;
   emit_gather_call_args(c, argv, argc, ta, b);
+  if (nm && !text && nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT) && !nt_argv_has(c->nt, argv, argc, NT_ARG_KEYWORDS))
+    emit_gathered_count_raises(c, id, nm, tr, ta, b);
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
     CgPre sv = cg_pre_enter(b, 0);
@@ -19060,7 +19091,7 @@ static void emit_hash_face(Compiler *c, int id, int recv, const char *name, Buf 
   if (local) cg_pre_leave(prev);
   g_pp_hash_boxes = saved_boxes;
   buf_drain_to(&pre, b);
-  if (box) emit_boxed_text(c, got, call.p ? call.p : "", b);
+  if (box && !text_ends_boxed_nil(call.p)) emit_boxed_text(c, got, call.p ? call.p : "", b);
   else if (call.p) buf_puts(b, call.p);
   free(call.p);
   if (local) buf_puts(b, "; })");
@@ -19311,7 +19342,7 @@ static int merge_bang_self_boxed_hash(Compiler *c, int id) {
   return s && hc >= 0 && s->class_id == hc && !s->is_cmethod && repr_self_boxed(c, (int)(s - c->scopes));
 }
 
-static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out);
+static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, int no_blk, Buf *out);
 
 static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CMethodArm *a,
                                     int tv, const char *rcls, int blk_tmp, int pa_frame, Buf *b) {
@@ -19438,7 +19469,13 @@ static void emit_cls_other_value(Compiler *c, int id, int recv, int tv, int try_
   int argc;
   const int *argv = call_args(c->nt, id, &argc);
   int as_at = try_at ? at_index_view(c, id, view_call_name(c, id), argc, argv) : -1;
-  emit_cls_tag_else_boxed(c, id, tv, out);
+  /* (a `&b` the builtin leaves unused is left out of its arm, whose emitters
+     take the call without one, as the dispatch's builtin arm leaves it out) */
+  int blk = nt_ref(c->nt, id, "block");
+  int drop = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, nt_str(c->nt, id, "name"));
+  int nb = drop ? view_push_ref(c, id, "block", -1) : -1;
+  emit_cls_tag_else_boxed(c, id, tv, drop, out);
+  if (nb >= 0) view_pop(c, nb);
   if (as_at >= 0) view_pop(c, as_at);
   g_cg.fn.cls_tag_skip = saved;
   view_unbind(g_argov.n - 1);
@@ -19549,7 +19586,9 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
      `k.downcase` on a String bind to an unrelated `def self.downcase`
      and fail with that method's arity (#3520). */
   Buf other = {0};
-  if (g_cg.arm.cls_value_recv != recv) emit_cls_other_value(c, id, recv, tv, 1, &other);
+  /* (the copy of a splat call its test leaves to the class methods, splat_rest_owner_split, meets no other value: a
+     builtin's arm there would read the splat whole) */
+  if (g_cg.arm.cls_value_recv != recv && !(nt_int(nt, id, "splat_rest_cls", 0) && nt_int(nt, id, "splat_rest_kept", 0))) emit_cls_other_value(c, id, recv, tv, 1, &other);
   const char *fallback = other.len ? other.p : miss.p;
   const char *cls_raise = miss.p;
   char arity[256], am[96];
@@ -19873,10 +19912,14 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
   return 1;
 }
 
-static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
+static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, int no_blk, Buf *out) {
   const NodeTable *nt = c->nt;
   CplanTagFallback fallback = cplan_cls_tag_fallback(c, id);
   TyKind bt = fallback.result;
+  /* (none was recorded for a call whose arguments a splat's count gave it) */
+  if (fallback.kind == CP_TAG_BUILTIN && bt == TY_UNKNOWN && nt_int(nt, id, "splat_rest_cls", 0)) bt = an_read_builtin_arm(c, id, 0);
+  /* (the answer recorded with the block in place may be none) */
+  if (no_blk && fallback.kind == CP_TAG_BUILTIN && bt == TY_UNKNOWN) bt = an_read_builtin_arm(c, id, 1);
   /* what the builtin puts ahead of its answer (the receiver read as a String)
      belongs to this arm: in the statement's prelude it ran ahead of the tag
      test, for the Class value too */

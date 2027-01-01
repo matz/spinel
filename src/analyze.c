@@ -39578,19 +39578,27 @@ static void an_calls_of(const NodeTable *nt, int id, int s, int *head, int *next
 }
 /* (the aliases a name reaches: `alias new old` and alias_method of two literal names, new -> old, and old -> new,
    for the reachability takes a reached method's alias names as called: compute_reachable's called_names) */
+static void an_reach_alias_pair(ANameHash *names, const char *nn, const char *on, int *grew) {
+  if (!nn || !on) return;
+  /* A builtin can call an alias without a call node or a scope of its own.
+     Follow that edge just as we keep an implicitly called def in an_reach_park. */
+  if (!anh_has(names, on) && (anh_has(names, nn) || pum_name_is_implicit_callback(nn))) {
+    anh_add(names, on);
+    *grew = 1;
+  }
+  if (anh_has(names, on) && !anh_has(names, nn)) { anh_add(names, nn); *grew = 1; }
+}
 static void an_reach_aliases(Compiler *c, ANameHash *names, int *grew) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
     const char *nn = vis_arg_name(nt, nt_ref(nt, id, "new_name")), *on = vis_arg_name(nt, nt_ref(nt, id, "old_name"));
-    if (nn && on && anh_has(names, nn) && !anh_has(names, on)) { anh_add(names, on); *grew = 1; }
-    if (nn && on && anh_has(names, on) && !anh_has(names, nn)) { anh_add(names, nn); *grew = 1; }
+    an_reach_alias_pair(names, nn, on, grew);
   }
   for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
     int ac = 0;
     const int *av = nt_call_args(nt, id, &ac);
     const char *nn = ac == 2 ? vis_arg_name(nt, av[0]) : NULL, *on = ac == 2 ? vis_arg_name(nt, av[1]) : NULL;
-    if (nn && on && anh_has(names, nn) && !anh_has(names, on)) { anh_add(names, on); *grew = 1; }
-    if (nn && on && anh_has(names, on) && !anh_has(names, nn)) { anh_add(names, nn); *grew = 1; }
+    an_reach_alias_pair(names, nn, on, grew);
   }
 }
 /* Show the parked bodies (up 1) or hide them again (0), each keeping its record */

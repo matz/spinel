@@ -958,7 +958,7 @@ static int lr_defers(Compiler *c, const int *par, int p) {
 }
 
 static void lr_chain_bump_gen(LoadRecord *r);
-static int lr_const_set_names(const NodeTable *nt, const char *name);
+static int lr_const_set_names(Compiler *c, const char *name);
 static const char *lr_const_written(const NodeTable *nt, int id);
 static int elab_static_req_target(const NodeTable *nt, int ld);
 /* stamp, stack: the files a question walks; head: the file whose leading requires brought in the libraries its constants
@@ -1162,34 +1162,50 @@ static int elab_declaring_word(const char *nm) {
   return nm && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added") || sp_streq(nm, "const_added") ||
                 sp_streq(nm, "const_missing") || is_attr_name(nm) || visibility_of_name(nm));
 }
+/* What the program's defs say to elab_declaring_calls and elab_definers_defined, read once for a state of the tree */
+static ElabSuperCache *elab_defs_read(Compiler *c) {
+  static const char *const D[] = { "define_method", "alias_method", "private_constant", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  ElabSuperCache *sc = &lr_get(c)->super_cache;
+  if (sc->ninh >= 0) return sc;
+  sc->ninh = sc->definer = sc->dhook = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *nm = nt_str(nt, d, "name");
+    if (!nm) continue;
+    for (int i = 0; D[i]; i++) if (sp_streq(nm, D[i])) sc->definer = 1;
+    if (sp_streq(nm, "inherited")) {
+      SP_VEC_ENSURE(sc->inh, sc->cinh, sc->ninh + 1, 16);
+      sc->inh[sc->ninh++] = d;
+    }
+    if (sc->dhook || !(elab_declaring_word(nm) || sp_streq(nm, "freeze"))) continue;
+    int tier = nt_file_tier(nt, (int)nt_int(nt, d, "node_file", 0));
+    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;   /* (Delegator.const_missing: theirs load nothing of the program) */
+    int up = par[d];
+    if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
+    sc->dhook = !sp_streq(nm, "freeze") || nt_ref(nt, d, "receiver") >= 0 || up < 0 || nt_kind(nt, up) != NK_ClassNode ||
+                is_builtin_toplevel_const(nt_str(nt, nt_ref(nt, up, "constant_path"), "name"));
+  }
+  return sc;
+}
 /* May a declaration call a method of the program's: does it define a hook declarations run, a word about methods
    itself, or a `freeze` that a literal or a constant may answer (not an instance method written in a class of the
    program's or a library's)? 1 no, 2 yes. */
-static int elab_declaring_calls(const NodeTable *nt) {
-  const int *par = nt_parents((NodeTable *)nt);
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    const char *nm = nt_str(nt, d, "name");
-    if (!nm || !(elab_declaring_word(nm) || sp_streq(nm, "freeze"))) continue;
-    int tier = nt_file_tier(nt, (int)nt_int(nt, d, "node_file", 0));
-    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;   /* (Delegator.const_missing: theirs load nothing of the program) */
-    if (!sp_streq(nm, "freeze")) return 2;
-    int up = par[d];
-    if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
-    if (nt_ref(nt, d, "receiver") >= 0 || up < 0 || nt_kind(nt, up) != NK_ClassNode ||
-        is_builtin_toplevel_const(nt_str(nt, nt_ref(nt, up, "constant_path"), "name"))) return 2;
-  }
+static int elab_declaring_calls(Compiler *c) {
+  static const char *const makers[] = { "define_method", "define_singleton_method", "alias_method" };
+  const NodeTable *nt = c->nt;
+  if (elab_defs_read(c)->dhook) return 2;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     const char *nm = an_literal_name(nt, nt_ref(nt, a, "new_name"));
     if (nm && (elab_declaring_word(nm) || sp_streq(nm, "freeze"))) return 2;
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, a) {
-    const char *m = nt_str(nt, a, "name");
-    if (!m || !(sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method"))) continue;
-    int n = 0;
-    const int *v = nt_call_args(nt, a, &n);
-    const char *nm = n > 0 ? an_literal_name(nt, v[0]) : NULL;
-    if (nm && (elab_declaring_word(nm) || sp_streq(nm, "freeze"))) return 2;
-  }
+  for (int m = 0; m < 3; m++)
+    for (int a = an_calls_named_first(c, makers[m]); a >= 0; a = an_calls_named_next(a)) {
+      int n = 0;
+      const int *v = nt_call_args(nt, a, &n);
+      const char *nm = n > 0 ? an_literal_name(nt, v[0]) : NULL;
+      if (nm && (elab_declaring_word(nm) || sp_streq(nm, "freeze"))) return 2;
+    }
   return 1;
 }
 /* The names of constant node n, `A::B::C`, into seg from the outermost; their number, 0 where one is computed or there
@@ -1268,6 +1284,52 @@ static int elab_class_asked(const NodeTable *nt, const int *par, int id) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), nm)) return 0;
   return 1;
 }
+static int elab_head_cmp(const void *a, const void *b) {
+  const ElabHead *x = a, *y = b;
+  int d = strcmp(x->name, y->name);
+  return d ? d : (x->id > y->id) - (x->id < y->id);
+}
+/* The nodes of the two kinds whose last name is nm: the first in *out, their number */
+static int elab_names_of(const NodeTable *nt, ElabHeadList *t, NodeKind k0, NodeKind k1, const char *nm, const ElabHead **out) {
+  unsigned g0 = nt_kind_gen(nt, k0), g1 = nt_kind_gen(nt, k1);
+  if (t->nt != nt || t->cver != nt->const_ver || t->kver[0] != g0 || t->kver[1] != g1) {
+    t->nt = nt; t->cver = nt->const_ver; t->kver[0] = g0; t->kver[1] = g1;
+    t->n = 0;
+    for (int q = 0; q < 2; q++)
+      NT_FOREACH_KIND(nt, q ? k1 : k0, id) {
+        int at = nt_is_class_or_mod_kind(k0) ? nt_ref(nt, id, "constant_path") : id;
+        const char *w = at >= 0 ? nt_str(nt, at, "name") : NULL;
+        if (!w) continue;
+        SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 64);
+        t->v[t->n++] = (ElabHead){ w, id };
+      }
+    if (t->n > 1) qsort(t->v, (size_t)t->n, sizeof *t->v, elab_head_cmp);
+  }
+  int lo = 0, hi = t->n, n = 0;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (strcmp(t->v[mid].name, nm) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo + n < t->n && sp_streq(t->v[lo + n].name, nm)) n++;
+  *out = t->v + lo;
+  return n;
+}
+/* The class and module statements whose last name is nm */
+static int elab_heads_of(Compiler *c, const char *nm, const ElabHead **out) {
+  return elab_names_of(c->nt, &lr_get(c)->super_cache.heads, NK_ClassNode, NK_ModuleNode, nm, out);
+}
+/* Is a Symbol or a String of the program the name of a mixin call? */
+static int elab_mixin_word(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ElabSuperCache *sc = &lr_get(c)->super_cache;
+  if (sc->wnt == nt && sc->wver == nt->lit_str_ver) return sc->word;
+  sc->wnt = nt; sc->wver = nt->lit_str_ver;
+  sc->word = 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (is_mixin_call(nt_str(nt, id, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, id) if (is_mixin_call(nt_str(nt, id, "content"))) return 1;
+  return sc->word = 0;
+}
 /* May the constants of the class or module own[0..on) be found without its name outside its body: does the program
    mix it in, by name, by self in its own body, or by a value where it reads the name as one, or inherit from it (not
    asked with mod: from a module's body, which no superclass brings constants to)? */
@@ -1280,9 +1342,8 @@ static int elab_const_owner_shared(Compiler *c, const char **own, int on, int mo
     int sup = nt_ref(nt, id, "superclass");
     if (sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) && sp_streq(nt_str(nt, sup, "name"), owner)) return 1;
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_mixin_call(nm) || sp_streq(nm, "extend")) continue;
+  for (int m = 0; m < 2; m++)
+  for (int id = an_calls_named_first(c, m ? "prepend" : "include"); id >= 0; id = an_calls_named_next(id)) {
     int n = 0;
     const int *v = nt_call_args(nt, id, &n);
     for (int i = 0; i < n; i++) {
@@ -1298,19 +1359,18 @@ static int elab_const_owner_shared(Compiler *c, const char **own, int on, int mo
     }
   }
   /* (a send of `include` may take any value) */
-  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (is_mixin_call(nt_str(nt, id, "value"))) computed = 1;
-  NT_FOREACH_KIND(nt, NK_StringNode, id) if (is_mixin_call(nt_str(nt, id, "content"))) computed = 1;
-  if (!computed) return 0;
-  for (int q = 0; q < 2; q++)
-    NT_FOREACH_KIND(nt, q ? NK_ConstantPathNode : NK_ConstantReadNode, id) {
-      int p = par[id];
-      if (p < 0 || !sp_streq(nt_str(nt, id, "name"), owner)) continue;
-      NodeKind k = nt_kind(nt, p);
-      if (nt_is_class_or_mod_kind(k) || k == NK_ConstantPathNode ||
-          (k == NK_CallNode && nt_ref(nt, p, "receiver") == id && nt_ref(nt, p, "block") < 0) ||
-          elab_names_own_body(c, id, own, on) || elab_class_asked(nt, par, id)) continue;
-      return 1;
-    }
+  if (!computed && !elab_mixin_word(c)) return 0;
+  const ElabHead *rd;
+  int nr = elab_names_of(nt, &lr_get(c)->super_cache.reads, NK_ConstantReadNode, NK_ConstantPathNode, owner, &rd);
+  for (int i = 0; i < nr; i++) {
+    int id = rd[i].id, p = par[id];
+    if (p < 0) continue;
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_ConstantPathNode ||
+        (k == NK_CallNode && nt_ref(nt, p, "receiver") == id && nt_ref(nt, p, "block") < 0) ||
+        elab_names_own_body(c, id, own, on) || elab_class_asked(nt, par, id)) continue;
+    return 1;
+  }
   return 0;
 }
 /* May an assignment of any form, not a class or a module statement, write a constant of the name nm? */
@@ -1341,30 +1401,29 @@ static int elab_superclass_stmt(Compiler *c, int k, int *mod) {
   const char *leaf = sup[ns - 1];
   if (is_builtin_toplevel_const(leaf)) return -1;
   for (int i = 0; i < ns; i++) {   /* (no name of the path is assigned: a class or a module statement makes each) */
-    if (elab_const_assigned(nt, sup[i]) || (i < ns - 1 && lr_const_set_names(nt, sup[i]))) return -1;
+    if (elab_const_assigned(nt, sup[i]) || (i < ns - 1 && lr_const_set_names(c, sup[i]))) return -1;
   }
-  for (int q = 0; q < 2; q++)
-    NT_FOREACH_KIND(nt, q ? NK_ModuleNode : NK_ClassNode, id) {
-      int cp = nt_ref(nt, id, "constant_path"), t = 0;
-      if (cp < 0 || !sp_streq(nt_str(nt, cp, "name"), leaf)) continue;
-      int a = elab_nest_segs(c, id, own, 24, 1), b = a < 0 ? 0 : elab_const_segs(nt, cp, own + a, 8, &t);
-      if (!b || t) return -1;
-      int no = a + b, hit = 0;
-      for (int l = top ? 0 : nn; l >= 0 && !hit; l--)   /* (the names around k, l of them, then the superclass's) */
-        if (no == l + ns && elab_segs_same(own, nest, l) && elab_segs_same(own + l, sup, ns)) { hit = 1; at = l; }
-      if (hit) {
-        if (q || def >= 0) return -1;
-        def = id;
-      }
+  const ElabHead *hd;
+  int nh = elab_heads_of(c, leaf, &hd);
+  for (int i = 0; i < nh; i++) {
+    int id = hd[i].id, t = 0;
+    int a = elab_nest_segs(c, id, own, 24, 1), b = a < 0 ? 0 : elab_const_segs(nt, nt_ref(nt, id, "constant_path"), own + a, 8, &t);
+    if (!b || t) return -1;
+    int no = a + b, hit = 0;
+    for (int l = top ? 0 : nn; l >= 0 && !hit; l--)   /* (the names around k, l of them, then the superclass's) */
+      if (no == l + ns && elab_segs_same(own, nest, l) && elab_segs_same(own + l, sup, ns)) { hit = 1; at = l; }
+    if (hit) {
+      if (nt_kind(nt, id) == NK_ModuleNode || def >= 0) return -1;
+      def = id;
     }
+  }
   /* (the first name of a path is looked up from the inside out: no other class or module has it) */
-  for (int q = 0; def >= 0 && ns > 1 && !top && q < 2; q++)
-    NT_FOREACH_KIND(nt, q ? NK_ModuleNode : NK_ClassNode, id) {
-      int cp = nt_ref(nt, id, "constant_path"), t = 0;
-      if (cp < 0 || !sp_streq(nt_str(nt, cp, "name"), sup[0])) continue;
-      int a = elab_nest_segs(c, id, own, 24, 1), b = a < 0 ? 0 : elab_const_segs(nt, cp, own + a, 8, &t);
-      if (!b || t || a + b != at + 1 || !elab_segs_same(own, nest, at)) return -1;
-    }
+  nh = def >= 0 && ns > 1 && !top ? elab_heads_of(c, sup[0], &hd) : 0;
+  for (int i = 0; i < nh; i++) {
+    int id = hd[i].id, t = 0;
+    int a = elab_nest_segs(c, id, own, 24, 1), b = a < 0 ? 0 : elab_const_segs(nt, nt_ref(nt, id, "constant_path"), own + a, 8, &t);
+    if (!b || t || a + b != at + 1 || !elab_segs_same(own, nest, at)) return -1;
+  }
   return def;
 }
 /* Is class statement def's class the only one of its last name that a class statement naming it (mod: from a module's
@@ -1372,26 +1431,27 @@ static int elab_superclass_stmt(Compiler *c, int k, int *mod) {
 static int elab_superclass_alone(Compiler *c, int def, int mod) {
   const NodeTable *nt = c->nt;
   const char *own[32], *leaf = nt_str(nt, nt_ref(nt, def, "constant_path"), "name");
-  if (lr_const_set_names(nt, leaf)) return 0;
-  for (int q = 0; q < 2; q++)
-    NT_FOREACH_KIND(nt, q ? NK_ModuleNode : NK_ClassNode, id) {
-      int cp = nt_ref(nt, id, "constant_path"), t = 0;
-      if (id == def || !sp_streq(nt_str(nt, cp, "name"), leaf)) continue;
-      int a = elab_nest_segs(c, id, own, 24, 1), no = a < 0 ? 0 : a + elab_const_segs(nt, cp, own + a, 8, &t);
-      if (no < 2 || elab_const_owner_shared(c, own, no - 1, mod)) return 0;
-    }
+  if (lr_const_set_names(c, leaf)) return 0;
+  const ElabHead *hd;
+  int nh = elab_heads_of(c, leaf, &hd);
+  for (int i = 0; i < nh; i++) {
+    int id = hd[i].id, t = 0;
+    if (id == def) continue;
+    int a = elab_nest_segs(c, id, own, 24, 1);
+    int no = a < 0 ? 0 : a + elab_const_segs(nt, nt_ref(nt, id, "constant_path"), own + a, 8, &t);
+    if (no < 2 || elab_const_owner_shared(c, own, no - 1, mod)) return 0;
+  }
   return 1;
 }
 /* May the program's own code answer a definer a macro calls, or run at class statement def, which has a superclass (an
    `inherited`, unless written in the body of another class than the superclass's, whose one statement is sup)? */
-static int elab_definers_defined(const NodeTable *nt, int sup) {
-  static const char *const D[] = { "define_method", "alias_method", "private_constant", NULL };
+static int elab_definers_defined(Compiler *c, int sup) {
+  const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    const char *nm = nt_str(nt, d, "name");
-    for (int i = 0; D[i]; i++) if (sp_streq(nm, D[i])) return 1;
-    if (!sp_streq(nm, "inherited")) continue;
-    int recv = nt_ref(nt, d, "receiver"), up = par[d], sg = recv >= 0;
+  const ElabSuperCache *sc = elab_defs_read(c);
+  if (sc->definer) return 1;
+  for (int q = 0; q < sc->ninh; q++) {
+    int d = sc->inh[q], recv = nt_ref(nt, d, "receiver"), up = par[d], sg = recv >= 0;
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 1;
     if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
     if (!sg && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, up, "expression")) == NK_SelfNode) {
@@ -1413,7 +1473,7 @@ static int elab_superclass_file(Compiler *c, FileAsk *a, int k, int f, int *stmt
 static int elab_superclass_file_ask(Compiler *c, FileAsk *a, int k, int f, int *stmt) {
   const NodeTable *nt = c->nt;
   ElabSuperCache *sc = &lr_get(c)->super_cache;
-  if (!sc->hooked) sc->hooked = elab_declaring_calls(nt);
+  if (!sc->hooked) sc->hooked = elab_declaring_calls(c);
   int mod = 0, def = sc->hooked == 2 ? -1 : elab_superclass_stmt(c, k, &mod), n = 0;
   int t = def >= 0 ? (int)nt_int(nt, def, "node_file", -1) : -1;
   if (t <= 0 || t >= nt_nroots(nt) || t == f || nt_root(nt, t) < 0) return -1;
@@ -1427,7 +1487,7 @@ static int elab_superclass_file_ask(Compiler *c, FileAsk *a, int k, int f, int *
     a->deep++;
     int ut = elab_superclass_file(c, a, def, t, &up);
     a->deep--;
-    if (ut < 0 || elab_definers_defined(nt, up)) return -1;
+    if (ut < 0 || elab_definers_defined(c, up)) return -1;
   }
   a->ask++;
   a->ns = 0;
@@ -1451,6 +1511,7 @@ static int elab_superclass_file(Compiler *c, FileAsk *a, int k, int f, int *stmt
     for (int i = 0; i < 1024; i++) sc->at[i].k = sc->of[0][i].def = sc->of[1][i].def = -1;
     sc->nt = nt; sc->ver = nt->version; sc->count = nt->count; sc->edits = nt->edits;
     sc->hooked = 0;
+    sc->ninh = -1;
   }
   int i = k % 1024;
   if (sc->at[i].k != k) {
@@ -29318,15 +29379,16 @@ static int lr_const_root_undefined(Compiler *c, int n) {
 }
 /* Does a const_set or an autoload of the program's name constant nm by a
    literal? */
-static int lr_const_set_names(const NodeTable *nt, const char *nm) {
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !(sp_streq(cn, "const_set") || sp_streq(cn, "autoload"))) continue;
-    int ac; const int *av = nt_call_args(nt, id, &ac);
-    if (ac < 1) continue;
-    const char *in = an_literal_name(nt, av[0]);
-    if (in && sp_streq(in, nm)) return 1;
-  }
+static int lr_const_set_names(Compiler *c, const char *nm) {
+  static const char *const makers[] = { "const_set", "autoload" };
+  const NodeTable *nt = c->nt;
+  for (int m = 0; m < 2; m++)
+    for (int id = an_calls_named_first(c, makers[m]); id >= 0; id = an_calls_named_next(id)) {
+      int ac; const int *av = nt_call_args(nt, id, &ac);
+      if (ac < 1) continue;
+      const char *in = an_literal_name(nt, av[0]);
+      if (in && sp_streq(in, nm)) return 1;
+    }
   return 0;
 }
 /* Can a constant the program does not write by a literal name come to be,
@@ -29598,7 +29660,7 @@ static int lr_const_root_later(Compiler *c, int n) {
   int rcore = -1;
   (void)lr_class_ref_at(c, x, &rcore);
   if (rp.region < 0 || rcore >= 0 || is_builtin_class_name(rn) || is_builtin_module_const_name(rn) ||
-      lr_const_set_names(nt, rn) || lr_const_names_open(c)) return -1;
+      lr_const_set_names(c, rn) || lr_const_names_open(c)) return -1;
   /* (nor one a header in a lambda's own statements made, where the lambda is called as a top-level statement ahead,
      `-> { module M; end }.call`: the record places no write of it, while the run has made it) */
   static const NodeKind hk[2] = { NK_ClassNode, NK_ModuleNode };
@@ -40324,7 +40386,7 @@ void elab_free(Compiler *c) {
   free(r->spans.at);
   g_nprov = 0;
   elab_prov_free_leaves();
-  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->walks); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); free(r->dmix); anh_free(&r->own_defs); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->walks); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); free(r->dmix); free(r->super_cache.heads.v); free(r->super_cache.reads.v); free(r->super_cache.inh); anh_free(&r->own_defs); free(r);
   c->lrec = NULL;
 }
 

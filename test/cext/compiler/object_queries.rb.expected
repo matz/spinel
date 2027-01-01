@@ -42,3 +42,33 @@ nil
 [Symbol, Numeric, EOFError, FrozenError]
 [EOFError, "no more"]
 [FrozenError, "it is frozen"]
+true
+false
+false
+true
+false
+true
+"class or module required"
+true
+true
+false
+false
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+true
+false

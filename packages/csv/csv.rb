@@ -1446,10 +1446,16 @@ class CSV
 
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
                  skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
-                 **options)
+                 encoding: nil, **options)
     conv = FieldsConverter.for(converters, false, read_options(options))
     hconv = FieldsConverter.for(header_converters, true, options)
-    src = (block_given? || !converters.nil?) && str.is_a?(String) && !str.frozen? ? str.dup : str
+    src = if encoding && str.is_a?(String)
+            str.dup.force_encoding(encoding)
+          elsif (block_given? || !converters.nil?) && str.is_a?(String) && !str.frozen?
+            str.dup
+          else
+            str
+          end
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     raw = hdrs
@@ -1498,7 +1504,8 @@ class CSV
 
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
                       skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
-                 **options)
+                      encoding: nil, **options)
+    str = str.dup.force_encoding(encoding) if encoding && str.is_a?(String)
     conv = FieldsConverter.for(converters, false, read_options(options))
     hconv = FieldsConverter.for(header_converters, true, options)
     explicit = parse_header_list(headers, col_sep, quote_char)
@@ -1523,11 +1530,31 @@ class CSV
     convert_row(row, conv, nil, scanner.lineno)
   end
 
+  # An explicit file encoding leaves a leading byte order mark in the field.
+  def self.file_encoding(options) # :nodoc:
+    default = !options.key?(:encoding) && !options.key?(:external_encoding)
+    external = options.delete(:external_encoding)
+    encoding = options.delete(:encoding)
+    encoding = external || encoding
+    return ["UTF-8", true] if encoding.is_a?(String) && encoding.upcase.split(":").first == "BOM|UTF-8"
+    [encoding, default]
+  end
+
+  def self.open_file(path, mode, encoding) # :nodoc:
+    return File.open(path, mode) unless encoding
+    File.open(path, mode, encoding: encoding)
+  end
+
   def self.read(path, col_sep: ",", quote_char: "\"", headers: false,
                 skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
                  **options)
-    text = File.read(path)
-    text = text.byteslice(3, text.bytesize - 3) if text.start_with?("\uFEFF")
+    encoding, bom = file_encoding(options)
+    text = if encoding
+             File.open(path, "r", encoding: encoding) { |file| file.read }
+           else
+             File.read(path)
+           end
+    text = text.byteslice(3, text.bytesize - 3) if bom && text.start_with?("\uFEFF")
     parse(text, col_sep: col_sep, quote_char: quote_char,
           headers: headers, skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
           liberal_parsing: liberal_parsing, **options)
@@ -1551,7 +1578,8 @@ class CSV
                             liberal_parsing: liberal_parsing, **options) { |row| y << row }
       end
     end
-    file = File.open(path, mode)
+    encoding, bom = file_encoding(options)
+    file = open_file(path, mode, encoding)
     begin
       col_sep = normalize_col_sep(col_sep)
       quote_char = normalize_quote_char(quote_char)
@@ -1563,7 +1591,7 @@ class CSV
       yield header_row(hdrs, raw) if options[:return_headers] && !hdrs.nil?
       hstate = hdrs.nil? ? nil : header_index_state(hdrs)
       want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-      scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, true, options)
+      scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, bom, options)
       while (r = scanner.next_row)
         if want_hdrs
           hdrs = convert_row(r, hconv, nil, scanner.lineno)
@@ -1661,11 +1689,20 @@ class CSV
   # One CSV line (with its row separator) for `row`.
   def self.generate_line(row, col_sep: ",", quote_char: "\"", row_sep: "\n",
                          force_quotes: false, quote_empty: true, write_converters: nil,
-                         write_nil_value: nil, write_empty_value: "")
+                         write_nil_value: nil, write_empty_value: "", encoding: nil)
     raise NoMethodError, "undefined method 'collect' for nil" if row.is_a?(Hash)
     converter = write_converter(write_converters, write_nil_value, write_empty_value)
     fields = convert_row(fields_to_write(row, "each"), converter, nil, 1)
-    format_line(fields, col_sep, quote_char, row_sep, force_quotes_columns(force_quotes, nil), quote_empty)
+    line = format_line(fields, col_sep, quote_char, row_sep, force_quotes_columns(force_quotes, nil), quote_empty)
+    encoding.nil? ? line : line.force_encoding(output_encoding(encoding))
+  end
+
+  def self.output_encoding(encoding) # :nodoc:
+    target = Encoding.find(encoding)
+    unless target == Encoding::BINARY || target == Encoding::UTF_8
+      raise NotImplementedError, "CSV: unsupported encoding #{target}"
+    end
+    target
   end
 
   def self.format_line(fields, col_sep, quote_char, row_sep, force_quotes, quote_empty) # :nodoc:
@@ -1693,13 +1730,15 @@ class CSV
   def self.generate(str = +"", col_sep: ",", quote_char: "\"", row_sep: "\n",
                     force_quotes: false, quote_empty: true,
                     headers: false, write_headers: nil, write_converters: nil,
-                    write_nil_value: nil, write_empty_value: "")
+                    write_nil_value: nil, write_empty_value: "", encoding: nil)
+    target = encoding.nil? ? nil : output_encoding(encoding)
+    str.force_encoding(target) if target
     csv = new(str, col_sep: col_sep, quote_char: quote_char,
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
               headers: headers, write_converters: write_converters,
               write_nil_value: write_nil_value, write_empty_value: write_empty_value)
     # the rows go onto the String handed in, which the call answers
-    csv.append_to(str, write_headers)
+    csv.append_to(str, write_headers, target)
     yield csv
     str
   end
@@ -1766,7 +1805,8 @@ class CSV
                 write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                 liberal_parsing: false, write_converters: nil,
                  write_nil_value: nil, write_empty_value: "", **options)
-    file = File.open(path, mode)
+    encoding, bom = file_encoding(options)
+    file = open_file(path, mode, encoding)
     begin
       csv = new(file, col_sep: col_sep, quote_char: quote_char,
                 row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
@@ -1774,7 +1814,7 @@ class CSV
                 skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
                 liberal_parsing: liberal_parsing, write_converters: write_converters,
                 write_nil_value: write_nil_value, write_empty_value: write_empty_value, **options)
-      csv.skip_bom
+      csv.skip_bom if bom
     rescue ::Exception
       file.close
       raise
@@ -1795,10 +1835,10 @@ class CSV
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                  liberal_parsing: false, write_converters: nil,
-                 write_nil_value: nil, write_empty_value: "", **options)
+                 write_nil_value: nil, write_empty_value: "", encoding: nil, **options)
     raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
     if data.is_a?(String)
-      @string = data
+      @string = encoding ? data.to_s.dup.force_encoding(encoding) : data
       @io = nil
     elsif data.respond_to?(:read) || data.respond_to?(:write)
       @string = ""
@@ -1872,7 +1912,8 @@ class CSV
   end
 
   # generate's writer: after what the String holds.
-  def append_to(str, write_headers) # :nodoc:
+  def append_to(str, write_headers, target) # :nodoc:
+    @write_encoding = target
     @write_pos = str.bytesize
     @write_headers = write_headers
     return if !write_headers || @write_header_list.nil?
@@ -2162,6 +2203,7 @@ class CSV
     @force_columns = CSV.force_quotes_columns(@force_quotes, @write_header_list) if @force_columns.nil?
     fields = CSV.convert_row(CSV.fields_to_write(fields), @write_converter, nil, (@write_lineno || 0) + 1)
     line = CSV.format_line(fields, @col_sep, @quote_char, @row_sep, @force_columns, @quote_empty)
+    line.force_encoding(@write_encoding) if @write_encoding
     if !@io.nil?
       @io.write(line)
     elsif @closed || @string.frozen?

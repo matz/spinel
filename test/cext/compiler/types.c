@@ -1,12 +1,18 @@
 #include <ruby.h>
 
+_Static_assert(RUBY_T_MASK == 0x1f, "Ruby type mask");
+_Static_assert(T_MASK == RUBY_T_MASK, "type mask alias");
+
 static VALUE type_of(VALUE self, VALUE value) {
     (void)self;
-    return INT2FIX(TYPE(value));
+    int type = TYPE(value);
+    if (!SPECIAL_CONST_P(value) && ((int)RB_BUILTIN_TYPE(value) != type || (int)BUILTIN_TYPE(value) != type))
+        return Qnil;
+    return INT2FIX(type);
 }
 static VALUE hash_p(VALUE self, VALUE value) {
     (void)self;
-    return RB_TYPE_P(value, T_HASH) ? Qtrue : Qfalse;
+    return RB_TYPE_P(value, RUBY_T_HASH) ? Qtrue : Qfalse;
 }
 static VALUE check_hash(VALUE self, VALUE value) {
     (void)self;
@@ -15,7 +21,7 @@ static VALUE check_hash(VALUE self, VALUE value) {
 }
 static VALUE check_array(VALUE self, VALUE value) {
     (void)self;
-    Check_Type(value, T_ARRAY);
+    Check_Type(value, RUBY_T_ARRAY);
     return value;
 }
 void Init_types(void) {

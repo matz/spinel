@@ -221,6 +221,7 @@ Results (2026-12-23, ba1eddd405):
 - `halt`, `pass` and `redirect`
 - `not_found`, and `error` for a class of exception
 - a subclass of an app
+- `helpers` with a block of defs
 
 Each block of the app runs with `instance_exec` on the object of the
 request.
@@ -233,7 +234,9 @@ the app needs no build. `lib/spinatra/main.rb` has `set` and `helpers`
 in the way of Sinatra, and `lib/spinatra/erb.rb` has `erb`:
 
 - `set` is a `define_method` on the singleton class of the app.
-- `helpers` is an `include` of its modules in a class method.
+- `helpers` is an `include` of its modules in a class method. With a
+  block, it is a `class_eval` of the block. `spinel` compiles that
+  call, and the interpreter runs the block of the loaded app.
 - `erb` is an `ERB.new(text).result(binding)` in a method of the app.
 
 Results (2026-12-29, d529f86412 with `erb` in the app; 1 request of 15
@@ -272,10 +275,7 @@ Limits that this step shows:
   raises `TypeError`, where CRuby stores it.
 - The compiled part does not read a setting. See the side that calls,
   below.
-- A template does not have the block of the method that makes the
-  ERB. A layout with `<%= yield %>`, the form of Sinatra, raises
-  `LocalJumpError`. The layout of the example reads a local.
-- The compiled part does not see a module of `helpers`. A call there of
+- The compiled part does not see a method of `helpers`. A call there of
   a method that the app has too runs the method of the app, with no
   error.
 - A block or a helper of the loaded app does not write an instance
@@ -307,18 +307,34 @@ limit is one that Spinel keeps.
 | `set :port, 4567`        | `singleton_class.class_eval("def #{name}() #{content}; end")`     | `singleton_class`, ahead of the String        | fundamental (line 114) |
 | the block of a route     | `define_method`, `instance_method`, `remove_method`, `bind`       | a `define_method` with a name of the run time | fundamental (line 60)  |
 | the DSL of the top level | `define_method` in a loop, with a `send` to the app, and `extend` | a `define_method` with a name of the run time | fundamental (line 60)  |
-| `helpers do ... end`     | `class_eval(&block)`                                              | a `class_eval` with a Proc that has a `def`   | fundamental (line 54)  |
+| `helpers do ... end`     | `class_eval(&block)`                                              | nothing, for a block of defs (see below)      |                        |
 | `register do ... end`    | `Module.new(&block)` and `extend`                                 | `extend` on an object                         | fundamental (line 96)  |
 | `Sinatra.new { ... }`    | `Class.new(base)` and `class_eval(&block)`                        | `Class.new` with a superclass in a variable   | fundamental (line 68)  |
 | `erb :index`             | Tilt runs the template with the object of the request as self     | not probed                                    |                        |
 
 - The `select` form has a rule for the 2 rows of `set` (section 6.2).
-  For each other row, it has no rule, and the interpreter runs all of
-  the program.
+  For each other row that `spinel` refuses, it has no rule, and the
+  interpreter runs all of the program.
 - `helpers` with modules (`helpers Format`) is not in the table. Its
   way in Sinatra is `include(*extensions)` in a class method. `spinel`
   refuses that call, and the `select` form has a rule for it
   (section 6.2).
+- The row of `helpers do ... end` is for a block in the compiled part:
+  an app in the modular style. `spinel` compiles the block that comes
+  through `helpers` when the call is in a class body (5b0d083b3a). The
+  example has that form (section 6.1). `docs/limitations.md` of Spinel
+  has the forms that `spinel` refuses. Examples:
+  - a block that reads a local variable around it
+  - a block with `attr_reader`, `include`, `define_method` or a
+    constant
+  - a call of `helpers` in a method or in a block
+- The program of that app loads `lib/spinatra.rb` and not
+  `lib/spinatra/main.rb`. With `lib/spinatra/main.rb`, `spinel`
+  refuses the block of an app in the modular style.
+- A `def` in a `proc`, in a lambda or in a block that a method stores
+  makes `spinel` refuse the `class_eval` in `helpers`, also in a
+  program that does not call `helpers`. The interpreter then runs all
+  of that program.
 - An Integer, a Symbol, `true`, `false` or `nil` as the value of `set`
   takes the way with a String. Each other value takes the way with
   `define_method`.

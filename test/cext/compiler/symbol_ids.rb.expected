@@ -11,3 +11,10 @@
 [:a]
 "TEXT"
 NoMethodError
+[:area, "area", 6]
+"wrong argument type nil (expected Symbol)"
+"wrong argument type false (expected Symbol)"
+"wrong argument type true (expected Symbol)"
+"wrong argument type Integer (expected Symbol)"
+"wrong argument type String (expected Symbol)"
+"wrong argument type SymbolShape (expected Symbol)"

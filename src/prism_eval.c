@@ -156,6 +156,11 @@ static int pev_eval_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
   if (!n->receiver || PM_NODE_TYPE(n->receiver) == PM_SELF_NODE || argc > 2) return 0;
   Mv r;
   if (!pev_eval(c, n->receiver, &r)) return 0;
+  if (c->own_calls) {
+    const pm_constant_t *nm = sp_pm_constant(c->parser, n->name);
+    int k = mv_call_index((const char *)nm->start, nm->length);
+    if (k >= 0 && c->own_calls[k]) c->own_call = 1;
+  }
   if (argc == 2) {
     int is_gsub = sp_pm_name_is(c->parser, n->name, "gsub");
     if ((is_gsub || sp_pm_name_is(c->parser, n->name, "sub")) && r.k == MV_STR && mv_ascii(r.s)) {

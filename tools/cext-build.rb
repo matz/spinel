@@ -71,7 +71,7 @@ module CextBuild
     inputs = recipe.fetch('sources').dup
     [[], ['-DSP_THREADS']].each do |variant|
       recipe.fetch('sources').each do |source|
-        deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, ['-std=c11', '-DSP_CEXT_RECORDER', "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
+        deps = CextRecord.command(*CextRecord.compile_with(compiler, source, ['-std=c11', '-DSP_CEXT_RECORDER', "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
         # a continuation ends in CRLF on Windows (the C compiler's output is
         # read as bytes there), and a backslash-CR would split as a file "\r"
         inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
@@ -83,6 +83,10 @@ module CextBuild
     bytes = JSON.generate(recipe).b
     bytes << JSON.generate(compiler).b
     bytes << CextRecord.command(*compiler, '--version').b
+    if recipe.fetch('sources').any? { |source| CextRecord.cxx?(source) }
+      cxx = CextRecord.cxx_compiler(compiler)
+      bytes << JSON.generate(cxx).b << CextRecord.command(*cxx, '--version').b
+    end
     inputs.uniq.sort.each do |path|
       bytes << path.b << "\0".b << File.binread(path) << "\0".b
     end
@@ -97,7 +101,7 @@ module CextBuild
     File.open(target + '.lock', 'w') do |lock|
       lock.flock(File::LOCK_EX)
       artifacts = %w[complete extension.a extension_mt.a manifest.json manifest_mt.json]
-      artifacts << File.join('load', recipe.fetch('require') + '.rb')
+      artifacts << File.join('load', recipe.fetch('require') + '.so.rb')
       complete = artifacts.all? { |name| File.file?(File.join(target, name)) }
       complete &&= File.read(File.join(target, 'complete')).strip == key
       unless complete
@@ -120,6 +124,9 @@ module CextBuild
               %w[literal_ids funcall_arities ivars evals].each do |field|
                 plain[field] = (plain.fetch(field) + manifest.fetch(field)).uniq.sort
               end
+              if manifest['link_flags']
+                plain['link_flags'] = plain.fetch('link_flags', []) | manifest['link_flags']
+              end
               plain['constant_reads'] ||= manifest['constant_reads']
               plain['spread_sends'] = true if manifest['spread_sends']
             else
@@ -128,7 +135,7 @@ module CextBuild
           end
           File.write(File.join(scratch, 'manifest.json'), JSON.pretty_generate(plain) + "\n")
           File.write(File.join(scratch, 'declarations.rb'), CextRecord.render(plain))
-          loader = File.join(scratch, 'load', recipe.fetch('require') + '.rb')
+          loader = File.join(scratch, 'load', recipe.fetch('require') + '.so.rb')
           FileUtils.mkdir_p(File.dirname(loader))
           FileUtils.cp(File.join(scratch, 'declarations.rb'), loader)
           File.write(File.join(scratch, 'complete'), key + "\n")
@@ -140,7 +147,7 @@ module CextBuild
       end
     end
     {'directory' => target, 'include' => File.join(target, 'load'),
-     'archive' => File.join(target, 'extension.a'), 'libs' => recipe.fetch('libs')}
+     'archive' => File.join(target, 'extension.a'), 'libs' => recipe.fetch('libs') + JSON.parse(File.read(File.join(target, 'manifest.json'))).fetch('link_flags', [])}
   rescue CextRecord::Refusal => error
     raise Refusal, error.message
   end
@@ -162,8 +169,10 @@ module CextBuild
       loader = File.join(root, recipe.fetch('require') + '.rb')
       FileUtils.mkdir_p(File.dirname(loader))
       archive = Pathname.new(File.join(out, name + '.a')).relative_path_from(Pathname.new(File.dirname(loader))).to_s
-      libs = recipe.fetch('libs').select { |l| l.start_with?('-l') }.map { |l| l.delete_prefix('-l') }.join(';')
-      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.rb'))
+      libs = result.fetch('libs').select do |lib|
+        lib.start_with?('-l') || lib.match?(/\A-Wl,-U,_[A-Za-z_][A-Za-z_0-9]*\z/)
+      end.map { |lib| lib.delete_prefix('-l') }.join(';')
+      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.so.rb'))
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)
     end

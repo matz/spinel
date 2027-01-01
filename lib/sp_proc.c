@@ -28,7 +28,8 @@ sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *)) { return sp_
    and calls this one where it does not; the archive calls it too. A call that
    enters the body this way passes it no block. */
 extern SP_TLS sp_Proc *_sp_proc_blk;   /* the generated unit's (spinel_rt.h) */
-sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+const sp_int sp_proc_noargs[16];
+sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, SP_PROC_NOARGS); return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
 /* A Proc as a boxed value: the program boxes one where it hands a proc on
    as a value, which allocated it already */
 sp_RbVal sp_box_proc(void *p) { return sp_box_obj(p, SP_BUILTIN_PROC); }
@@ -474,8 +475,9 @@ const char *sp_bm_desc_tpl(void *bmp) {
   const char *d = bm->desc_tpl + 1; void *self = bm->self;   /* (past the \x01 that marks it) */
   size_t cap = strlen(d) + 160, n = 0;
   char *out = (char *)malloc(cap);
+  if (!out) sp_oom_die();
   for (const char *p = d; *p;) {
-    char piece[160]; const char *add = NULL; size_t al = 0;
+    const char *add = NULL; size_t al = 0;
     if (*p == 2) {
       char *e; long id = strtol(p + 1, &e, 10);
       add = sp_class_display_fn ? sp_class_display_fn((sp_Class){(sp_int)id, NULL}) : "#<Class:0x0>";
@@ -484,15 +486,42 @@ const char *sp_bm_desc_tpl(void *bmp) {
     else if (*p == 3) {
       const char *e = strchr(p + 1, 4);
       size_t cl = e ? (size_t)(e - p - 1) : strlen(p + 1);
-      snprintf(piece, sizeof piece, "#<%.*s:0x%016llx>", (int)cl, p + 1, (unsigned long long)(uintptr_t)self);
-      add = piece; al = strlen(piece); p = e ? e + 1 : p + 1 + cl;
+      char tail[32];
+      size_t tl = (size_t)snprintf(tail, sizeof tail, ":0x%016llx>", (unsigned long long)(uintptr_t)self);
+      size_t need = 2 + cl + tl;
+      if (n + need + 1 > cap) {
+        cap = (n + need + 1) * 2;
+        char *nb = (char *)realloc(out, cap);
+        if (!nb) { free(out); sp_oom_die(); }
+        out = nb;
+      }
+      memcpy(out + n, "#<", 2);
+      memcpy(out + n + 2, p + 1, cl);
+      memcpy(out + n + 2 + cl, tail, tl);
+      n += need;
+      p = e ? e + 1 : p + 1 + cl;
+      continue;
     }
     else { add = p; al = 1; p++; }
-    if (n + al + 1 > cap) { cap = (n + al + 1) * 2; out = (char *)realloc(out, cap); }
+    if (n + al + 1 > cap) {
+      cap = (n + al + 1) * 2;
+      char *nb = (char *)realloc(out, cap);
+      if (!nb) { free(out); sp_oom_die(); }
+      out = nb;
+    }
     memcpy(out + n, add, al); n += al;
   }
   out[n] = 0;
-  if (bm->unbound && strncmp(out, "#<Method: ", 10) == 0) { memmove(out + 17, out + 10, n - 10 + 1); memcpy(out, "#<UnboundMethod: ", 17); }
+  if (bm->unbound && strncmp(out, "#<Method: ", 10) == 0) {
+    if (n + 8 > cap) {
+      cap = n + 8;
+      char *nb = (char *)realloc(out, cap);
+      if (!nb) { free(out); sp_oom_die(); }
+      out = nb;
+    }
+    memmove(out + 17, out + 10, n - 10 + 1);
+    memcpy(out, "#<UnboundMethod: ", 17);
+  }
   const char *r = sp_sprintf("%s", out);
   free(out);
   return r;

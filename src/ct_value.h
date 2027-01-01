@@ -21,7 +21,8 @@ typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, 
    object wherever the class body's code reads it (the place of a constant
    table an unrolled loop hands on, `T[1][2][:default]`). A value may hold
    it, and a node written for the value reads it again there; an operation
-   that would look at it answers 0 (mv_call), and so does a test of it. */
+   that would look at it answers 0 (mv_call), and so does a test of it.
+   i below 0: the object hidden local -i holds (CtVal.tmp). */
 
 /* MV_FLT: a Float, as its literal's text (s): handed on and stored, tested for truth and against nil. No arithmetic,
    no comparison and no text is made of one: an operation that would look at it answers 0. */
@@ -104,5 +105,8 @@ int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out);
    without looking at it ([], fetch, a Hash's key?, size, empty?, keys,
    values, first, last), and with one as the argument none */
 int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out);
+/* a number below MV_CALL_NAMES for each method name mv_call and mv_sub run, -1 for another name */
+enum { MV_CALL_NAMES = 128 };
+int mv_call_index(const char *name, size_t len);
 
 #endif

@@ -1554,7 +1554,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      it answers with its own, Object's or Kernel's method
      (ostruct_keeps_method) fall through to their generic handlers. */
   if (recv >= 0 && repr_of(c, recv).as_ty == TY_OPENSTRUCT) {
-    if (argc >= 1 && sp_streq(name, "dig")) {
+    if (argc >= 1 && is_dig_name(name)) {
       BopCtx x = { .id = id, .recv = recv, .name = name };
       return emit_op_hash_dig(c, &x, b);
     }
@@ -1682,7 +1682,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       case HVM_DEFAULT:
         /* {}.default (empty hash literal with unknown type) always returns nil; a
            boxed hash answers through its face row below, from the copy's default */
-        if (argc == 0 && rt != TY_POLY) {
+        if (argc == 0 && rt != TY_POLY && (ty_is_untyped(rt) || nt_is_hash_kind(nt_kind(nt, recv)))) {
           buf_puts(b, "sp_box_nil()");
           return 1;
         }

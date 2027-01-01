@@ -587,11 +587,16 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
 }
 /* `/`, the source and the options byte, in an `I` with the encoding as a String's: none for a BINARY one */
 void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int enc) {
-  if (enc > 2) mar_raise("NotImplementedError", "Marshal.dump of an EUC-JP or Windows-31J Regexp is not supported");
   if (enc != 2) sp_mar_b(b, 'I');
   sp_mar_b(b, '/'); sp_mar_bytes(b, src, len);
   sp_mar_b(b, (unsigned char)opts);
-  if (enc != 2) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, enc == 1 ? 'T' : 'F'); }
+  if (enc != 2) sp_mar_long(b, 1);
+  if (enc < 2) { sp_mar_sym_e(b); sp_mar_b(b, enc == 1 ? 'T' : 'F'); }
+  else if (enc > 2) {
+    const char *name = enc == 3 ? "EUC-JP" : "Windows-31J";
+    sp_mar_sym(b, "encoding");
+    sp_mar_w_string(b, name, strlen(name), 1, (void *)name);
+  }
 }
 void sp_mar_w_plain_head(sp_mar_buf *b, const char *cls, long nivar) {
   sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, nivar);
@@ -1295,8 +1300,17 @@ static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
   r->pos += (size_t)n;
   int opts = sp_mar_rb(r);
   /* (told before the source is compiled, which need not be valid in UTF-8) */
-  if (ivars && sp_mar_names_encoding(r))
-    mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+  if (ivars && sp_mar_names_encoding(r)) {
+    long count = sp_mar_rlong(r);
+    sp_mar_r_key(r);
+    sp_RbVal e = sp_mar_r(r);
+    const char *name = sp_rbval_string_bytes(e);
+    size_t len = name ? sp_str_byte_len(name) : 0;
+    int enc = len == 6 && !strcasecmp(name, "EUC-JP") ? 3 : len == 11 && !strcasecmp(name, "Windows-31J") ? 4 : 0;
+    if (!enc || count != 1 || !sp_marshal_v.regexp_new)
+      mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+    return r->objs[id] = sp_marshal_v.regexp_new(src, (sp_int)n, opts, enc);
+  }
   sp_RbVal v = sp_marshal_v.regexp_new ? sp_marshal_v.regexp_new(src, (sp_int)n, opts, ivars) : mk_nil();
   if (v.tag != SP_TAG_OBJ) mar_raise("ArgumentError", "unsupported type in Marshal.load");
   SP_GC_ROOT_RBVAL(v);
@@ -1400,8 +1414,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
           sp_marshal_v.arr_push(siv, sp_mar_r0(r));
           sp_marshal_v.arr_push(siv, sp_mar_r(r));
         }
-        int ok = 0;
-        if (nivar) { sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok); sp_mar_ob_note(r, inner, siv, sp_obj_cls_name_fn(inner.cls_id), 0); }
+        int ok = SP_MAR_BESIDE;
+        if (nivar) { sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok); sp_mar_ob_note(r, inner, siv, sp_obj_cls_name_fn(inner.cls_id), SP_MAR_BESIDE); }
         return inner;
       }
       /* (an instance of a subclass of Range: the instance variables around
@@ -1689,7 +1703,7 @@ static int sp_mar_copied(const sp_mar_rd *r, const void *p) {
 }
 /* The name k of a pair of object i, to set it alone: a Struct's loader takes one member by its ivar's name */
 static sp_RbVal sp_mar_ob_key(const sp_mar_rd *r, int i, sp_RbVal k) {
-  if (!r->ob_rec[i] || k.tag != SP_TAG_SYM || !sp_sym_name_fn) return k;
+  if (r->ob_rec[i] != 1 || k.tag != SP_TAG_SYM || !sp_sym_name_fn) return k;
   return mk_sym(mar_intern(sp_sprintf("@%s", sp_sym_name_fn((sp_sym)k.v.i))));
 }
 static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
@@ -1741,7 +1755,7 @@ static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
       sp_marshal_v.arr_push(again, sp_mar_dst_box(r, e));
     }
     if (again.tag == SP_TAG_NIL) continue;
-    int ok = 0;
+    int ok = r->ob_rec[i] == SP_MAR_BESIDE ? SP_MAR_BESIDE : 0;
     if (!r->ob_cn[i]) sp_marshal_v.plain_set(r->ob_v[i], again);
     else sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
   }
@@ -1894,7 +1908,7 @@ static void sp_mar_memo_refill(sp_mar_rd *r) {
       sp_marshal_v.arr_push(again, sp_mar_ob_key(r, i, sp_json_aref_fn(iv, j)));
       sp_marshal_v.arr_push(again, v);
     }
-    int ok = 0;
+    int ok = r->ob_rec[i] == SP_MAR_BESIDE ? SP_MAR_BESIDE : 0;
     if (again.tag != SP_TAG_NIL) sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
   }
 }

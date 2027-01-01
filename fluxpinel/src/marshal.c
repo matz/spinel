@@ -118,7 +118,7 @@ static int fx_marshal_set_load(sp_RbVal into, const sp_PolyArray *a) {
     FX_HOOKED({
       fx_ivar_set(into, sp_sym_intern("@ident"), sp_box_bool(1));
       fx_ivar_set(into, sp_sym_intern("@index"), sp_box_nil());
-      fx_ivar_set(into, sp_sym_intern("@hashes"), sp_box_poly_array(sp_PolyArray_new()));
+      fx_ivar_set(into, sp_sym_intern("@hashes"), sp_box_nil());
     });
   }
   const FxMethod *join = fx_find_method(fx_set_base(fx_class_of(into)), sp_sym_intern("join_member"));
@@ -204,12 +204,11 @@ static int fx_marshal_exc_field(sp_RbVal v, int i, sp_RbVal *out) {
    fields, the cause and the ivars. */
 static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
   sp_Exception *e = (sp_Exception *)v.v.p;
-  sp_RbVal f = sp_box_nil(), hv = sp_box_nil();
-  SP_GC_ROOT_RBVAL(hv);
-  if (fx_exc_has_holder(e)) hv = fx_ivar_holder(v);
-  const FxObject *h = fx_is_fx_object(hv) ? (const FxObject *)hv.v.p : NULL;
-  const FxClass *hc = h ? fx_class_of(hv) : NULL;
-  long n = h ? fx_marshal_nivars(hc, h) : 0;
+  sp_RbVal f = sp_box_nil();
+  sp_SymPolyHash *table = sp_ivtbl_get(e);
+  sp_PolyArray *pairs = table ? sp_bivar_tbl_pairs(table) : NULL;
+  SP_GC_ROOT(pairs);
+  long n = pairs ? (long)(pairs->len / 3) : 0;
   long more = n + (e->cause != NULL);
   for (int i = 0; i < FX_NEXC_FIELDS; i++) more += fx_marshal_exc_field(v, i, &f);
   sp_mar_w_exc_head(b, c->name, e, more);
@@ -222,7 +221,10 @@ static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
     sp_mar_sym(b, "cause");
     sp_mar_w(b, fx_exc_box(e->cause));
   }
-  if (n) fx_marshal_ivars(b, hc, h, n);
+  for (long i = 0; i < n; i++) {
+    sp_mar_sym(b, sp_sym_to_s((sp_sym)pairs->data[3 * i].v.i));
+    sp_mar_w(b, pairs->data[3 * i + 1]);
+  }
 }
 
 /* The ivars of a loaded exception, from the pairs of a. */
@@ -603,10 +605,32 @@ static sp_RbVal fx_marshal_each(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) 
   return v;
 }
 
+/* The runtime asks for one byte or a run of bytes up to the end of
+   the current record. Leave the next record in the stream. */
+static sp_int fx_marshal_fill(void *ctx, char *out, sp_int n) {
+  sp_RbVal src = *(sp_RbVal *)ctx, v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  int timed_io = src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_IO && src.v.p &&
+                 SP_ATOMIC_LOAD(&((sp_File *)src.v.p)->timeout, __ATOMIC_ACQUIRE) != 0;
+  if (n == 1 && !timed_io) {
+    FX_HOOKED(v = fx_send(src, "getbyte", 0, NULL));
+    if (v.tag == SP_TAG_NIL) return 0;
+    *out = (char)sp_poly_arg_int_chk(v);
+    return 1;
+  }
+  sp_RbVal len = sp_box_int(n);
+  FX_HOOKED(v = fx_send(src, "read", 1, &len));
+  if (v.tag == SP_TAG_NIL) return 0;
+  const char *s = sp_poly_arg_str_chk(v);
+  size_t got = sp_str_byte_len(s);
+  if (got > (size_t)n) sp_raise_cls("ArgumentError", "read returned too many bytes");
+  memcpy(out, s, got);
+  return (sp_int)got;
+}
+
 /* Marshal.dump(obj, limit = -1), Marshal.dump(obj, io, limit = -1),
    Marshal.load(source, proc = nil, freeze: false) and restore. A limit
-   is not modeled: the dump has no depth limit. A source that is no String
-   is read with its read method. */
+   is not modeled: the dump has no depth limit. */
 static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (FX_IS("dump")) {
     if (argc < 1 || argc > 3) fx_arity_error(argc, 1, 2, 0);
@@ -640,7 +664,18 @@ static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     SP_GC_ROOT_RBVAL(e.proc);
     sp_RbVal src = argv[0];
     SP_GC_ROOT_RBVAL(src);
-    if (!fx_is_string(src)) src = fx_send(src, "read", 0, NULL);
+    if (!fx_is_string(src)) {
+      sp_RbVal str = fx_try_convert_by(src, "to_str", "String", fx_is_string);
+      if (str.tag == SP_TAG_NIL) {
+        if (!fx_responds_to_conv(src, "getbyte") || !fx_responds_to_conv(src, "read"))
+          sp_raise_cls("TypeError", "instance of IO needed");
+        if (fx_find_hook(src, "respond_to?") ? fx_responds_to_conv(src, "binmode") : fx_responds(src, "binmode"))
+          fx_send(src, "binmode", 0, NULL);
+        *out = sp_marshal_load_io(&src, fx_marshal_fill, e.freeze || e.proc.tag != SP_TAG_NIL ? fx_marshal_each : NULL, &e);
+        return 1;
+      }
+      src = str;
+    }
     const char *s = sp_poly_arg_str_chk(src);
     if (e.freeze || e.proc.tag != SP_TAG_NIL) {
       *out = sp_marshal_load_each(s, (sp_int)sp_str_byte_len(s), fx_marshal_each, &e);

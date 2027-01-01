@@ -614,6 +614,10 @@ static inline int bop_is_array_pack_buffer(const char *name) {
    one lookup, so they cannot disagree about a call's count. The first row of `name`
    (its facts, flags and result, are the name's: every row of a name states the same), or NULL. */
 const BuiltinOp *bop_kernel_fn_named(const char *name);
+/* Is name a Kernel function that a method of the program's can call for its caller with the arguments it was given: one
+   that reads neither its caller's frame nor a block, but open, whose block is handed on (puts, format, rand, gets,
+   sleep, exit, system)? */
+int bop_kernel_fn_passed_on(const char *name);
 const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int stage);
 /* ...in order, for a check that walks them (builtin_ops_arity_check): row i, NULL past the last */
 const BuiltinOp *bop_kernel_fn_row(int i);
@@ -652,6 +656,10 @@ int bop_instance_answers(const char *name);
    `included`, ...) whose version entry falls back to super, the core's
    no-op (ver_named_kind). */
 int bop_class_answers(const char *name, int argc, int has_block);
+/* ...or a reader every class and module answers on itself that has no row there (`frozen?`, `ancestors`,
+   `method_defined?`), at argc arguments and with no block, whose call on the class is right as it is lowered: the else
+   arm of an entry over the program's later defs of it. */
+int bop_class_reader(const char *name, int argc);
 /* The builtin's own singleton `name` at argc arguments, for a program's def of it that runs after the call: what the
    call finds with no version of the program's run (BSA_*), and the facts a call to the builtin needs (BSF_*).
    BSA_YES: the builtin answers, and a call of it, as lowered, is right: a Kernel module function a row takes at argc

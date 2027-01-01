@@ -146,6 +146,11 @@ extern unsigned long g_nt_transient_edits;
 extern int g_nt_probe_depth;
 static inline unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
 static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
+/* The edits that count for what reads the tree's names and shape alone: not an int field's or a pass flag's, nor, outside a
+   probe, those a probe made and took back. A cache keyed on it keeps an_nt_in_probe beside it. */
+static inline unsigned long an_nt_shape_edits(const NodeTable *nt) {
+  return (an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
+}
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
@@ -257,6 +262,10 @@ enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4, NIE_GAP = 8 };
    (LocalVar.rest_elem_at): the first REST_ELEM_HEAD and the last
    REST_ELEM_TAIL. ELEM_ANY: an index not known, or past them. */
 enum { REST_ELEM_HEAD = 4, REST_ELEM_TAIL = 2, ELEM_ANY = -1000 };
+/* The frame a $_ local is of (LocalVar.is_lastline, a node's ll_local): a def or a class body, or the block of a
+   thread or a fiber. */
+enum { LL_DEF = 1, LL_BLOCK = 2 };
+
 typedef struct {
   char *name;       /* Ruby local name (without sigil) */
   char *wname;      /* (a parameter) the name the program wrote where a pass renamed it
@@ -471,7 +480,7 @@ typedef struct {
   int gvar_seeded; /* (globals) gvar_seeded_before_read's answer, asked once:
                       0 not asked yet, 1 a read can see its first nil, 2 a
                       non-nil value is written before anything can read it */
-  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it. */
+  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it: LL_DEF or LL_BLOCK. */
   unsigned char ver_cell; /* (globals) a version cell the call plan made
                              (ver_cell_node), not a global of the program's */
   int or_written; /* some write to this local is a `||=`, which can run before
@@ -560,7 +569,8 @@ typedef struct {
   int gets_default_proc;  /* the program writes default_proc= on this local (demr_note_default_procs) */
 } LocalVar;
 
-/* Record a binding's type. */
+#ifndef SP_CODEGEN_TU
+/* Record a binding's type (Layer 1 only; cg_type_mut == 0). */
 static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
   if (lv->type != t) {
     *(TyKind *)&lv->type = t;
@@ -573,6 +583,7 @@ static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
 static inline TyKind lv_set_type(LocalVar *lv, TyKind t) {
   return lv_set_storage_type(lv, t);
 }
+#endif
 static inline int lv_set_proc_ret(LocalVar *lv, int t) {
   if (lv->proc_ret != t) {
     *(int *)&lv->proc_ret = t;
@@ -1141,6 +1152,7 @@ typedef struct {
   unsigned char *cvar_nullable_int; /* the Integer or Float class variable can
                                        hold nil (an oint), as
                                        ivar_nullable_int for an ivar */
+  unsigned char *cvar_nullable_int_elem; /* NIE_ bits for numeric arrays */
   int ncvars, ccvars;
   char **readers;      /* attr reader method names (no '@') */
   int nreaders, creaders;
@@ -1248,6 +1260,9 @@ typedef struct {
                           (#class, inspect, name), like CRuby's hidden
                           singleton class. See singleton_visible_ci. */
   int sg_ndefs;        /* of an is_singleton_of class, the statements that put methods on it (Scope.sg_def) */
+  unsigned char sg_self;   /* 1: a class one of whose methods gives self accessors of its own (`class << self;
+                              attr_accessor :x; end`, register_self_accessors); 2: the singleton class made for that,
+                              of the class or of one below it, of any object they may run on */
   int kw_init;         /* Struct#keyword_init?: 0 unspecified (nil), 1 true,
                           -1 explicit false. */
   /* Native-bound class (Path B typed object): C-backed, declared by a package
@@ -1399,6 +1414,7 @@ typedef struct {
   int cmp_extended;     /* Comparable is on its singleton chain: `extend
                           Comparable` in a body, `include Comparable` in its
                           `class << self`, `K.extend(Comparable)` */
+  int enum_extended;    /* ...and Enumerable, the same ways */
   int enum_prepended;   /* its bodies `prepend Enumerable`: in front of the class itself */
   /* The attr_reader / attr_accessor names this class's own bodies declare,
      as against readers[], which also holds those a module it includes and a
@@ -1488,7 +1504,7 @@ typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inl
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
 typedef struct { char *name, *init; int slots, constants; int host_closed, host_errinfo; char **host_paths; int nhost_paths;
-                 int host_known; } CextExtension;
+                 int host_known; char **slot_names, **constant_names; } CextExtension;
 typedef struct { char *key; int kind, argc, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
 
@@ -1628,6 +1644,7 @@ typedef struct {
                         (LocalVar.obj_elem_may_nil); read through repr_of's
                         elem_nil_marked */
   int nil_fact_n;
+  unsigned nil_fact_gen; /* bumped each time nil_fact is rebuilt (analyze_nil.c) */
   unsigned char *unset_key_lit; /* [nil_fact_n] the Hash literals widened to boxed keys
                                    for a key that reads an unset ivar, which a later
                                    inference keeps (nil facts name no such key) */
@@ -1807,7 +1824,14 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
-                   ANameHash lits; } dsn;
+                   ANameHash lits;
+                   /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
+                      hands on, the calls that take a name which is no literal, and whether C or a script calls */
+                   ANameHash handed; int *by_name; int nby_name, by_name_cap, foreign;
+                   /* the sends given the names their method's callers write, how many each has, and the bodies
+                      taken back in by then (dsend_param_names_again) */
+                   struct { int id, n; } *by_param; int nby_param, by_param_cap, woken; } dsn;
+  ANameHash enum_again;   /* the names of methods whose super with no block is an Enumerator that calls them again (lower_builtin_supers) */
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
      set, or a computed name's list after its prefix and suffix filter),
@@ -1854,6 +1878,10 @@ typedef struct {
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
+  /* an alias of a method_missing defined under a condition was made a dispatcher of its own (cdef_alias_snapshot) */
+  int mm_alias_made;
+  /* a call on a class value had its unused `&b` taken off (desugar_class_value_unused_block) */
+  int cls_drops;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever
@@ -1974,6 +2002,7 @@ typedef struct {
   int *class_cname_slots, class_cname_cap, class_cname_n; /* c_name -> class index + 1 (comp_class_mangled_name_exists) */
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
   int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
+  int n_self_attrs;     /* the statements that give self accessors of its own, each a bit of _sp_sgdefs */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers
@@ -2072,7 +2101,6 @@ typedef struct {
   CextExtension *cext_extensions;
   int n_cext_extensions;
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
-  int kernel_ahead_calls;   /* desugar_kernel_name_ahead split a call: its arms are nodes made after the parse */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;
   int n_cext_classes;
@@ -2113,7 +2141,9 @@ typedef struct {
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
   const char **capt_names;
-  int ncapt, ccapt, capt_state;
+  unsigned char *capt_open;
+  int ncapt, ccapt, capt_state, capt_open_cap;
+  int class_copy_unsure_state; /* cplan_seal: 0 unsealed, 1 no TY_CLASS dup/clone, 2 has TY_CLASS dup/clone */
   /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
      #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
   int uses_time_conv;   /* a Time may be given an object's #to_r or #to_int (uses_rat_conv is set too) */
@@ -2723,6 +2753,8 @@ static inline int comp_node_plain(const Compiler *c, int id) {
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
 extern int g_cmr_opt;
+void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept through such a loop: forgotten, */
+int psb_no_hold(Compiler *c);    /* and whether each still holds */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_drop_typed(Compiler *c);
@@ -2789,7 +2821,9 @@ void comp_name_locals(Compiler *c, int from);
 /* Why a def of an object's own tests at its head whether it has run (its "sg_guarded"): the class's method of the name
    takes other parameters, or, where the class has none, Kernel's answers */
 enum { SG_GUARD_PARAMS = 1, SG_GUARD_KERNEL = 2, SG_GUARD_STRUCT = 4 };
+#ifndef SP_CODEGEN_TU
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
+#endif
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */
 
 /* If `id` is a ternary `cond ? A : B` -- an IfNode whose then- and else-clauses
@@ -2841,6 +2875,17 @@ int comp_lvw_first(Compiler *c, const char *name);
 int comp_mixes_in(Compiler *c, int m, int k, int prepends);   /* is module k m, or does m include it (prepends: or prepend it), through m's own mixins? */
 int comp_class_singleton_has_module(Compiler *c, int ci, int mod);
 int comp_class_singleton_has_comparable(Compiler *c, int ci);
+int comp_class_singleton_has_enumerable(Compiler *c, int ci);
+/* May `case k when M` (want: M's class, -1 for Comparable or -2 for Enumerable; label: the
+   `when` label's node) be answered by the class-match test of a Class
+   value? 1 only where some class has want on its singleton chain, and each
+   such class got it from an extend that has run, for certain, by the
+   label: a plain statement of the main file's top level, or of a named
+   class or module body that is one, before it. 0 in a program that may
+   change the test (an own extend, include, ===, method_missing, send,
+   class_eval, ..., any prepend or :=== symbol, or a constant written
+   twice or written and opened by a class or module header). */
+int comp_class_val_module_known(Compiler *c, int want, int label);
 int comp_class_extends_any(Compiler *c, int ci);
 int comp_lvw_next(const Compiler *c, int w);
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name);
@@ -3076,13 +3121,17 @@ int comp_iob_ty_signed(int t);
 int comp_iob_ty_reads_boxed(int t);
 
 /* Global variables and top-level constants. *_intern finds or creates. */
+#ifndef SP_CODEGEN_TU
 LocalVar *comp_gvar(Compiler *c, const char *name);
+#endif
 LocalVar *comp_gvar_intern(Compiler *c, const char *name);
 const char *comp_resolve_gvar(Compiler *c, const char *name); /* alias resolution */
 void comp_add_gvar_alias(Compiler *c, const char *from, const char *to);
 /* 1 for $VERBOSE and $DEBUG, the interpreter's flags: false before any write */
 int comp_gvar_is_interp_flag(const char *name);
+#ifndef SP_CODEGEN_TU
 LocalVar *comp_const(Compiler *c, const char *name);
+#endif
 int comp_const_tail_cands(Compiler *c, const char *nm, int **out);
 int comp_class_owned_const(Compiler *c, int k, const char *nm, const int *cands, int ncands);
 const LocalVar *const_aside_slot(Compiler *c, const char *nm, const char *tail);   /* compiler.c: a constant held aside (vpw_aside) */
@@ -3491,18 +3540,24 @@ int        class_value_reopened(Compiler *c, const char *name);
 int        reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own);   /* a reopening's copy of a Class or Module instance method, not its `def self.x` */   /* the `class Module` reopening, or -1 */
 int        class_reopen_own_cmethod(Compiler *c, int si);   /* scope si is either reopening's own copy of its method */
 int        module_const_class_cmethod(Compiler *c, int call, int ci, const char *name);   /* `Module.x`: Class's copy where both reopenings give x */
+#ifndef SP_CODEGEN_TU
 int        comp_attr_ivar_index(ClassInfo *ci, const char *base);
 int        comp_ivar_index(ClassInfo *ci, const char *name);  /* -1 if none */
+#endif
 /* The objects an ivar of a class can be held by (ClassInfo.ivar_side) */
 enum { IVS_INST = 1, IVS_CLASS = 2 };
 int        comp_ivar_intern(ClassInfo *ci, const char *name, int side); /* find or add, on side (IVS_*); returns index */
 int        comp_ivar_on(const ClassInfo *ci, int iv, int side);   /* is ivar iv held on side (IVS_*)? */
+#ifndef SP_CODEGEN_TU
 int        comp_inst_ivar_index(ClassInfo *ci, const char *name); /* an instance's field for name, -1 if none */
 int        comp_class_ivar_index(ClassInfo *ci, const char *name); /* the class object's own ivar, -1 if none */
+#endif
 int        comp_inst_ivar_count(const ClassInfo *ci);             /* how many ivars an instance lays out */
 int        comp_member_intern(ClassInfo *ci, const char *name);
 int        comp_member_index(ClassInfo *ci, const char *name);
+#ifndef SP_CODEGEN_TU
 int        comp_cvar_index(ClassInfo *ci, const char *name);  /* class var; -1 if none */
+#endif
 int        comp_cvar_intern(ClassInfo *ci, const char *name); /* find or add; returns index */
 int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the class whose slot holds @@name */
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
@@ -3652,7 +3707,6 @@ int        send_family_defined_anywhere(Compiler *c, const char *name);   /* ana
    inference is past its optimistic stage with no element seen. */
 int        comp_ary_root(Compiler *c, int cid);
 int        comp_ary_is_array_proper(Compiler *c, int cid);
-int        comp_implicit_to_ary_mi(Compiler *c, int site, int op, int cid);
 int        comp_ty_ary_root(Compiler *c, TyKind t);
 int        comp_ty_arysub_array(Compiler *c, TyKind t);
 /* Which of a method's visibilities make a String subclass answer it as its own: an
@@ -3991,6 +4045,8 @@ int        comp_plain_class(Compiler *c, int cid);    /* only Object's and Kerne
 int        comp_chain_includes_core(Compiler *c, int cid, const char *mod);   /* builtin module mod is among the class's ancestors */
 int        comp_const_path_on_math(Compiler *c, int par_id);   /* a path's parent is Math or a program class that includes it */
 TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm);   /* analyze_infer.c: Float::INFINITY, Process::WNOHANG; TY_UNKNOWN for none */
+const char *bca_binds(const NodeTable *nt, int id);   /* analyze_const.c: the constant a node binds, or NULL */
+int bca_hides_binding(const NodeTable *nt, int id);   /* ...and may a call bind one the text does not show? */
 const char *builtin_const_owner_at(int i);   /* analyze_infer.c: the builtins builtin_owners_of_const asks; NULL past the last */
 int        builtin_owner_named(const char *n);   /* is n one of builtin_const_owner_at's */
 int        builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm);   /* builtin_io_const_own by the receiver's name */
@@ -4027,6 +4083,7 @@ int        self_is_main_raw(Compiler *c, int node);
 int        self_class_body(Compiler *c, int node);
 int        sclass_self_target(Compiler *c, int node);
 int        attr_decl_call(Compiler *c, int id);
+const char *dm_decl_call(Compiler *c, int id);
 enum { VIS_DECL_NIL = 1, VIS_DECL_SYM, VIS_DECL_STR, VIS_DECL_ARRAY, VIS_DECL_SELF };
 int        vis_decl_call(Compiler *c, int id);
 int        vis_decl_class(Compiler *c, int id);   /* the class such a word acts on (a class body's, or a method body's word's), -1 for none */
@@ -4152,6 +4209,7 @@ int cg_static_class_path_pure(Compiler *c, int p);   /* static, already-defined 
 const char *sp_re_literal_error(const char *src, int len, int flags);   /* re_lit_check.c */
 /* Compile-time builtin/module class-match & ENV.delete block queries (analyze_util.c) */
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+int ty_matches_class_plain(Compiler *c, TyKind t, const char *cn, int mod, int exact);
 int builtin_reopen_includes_module(Compiler *c, int mod);
 int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
 int class_is_builtin_module_reopen(Compiler *c, int cid);
@@ -4217,6 +4275,7 @@ const char *comp_resolve_alias_ex(Compiler *c, int class_id, const char *name, i
    not a yield in a spliced context. */
 extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
 extern int g_scopes_settled;   /* analysis done: scope/class query caches may stay frozen */
+extern const char *g_ext_init_name;   /* --ext-init: emit library init instead of main */
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {
@@ -4265,10 +4324,16 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
       digested);
     - for a stamp that tells when the type moved;
     - for a report of what the analysis concluded. */
+#if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_SETTLED)
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
   return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
 }
+/* Whole-program settled type ignoring any active codegen view_push override. */
+static inline TyKind comp_ntype_unviewed(const Compiler *c, int id) {
+  return comp_node_in(c, id) ? c->ntype[id] : TY_UNKNOWN;
+}
+#endif
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);
 static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nilnarrow[id] : TY_UNKNOWN; }
 static inline TyKind comp_nilnarrow_of(const Compiler *c, int id) {
@@ -4314,6 +4379,7 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
   return h;
 }
 
+#ifndef SP_CODEGEN_TU
 static inline TyKind comp_set_ntype(Compiler *c, int id, TyKind t) {
   /* An independent arm check can replay inference inside an outer
      binding. Its snapshot and restore address the same visible slot. */
@@ -4324,6 +4390,7 @@ static inline TyKind comp_set_ntype(Compiler *c, int id, TyKind t) {
   if (*slot != t) { *slot = t; comp_touch_node(c, id); }
   return t;
 }
+#endif
 static inline char comp_set_empty_arr_recv(Compiler *c, int id, char v) {
   if (c->empty_arr_recv[id] != v) { ((char *)c->empty_arr_recv)[id] = v; comp_touch_node(c, id); }
   return v;
@@ -4372,7 +4439,9 @@ static inline TyKind comp_set_nilnarrow(Compiler *c, int id, TyKind t) {
 /* repr.c: the representation decisions the inline readers below defer to */
 int repr_value_obj(const Compiler *c, TyKind t);
 
-/* A node's type here (the other reader is comp_ntype_settled, above). */
+#ifndef SP_CODEGEN_TU
+/* A node's type here (the other reader is comp_ntype_settled, above).
+   Hidden in codegen TUs (cg_comp_ntype == 0); emitters use repr_of(). */
 static inline TyKind comp_ntype(const Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* (the node's type is its scope's slot: noted for infer_type's memo) */
@@ -4383,6 +4452,7 @@ static inline TyKind comp_ntype(const Compiler *c, int id) {
   }
   return comp_ntype_settled(c, id);
 }
+#endif
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,
    not a heap pointer). See detect_value_types / reference_legacy_value_type_logic. */

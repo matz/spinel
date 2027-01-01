@@ -1,10 +1,15 @@
 ["abcdefghijklmnopqrstuvwxyzabcd", 30, "ASCII-8BIT"]
 ""
+"aaa"
+""
+4096
+"negative string size (or size too big)"
 [97, 98]
 4
 ["idmmn", true]
 "hello"
 FrozenError
+[true, "startabc"]
 ["buffered", 8]
 ["ASCII-8BIT", 0]
 4294967295

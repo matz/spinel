@@ -28,12 +28,13 @@ static int fx_is_exc_class(const FxClass *k) {
   return 0;
 }
 
-/* The runtime asks for the superclass of a class of the program by name:
-   a class of Fluxpinel, else a class of the kernel. */
+/* The runtime asks for the superclass of an exception class of the program by
+   name: a class of Fluxpinel, else a class of the kernel. Another class has no
+   answer: the runtime reads an object of a class with one as an exception. */
 static const char *fx_exc_parent(const char *name) {
   FX_ANCESTRY_LOCK();
   FxClass *k = fx_class_named_any(name);
-  const char *parent = k && k->super ? k->super->name : NULL;
+  const char *parent = k && k->super && fx_is_exc_class(k) ? k->super->name : NULL;
   FX_ANCESTRY_UNLOCK();
   if (k && k->cls_id >= FX_CLS_BASE) return parent;
   return fx_kernel_hooks.exc_parent ? fx_kernel_hooks.exc_parent(name) : NULL;
@@ -339,11 +340,15 @@ static void fx_exc_given_bt(sp_RbVal e, int argc, sp_RbVal *argv) {
   fx_send(e, "set_backtrace", 1, argv + 2);
 }
 
-/* The exception of a raise of the class klass: the klass.exception of the
-   program, where it has one, else klass.new. argv[1] is the message. */
+/* A raise of a class uses its exception method. The builtin exception
+   creates the instance without calling an override of new. */
 static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv) {
-  const char *name = fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")) ? "exception" : "new";
-  return fx_send(klass, name, argc >= 2 ? 1 : 0, argv + 1);
+  int n = argc >= 2 ? 1 : 0;
+  if (fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")))
+    return fx_send(klass, "exception", n, argv + 1);
+  FxClass *k = fx_class_value(klass);
+  if (fx_kernel_cls(k->cls_id)) return fx_send(klass, "new", n, argv + 1);
+  return fx_exc_new(k, n, argv + 1, NULL);
 }
 
 /* Raises the exception that a raise of a, an exception or its class, gives.
@@ -451,13 +456,13 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
    name with its dot, `&.` or `::`; it finds the node of the raise through
    RubyVM. The walker has the node: the landing (fx_bt_land) notes the node
    of the innermost frame on the exception, in its ivar table under a name
-   with no @, which no program reads and which goes with the exception;
-   clone and dup copy it. */
+   that the lists of the table leave out (sp_bivar_marker_p) and that goes
+   with the exception; clone and dup copy it. */
 
 static sp_sym fx_mark_key(void) {
   static sp_sym key;
   static int made;
-  if (!made) { key = sp_sym_intern("fx.raise_node"); made = 1; }
+  if (!made) { key = sp_bivar_marker_of(sp_sym_intern("fx.raise_node")); made = 1; }
   return key;
 }
 
@@ -484,25 +489,6 @@ static const pm_node_t *fx_mark_node(const sp_Exception *e) {
   sp_RbVal v = t && sp_SymPolyHash_has_key(t, fx_mark_key()) ? sp_SymPolyHash_get(t, fx_mark_key()) : sp_box_nil();
   sp_ivtbl_tables_unlock();
   return v.tag == SP_TAG_INT ? (const pm_node_t *)(intptr_t)v.v.i : NULL;
-}
-
-static void fx_mark_copy(const sp_Exception *from, sp_Exception *to) {
-  const pm_node_t *n = fx_mark_node(from);
-  if (n) fx_mark_note(to, n);
-}
-
-/* The mark and the ivars of the exception from go to its copy to. */
-static void fx_exc_copy_state(sp_RbVal from, sp_RbVal to) {
-  SP_GC_ROOT_RBVAL(from);
-  SP_GC_ROOT_RBVAL(to);
-  fx_mark_copy((const sp_Exception *)from.v.p, (sp_Exception *)to.v.p);
-  sp_RbVal names = fx_send(from, "instance_variables", 0, NULL);
-  SP_GC_ROOT_RBVAL(names);
-  for (sp_int i = 0; i < sp_poly_length(names); i++) {
-    sp_RbVal args[2] = { sp_poly_arr_get(names, i), sp_box_nil() };
-    args[1] = fx_send(from, "instance_variable_get", 1, args);
-    fx_send(to, "instance_variable_set", 2, args);
-  }
 }
 
 /* The name that the node n reads, for the search of the node of the error:
@@ -592,6 +578,41 @@ static int fx_mark_span(const pm_node_t *t, const FxSource *src, const uint8_t *
   return 1;
 }
 
+static const FxSource *fx_mark_source(const sp_Exception *e, int location, const uint8_t **from, const uint8_t **to) {
+  const pm_node_t *at = fx_mark_node(e);
+  if (!at) return NULL;
+  const pm_node_t *t = fx_mark_target(at, e->xname);
+  /* An explicit location carries no name to pick a component of a path. */
+  if (!t || (location && PM_NODE_TYPE_P(t, PM_CONSTANT_PATH_NODE))) return NULL;
+  const FxSource *src = fx_source_of(t);
+  if (!src->file || !fx_mark_span(t, src, from, to) || memchr(*from, '\n', (size_t)(*to - *from))) return NULL;
+  return src;
+}
+
+/* ErrorHighlight.spot uses the same node as the detailed message.
+   Only the innermost location has a recorded node. */
+__attribute__((used)) sp_RbVal fx_error_spot(sp_RbVal exc, sp_int location) {
+  if (!fx_is_exc(exc)) return sp_box_nil();
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(exc);
+  const sp_Exception *e = exc.v.p;
+  const uint8_t *from, *to;
+  const FxSource *src = fx_mark_source(e, location, &from, &to);
+  if (!src) return sp_box_nil();
+  const uint8_t *ls = from;
+  while (ls > src->start && ls[-1] != '\n') ls--;
+  int line = pm_newline_list_line_column(&src->newline_list, from, src->start_line).line;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_int(line));
+  sp_PolyArray_push(a, sp_box_int(from - ls));
+  sp_PolyArray_push(a, sp_box_int(to - ls));
+  sp_RbVal text = fx_new_string(src->start, (size_t)(src->end - src->start));
+  SP_GC_ROOT_RBVAL(text);
+  sp_PolyArray_push(a, text);
+  return sp_box_poly_array(a);
+}
+
 /* The mark of e for its detailed message, or NULL: an empty line, the line
    of the raise and the carets, when the mark is on one line of ASCII, as
    error_highlight writes it. With hl, the two lines are bold. Code from a
@@ -599,15 +620,9 @@ static int fx_mark_span(const pm_node_t *t, const FxSource *src, const uint8_t *
    reads the file of the raise back, and marks a string only where
    RubyVM.keep_script_lines kept it, which Fluxpinel has no RubyVM for. */
 static const char *fx_mark_text(const sp_Exception *e, int hl) {
-  const pm_node_t *at = fx_mark_node(e);
-  if (!at) return NULL;
-  const pm_node_t *t = fx_mark_target(at, e->xname);
-  if (!t) return NULL;
-  const FxSource *src = fx_source_of(t);
-  if (!src->file) return NULL;
   const uint8_t *from, *to;
-  if (!fx_mark_span(t, src, &from, &to)) return NULL;
-  if (memchr(from, '\n', (size_t)(to - from))) return NULL;
+  const FxSource *src = fx_mark_source(e, 0, &from, &to);
+  if (!src) return NULL;
   const uint8_t *ls = from, *le = to;
   while (ls > src->start && ls[-1] != '\n') ls--;
   while (le < src->end && *le != '\n') le++;
@@ -752,7 +767,7 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal c = fx_exc_box(name[0] == 'c' ? sp_exc_clone(e) : sp_exc_dup(e));
     SP_GC_ROOT_RBVAL(c);
-    fx_exc_copy_state(r, c);
+    sp_bivar_copy(r, c);   /* (the mark too; a frozen copy takes them) */
     *out = c;
     return 1;
   }
@@ -871,12 +886,7 @@ static void (*fx_exc_copy_kernel)(void *, void *);
 
 static void fx_exc_copy_hook(void *from, void *to) {
   if (fx_exc_copy_kernel) fx_exc_copy_kernel(from, to);
-  FX_HOOKED({
-    if (fx_exc_has_holder(from))
-      fx_exc_copy_state(fx_exc_box((sp_Exception *)from), fx_exc_box((sp_Exception *)to));
-    else
-      fx_mark_copy((const sp_Exception *)from, (sp_Exception *)to);
-  });
+  FX_HOOKED(sp_bivar_copy(fx_exc_box((sp_Exception *)from), fx_exc_box((sp_Exception *)to)));
 }
 
 static void fx_exc_hooks(void) {

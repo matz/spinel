@@ -223,8 +223,8 @@ keep some of the rules:
   receiver (sources 1 and 2 of section 3.2) answered while a generated
   wrapper fits it (a shadow). A core method that calls one `sp_poly_*`
   function (sources 3 and 4) is no shadow: it is the runtime of spinel too.
-  `tools/shadowed_known.txt` lists the shadows that are known, and the
-  list only shrinks. A line with no reason is a method to remove. A line
+  `tools/shadowed_known.txt` lists the shadows that are known. A line
+  with no reason is a method to remove. A line
   with a reason names what the row lacks for the walker (`$~`, the
   identity of the receiver, a form with more arguments): the method stays
   until spinel gives it, and the reason is the text of a spinel issue.
@@ -473,9 +473,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`sp_fiber_current`). A fiber that Fluxpinel did not start is a root fiber,
   and it shares the frame stack of the main program. The runtime swaps
   the GC roots and the rescue handlers itself.
-- **Stack size.** Fluxpinel asks the runtime for fiber stacks of 1 MB, the size
-  that codegen asks for an unoptimised build. The walker uses more C stack
-  for each Ruby call than AOT code does.
+- **Stack size.** Fluxpinel requests 8 MiB per fiber stack on 64-bit targets
+  and 1 MiB on 32-bit targets. Recursive calls through a block keep several
+  walker frames live per Ruby call. `SPINEL_FIBER_STACK` overrides the request.
 - **Runtime variant.** spinel links a program that uses threads with the
   threaded runtime (`libspinel_rt_mt.a`, `-DSP_THREADS`). Only that
   variant has the full scheduler: `sleep` and I/O park a green thread,
@@ -533,7 +533,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
 - **One constant pool.** Each file has a prism parser of its own. A node
   names a local, a method or a constant by an id in the constant pool of
   its parser, so all the parsers share one pool (`L.pool`). The pool only
-  grows, and an id stays valid.
+  grows, and an id stays valid. Once the parse finishes, the source keeps
+  the newline offsets, starting line and encoding. Fluxpinel releases the
+  parser before calling `Warning.warn`.
 - **File of a node.** A source keeps its bytes, and a node points into
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
@@ -571,10 +573,14 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     version that has the file. The lib directory joins `$LOAD_PATH`, so
     the other files of the gem load from it. For a file that no
     `lib` has, the search takes the require paths of each gem from the
-    `# stub:` line of its gemspec (`lib/concurrent-ruby`). The search reads
-    no Gemfile. A binary of `xpin compile` does not search: the
-    build finds the gems, and the binary has their files (section
-    3.3.21).
+    `# stub:` line of its gemspec (`lib/concurrent-ruby`). After a
+    `require "bundler/setup"` (`lib/bundler/setup.rb`), the search reads
+    the directories of the gems that `Gemfile.lock` names and no others.
+    It stays the last step of a require, so a library of spinel or of
+    Fluxpinel comes before a gem of the lock. A binary of `xpin compile`
+    does not search: the build finds the gems, and the binary has their
+    files (section 3.3.21). `Bundler.require` reads
+    `.bundle/spinel.require`, which `xpin bundle` writes (section 3.3.20).
   - Any other name is a LoadError. spinel refuses it at compile time under
     `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in
@@ -775,7 +781,8 @@ work that each call does again on each run:
   at the end of a chain pays for each comparison before it.
   `fx_fast_call` answers the commonest calls first, by the Symbol: the
   operators of two Integers or two Floats, `Integer#[]`, `==` and `===`
-  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length` and `Hash#[]`.
+  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length`, `Hash#[]`
+  and `String#<<` with a String argument.
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.
@@ -977,7 +984,7 @@ The archive has its spinel in `deps/spinel` and its libraries in
 
 rbenv installs Fluxpinel as a version of Ruby, as it does mruby and
 PicoRuby. RubyGems and Bundler are not a part of the install: a library
-comes as a package of spin.
+comes as a package of spin, and CRuby installs the gems of a Gemfile.
 
 - **The definition.** ruby-build reads a definition, a file of shell,
   for each version. rbenv adds the directory `share/ruby-build` of each
@@ -1030,7 +1037,7 @@ The build kit is the set of files that such a build needs.
 - **No CRuby.** The interpreter runs the tools of the kit, as the second
   stage of a bootstrap build does (section 3.3.11).
 - **A build with `EMBED=1` has no kit.** `xpin build` prints one line
-  there and exits with status 2.
+  there and exits with status 2. `xpin bundle` needs no kit and runs.
 - `xpin doctor` tells whether the C compiler and `kit.conf` are there.
 
 ### 3.3.15 xpin build
@@ -1343,7 +1350,7 @@ such method from the source, and runs it on the native object.
 - **`make host`.** A host build of the Makefile has no
   `fx_kernel_sources`, and no fill.
 
-### 3.3.20 xpin init, xpin add and xpin console
+### 3.3.20 xpin init, xpin add, xpin console and xpin bundle
 
 - **`xpin init` and `xpin add`.** The spin of the build kit does the
   work (`lib/fluxpinel/xpin/spin.rb`), so `spin.toml` and `spin.lock`
@@ -1366,6 +1373,15 @@ such method from the source, and runs it on the native object.
   - `ARG` is an option of IRB.
 - **The check.** `test/xpin.rb` runs the three commands. A session of
   IRB reads its lines from stdin there.
+
+`xpin bundle` (`lib/fluxpinel/xpin/bundle.rb`) runs a script in the `ruby`
+of `PATH`, which must be CRuby. CRuby's Bundler reads the `Gemfile`, and
+the script writes `.bundle/spinel.require` beside it: a line with the
+version of the format and the name of the `Gemfile`, then the name, the
+groups and the `require:` of each gem. It reads the text of the `Gemfile`
+with prism first, and stops at the forms whose gems can change while the
+`Gemfile` does not; the check is not complete. `Bundler.require`
+(`lib/bundler/setup.rb` and `lib/bundler/require_file.rb`) reads the file.
 
 ### 3.3.21 xpin compile
 
@@ -1607,10 +1623,9 @@ spinel refuses. spinel compiles the rest of the program. With no
     block with a `redo` and a `begin` with a `retry` are such loops.
   - A block of the place writes such a local.
   - The place gives such a local a Proc or a Method, such as `-> { }`,
-    or another local with such a value. The interpreter does not call a
-    Proc of the compiled part. The check reads the text of the place
-    only. It does not see a Proc that comes through a parameter or from
-    a call.
+    or another local with such a value. The check reads the text of the
+    place only. It does not see a Proc that comes through a parameter or
+    from a call.
 - **The text needs the place.** `eval_with.rb` also leaves a node whose
   text has one of these:
   - a `yield`, or a block parameter of the method
@@ -1782,6 +1797,11 @@ spinel refuses. spinel compiles the rest of the program. With no
     its names. The `eval` gets each local of the place: the locals of
     the method and of the blocks around the place. A local that the
     place writes only after the call is `nil`, as in CRuby.
+  - The template has the block of the method of the place, so a
+    `yield` of a layout works. The call of the interpreter is
+    `Fluxpinel.eval_with_block` (section 3.6.5). The rule gives it a
+    Proc that yields: `proc { |*a, **k| yield(*a, **k) }`, or `nil`
+    with no block. A place in no `def` has no block.
   - The rule leaves these forms, and the interpreter then runs all of
     the program:
     - a `binding` in a local, or as an argument of another call
@@ -1803,13 +1823,13 @@ spinel refuses. spinel compiles the rest of the program. With no
     result that is not the result of CRuby, with no error:
     - A write of a local in the template does not change the local of
       the method.
-    - `block_given?` is false, and `__method__` is `nil`.
+    - `__method__` is `nil`.
     - A global variable of the program is `nil`, but the ones that the
       two parts share (`eval_with.rb`).
     - A block that the method keeps and calls later sees the value of
       a local at the call.
   - These cases stop with an error:
-    - `yield` and `return` (`LocalJumpError`)
+    - `return` (`LocalJumpError`)
     - a class variable (`NameError`)
     - a write of an instance variable that the compiled class names
       (`NotImplementedError`)
@@ -2147,7 +2167,9 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a Random and a Proc keep their ivars in the map of the runtime
   (`sp_bivar_set`), as in a program that spinel compiles. The map does
   not keep the value alive. `dup`, `clone` and `Hash#merge` copy the
-  ivars. A write to a frozen value (an Integer, a Symbol) raises
+  ivars, and so does `**h` alone into `**k`, an empty h too, except where
+  a method that CRuby writes in C is between (`Method#call`,
+  `public_send`, `instance_exec`): it drops an empty one. A write to a frozen value (an Integer, a Symbol) raises
   FrozenError.
 
 ### 3.4.1 Struct, Data and anonymous classes
@@ -2475,11 +2497,16 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
     write of one of them stays in the code.
   - `path` and `line` name the place in a backtrace.
   - Each call parses the String again, as `eval` does.
+- `Fluxpinel.eval_with_block(recv, scope, src, names, values, path,
+  line, block)` does the same, and the code has a block. `block` is a
+  Proc or `nil`. A `yield` of the code calls the Proc, and
+  `block_given?` tells whether it is there. The Proc can be one of
+  compiled code or one of a script.
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
-A Proc or a block of a script can end a run of `load`, `eval`, `call`
-or `eval_with` with a jump: a `return` from the method of the script
+A Proc or a block of a script can end a run of `load`, `eval`, `call`,
+`eval_with` or `eval_with_block` with a jump: a `return` from the method of the script
 that made it, or a `break` from the call that passed the block. The
 frames of the kernel are between the run and the place where the jump
 ends.
@@ -2844,6 +2871,19 @@ owns the socket, and gives each line to the session.
     - `undef` and `remove_method`
     - `prepend`, `include` and `extend`: each method of the module counts,
       also a method that the script defines in the module later
+  - A method of the kernel can make the change for the script. Its text
+    goes to the interpreter with `xpin compile --select`. Such a change
+    asks too:
+    - `include` or `prepend` of a module that the script gives
+      (`def self.helpers(m) = include(m)`), a module of the script or of
+      the kernel
+    - `define_method` and the like with a name that the script gives (the
+      `set` of Sinatra)
+    - The change counts as one of the script when an argument of the call is
+      no literal and no constant, and a script called the method
+      (`fx_host_given`). The value can come from the kernel all the same
+      (`def self.quiet = set(:klass, 1)`, called by a script): that is an
+      error too.
   - A change is an error when it replaces or hides a method that the class
     has:
     - a method from the source of the kernel: from the class, a
@@ -2853,14 +2893,22 @@ owns the socket, and gives each line to the session.
     - a method from a builtin class (`==`, `to_s`)
   - A `def` of the top level is an error when the kernel has a top-level
     method of that name.
+  - A method that the run made is not compiled: a second `set` of a new name
+    is no error.
   - A new name is no error, and an `include` of a module whose methods are
     all behind the methods of the class is none. A class of the script
     under a class of the kernel can define each method. A hook that does
     nothing in CRuby (`inherited`, `method_added`) can be defined too.
   - The code of the kernel itself is no error (`fx_host_own_code`):
     - a file that spinel compiled, when a script loads it and its content
-      is the same (`sp_ext_compiled_source`)
-    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes
+      is the same (`sp_ext_compiled_source`, and `fx_host_kernel_file` for a
+      file of which `xpin compile --select` gave spinel a changed copy)
+    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes,
+      where no script gives the name or the module. This one gives a
+      different result with no message: when the kernel itself calls
+      `helpers` or `set` and hides a compiled method, compiled code keeps
+      the old method. A method that a script wrote in the module is an
+      error here too.
     - a package of spinel, `lib/` of Fluxpinel, and the libraries of
       `--irb`
   - **A builtin method.** The same changes are an error on a builtin class
@@ -2899,18 +2947,29 @@ owns the socket, and gives each line to the session.
     the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
     It costs one test of a flag, which the first class of this kind sets.
   - No check is there for `to_s`, `inspect`, `==`, `===` and `<=>` (and `<`
-    and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
-    of a String): a hook of the runtime runs the method of the script.
+    and its kin of a String or a Time, and `<<` of a String), nor for the
+    `hash` and `eql?` of a key: a hook of the runtime runs the method of the
+    script.
   - These run the builtin method, and give no error:
-    - a call on what `dup`, `clone` or `-s` makes of a String, and one by a
-      Method object (`s.method(:size).call`)
     - a call in a package of spinel (`set`, `json`), as CRuby has most of
       them in C
     - a method that a builtin one is made of (an `each` of the class under a
       method of Enumerable is told: `x.each_slice(2)`)
-    - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
-      pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
-      a key of a Hash
+  - Where no call names the method, the runtime checks at its own place: a
+    pattern (`deconstruct`, `length` and `[]`, or `deconstruct_keys`, `key?`
+    and `[]`: `sp_ext_sub_pattern`), `dig`, `inject(:+)`, `[*h]` (`to_a`) and
+    `f(&x)` (`to_proc`). `x.method(:size)` is checked as a call of `method`
+    and of `size`.
+    A String that equals a key of a Hash or another element of an Array of
+    Strings (`uniq`, `&`, `|`, `-`) is checked for `eql?`, and one in
+    `["b", s].max` for `<=>`, where CRuby runs them.
+  - The keywords of `**h` alone are a copy of h, of the class of h, as in
+    CRuby (`sp_ext_sub_kwrest`), so that a call on `**k` is checked as any
+    other. An empty h is no argument, and `**k` is of its class all the same
+    (`L.kwnone`). `{ **h }` and `f(c: 1, **h)` are a plain Hash, in CRuby too. A
+    `**k` that only Symbol keys reach is a copy with no class, and the call
+    that passes `**h` is checked as in the next but one item: `**k` that is
+    kept (`@opts = k`) is an error there.
   - A String is checked where the call is, also in a parameter that only
     Strings reach: the bytes that a call reads lead back to the object
     (`sp_ext_sub_text`).
@@ -2934,9 +2993,34 @@ owns the socket, and gives each line to the session.
       it is an error as one that the method keeps.
     - The changes of a method that answers something else, or that raises,
       stay in the copy, as with a plain Array.
+    - It can ask the copy something that the object answers otherwise:
+      `NotImplementedError`, "... can ask it whether it is a Comparable,
+      which a plain Array answers otherwise: give it a plain Array (to_a)"
+      (`ext_asks_copy`, `fx_ext_sub_asked`). `class` is always so, but where
+      it is only compared with a class that AOT code names, `instance_of?`
+      and that comparison are so for the builtin superclass alone. `is_a?`,
+      `===` and `when` are so where the script's class has the module (or
+      is under the class) and its builtin superclass does not, also with a
+      module that is a parameter of the method. `respond_to?(:size)` is so
+      where the answer differs, and an instance variable where the object
+      has it.
+    - Where the module is neither a constant nor such a parameter, each
+      object of a script's class is an error, also where the answer would be
+      the same (the module is `Array`): it can be the class of the object.
   - A plain Array or Hash passes as before.
+  - An object that AOT code has as itself (boxed, a String, an Array or Hash
+    of mixed elements) answers for its own class: `class`, `is_a?`, `===`,
+    `case`, `instance_of?`, `superclass`, `dup` and `clone`, and the instance
+    variables. The runtime asks Fluxpinel for them (`sp_ext_cls_name_fn`,
+    `sp_ext_cls_super_fn`, `sp_ext_cls_le_fn`, `sp_ext_object_fn`). The same
+    hooks answer for an object of any other class of the script. Where AOT
+    code asks this of a String or an Array of mixed elements that is in no
+    variable, and it is such an object, it is a `NotImplementedError`: "put
+    it in a local variable first".
   - A method that only the script's class has (`Title#shout`) is a
     NoMethodError in AOT code, and `respond_to?` answers false there.
+    This is so for every class of the script, one under Array, Hash, String
+    or Time as well as one under Object.
 
 ### 5.2 eval
 

@@ -338,6 +338,8 @@ static int node_is_oint_call_user(Compiler *c, const NodeTable *nt, int node, co
         an_dispatch_hands_block_nil(c, node, dcid, dmi, nm)) { *ans = 1; return 1; }
   }
   if (mi >= 0 && ty_is_untyped(c->scopes[mi].ret)) { *ans = nullable_int_value(c, node); return 1; }
+  /* (the call of one initialize is of a C void function, though a subclass's own, never built, answers nil) */
+  if (mi >= 0 && kp->dispatch == CP_DIRECT && scope_is_initialize(&c->scopes[mi]) && method_is_void(&c->scopes[mi])) { *ans = 0; return 1; }
   if (mi >= 0 && dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) { *ans = 1; return 1; }
   if (r < 0) {
     Scope *self = comp_scope_of(c, node);
@@ -1105,7 +1107,7 @@ int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, 
   return nt_is_cond_kind(k) || k == NK_CaseNode || k == NK_CaseMatchNode ||
          k == NK_OrNode || k == NK_AndNode || k == NK_ParenthesesNode ||
          k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_YieldNode ||
-         k == NK_CallNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+         k == NK_CallNode || nt_is_super_kind(k) || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
          nt_is_write_kind(k);
 }
 

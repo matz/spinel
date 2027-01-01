@@ -20,3 +20,12 @@ true
 "Hash"
 "Class"
 "Module"
+["ClassScope::Parent", "ClassScope::Parent", false, false]
+["ClassScope", "ClassScope", false, false]
+["String", "String", false, false]
+["#<Class:0x>", "Class", false, false]
+["#<Class:0x>", "Module", false, false]
+true
+true
+true
+true

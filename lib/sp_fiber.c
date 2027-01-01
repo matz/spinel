@@ -242,6 +242,7 @@ void *sp_exc_ctx_new(void);
 void sp_exc_ctx_free(void *p);
 void sp_exc_ctx_save(void *p);
 void sp_exc_ctx_load(void *p);
+void sp_exc_ctx_keep_cext(void *p);
 void *sp_re_slot_new(void);   /* sp_re.c: a fiber's own `$~` */
 void sp_re_slot_free(void *p);
 void sp_re_slot_save(void *p);
@@ -903,6 +904,9 @@ void sp_sigpipe_default(void) {
   sa.sa_handler = sp_sigpipe_nothing;
   sigemptyset(&sa.sa_mask);
   sa.sa_flags = SA_RESTART;
+#ifdef SA_ONSTACK
+  sa.sa_flags |= SA_ONSTACK;
+#endif
   sigaction(SIGPIPE, &sa, NULL);
 #endif
 }
@@ -1591,6 +1595,7 @@ else{f->raised=1;f->raised_cls=_cc;f->raised_msg=sp_exc_cur_msg();f->raised_obj=
   if(!home||home==f)home=sp_sched_home_fiber();
   home->resumed_value=f->yielded_value;
   sp_fiber_re_switch(f,home,0);
+  if(f->exc_ctx)sp_exc_ctx_keep_cext(f->exc_ctx);
   if(home->exc_ctx)sp_exc_ctx_load(home->exc_ctx);
   sp_fiber_restore_roots(home);
   sp_fiber_current=home;

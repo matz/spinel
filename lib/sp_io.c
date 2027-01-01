@@ -18,6 +18,7 @@
 #include "sp_net.h"
 #include "sp_str.h"  /* sp_const_name_p */
 #include "sp_exc.h"  /* byte-counted exception messages */
+#include "sp_exc_ctx.h"  /* reserve room for terminal restoration */
 #include "sp_gc.h"   /* sp_mark_string */
 #include "sp_sched.h" /* SP_SAFEPOINT_POLL, between sendfile calls */
 #include "sp_string.h" /* sp_String, for readpartial into a buffer */
@@ -29,7 +30,9 @@
 #include <sys/stat.h> /* stat() for the File predicates */
 #include <sys/ioctl.h> /* TIOCGWINSZ for #winsize */
 #if !defined(__wasi__) && !defined(_WIN32)
-#include <termios.h>   /* io/console's IO#raw / IO#noecho */
+#include <termios.h>   /* io/console's IO#raw / IO#noecho / IO#cooked */
+#elif defined(_WIN32)
+#include <io.h>        /* _get_osfhandle for io/console */
 #endif
 #include <sys/socket.h> /* the Socket:: constants */
 #ifdef __linux__
@@ -1495,6 +1498,15 @@ char *sp_io_rbuf_fgets(sp_File *f, char *buf, int size) {
   return buf;
 }
 
+/* recv and recvfrom can wait for readability before the first attempt
+   or after a nonblocking read. Buffered data is consumed first. */
+static void sp_sock_recv_wait(sp_File *f, int fd) {
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)))
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), SP_SOCK_TIMED_OUT);
+  else if (fd < 0) sp_io_wait_readable(f);
+  else sp_io_rbuf_park(f, fd);
+}
+
 /* Bytes straight into buf, past rbuf, parking on EAGAIN: until n bytes
    (all) or the first that arrive, fewer only at the end of the stream. Each
    turn takes what rbuf holds first, under rlock with the read, so bytes
@@ -1529,7 +1541,8 @@ static size_t sp_io_rbuf_direct(sp_File *f, char *buf, size_t n, int all, const 
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    if (sock_call) sp_sock_recv_wait(f, fd);
+    else sp_io_rbuf_park(f, fd);
     parked = 1;
   }
   return got;
@@ -2147,6 +2160,24 @@ void sp_io_fd_unuse(sp_File *f) {
   sp_io_unuse(f);
   errno = e;
 }
+int sp_io_fd_park_use(sp_File *f, int *parked) {
+  SP_IO_OPEN(f);
+  int fd = fileno(sp_io_use(f));
+  *parked = 0;
+  for (unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+       (u & SP_IO_PARKED_MASK) != SP_IO_PARKED_MASK;)
+    if (SP_ATOMIC_CAS(&f->uses, &u, u + SP_IO_PARKED_ONE, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      *parked = 1;
+      break;
+    }
+  return fd;
+}
+void sp_io_fd_park_unuse(sp_File *f, int parked) {
+  int e = errno;
+  if (parked) SP_ATOMIC_SUB_FETCH(&f->uses, SP_IO_PARKED_ONE, __ATOMIC_ACQ_REL);
+  sp_io_unuse(f);
+  errno = e;
+}
 /* File#size: the buffered output written first, as CRuby flushes before it
    asks; output that cannot be written raises as a write does. Only a
    writable stream is checked: BSD stdio's fflush on a read-only stream
@@ -2330,16 +2361,19 @@ sp_IntArray *sp_File_winsize(sp_File *f) {
   return a;
 }
 
-/* io/console's IO#raw { } and IO#noecho { }, which the analysis turns into
-   `s = io.__sp_tty_mode(kind); begin ... ensure io.__sp_tty_restore(s) end`.
+/* io/console's IO#raw { }, IO#noecho { }, IO#cooked { } and their bang forms.
+   Spinel desugars the block forms into
+   `s = io.__sp_tty_mode(kind); begin ... ensure io.__sp_tty_restore(s) end`,
+   and Fluxpinel calls the same runtime entries directly.
    The terminal's settings are saved and the mode set as CRuby's console.c
    sets it (set_rawmode: cfmakeraw, then ECHOE and ECHOK off; set_noecho:
-   ECHO, ECHOE, ECHOK and ECHONL off), applied with TCSANOW. A handle that is
-   not a terminal raises tcgetattr's Errno (ENOTTY), as CRuby's does. Answers
-   the slot the saved settings sit in, for the restore; nested modes take a
-   slot each. */
-#if defined(__wasi__) || defined(_WIN32)
-/* No termios: no handle is a terminal whose mode can be set. */
+   ECHO, ECHOE, ECHOK and ECHONL off; set_cookedmode: canonical line discipline
+   and echo back on), applied with TCSANOW on POSIX and SetConsoleMode on
+   Windows. A handle that is not a terminal raises ENOTTY, as CRuby's does.
+   Answers the slot the saved settings sit in, for the restore; nested modes
+   take a slot each. */
+#if defined(__wasi__)
+/* No termios or console mode: no handle is a terminal whose mode can be set. */
 sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
   (void)kind;
   SP_IO_OPEN(f);
@@ -2347,29 +2381,65 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
   return 0;
 }
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) { (void)intr; (void)vmin; (void)vtime; return sp_File_tty_mode(f, kind); }
+sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) { (void)intr; (void)vmin; (void)vtime_ds; return sp_File_tty_mode(f, kind); }
 sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) { return sp_File_tty_mode_opts(f, kind, intr, vmin, vtime); }
+sp_int sp_File_tty_set_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) { return sp_File_tty_mode_ds(f, kind, intr, vmin, vtime_ds); }
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) { (void)f; (void)slot; return 0; }
 #else
-#define SP_TTY_SLOTS 16
-static struct termios sp_tty_saved[SP_TTY_SLOTS];
-static int sp_tty_saved_fd[SP_TTY_SLOTS];
-static int sp_tty_saved_used[SP_TTY_SLOTS];
-sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_opts(f, kind, -1, -1, -1); }
-/* ... with raw's keywords: intr 1 keeps the interrupt keys live (ISIG,
-   BRKINT and OPOST stay, as CRuby's set_rawmode with intr: true), min and
-   time set the read's VMIN and VTIME; -1 leaves each as the mode has it. */
+#ifdef _WIN32
+/* The console of Windows has no termios: set the mode of the console handle.
+   Only the calls this section makes are declared, as <windows.h> would bring
+   its own sockets next to the shim's. */
+__declspec(dllimport) int __stdcall GetConsoleMode(void *h, unsigned long *mode);
+__declspec(dllimport) int __stdcall SetConsoleMode(void *h, unsigned long mode);
+#define SP_CON_PROCESSED_INPUT 0x0001
+#define SP_CON_LINE_INPUT      0x0002
+#define SP_CON_ECHO_INPUT      0x0004
+#define SP_CON_VT_INPUT        0x0200
+typedef unsigned long sp_tty_state;
+static int sp_tty_get(int fd, sp_tty_state *st) {
+  void *h = (void *)_get_osfhandle(fd);
+  if (h == (void *)-1 || !GetConsoleMode(h, st)) { errno = ENOTTY; return -1; }
+  return 0;
+}
+static int sp_tty_put(int fd, const sp_tty_state *st) {
+  void *h = (void *)_get_osfhandle(fd);
+  if (h == (void *)-1 || !SetConsoleMode(h, *st)) { errno = ENOTTY; return -1; }
+  return 0;
+}
+/* min: and time: have no Windows console mode; intr: keeps Ctrl-C as a signal. */
+static void sp_tty_apply(sp_tty_state *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  (void)vmin; (void)vtime_ds;
+  if (kind == 1) {
+    *t &= ~(unsigned long)(SP_CON_LINE_INPUT | SP_CON_ECHO_INPUT);
+    /* set, not kept: an outer raw (or a raw!) has cleared it */
+    if (intr == 1) *t |= SP_CON_PROCESSED_INPUT;
+    else *t &= ~(unsigned long)SP_CON_PROCESSED_INPUT;
+    *t |= SP_CON_VT_INPUT;
+  } else if (kind == 3) {
+    *t |= (unsigned long)(SP_CON_PROCESSED_INPUT | SP_CON_LINE_INPUT | SP_CON_ECHO_INPUT);
+    *t &= ~(unsigned long)SP_CON_VT_INPUT;
+  } else {
+    *t &= ~(unsigned long)SP_CON_ECHO_INPUT;
+  }
+}
+#else
+typedef struct termios sp_tty_state;
+static int sp_tty_get(int fd, sp_tty_state *st) { return tcgetattr(fd, st); }
+static int sp_tty_put(int fd, const sp_tty_state *st) { return tcsetattr(fd, TCSANOW, st); }
 /* The mode on the settings read from the terminal: raw (kind 1) is
    cfmakeraw's, keeping the interrupt keys with intr, and min and time set
-   the read's VMIN and VTIME -- time in seconds, VTIME in tenths, as CRuby
-   multiplies it; noecho (2) drops the echo flags alone; cooked (3) turns
-   the line discipline back on, as CRuby's set_cookedmode. */
-static void sp_tty_apply(struct termios *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
+   the read's VMIN and VTIME (vtime_ds in tenths of a second); noecho (2)
+   drops the echo flags alone; cooked (3) turns the line discipline back on,
+   as CRuby's set_cookedmode. */
+static void sp_tty_apply(sp_tty_state *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
   if (kind == 1) {
     cfmakeraw(t);
     t->c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
     if (intr == 1) { t->c_iflag |= BRKINT; t->c_lflag |= ISIG; t->c_oflag |= OPOST; }
-    if (vmin >= 0) t->c_cc[VMIN] = (cc_t)vmin;
-    if (vtime >= 0) t->c_cc[VTIME] = (cc_t)(vtime * 10);
+    /* io/console saturates both settings at an unsigned byte. */
+    if (vmin >= 0) t->c_cc[VMIN] = (cc_t)(vmin > UCHAR_MAX ? UCHAR_MAX : vmin);
+    if (vtime_ds >= 0) t->c_cc[VTIME] = (cc_t)(vtime_ds > UCHAR_MAX ? UCHAR_MAX : vtime_ds);
   } else if (kind == 3) {
     t->c_iflag |= (tcflag_t)(BRKINT | ISTRIP | ICRNL | IXON);
     t->c_oflag |= (tcflag_t)OPOST;
@@ -2378,43 +2448,119 @@ static void sp_tty_apply(struct termios *t, sp_int kind, sp_int intr, sp_int vmi
     t->c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
   }
 }
-sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
-  SP_IO_OPEN(f);
-  int fd = (int)sp_File_fileno(f);
-  struct termios t;
-  if (tcgetattr(fd, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
-  int slot = -1;
-  for (int i = 0; i < SP_TTY_SLOTS; i++) if (!sp_tty_saved_used[i]) { slot = i; break; }
-  if (slot < 0) sp_raise_cls("RuntimeError", "io/console: terminal modes nested too deep");
-  sp_tty_saved[slot] = t;
-  sp_tty_saved_fd[slot] = fd;
-  sp_tty_saved_used[slot] = 1;
-  sp_tty_apply(&t, kind, intr, vmin, vtime);
-  if (tcsetattr(fd, TCSANOW, &t) != 0) {
+#endif
+/* Overflow-safe seconds -> tenths conversion for AOT sp_File_tty_mode_opts /
+   sp_File_tty_set (which pass an integer seconds value, or -1 when unset). */
+static sp_int sp_tty_sec_to_ds(sp_int vtime) {
+  if (vtime < (sp_int)(INT_MIN / 10) || vtime > (sp_int)(INT_MAX / 10))
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vtime));
+  return vtime < 0 ? -1 : vtime * 10;
+}
+/* Each block owns one snapshot. Keep the integer handle used by the
+   desugared ensure, including for blocks that finish out of order. Only
+   publication and removal are serialized, never a terminal operation. */
+typedef struct sp_tty_saved {
+  sp_tty_state state;
+  int fd;
+  sp_int slot;
+  struct sp_tty_saved *next;
+} sp_tty_saved;
+static sp_tty_saved *sp_tty_active;
+#ifdef SP_THREADS
+static pthread_mutex_t sp_tty_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
+sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_ds(f, kind, -1, -1, -1); }
+/* ... with raw's keywords: intr 1 keeps the interrupt keys live (ISIG,
+   BRKINT and OPOST stay, as CRuby's set_rawmode with intr: true), min and
+   time set the read's VMIN and VTIME; -1 leaves each as the mode has it. */
+static sp_int sp_tty_change(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds, int save) {
+  int fd = sp_io_fd_use(f);
+  sp_tty_state t;
+  if (sp_tty_get(fd, &t) != 0) {
     int e = errno;
-    sp_tty_saved_used[slot] = 0;
+    sp_io_fd_unuse(f);
     sp_raise_cls(sp_errno_class_name(e), strerror(e));
   }
-  return (sp_int)slot;
+  sp_tty_saved *saved = NULL;
+  if (save) {
+    saved = malloc(sizeof *saved);
+    if (!saved) {
+      sp_io_fd_unuse(f);
+      sp_oom_die();
+    }
+    saved->state = t;
+    saved->fd = fd;
+  }
+  sp_tty_apply(&t, kind, intr, vmin, vtime_ds);
+  int r = sp_tty_put(fd, &t);
+  int e = errno;
+  sp_io_fd_unuse(f);
+  if (r != 0) {
+    free(saved);
+    sp_raise_cls(sp_errno_class_name(e), strerror(e));
+  }
+  if (!saved) return 0;
+#ifdef SP_THREADS
+  sp_mutex_rt_lock(&sp_tty_mu);
+#endif
+  /* The first gap in the ordered list is a free handle. */
+  sp_int slot = 0;
+  sp_tty_saved **link = &sp_tty_active;
+  while (*link && (*link)->slot == slot) {
+    slot++;
+    link = &(*link)->next;
+  }
+  saved->slot = slot;
+  saved->next = *link;
+  *link = saved;
+#ifdef SP_THREADS
+  sp_mutex_rt_unlock(&sp_tty_mu);
+#endif
+  return slot;
 }
-/* raw!: the mode set for good, so no settings are saved and no slot is
-   taken. Through the slot-keeping entry each raw! held one of the sixteen
-   slots, and the seventeenth call raised "terminal modes nested too deep". */
+sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  /* Both engines arm the restore handler after this call. Check before
+     changing the terminal or publishing a snapshot that could be lost. */
+  sp_exc_check_room();
+  return sp_tty_change(f, kind, intr, vmin, vtime_ds, 1);
+}
+sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
+  if (vmin < (sp_int)INT_MIN || vmin > (sp_int)INT_MAX)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vmin));
+  return sp_File_tty_mode_ds(f, kind, intr, vmin, sp_tty_sec_to_ds(vtime));
+}
+/* raw! / cooked!: the mode set for good, without saving a snapshot. */
+sp_int sp_File_tty_set_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  return sp_tty_change(f, kind, intr, vmin, vtime_ds, 0);
+}
 sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
-  SP_IO_OPEN(f);
-  int fd = (int)sp_File_fileno(f);
-  struct termios t;
-  if (tcgetattr(fd, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
-  sp_tty_apply(&t, kind, intr, vmin, vtime);
-  if (tcsetattr(fd, TCSANOW, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
-  return 0;
+  if (vmin < (sp_int)INT_MIN || vmin > (sp_int)INT_MAX)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vmin));
+  return sp_File_tty_set_ds(f, kind, intr, vmin, sp_tty_sec_to_ds(vtime));
 }
-/* The settings slot `slot` saved, back on the terminal they came from. */
+/* The settings slot `slot` saved, back on the terminal they came from,
+   provided the handle is still open on the same descriptor. */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) {
-  (void)f;
-  if (slot < 0 || slot >= SP_TTY_SLOTS || !sp_tty_saved_used[slot]) return 0;
-  tcsetattr(sp_tty_saved_fd[slot], TCSANOW, &sp_tty_saved[slot]);
-  sp_tty_saved_used[slot] = 0;
+#ifdef SP_THREADS
+  sp_mutex_rt_lock(&sp_tty_mu);
+#endif
+  sp_tty_saved **link = &sp_tty_active;
+  while (*link && (*link)->slot != slot) link = &(*link)->next;
+  sp_tty_saved *saved = *link;
+  if (saved) *link = saved->next;
+#ifdef SP_THREADS
+  sp_mutex_rt_unlock(&sp_tty_mu);
+#endif
+  if (!saved) return 0;
+  /* Retire the snapshot before checking the stream. Like io/console, a
+     block that closed its IO raises IOError here, even for autoclose: false.
+     Never restore through the old descriptor alone: it may be reused. */
+  sp_tty_state state = saved->state;
+  int original = saved->fd;
+  free(saved);
+  int fd = sp_io_fd_use(f);
+  if (fd == original) sp_tty_put(fd, &state);
+  sp_io_fd_unuse(f);
   return 0;
 }
 #endif
@@ -2634,7 +2780,7 @@ sp_File *sp_io_console(void) {
     SP_GC_ROOT(made);
     made->path = SPL("/dev/tty");
     made->is_file = 1;
-    made->sync_on = 1;
+    sp_File_set_sync(made, 1);
     SP_ATOMIC_STORE(&sp_gc_mark_static_streams_hook, sp_io_mark_static_streams, __ATOMIC_RELEASE);
     if (SP_ATOMIC_CAS(&sp_io_console_f, &f, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
     /* (f is now the File another thread published; made was never seen by
@@ -4556,18 +4702,21 @@ sp_File *sp_sock_tcp_client(const char *host, sp_int port) {SP_GC_ROOT_STR(host)
   return sp_io_fdopen_sock(fd, SPL("tcp"));
 }
 const char *sp_sock_host_arg(sp_RbVal v);
-sp_int sp_sock_port_arg(sp_RbVal v);
+sp_int sp_sock_port_arg_tcp(sp_RbVal v);
 /* TCPSocket.new(host, port, local_host, local_port, connect_timeout:
    seconds): a connect nothing answers within the seconds raises CRuby's
    IO::TimeoutError, which names the address it was waiting on. A refusal or
    a failed lookup raises what TCPSocket.new(host, port) raises for it. A
-   negative timeout_s is connect_timeout: nil, no limit. A local host or port
-   that is not nil is bound first. */
-static int sp_sock_tcp_fd_from(const char *host, sp_int port, const char *lh, sp_RbVal local_port, sp_int *lp,
-                               double timeout_s) {SP_GC_ROOT_STR(host);SP_GC_ROOT_STR(lh);
-  int bound = lh || local_port.tag != SP_TAG_NIL;
-  *lp = bound ? sp_sock_port_arg(local_port) : 0;
-  return sp_net_connect_from(host, (int)port, lh, bound ? sp_sock_int_arg(*lp) : SP_NET_NO_LOCAL, timeout_s);
+   nil timeout is no limit. A local host or port that is not nil is bound
+   first. The timeout converts last, as CRuby reads it after the addresses. */
+static int sp_sock_tcp_fd_from(const char *host, sp_int port, const char *lh, int has_lh, sp_RbVal local_port, sp_int *lp,
+                               sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_STR(lh);SP_GC_ROOT_RBVAL(timeout);
+  extern double sp_sock_connect_seconds(sp_RbVal v);
+  int bound = has_lh || local_port.tag != SP_TAG_NIL;
+  *lp = bound ? sp_sock_port_arg_tcp(local_port) : 0;
+  int lport = bound ? sp_sock_int_arg(*lp) : 0;
+  double timeout_s = sp_sock_connect_seconds(timeout);
+  return sp_net_connect_from(host, (int)port, lh, bound ? &lport : NULL, timeout_s);
 }
 /* Where the last connect gave up, as the error of that names it; NULL when it did not */
 static const char *sp_sock_connect_timeout_text(void) {
@@ -4579,11 +4728,11 @@ static const char *sp_sock_connect_timeout_text(void) {
   return sp_sprintf(strchr(ip, ':') ? "user specified timeout for [%s]:%d" : "user specified timeout for %s:%d", ip, p);
 }
 sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
-                                  double timeout_s) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);
+                                  sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
   const char *lh = sp_sock_host_arg(local_host);
   SP_GC_ROOT_STR(lh);
   sp_int lp;
-  int fd = sp_sock_tcp_fd_from(host, port, lh, local_port, &lp, timeout_s);
+  int fd = sp_sock_tcp_fd_from(host, port, lh, local_host.tag != SP_TAG_NIL, local_port, &lp, timeout);
   if (fd < 0) {
     const char *late = sp_sock_connect_timeout_text();
     if (late) sp_raise_cls("IO::TimeoutError", late);
@@ -4597,11 +4746,11 @@ sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_
 /* Socket.tcp of the same arguments: a Socket, and an error that names each
    address in Socket's way */
 sp_File *sp_sock_tcp_socket_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
-                                 double timeout_s) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);
+                                 sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
   const char *lh = sp_sock_host_arg(local_host);
   SP_GC_ROOT_STR(lh);
   sp_int lp;
-  int fd = sp_sock_tcp_fd_from(host, port, lh, local_port, &lp, timeout_s);
+  int fd = sp_sock_tcp_fd_from(host, port, lh, local_host.tag != SP_TAG_NIL, local_port, &lp, timeout);
   if (fd < 0) {
     const char *late = sp_sock_connect_timeout_text();
     if (late) sp_raise_cls("Errno::ETIMEDOUT", sp_sprintf("%s - %s", strerror(ETIMEDOUT), late));
@@ -4840,19 +4989,29 @@ sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which) {
   }
 }
 
+static const char *sp_sock_str_arg(sp_RbVal v);
+/* The port argument as the text getaddrinfo(3) takes: NULL for nil and "" */
+static const char *sp_sock_service_arg(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_INT) return sp_sprintf("%lld", (long long)v.v.i);
+  const char *s = sp_sock_str_arg(v);
+  SP_GC_ROOT_STR(s);
+  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (strlen(s) >= 32)   /* (NI_MAXSERV, the buffer CRuby copies it to) */
+    sp_raise_cls("ArgumentError", sp_sprintf("service name too long (%zu)", strlen(s)));
+  return *s ? s : NULL;
+}
 /* A port argument: an Integer, a String of digits, or a service name the
    system knows ("http", "smtp"), as CRuby's getaddrinfo takes one; a name
    it does not know raises Socket::ResolutionError. _st looks the name up
    for a socket type, so a service the type has no port for raises too. */
-static const char *sp_sock_str_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
   SP_GC_ROOT_RBVAL(v);   /* the String's bytes are read through the lookup and its message */
   if (v.tag == SP_TAG_INT) return v.v.i;
-  if (v.tag == SP_TAG_NIL) return 0;
-  const char *s = sp_sock_str_arg(v);
+  const char *s = sp_sock_service_arg(v);
   SP_GC_ROOT_STR(s);
-  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
-  if (!*s) return 0;   /* (getaddrinfo's empty service) */
+  if (!s) return 0;
   int port = sp_net_service_port(s, (int)socktype);
   if (port < 0) {
     sp_sock_raise_if_unresolved("getaddrinfo");
@@ -4861,21 +5020,28 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
   return port;
 }
 sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
+sp_int sp_sock_port_arg_tcp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_STREAM); }
+sp_int sp_sock_port_arg_udp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_DGRAM); }
 /* A host argument: nil (NULL), a String, or an IPv4 address as an Integer
-   (Socket::INADDR_ANY), as CRuby's getaddrinfo takes one */
+   (Socket::INADDR_ANY), as CRuby's getaddrinfo takes one. A String's bytes are
+   copied, as CRuby copies them: the port's to_str, which runs next, may change
+   the String */
 const char *sp_sock_host_arg(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_NIL) return NULL;
   if (v.tag == SP_TAG_INT) {
-    if (v.v.i > (sp_int)UINT_MAX || v.v.i < (sp_int)INT_MIN)
+    /* (compared as long long: UINT_MAX does not fit a 32-bit sp_int) */
+    if ((long long)v.v.i > (long long)UINT_MAX || (long long)v.v.i < (long long)INT_MIN)
       sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'unsigned int'",
                                             (long long)v.v.i, v.v.i < 0 ? "small" : "big"));
     unsigned a = (unsigned)v.v.i;
     return sp_sprintf("%u.%u.%u.%u", a >> 24, a >> 16 & 255, a >> 8 & 255, a & 255);
   }
   const char *s = sp_sock_str_arg(v);
-  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
-  return s;
+  SP_GC_ROOT_STR(s);
+  size_t n = (size_t)sp_str_byte_len(s);
+  if (strlen(s) != n) sp_raise_cls("ArgumentError", "string contains null byte");
+  return sp_str_from_bytes(s, n);
 }
 /* The name an Addrinfo's #inspect shows beside its address, as CRuby keeps
    it: the host asked for and the port's text, each where the address does
@@ -4895,11 +5061,8 @@ static void sp_addrinfo_keep_name(sp_Addrinfo *a, const char *host, const char *
    service's name, which #inspect shows after the host as CRuby's does */
 sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int stype) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(port);
   extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
-  if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port)) {
-    /* (the program's to_str may change the host's String: its bytes are those of before, as CRuby copies them first) */
-    if (host) host = sp_str_from_bytes(host, (size_t)sp_str_byte_len(host));
+  if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port))
     port = sp_box_str_new(sp_poly_arg_str_chk_slow(port));
-  }
   sp_Addrinfo *a = sp_addrinfo_resolve(host, sp_sock_port_arg_st(port, stype), stype);
   /* (any text but the port's own digits: "080" and "" too) */
   if (sp_rbval_is_string(port)) sp_addrinfo_keep_name(a, host, sp_rbval_string_bytes(port), a->ip, a->port);
@@ -4954,7 +5117,8 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
   }
   if (argc != 2) sp_raise_cls("ArgumentError", sp_sprintf("IP address needs host and port but %d arguments given", argc));
   if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
-  const char *host = sp_rbval_string_bytes(x);
+  const char *host = sp_sock_host_arg(x);
+  SP_GC_ROOT_STR(host);
   /* the service for the receiver's socket type, the address for its
      protocol family (PF_UNSPEC, a packed receiver's, takes either) */
   sp_int port = sp_sock_port_arg_st(y, a->socktype);
@@ -4976,17 +5140,24 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
 
 /* Addrinfo.getaddrinfo(host, port, family, socktype, protocol, flags): an
    Addrinfo for each address getaddrinfo(3) answers, with each hint passed
-   to it as CRuby passes them; nil leaves each open. */
-sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
+   to it as CRuby passes them; nil leaves each open. The hints convert ahead
+   of the host and the port. */
+sp_PolyArray *sp_addrinfo_getaddrinfo(sp_RbVal node, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
                                       sp_RbVal proto, sp_RbVal flags) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
-  SP_GC_ROOT_STR(host); SP_GC_ROOT_RBVAL(service);
+  SP_GC_ROOT_RBVAL(node); SP_GC_ROOT_RBVAL(service); SP_GC_ROOT_RBVAL(family); SP_GC_ROOT_RBVAL(stype);
+  SP_GC_ROOT_RBVAL(proto); SP_GC_ROOT_RBVAL(flags);
   sp_int fam = family.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(family, 1);
   sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
   sp_int pr = proto.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(proto, 0);
   sp_int fl = flags.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(flags, 0);
+  const char *host = sp_sock_host_arg(node);
+  SP_GC_ROOT_STR(host);
+  if (service.tag == SP_TAG_INT) sp_sock_int_arg(service.v.i);   /* (Socket.getaddrinfo takes any) */
+  const char *text = sp_sock_service_arg(service);
+  SP_GC_ROOT_STR(text);
   sp_net_addr_row rows[64];
-  int n = sp_net_getaddrinfo_hints(host, sp_sock_int_arg(port), (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
+  int n = sp_net_getaddrinfo_service(host, text, (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
   sp_PolyArray *out = sp_PolyArray_new();
@@ -4998,8 +5169,8 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal se
   /* (the name #inspect shows is made of the first address, for each) */
   const char *first = sp_str_from_bytes(rows[0].ip, strlen(rows[0].ip));
   SP_GC_ROOT_STR(first);
-  const char *svc = sp_rbval_is_string(service) ? sp_rbval_string_bytes(service) : sp_sprintf("%lld", (long long)port);
-  SP_GC_ROOT_STR(svc);
+  /* (an empty String is kept as the text it is) */
+  const char *svc = text ? text : service.tag == SP_TAG_NIL ? NULL : SPL("");
   for (int i = 0; i < n; i++) {
     const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
     SP_GC_ROOT_STR(ip);
@@ -5368,12 +5539,12 @@ sp_int sp_sock_hint_arg(sp_RbVal v, sp_int is_family) {
    CRuby. The host element is the name the address reverse-resolves to where
    rl (reverse_lookup) asks for it, 1, or is -1 with
    BasicSocket.do_not_reverse_lookup false, and else the address. */
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
-                                  sp_int flags, int rl) {SP_GC_ROOT_STR(host);
+static sp_PolyArray *sp_sock_gai_list(const char *host, const char *service, sp_int family, sp_int socktype,
+                                      sp_int protocol, sp_int flags, int rl) {SP_GC_ROOT_STR(host);SP_GC_ROOT_STR(service);
   sp_net_addr_row rows[64];
   if (rl < 0) rl = !sp_sock_dnrl_default;
-  int n = sp_net_getaddrinfo_hints(host, (int)port, (int)family, (int)socktype, sp_sock_int_arg(protocol),
-                                   sp_sock_int_arg(flags), rows, 64);
+  int n = sp_net_getaddrinfo_service(host, service, (int)family, (int)socktype, sp_sock_int_arg(protocol),
+                                     sp_sock_int_arg(flags), rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
@@ -5398,6 +5569,23 @@ sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, 
     sp_PolyArray_push(out, sp_box_poly_array(row));
   }
   return out;
+}
+
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
+                                  sp_int flags, int rl) {SP_GC_ROOT_STR(host);
+  return sp_sock_gai_list(host, sp_sprintf("%d", (int)port), family, socktype, protocol, flags, rl);
+}
+/* The same of the arguments as given: the hints convert ahead of the host
+   and the port, as in CRuby */
+sp_PolyArray *sp_sock_getaddrinfo_args(sp_RbVal node, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
+                                       sp_RbVal proto, sp_RbVal flags, int rl) {
+  SP_GC_ROOT_RBVAL(node); SP_GC_ROOT_RBVAL(service); SP_GC_ROOT_RBVAL(family); SP_GC_ROOT_RBVAL(stype);
+  SP_GC_ROOT_RBVAL(proto); SP_GC_ROOT_RBVAL(flags);
+  sp_int fam = sp_sock_hint_arg(family, 1), st = sp_sock_hint_arg(stype, 0);
+  sp_int pr = sp_sock_hint_int(proto), fl = sp_sock_hint_int(flags);
+  const char *host = sp_sock_host_arg(node);
+  SP_GC_ROOT_STR(host);
+  return sp_sock_gai_list(host, sp_sock_service_arg(service), fam, st, pr, fl, rl);
 }
 
 /* IPSocket.getaddress(host): the first address the name resolves to, as
@@ -5860,7 +6048,10 @@ static const char *sp_io_rbuf_partial(sp_File *f, size_t n, int is_recv) {SP_GC_
   for (;;) {
     char *r;
     size_t got;
-    if (n > SP_IO_RBUF_MIN && !sp_io_pending(f)) {
+    /* A timed recv waits in the direct read, which knows the socket
+       timeout and takes at most n bytes. */
+    int timed = is_recv && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE));
+    if ((timed || n > SP_IO_RBUF_MIN) && !sp_io_pending(f)) {
       r = sp_str_alloc(n);
       SP_GC_ROOT_STR(r);
       got = sp_io_rbuf_direct(f, r, n, 0, is_recv ? "recvfrom(2)" : NULL);
@@ -5929,7 +6120,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
      then someone else's (#7555) */
   /* (a zero-length read still waits for the peer, as CRuby's does: a
      datagram it then takes is discarded, and a stream answers nil) */
-  sp_io_wait_readable(f);
+  sp_sock_recv_wait(f, -1);
   size_t cap = ilen > 0 ? (size_t)ilen : 1;
   char sbuf[1024];
   for (;;) {
@@ -5950,7 +6141,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
     if (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
       if (buf != sbuf) free(buf);
       sp_io_unuse(f);
-      if (e != EINTR) sp_io_rbuf_park(f, fd);
+      if (e != EINTR) sp_sock_recv_wait(f, fd);
       continue;
     }
     /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
@@ -6070,7 +6261,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     }
   }
   /* (a zero-length read waits and takes a datagram too, as sp_sock_recv) */
-  sp_io_wait_readable(f);   /* as sp_sock_recv (#7555) */
+  sp_sock_recv_wait(f, -1);
   /* the collector's memory: the park below can raise, or a Thread#raise
      can land in it, and neither comes back to free a malloc'd buffer */
   char *buf = sp_str_alloc(len > 0 ? (size_t)len : 1);
@@ -6085,7 +6276,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
      park raises IOError for a close from another thread, before fd could be
      anyone else's. */
   while (n < 0 && f->own_buf && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-    if (errno != EINTR) sp_io_rbuf_park(f, fd);
+    if (errno != EINTR) sp_sock_recv_wait(f, fd);
     fp = sp_io_try_use(f);
     if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     fd = fileno(fp);
@@ -9037,6 +9228,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   sp_io_static_stream_rooted(f);
   f->path = other->path;
   f->mode = other->mode;
+  f->bin_flag = other->bin_flag;
+  f->ext_enc = other->ext_enc;
   f->shut = other->shut;        /* the sides the other socket has shut, none for a file */
   f->wstream = 0;
   f->lineno = 0;
@@ -9496,6 +9689,12 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* with no mode the handle keeps its own, as CRuby's does: a "w" handle
      reopens for writing (and truncates), an "rb" one stays binary. fopen
      takes the access part of it only: no encoding suffix, no "x" */
+  const char *encoding = NULL; SP_GC_ROOT_STR(encoding);
+  const char *sep = mode ? strchr(mode, ':') : NULL;
+  if (sep && sep != mode) {
+    encoding = sp_str_from_bytes(sep + 1, strlen(sep + 1));
+    mode = sp_str_from_bytes(mode, (size_t)(sep - mode));
+  }
   char km[8]; const char *om = mode && mode[0] ? mode : "r";
   if (!(mode && mode[0]) && f->mode && (f->mode[0] == 'r' || f->mode[0] == 'w' || f->mode[0] == 'a')) {
     int n = 0;
@@ -9602,6 +9801,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
+  if (encoding) sp_File_with_enc_val(f, sp_box_str_new(encoding));
   f->lineno = 0;
   return f;
 }

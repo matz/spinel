@@ -73,8 +73,35 @@ static SP_NOINLINE SP_COLD void sp_dyn_syms_grow(void) {
   sp_dyn_cap = nc;
 }
 
-static void sp_mark_dyn_syms(void) {
-  for (int i = 0; i < sp_ndyn; i++) sp_mark_string(sp_dyn_syms[i]);
+/* Symbol names live for the process. Only a name with an embedded NUL
+   needs an aligned header to record the length. */
+static const char *fx_sym_text(const char *s, size_t n) {
+  static char *at;
+  static size_t room;
+  const size_t hdr = n && memchr(s, 0, n) ? sizeof(sp_str_hdr) : 0;
+  if (n > SIZE_MAX - hdr - 2 || (hdr && n > UINT32_MAX >> 3))
+    sp_raise_cls("NoMemoryError", "failed to grow the symbol table");
+  const size_t need = hdr + n + 2, pad = hdr ? (-(uintptr_t)at & (_Alignof(sp_str_hdr) - 1)) : 0;
+  char *p;
+  if (need >= 1024) {
+    p = (char *)malloc(need);
+  } else if (need + pad <= room) {
+    p = at + pad;
+    at += pad + need;
+    room -= pad + need;
+  } else {
+    enum { BLOCK = 32 * 1024 };
+    if ((p = (char *)malloc(BLOCK))) { at = p + need; room = BLOCK - need; }
+  }
+  if (!p) sp_raise_cls("NoMemoryError", "failed to grow the symbol table");
+  if (hdr) {
+    *(sp_str_hdr *)(void *)p = (sp_str_hdr){ .size = (uint32_t)n + 1, .len = (uint32_t)n };
+    p += hdr;
+  }
+  *p++ = (char)(hdr ? SP_STR_MARKER_STATIC_HDR : SP_STR_MARKER_STATIC);
+  if (n) memcpy(p, s, n);
+  p[n] = 0;
+  return p;
 }
 
 static const char *sp_sym_to_s(sp_sym id) {
@@ -118,9 +145,7 @@ static sp_sym sp_sym_intern_n(const char *s, size_t n) {
     if (sp_str_byte_len(c) == n && (n == 0 || memcmp(c, s, n) == 0)) return (sp_sym)(e - 1);
   }
   if (sp_ndyn >= sp_dyn_cap) sp_dyn_syms_grow();
-  char *d = sp_str_alloc_nogc(n);
-  if (n) memcpy(d, s, n);
-  sp_dyn_syms[sp_ndyn] = d;
+  sp_dyn_syms[sp_ndyn] = fx_sym_text(s, n);
   sp_sym_index[i] = sp_ndyn + 1;
   return (sp_sym)sp_ndyn++;
 }
@@ -132,29 +157,48 @@ static sp_sym sp_sym_intern(const char *s) { return sp_sym_intern_n(s, s ? strle
    intern of a kernel reads s[0], so the walker interns through this. */
 static sp_sym fx_sym_intern_n(const char *s, size_t n) { return sp_sym_intern_n(n ? s : "", n); }
 
-/* ---- classes: the builtin ids -100 .. -180, in the order spinel emits ---- */
+/* ---- classes: Spinel builtins (SP_BUILTIN_CLASS_ID_LO / SPAN) via
+   lib/sp_exc.c, plus the 7 Fluxpinel-only builtins without a numeric id in
+   SP_BUILTIN_CLASSES(X) at FX_EXTRA_BUILTIN_BASE, clear of Spinel's span. ---- */
 
-static const char *const fx_builtin_class_names[] = {
-  "Integer", "Float", "String", "Symbol", "Array", "Hash", "Range", "Time",
-  "Module", "Class", "NilClass", "TrueClass", "FalseClass", "Numeric",
-  "Comparable", "Enumerable", "Object", "BasicObject", "Proc", "Kernel", "IO",
-  "File", "Exception", "StandardError", "RuntimeError", "TypeError",
-  "ArgumentError", "NameError", "NoMethodError", "StopIteration", "Math",
-  "Complex", "IndexError", "KeyError", "RangeError", "FloatDomainError",
-  "ZeroDivisionError", "FrozenError", "IOError", "LocalJumpError",
-  "NotImplementedError", "ScriptError", "Rational", "Regexp", "Enumerator",
-  "Struct", "Data", "SyntaxError", "SecurityError", "RegexpError",
-  "EncodingError", "SignalException", "Interrupt", "ThreadError",
-  "FiberError", "ClosedQueueError", "UncaughtThrowError",
-  "NoMatchingPatternError", "NoMatchingPatternKeyError", "EOFError",
-  "Math::DomainError", "SystemExit", "Signal", "Process::Status",
-  "Process::Tms", "Dir", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
-  "UDPSocket", "UNIXSocket", "UNIXServer", "Socket", "Thread",
-  "Thread::Mutex", "Thread::Queue", "Thread::SizedQueue",
-  "Thread::ConditionVariable", "Fiber", "MatchData", "Monitor", "Random",
-  "Addrinfo", "Socket::Option", "OpenStruct", "ARGF.class", "File::Stat",
+static const char *const fx_extra_builtin_names[] = {
+  SPL("Monitor"), SPL("Random"), SPL("Addrinfo"), SPL("Socket::Option"),
+  SPL("OpenStruct"), SPL("ARGF.class"), SPL("File::Stat"),
 };
-#define FX_NBUILTIN_CLASSES ((int)(sizeof fx_builtin_class_names / sizeof fx_builtin_class_names[0]))
+#define FX_NEXTRA_BUILTINS ((int)(sizeof fx_extra_builtin_names / sizeof fx_extra_builtin_names[0]))
+_Static_assert(FX_EXTRA_BUILTIN_BASE <= -SP_BUILTIN_CLASS_ID_LO - SP_BUILTIN_CLASS_ID_SPAN &&
+               FX_EXTRA_BUILTIN_BASE - FX_NEXTRA_BUILTINS > SP_CLASS_NIL_ID,
+               "FX_EXTRA_BUILTIN_BASE overlaps Spinel builtin span or SP_CLASS_NIL_ID");
+#define FX_BUILTIN_NAME_SLOTS (SP_BUILTIN_CLASS_ID_SPAN + FX_NEXTRA_BUILTINS)
+
+/* The i-th slot across Spinel's numeric builtin ids and Fluxpinel's extras,
+   or NULL for an unused Spinel id slot. */
+static const char *fx_builtin_name_at(int i) {
+  if (i >= 0 && i < SP_BUILTIN_CLASS_ID_SPAN) {
+    const char *n = sp_builtin_class_to_s(-SP_BUILTIN_CLASS_ID_LO - i);
+    return (n && n[0]) ? n : NULL;
+  }
+  int ei = i - SP_BUILTIN_CLASS_ID_SPAN;
+  return (ei >= 0 && ei < FX_NEXTRA_BUILTINS) ? fx_extra_builtin_names[ei] : NULL;
+}
+
+/* The printed name of builtin class id (with SPL marker byte), or NULL. */
+static const char *fx_builtin_name_of_id(sp_int id) {
+  const char *n = sp_builtin_class_to_s(id);
+  if (n && n[0]) return n;
+  if (id <= FX_EXTRA_BUILTIN_BASE && id > FX_EXTRA_BUILTIN_BASE - FX_NEXTRA_BUILTINS)
+    return fx_extra_builtin_names[FX_EXTRA_BUILTIN_BASE - id];
+  return NULL;
+}
+
+/* The runtime id of a builtin class name, or 0. */
+static sp_int fx_builtin_id(const char *name) {
+  sp_int id = sp_builtin_id_of_name(name);
+  if (id != SP_CLASS_NIL_ID) return id;
+  for (int i = 0; i < FX_NEXTRA_BUILTINS; i++)
+    if (!strcmp(fx_extra_builtin_names[i], name)) return FX_EXTRA_BUILTIN_BASE - i;
+  return 0;
+}
 
 /* The walker names its own classes (ids >= FX_CLS_BASE) through this
    hook. */
@@ -169,8 +213,8 @@ static const char *fx_class_to_s(sp_Class c) {
     sp_Class b = { sp_sclass_base_id(c.cls_id), NULL };
     return sp_sprintf(SPL("#<Class:%s>"), sp_class_display_fn ? sp_class_display_fn(b) : fx_class_to_s(b));
   }
-  int i = -100 - (int)c.cls_id;
-  if (i >= 0 && i < FX_NBUILTIN_CLASSES) return fx_builtin_class_names[i];
+  const char *bn = fx_builtin_name_of_id(c.cls_id);
+  if (bn) return bn;
   /* an exception class that only the runtime names (LoadError): the walker
      gave it an id below the table */
   if (fx_class_name_hook) return fx_class_name_hook(c.cls_id);
@@ -368,6 +412,7 @@ static void fx_lock_init(void) {}
    waits, so a wait saves them and puts them back. */
 typedef struct {
   const void *kwhash;
+  const void *kwnone;
   const void *flagged_kw;   /* its mark, fx_flagged_kw */
   int vcall;
 } FxPark;
@@ -470,7 +515,6 @@ static void fx_mark_globals(void) {
 #endif
 #ifndef FX_KERNEL
   sp_re_mark_globals();
-  sp_mark_dyn_syms();
 #endif
   /* The objects of a Marshal.load in progress are in a table of the
      reader, which only this call shows to the collector. The code that

@@ -48,7 +48,7 @@ typedef struct { int node, file, region, top, rank, depth, frame, last, rep; uns
    it; its statement's point is what stands in for it where it has one.
    from: the first statement of region 0 it may start on (0: anywhere, LR_NEVER:
    never, LR_POST: only after the load phase: an exit handler's, an --ext-entry
-   method's); sure: the first statement after which it has certainly run at
+   or --ext-class method's); sure: the first statement after which it has certainly run at
    least once (LR_NEVER: none is certain); count: most runs from `from`
    (LR_CNT_*); kept: it runs at a time the syntax does not tell (a block whose
    call keeps it or the record does not know, a lambda or proc, a handler).
@@ -347,7 +347,7 @@ struct LoadRecord {
   struct LrSettle *set; int nset, cset;   /* the answers recorded ahead of a later region, to recompute (lr_settle_regions) */
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
   unsigned char suspends;    /* lr_may_suspend's memo: 1 no, 2 yes */
-  unsigned char consts;      /* lr_const_seen's memo: 1 the program makes constants only as it writes them, 2 not */
+  unsigned char consts;      /* lr_const_seen: 1 yes, 2 no, 3 body unchecked, 4 yes for method bodies only */
   struct { int node, node_next; char *name; unsigned char is_hdr; } *srcw; int nsrcw, csrcw;   /* the constant writes the source has, before any pass (elab_note_const_writes) */
   int *srcw_by_node, nsrcw_by_node;   /* [nsrcw_by_node] head index in srcw (-1: none) by node id (elab_swap_nodes) */
   /* ...by name (lr_srcw_index): each write's next of the same name, and each name's first and last write, over
@@ -365,7 +365,7 @@ struct LoadRecord {
   struct LrSlot *slot; int nslot, cslot, *slot_head, slot_builds;
   struct LrSlotPoint *slotp; int nslotp, cslotp; long slot_entries;
   /* lr_const_seen's and lr_const_final's facts of every written name (lr_final_index), and what they are of */
-  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed, priv; } *fin; int nfin, cfin, *fin_head;
+  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed, priv, hdr; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
   unsigned char fin_calls;   /* ...1 when a remove_const names no name the record reads: no name is final */
   unsigned char fin_priv;    /* ...1 when a private_constant/public_constant/deprecate_constant names no literal */
@@ -373,6 +373,7 @@ struct LoadRecord {
   signed char fin_guard;     /* ...elab_dsend_guards_consts' answer for this index, -1 not asked */
   /* Cached AST-scan portion of lr_plain_head_decls_ok (val: 0 uncached, 1 ok, -1 not ok). */
   struct { int builds, nst, nnames; long entries; const int *at; unsigned ver; unsigned long edits; signed char val; } plain_head_of;
+  struct { const NodeTable *nt; int cnt, any; unsigned ver; unsigned long edits; ANameHash names; } taken;   /* lr_name_taken_away's: the names taken away, any for one not spelled */
   int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
   unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */
@@ -383,7 +384,7 @@ struct LoadRecord {
   signed char *walks; int walks_ncls; unsigned long walks_hgen;   /* ...by class + 1, whether #each has several versions on a chain it is on, [0] for a class with Enumerable (lr_walk_versions) */
   int *rentry;               /* ...and each region's load (all three statements of region 0) */
   int *rmade;                /* ...by class + 1, the region that makes the class, 0 for none (lr_region_classes; NULL with one region) */
-  unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere) or --ext-entry (lr_rta) */
+  unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere), --ext-entry or --ext-class (lr_rta) */
   unsigned char hesc;        /* ...whether an exit handler may also run during the load: an at_exit call whose answer, the handler's Proc, is used, so that the program may call it (lr_rta) */
   signed char exit_load;     /* ...whether an exit or abort may end the load early, running the handlers before its last statement (lr_exit_in_load, -1 not asked) */
   unsigned char defs_computed;          /* ...and whether the program makes or copies a method by a computed name */
@@ -552,7 +553,7 @@ typedef struct LrHeader { int node, cls, owner, verdict, found, want, next; char
    low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
    come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
    an answer taken back leaves */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef, parted; unsigned low_ask; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef, parted, hook_tell; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, has_extend;
@@ -664,7 +665,6 @@ int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth
 int lr_word_gated(Compiler *c, const LrDef *d);
 int lr_ready(Compiler *c, LoadPoint p);
 int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
-int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 void lr_run_points(Compiler *c);
 int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
 int lr_record_class(Compiler *c, int cls);

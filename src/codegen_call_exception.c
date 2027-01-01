@@ -288,7 +288,6 @@ static int emit_exc_acc_row(Compiler *c, int id, int recv, const char *m,
     {"freeze",  "((sp_Exception *)sp_gc_freeze((void *)(", ")))",        EXC_ACC_BASE},
     {"dup",     "sp_exc_dup((sp_Exception *)(",            "))",         EXC_ACC_BASE},
     {"clone",   "sp_exc_clone((sp_Exception *)(",          "))",         EXC_ACC_BASE},
-    {"inspect", "sp_exc_inspect_v((void *)(",              "))",         EXC_ACC_BASE | EXC_ACC_SUB},
     {"cause",   "((sp_Exception *)(",                      "))->cause",  EXC_ACC_SUB},
     {"cause",   "sp_exc_cause(",                           ")",          EXC_ACC_BASE | EXC_ACC_ANY_ARGC},
   };
@@ -298,14 +297,28 @@ static int emit_exc_acc_row(Compiler *c, int id, int recv, const char *m,
     if (argc != 0 && !(T[i].flags & EXC_ACC_ANY_ARGC)) continue;
     if (xc >= 0 && cplan_has_method(c, id, xc, m, 0)) return 0;
     if (exc_state_reader(c, id, m, argc) && cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN) return 0;
-    /* (a super's is Exception's own, whatever the class defines) */
-    int own = sp_streq(m, "inspect") && cplan_builtin_call(c, id);
-    buf_puts(b, own ? "sp_exc_inspect((void *)(" : T[i].pre);
+    buf_puts(b, T[i].pre);
     emit_expr(c, recv, b);
     buf_puts(b, T[i].post);
     return 1;
   }
   return 0;
+}
+
+static void emit_exc_inspect_call(Compiler *c, int id, int recv, Buf *b) {
+  int t = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_Exception *_t%d = (sp_Exception *)(%s);\n", t, rb.p ? rb.p : "NULL");
+  free(rb.p);
+  char call[64];
+  if (cplan_builtin_call(c, id) || !exc_has_user_inspect(c)) {
+    snprintf(call, sizeof call, "sp_exc_inspect((void *)_t%d)", t);
+    emit_exc_text_answer(c, id, call, b);
+    return;
+  }
+  snprintf(call, sizeof call, "sp_user_exc_inspect_v(_t%d)", t);
+  emit_exc_answer(c, id, call, b);
 }
 
 static void emit_exc_gated_acc(Compiler *c, int recv, const char *m, const char *accfn, Buf *b) {
@@ -404,18 +417,49 @@ static void emit_poly_is_exc_test(int t, Buf *b) {
                 " || sp_is_exc_subclass_cls(_t%d.cls_id)))", t, t, t, t);
 }
 
+/* recv.clone(freeze: fval) of an exception, a value only the run gives */
+static void emit_exc_clone_freeze_kw(Compiler *c, int recv, int fval, Buf *b) {
+  int t = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  buf_puts(b, "({ ");
+  emit_root_ptrf(b, "sp_Exception", t, " ", "(sp_Exception *)(%s)", rb.p ? rb.p : "NULL");
+  free(rb.p);
+  buf_printf(b, "sp_exc_clone_freeze(_t%d, sp_clone_freeze_kw(", t);
+  emit_boxed(c, fval, b);
+  buf_puts(b, ")); })");
+}
 static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
                                   ExcMethod mk, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   int xc = ty_object_class(rt);
-  if (is_object_copy(name) && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
-    if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), b)) return 1;
+  int freeze = -1;
+  if (is_object_copy(name) && (argc == 0 || (is_clone_name(name) && clone_freeze_literal(nt, id, &freeze))) &&
+      (cplan_builtin_call(c, id) || !cplan_has_method(c, id, xc, name, 0))) {
+    if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), freeze, b)) return 1;
+    if (freeze >= 0) {
+      buf_printf(b, "((sp_%s *)sp_exc_clone_freeze((sp_Exception *)(", c->classes[xc].c_name);
+      emit_expr(c, recv, b);
+      buf_printf(b, "), %d))", freeze);
+      return 1;
+    }
     buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc].c_name,
                is_clone_name(name) ? "clone" : "dup");
     emit_expr(c, recv, b);
     buf_puts(b, ")))");
     return 1;
   }
+  int fval = argc == 1 && is_clone_name(name) && nt_kind(nt, argv[0]) == NK_KeywordHashNode ? kwh_lookup(nt, argv[0], "freeze") : -1;
+  int hc;
+  if (fval >= 0 && !cplan_has_method(c, id, xc, name, 0) && cplan_copy_hook_fn(c, id, xc, "initialize_clone", &hc) < 0) {
+    buf_printf(b, "((sp_%s *)", c->classes[xc].c_name);
+    emit_exc_clone_freeze_kw(c, recv, fval, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_SUB, xc, b)) return 1;
+  if (mk == EXCM_INSPECT && argc == 0 && nt_ref(nt, id, "block") < 0 && !cplan_has_method(c, id, xc, name, 0)) {
+    emit_exc_inspect_call(c, id, recv, b);
+    return 1;
+  }
   const char *accfn = argc == 0 && nt_ref(nt, id, "block") < 0 ? exc_gated_acc_fn(name) : NULL;
   if (accfn && !call_answers(c, id, xc, name, 0, NULL)) {
     emit_exc_gated_acc(c, recv, name, accfn, b);
@@ -423,7 +467,7 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
   }
   if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
       !cplan_has_method(c, id, xc, name, 0) &&
-      !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) &&
+      !(mk != EXCM_EXCEPTION && is_eqeq_name(name) && class_is_comparable(c, xc) &&
         cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
     if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
     int t = ++g_tmp;
@@ -584,7 +628,7 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   buf_puts(b, "), SP_BUILTIN_EXCEPTION); ");
   emit_gc_root_tmp(c, TY_POLY, tv, b);
   buf_puts(b, " ");
-  if (argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id)) {
+  if (argc == 1 && is_case_eq(name) && !nt_safe_nav(c->nt, id)) {
     Buf eq = {0};
     buf_printf(&eq, "sp_poly_case_eq_val(_t%d, ", tv);
     emit_boxed(c, argv[0], &eq);
@@ -741,6 +785,11 @@ static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod m
   if (emit_exception_object_accessor(c, id, recv, name, argc, b)) return 1;
   if (argc == 1 && is_eq_or_eqq_name(name) && emit_native_object_protocol(c, id, b)) return 1;
   if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_BASE, -1, b)) return 1;
+  int fval = argc == 1 && is_clone_name(name) && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode ? kwh_lookup(c->nt, argv[0], "freeze") : -1;
+  if (fval >= 0) {
+    emit_exc_clone_freeze_kw(c, recv, fval, b);
+    return 1;
+  }
   if (argc == 0) {
     const char *accfn = exc_gated_acc_fn(name);
     if (accfn) { emit_exc_gated_acc(c, recv, name, accfn, b); return 1; }
@@ -771,11 +820,9 @@ static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod m
   case EXCM_DETAILED_MESSAGE:
     emit_exc_render_text(c, id, recv, 0, mk == EXCM_FULL_MESSAGE, argc, argv, b);
     return 1;
-  case EXCM_INSPECT: {
-    int t = hoist_exc_recv(c, recv);
-    buf_printf(b, "%s((void *)_t%d)", cplan_builtin_call(c, id) ? "sp_exc_inspect" : "sp_exc_inspect_v", t);
+  case EXCM_INSPECT:
+    emit_exc_inspect_call(c, id, recv, b);
     return 1;
-  }
   case EXCM_CLASS: {
     int t = hoist_exc_recv(c, recv);
     if (g_cgp.needs_class_machinery)
@@ -887,6 +934,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   if (rt == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc) &&
       emit_exc_user_method_reenter(c, id, name, recv, argc, argv, b)) return 1;
   if (mk != EXCM_MESSAGE && mk != EXCM_TO_S &&
+      !(mk == EXCM_INSPECT && argc == 0 && nt_ref(nt, id, "block") < 0) &&
       emit_exc_reopened_arms(c, id, name, mk, recv, argc, rt, b)) return 1;
   if (rt == TY_EXCEPTION && emit_exc_base_arms(c, id, name, mk, recv, argc, argv, b)) return 1;
   return 0;
@@ -972,8 +1020,10 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   }
   char frame[320];
   NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
-  if (ok == NK_DefNode) {
-    const char *mn = nt_str(nt, owner, "name");
+  if (ok == NK_DefNode && nt_str(nt, owner, "bt_frame")) { snprintf(frame, sizeof frame, "%s", nt_str(nt, owner, "bt_frame")); blocks += !blocks; }
+  else if (ok == NK_DefNode) {
+    const char *mn = nt_str(nt, owner, "bt_name");   /* (the method it is a copy of: desugar_block_to_class_eval) */
+    if (!mn) mn = nt_str(nt, owner, "name");
     if (!mn) mn = "";
     int copied = strncmp(mn, "__main ", 7) == 0;   /* (a copy of a top-level def, main's or a class's: tpo_copies) */
     if (copied) mn += 7;

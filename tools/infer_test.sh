@@ -95,6 +95,22 @@ part_1a() {
   assert_struct Holder dnu.c 'sp_Base * iv_model;' "a new on an unpinned receiver bound the initialize of a class it cannot reach"
   compile_c test/dynamic_new_unreached_initialize_any.rb dna.c
   assert_struct Holder dna.c 'sp_Base * iv_model;' "a new on a receiver the walk knows nothing of bound the initialize of a class it cannot reach"
+  compile_c test/dynamic_new_class_in_local.rb dcl.c
+  assert_struct Holder dcl.c 'sp_Base * iv_model;' "a class held in a local that is only inspected bound every initialize to a new on an unpinned receiver"
+  compile_c test/dynamic_new_class_compared.rb dcc.c
+  assert_struct Holder dcc.c 'sp_Base * iv_model;' "a class compared with another bound every initialize to a new on an unpinned receiver"
+  compile_c test/dynamic_new_const_get_in_local.rb dcg.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcg.c" || { echo "infer-test: FAIL (a computed const_get whose class is only inspected boxed an Integer of the program's)"; ok=0; };
+  compile_c test/dynamic_new_beside_json.rb dbj.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dbj.c" || { echo "infer-test: FAIL (require \"json\" alone boxed an Integer of the program's)"; ok=0; };
+  compile_c test/dynamic_new_class_methods.rb dcm.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcm.c" || { echo "infer-test: FAIL (a class method's def bound its class's initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_opened_by_self.rb dco.c
+  assert_struct Step dco.c 'sp_int iv_size;' "a class that opens itself with class << self was built by a new on an unpinned receiver"
+  compile_c test/dynamic_new_class_named_by_string.rb dcs.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcs.c" || { echo "infer-test: FAIL (a String spelling a class's name bound its initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_compared_redefined.rb dcr.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcr.c" || { echo "infer-test: FAIL (a class that defines its == again bound every initialize to a new on an unpinned receiver)"; ok=0; };
   compile_c test/never_returning_receiver_typed_store.rb nrts.c
   assert_struct Helper nrts.c 'sp_SymPolyHash * iv_options;' "a call no method answers boxed the ivar its method reads"
   [ "$(struct_body Helper nrts.c | grep -cE '^  (sp_StrArray \* iv_names|sp_String \* iv_label);')" = 2 ] || { echo "infer-test: FAIL (the value of a call no method answers boxed @names or @label, the slots it is stored into)"; ok=0; };
@@ -437,6 +453,9 @@ part_1b() {
   awk '/ sp_(rb_)?tern_loop\(sp_int lv_i.*\{ *$/,/^}/' "$tmp/fsp.c" > "$tmp/fsp_tl.c";
   grep -q 'SP_GC_ROOT(_t' "$tmp/fsp_tl.c" && ! grep -q 'SP_GC_SLOT_PTR(_t' "$tmp/fsp_tl.c" || { echo "infer-test: FAIL (a loop in a conditional expression's arm takes a frame slot the frame lacks: every call pays for the zeroing, only the calls taking the arm for the loop's passes)"; ok=0; };
   grep -A1 'sp_Maker \* _t[0-9]* = SP_FENCED(sp_Maker_new(lv_k));' "$tmp/fsp.c" | grep -q 'SP_GC_ROOT(_t' || { echo "infer-test: FAIL (a frame slot holds a temporary in a rescued body: a raise leaves it past the slot's clear, where the landing drops a root)"; ok=0; };
+  compile_c test/frame_slot_string_temp.rb fst.c
+  grep -qE 'const char \* ?_t[0-9]+ = [^;]*; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_STR\(_t[0-9]+\);' "$tmp/fst.c" &&
+  ! grep -qE 'const char \* ?_t[0-9]+ = [^;]*; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t' "$tmp/fst.c" || { echo "infer-test: FAIL (a String temporary's root is no frame slot marked as a String)"; ok=0; };
   compile_c test/infer/hash_one_class_each_value.rb hoc.c
   grep -q 'sp_Item \* lv_B[0-9]*_[A-Za-z0-9_]*_it' "$tmp/hoc.c" && grep -q 'sp_Item_describe((sp_Item \*)lv_B[0-9]*_[A-Za-z0-9_]*_it)' "$tmp/hoc.c" || { echo "infer-test: FAIL (#4846 a one-class hash's each_value is not typed)"; ok=0; };
   compile_c test/hc_store_targeted_refresh.rb hstr.c
@@ -483,7 +502,7 @@ part_1b() {
   { [ -n "$d" ] && cat "$d"/sp_sys_h*.h | grep -q '^# [0-9][0-9]* ".*" 3' && grep -q '^# [0-9][0-9]* "test/dispatch_override_param_list.rb"$' "$d"/sp_part*.c; } || { echo "infer-test: FAIL (#8579 a split build's parts lost the line markers: system headers and the .rb are unmarked)"; ok=0; };
   ! grep -q 'Wnullability-completeness' "$tmp/splitm.err" || { echo "infer-test: FAIL (#8579 a split build's system headers share a file with the program, and Apple clang warns -Wnullability-completeness on its pointers)"; ok=0; };
   { [ -n "$d" ] && grep -q 'SP_CSPLIT_HIDDEN' "$d/sp_split.h"; } || { echo "infer-test: FAIL (split header does not mark promoted static symbols hidden)"; ok=0; };
-  case "$d" in /tmp/spinel_split_*) rm -rf "$d";; esac;
+  case "$d" in "${TMPDIR:-/tmp}"/spinel_split_*) rm -rf "$d";; esac;
   SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR="$tmp/inc_vis" "$SPINEL" --incremental test/dispatch_override_param_list.rb -o "$tmp/splitinc" >/dev/null 2>&1 && "$tmp/splitinc" | cmp -s - test/dispatch_override_param_list.rb.expected || { echo "infer-test: FAIL (--incremental build of split visibility test)"; ok=0; };
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) ;;
@@ -508,6 +527,24 @@ part_1b() {
   [ -s "$tmp/pab_board.c" ] && ! grep -q 'sp_brk_push' "$tmp/pab_board.c" || { echo "infer-test: FAIL (#4916 a break out of a walk over an object array pays a setjmp)"; ok=0; };
   compile_c test/infer/poly_dispatch_out_of_line.rb pdl.c
   [ "$(grep -c '^static .*sp_pd_[0-9a-f_]*(sp_RbVal _t0) {' "$tmp/pdl.c")" = 1 ] && [ "$(grep -o '= sp_pd_[0-9a-f_]*(' "$tmp/pdl.c" | wc -l | tr -d ' ')" = 2 ] || { echo "infer-test: FAIL (#4847 a poly dispatch is not one shared out-of-line function)"; ok=0; };
+  grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(sp_RbVal _t0);' "$tmp/pdl.c" || { echo "infer-test: FAIL (a poly dispatch two sites share is left to the C compiler to copy into each)"; ok=0; };
+  compile_c test/infer/poly_dispatch_one_site.rb pd1.c
+  [ "$(grep -o '= sp_pd_[0-9a-f_]*(' "$tmp/pd1.c" | wc -l | tr -d ' ')" = 1 ] && grep -q '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(sp_RbVal _t0, sp_int _t1);' "$tmp/pd1.c" || { echo "infer-test: FAIL (a poly dispatch with one site is kept out of line, though nothing shares it)"; ok=0; };
+  compile_c test/infer/poly_dispatch_one_site_kept_out.rb pd1k.c
+  for m in finish_the_model_at_last:NOINLINE measure_the_model_again:NOINLINE advance_the_model_once:; do
+    f=$(awk -v m="sp_Forest_${m%%:*}(" '/^static .*sp_pd_[0-9a-f_]*\(.*\{/ && index($0, m) {match($0, /sp_pd_[0-9a-f_]*/); print substr($0, RSTART, RLENGTH)}' "$tmp/pd1k.c")
+    k=$(grep "^static SP_UNUSED .*$f(.*);" "$tmp/pd1k.c" | grep -c SP_NOINLINE)
+    [ -n "$f" ] && [ "$k" = "$([ -n "${m#*:}" ] && echo 1 || echo 0)" ] || { echo "infer-test: FAIL (the one site of ${m%%:*}: out of line outside a loop or on a thread's stack, else the C compiler's to inline)"; ok=0; };
+  done
+  compile_c test/infer/poly_dispatch_one_site_library.rb pd1l.c
+  grep -q '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(' "$tmp/pd1l.c" || { echo "infer-test: FAIL (a poly dispatch with one site in a method's loop is kept out of line)"; ok=0; };
+  "$SPINEL" test/infer/poly_dispatch_one_site_library.rb -c --no-line-map --ext-init init_pd1 --ext-entry Runner.run -o "$tmp/pd1x.c" >/dev/null 2>&1 && grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(' "$tmp/pd1x.c" && ! grep -q '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(' "$tmp/pd1x.c" || { echo "infer-test: FAIL (in a library a method's poly dispatch may join the frame of a recursion on its host's small stack)"; ok=0; };
+  { for k in Forest Learner; do echo "class $k"; i=0; while [ $i -lt 40 ]; do echo "  def advance_the_model_step_$i(x) = (x * 7 + $i) & 1048575"; i=$((i+1)); done; echo end; done
+    echo "h = [Forest.new, Learner.new][ARGV.size]"; echo "x = 1"; i=0; while [ $i -lt 40 ]; do echo "2.times { x = h.advance_the_model_step_$i(x) }"; i=$((i+1)); done; echo "p x"; } > "$tmp/pd40.rb"
+  compile_c "$tmp/pd40.rb" pd40.c
+  [ "$(grep -c '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(' "$tmp/pd40.c")" = 32 ] && [ "$(grep -c '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(' "$tmp/pd40.c")" = 8 ] || { echo "infer-test: FAIL (the poly dispatches one body may take in are not bounded)"; ok=0; };
+  "$SPINEL" test/infer/poly_dispatch_one_site.rb -c --no-line-map --incremental -o "$tmp/pd1i" >/dev/null 2>&1 && grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(sp_RbVal _t0, sp_int _t1);' "$tmp/pd1i/program.c" || { echo "infer-test: FAIL (under --incremental the prototype of a poly dispatch depends on how many sites call it)"; ok=0; };
+  "$SPINEL" test/infer/poly_dispatch_one_site.rb -c --no-line-map --target=wasm32-wasi -o "$tmp/pd1w.c" >/dev/null 2>&1 && grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(sp_RbVal _t0, sp_int _t1);' "$tmp/pd1w.c" || { echo "infer-test: FAIL (on wasm a poly dispatch may be inlined into a function with a setjmp)"; ok=0; };
   "$SPINEL" test/infer/poly_dispatch_out_of_line.rb -c -o "$tmp/pdl_lm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (poly_dispatch_out_of_line: -c with line map)"; ok=0; };
   awk '/^#line /{seen=1; d=1; next} seen && !d && !c && !/^#/ {bad++} {d=0; c=/\\$/} END{exit bad>0}' "$tmp/pdl_lm.c" || { echo "infer-test: FAIL (#4940 a C line after a statement's first is not re-anchored to its Ruby line)"; ok=0; };
   grep -B1 '^static .*sp_pd_[0-9a-f_]*(sp_RbVal _t0) {' "$tmp/pdl_lm.c" | grep -q '^#line 12 "test/infer/poly_dispatch_out_of_line.rb"' || { echo "infer-test: FAIL (#4928 an out-of-line dispatch function does not name the call site it came from)"; ok=0; };
@@ -745,7 +782,7 @@ part_2a() {
   compile_c test/allocate_ivar_set_run_unset_ivar.rb aisr.c
   struct_body Flag aisr.c | grep -Fq 'sp_bool iv_on;' && struct_body Leaf aisr.c | grep -Fq 'sp_sym iv_tag_class;' || { echo "infer-test: FAIL (a run of instance_variable_set right after allocate, with Symbol names, boxed the ivars it sets as if they were left unset)"; ok=0; };
   "$SPINEL" packages/date/test/datetime_and_time.rb -c --no-line-map -o "$tmp/dtt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (datetime_and_time: -c)"; ok=0; };
-  [ "$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv_(jd|start|of|hour|min|sec);/ { print $1 }' "$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; };
+  [ "$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv____sp_(jd|start|of|hour|min|sec);/ { print $1 }' "$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; };
   compile_c test/object_array_push_element_read.rb oap.c
   [ "$(awk '/^struct sp_(Node|Ring|Bin)_s \{/ { c = $2 } c && /iv_(links|members|items)/ { print c, $1; c = "" }' "$tmp/oap.c" | tr '\n' ' ')" = "sp_Node_s sp_PtrArray sp_Ring_s sp_PtrArray sp_Bin_s sp_PolyArray " ] || { echo "infer-test: FAIL (an element read of an Array of one class stored into another gave it no class, or one of a mixed Array narrowed it)"; ok=0; };
   "$SPINEL" test/ptr_array_push_poly_value.rb -c --no-line-map -o "$tmp/pap.c" >/dev/null 2>&1 && "$SPINEL" test/ptr_array_push_poly_foreign_value.rb -c --no-line-map -o "$tmp/paf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ptr_array_push_poly_value, ptr_array_push_poly_foreign_value: -c)"; ok=0; };
@@ -1134,6 +1171,9 @@ part_2b() {
   "$SPINEL" test/infer/emit_rbs_unquotable_names.rb --rbs "$tmp/eunsig" -o "$tmp/eun" >/dev/null 2>&1 && "$tmp/eun" > "$tmp/eun.out" 2>&1 && cmp -s "$tmp/eun.out" test/infer/emit_rbs_unquotable_names.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_unquotable_names's own --emit-rbs did not run as the program)"; ok=0; };
   "$SPINEL" test/infer/emit_rbs_object_once.rb --emit-rbs -o "$tmp/eoo.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_object_once)"; ok=0; };
   [ "$(grep -c '^class Object$' "$tmp/eoo.rbs")" = 1 ] && [ "$(grep -c 'def label:' "$tmp/eoo.rbs")" = 1 ] && [ "$(grep -c 'def shout:' "$tmp/eoo.rbs")" = 1 ] || { echo "infer-test: FAIL (--emit-rbs wrote Object's methods in two blocks, or a def of Object's twice)"; cat "$tmp/eoo.rbs"; ok=0; };
+  "$SPINEL" test/infer/emit_rbs_object_library_reopen.rb --emit-rbs -o "$tmp/eol.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_object_library_reopen)"; ok=0; };
+  [ "$(grep -c '^class Object$' "$tmp/eol.rbs")" = 1 ] && [ "$(grep -c '^  def ' "$tmp/eol.rbs")" = 1 ] && grep -q '^  def fetch: (Integer) -> String$' "$tmp/eol.rbs" || { echo "infer-test: FAIL (--emit-rbs left out a top-level def where a library reopens Object, or wrote the library's)"; cat "$tmp/eol.rbs"; ok=0; };
+  printf 'require "json"\ndef self.k = 1\np k\n' > "$tmp/eok.rb"; "$SPINEL" "$tmp/eok.rb" --emit-rbs -o "$tmp/eok.rbs" >/dev/null 2>&1 && ! grep -q 'class Object' "$tmp/eok.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote an empty class Object for main's own def self.k)"; cat "$tmp/eok.rbs"; ok=0; };
   "$SPINEL" test/infer/emit_rbs_generic_reopen.rb --emit-rbs -o "$tmp/egr.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_generic_reopen)"; ok=0; };
   grep -q '^class Array\[unchecked out E\]$' "$tmp/egr.rbs" && grep -q '^class Hash\[unchecked out K, unchecked out V\]$' "$tmp/egr.rbs" && grep -q '^class Range\[out E\]$' "$tmp/egr.rbs" || { echo "infer-test: FAIL (--emit-rbs reopened a generic core class without the type parameters the core declares)"; cat "$tmp/egr.rbs"; ok=0; };
   "$SPINEL" test/infer/emit_rbs_argf.rb --emit-rbs -o "$tmp/eag.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_argf)"; ok=0; };
@@ -1160,7 +1200,7 @@ part_2b() {
     grep -Fxq '  def extrema: (Range[Integer | Float]) -> untyped' "$tmp/erc.rbs" &&
     grep -Fxq '  def tail: (Range[Integer | Float]) -> Array[Integer]' "$tmp/erc.rbs" || { echo "infer-test: FAIL (--emit-rbs Range.new endpoint readers)"; ok=0; };
   if [ -x "${SPINEL_DIR%/}/spinel_rbs_extract" ]; then
-    for t in emit_rbs_range_constructor emit_rbs_non_ascii_names emit_rbs_blockless_forward emit_rbs_param_kinds emit_rbs_program_helper_names emit_rbs_quoted_names emit_rbs_prepend_copy_name emit_rbs_object_once emit_rbs_generic_reopen emit_rbs_argf emit_rbs_nullable emit_rbs_uncalled_methods rbs_nested_vs_underscore; do
+    for t in emit_rbs_range_constructor emit_rbs_non_ascii_names emit_rbs_blockless_forward emit_rbs_param_kinds emit_rbs_program_helper_names emit_rbs_quoted_names emit_rbs_prepend_copy_name emit_rbs_object_once emit_rbs_object_library_reopen emit_rbs_generic_reopen emit_rbs_argf emit_rbs_nullable emit_rbs_uncalled_methods rbs_nested_vs_underscore; do
       rm -rf "$tmp/rtsig" && mkdir -p "$tmp/rtsig" && "$SPINEL" test/infer/$t.rb --emit-rbs -o "$tmp/rtsig/$t.rbs" >/dev/null 2>&1 &&
       "$SPINEL" test/infer/$t.rb --rbs "$tmp/rtsig" -o "$tmp/rt" >"$tmp/rt.err" 2>&1 && ! grep -Fq 'spinel_rbs_extract was not found' "$tmp/rt.err" && "$tmp/rt" > "$tmp/rt.out" 2>&1 && cmp -s "$tmp/rt.out" test/infer/$t.rb.expected || { echo "infer-test: FAIL (--rbs with $t's own --emit-rbs did not run as the program)"; ok=0; };
     done;
@@ -1182,6 +1222,14 @@ part_2b() {
 }
 
 part_2c() {
+  if [ -x "${SPINEL_DIR%/}/spinel_rbs_extract" ]; then
+    "$SPINEL" test/infer/emit_types_declared.rb --rbs test/infer/emit_types_declared_sig --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on emit_types_declared)"; ok=0; }
+    for p in value flag; do grep -q "\"param\":\"$p\".*\"note\":\"declared: the type in the signature is boxed\"" "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: $p, boxed by its signature, is declared, not untraced)"; ok=0; }; done
+  fi
+  "$SPINEL" test/infer/emit_types_declared.rb --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (emit_types_declared without signatures)"; ok=0; }
+  grep -q '"name":"unused".*"compiled":false' "$tmp/etd.json" && ! grep -q '"name":"initialize".*"compiled":false' "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: only the method no call reaches says it is not compiled)"; ok=0; }
+  if grep -q '"method":"title".*"note":"declared:' "$tmp/etd.json"; then echo "infer-test: FAIL (boxed String return reported as declared untyped)"; ok=0; fi
+  [ "$(grep -c '"kind":"BlockNode".*"inlined":' "$tmp/etd.json")" = 2 ] || { echo "infer-test: FAIL (expected only the compiled method and top-level blocks)"; ok=0; }
   "$SPINEL" test/infer/emit_rbs_main_singleton.rb --emit-rbs -o "$tmp/ems.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_main_singleton)"; ok=0; };
   [ "$(grep -c 'def k:' "$tmp/ems.rbs")" = 1 ] && grep -q '^  def k: () -> String$' "$tmp/ems.rbs" && ! grep -q 'helper' "$tmp/ems.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote main's def self.k as an Object#k)"; cat "$tmp/ems.rbs"; ok=0; };
   mkdir -p "$tmp/emssig" && cp "$tmp/ems.rbs" "$tmp/emssig/" && "$SPINEL" test/infer/emit_rbs_main_singleton.rb --rbs "$tmp/emssig" -o "$tmp/ems" >/dev/null 2>&1 && "$tmp/ems" | cmp -s - test/infer/emit_rbs_main_singleton.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_main_singleton's own --emit-rbs did not run as the program)"; ok=0; };
@@ -1329,6 +1377,12 @@ part_3a() {
   compile_c test/infer/class_method_table_arg.rb m.c || return 1
   grep -Eq 'sp_PtrArray \* *lv_rows' "$tmp/m.c" || { echo "infer-test: FAIL (a table passed to a class method lost its typed representation)"; grep -E 'sp_M_s_consume\(' "$tmp/m.c" | head -1; ok=0; };
   grep -Eq 'static (inline )?((__attribute__\(\(always_inline\)\)|SP_ALWAYS_INLINE) )?sp_int sp_F_s_mul\(sp_o?int [A-Za-z_]+, sp_o?int [A-Za-z_]+\)' "$tmp/m.c" || { echo "infer-test: FAIL (a helper reading an element of the table bound a boxed parameter)"; grep -E 'sp_F_s_mul\(' "$tmp/m.c" | head -1; ok=0; };
+  compile_c test/infer/class_beside_unreached_package.rb cup.c || return 1
+  grep -A4 'struct sp_Base_s {' "$tmp/cup.c" | grep -Eq '^ +sp_int iv_n;' || { echo "infer-test: FAIL (a package method nothing reaches boxed what the program's own initialize takes)"; grep -A4 'struct sp_Base_s {' "$tmp/cup.c"; ok=0; };
+  compile_c test/infer/boxed_eq_beside_unreached_package.rb beq.c || return 1
+  grep -Eq 'sp_bool sp_Box_same_p\(' "$tmp/beq.c" || { echo "infer-test: FAIL (the == of a package class nothing builds boxed a program's own comparison)"; grep -E 'sp_Box_same_p\(' "$tmp/beq.c" | head -1; ok=0; };
+  compile_c test/infer/header_hash_beside_unsent_request.rb hdr.c || return 1
+  grep -A3 '^struct sp_Headers_s {' "$tmp/hdr.c" | grep -Eq 'sp_StrPolyHash \* *iv_header;' || { echo "infer-test: FAIL (a request never sent boxed the headers of a program's own class)"; grep -A3 '^struct sp_Headers_s {' "$tmp/hdr.c"; ok=0; };
   compile_c test/infer/const_float_table_arg.rb cft.c || return 1
   grep -Eq 'sp_Curve_s_land\(sp_PtrArray \* *lv_table,' "$tmp/cft.c" || { echo "infer-test: FAIL (a constant table of Float rows passed to a class method stayed a boxed poly array)"; grep -E 'sp_Curve_s_land\(' "$tmp/cft.c" | head -1; ok=0; };
   grep -Eq 'sp_o?float sp_Curve_s_spline\(sp_FloatArray \* *lv_xs, sp_FloatArray \* *lv_ys, sp_float lv_v\)' "$tmp/cft.c" || { echo "infer-test: FAIL (a row of a constant Float table bound a boxed parameter or return)"; grep -E 'sp_Curve_s_spline\(' "$tmp/cft.c" | head -1; ok=0; };
@@ -1767,7 +1821,8 @@ run_pool() {
       trap '[ -n "$child_pid" ] && { kill_tree "$child_pid"; wait "$child_pid" 2>/dev/null || :; }; exit 130' INT
       i=1
       while [ "$i" -le "$njobs" ]; do
-        if mkdir "$pool/claim_$i" 2>/dev/null; then
+        # (one worker creates the file: some mkdirs, uutils' for one, tell several callers at once that they made it)
+        if ( set -C; : > "$pool/claim_$i" ) 2>/dev/null; then
           if ! IFS= read -r _spec < "$pool/spec_$i"; then
             _spec=
           fi

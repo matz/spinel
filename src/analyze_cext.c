@@ -46,7 +46,11 @@ static void symbol(Buf *b, const char *s) {
   }
   buf_puts(b, "'");
 }
-static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
+static void name_add(char ***names, int *count, const char *name) {
+  *names = sp_xrealloc(*names, sizeof(char *) * (size_t)(*count + 1));
+  (*names)[(*count)++] = name ? sp_xstrdup(name) : NULL;
+}
+static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity, const char *constant) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeTable *tmp = sp_parse_snippet(b->p ? b->p : "nil");
   if (!tmp) unsupported_feature(c, site, "invalid recorder declaration");
@@ -64,6 +68,7 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
       const char *name = nt_str(nt, i, "name");
       if (name && !strncmp(name, "__cext_", 7)) nt_node_set_int(nt, i, "cext_synthetic", 1);
     }
+    if (constant && nt_kind(nt, i) == NK_ConstantWriteNode) nt_node_set_str(nt, i, "name", constant);
     if (slot >= 0 && nt_kind(nt, i) == NK_ParametersNode) nt_node_set_int(nt, i, "cext_arity", arity);
     if (slot >= 0 && nt_kind(nt, i) == NK_ArrayNode) nt_node_set_int(nt, i, "cext_args", 1);
     if (slot >= 0 && nt_kind(nt, i) == NK_DefNode) {
@@ -76,6 +81,34 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
   nt_node_reset(nt, root, "NilNode");
   free(b->p);
   memset(b, 0, sizeof(*b));
+}
+/* Does module or class header `id` of the program open the constant path `want`? */
+static int header_opens(Compiler *c, int id, const char *want) {
+  const NodeTable *nt = c->nt;
+  const int *parent = comp_parent_map(c);
+  size_t end = strlen(want);   /* what is not matched yet, read from the leaf outwards */
+  for (int q = id; q >= 0; q = parent[q]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, q))) continue;
+    if (!end) return 0;
+    for (int cp = nt_ref(nt, q, "constant_path"); cp >= 0; cp = nt_ref(nt, cp, "parent")) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, cp))) return 0;
+      const char *leaf = nt_str(nt, cp, "name");
+      size_t n = leaf ? strlen(leaf) : 0;
+      if (!n || n > end || memcmp(want + end - n, leaf, n)) return 0;
+      end -= n;
+      if (end) {
+        if (end < 3 || memcmp(want + end - 2, "::", 2)) return 0;
+        end -= 2;
+      }
+      if (nt_kind(nt, cp) == NK_ConstantReadNode) break;
+      if (nt_ref(nt, cp, "parent") < 0) return end == 0;
+    }
+  }
+  return end == 0;
+}
+static int program_module(Compiler *c, const char *name) {
+  NT_FOREACH_KIND(c->nt, NK_ModuleNode, id) if (header_opens(c, id, name)) return 1;
+  return 0;
 }
 static int owner_module(const Compiler *c, const char *name) {
   for (int i = c->n_cext_classes - 1; i >= 0; i--)
@@ -220,6 +253,7 @@ void desugar_cext_decls(Compiler *c) {
     int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
     if (ac) memcpy(av, av0, sizeof(int) * (size_t)ac);
     Buf b = {0}; int slot = -1, arity = 0;
+    const char *constant = NULL;
     if (sp_streq(name, "__cext_extension")) {
       /* (and, from a recorder that knows them, the host's facts: closed, errinfo, the constant paths read by
          a literal name; cext-record.rb's host_facts. The class facts do not read them yet) */
@@ -254,7 +288,7 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn=text(c,site,av[0]);path(c,site,cn);
         int q=c->n_cext_classes++;
         c->cext_classes=sp_xrealloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
-        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),0,-1,-1,site};
+        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),program_module(c,cn),-1,-1,site};
         buf_printf(&b,"%s\n",cn);
       } else if (sp_streq(name, "__cext_class") || sp_streq(name, "__cext_module")) {
         int mod = sp_streq(name, "__cext_module"); need(c, site, ac, mod ? 1 : 2);
@@ -280,14 +314,18 @@ void desugar_cext_decls(Compiler *c) {
         }
         buf_puts(&b, ")\n");
         /* the bridge keeps the value of the constant Init bound it to, which this line defines */
-        if (boolean(c, site, av[2])) c->cext_extensions[ext].constants++;
+        if (boolean(c, site, av[2])) {
+          const char *key = strrchr(cn, ':');
+          name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key ? key + 1 : cn);
+        }
       } else if (sp_streq(name, "__cext_method")) {
         need(c, site, ac, 6);
         const char *cn = text(c, site, av[0]); (void)text(c, site, av[1]);
         const char *scope = text(c, site, av[2]), *vis = text(c, site, av[3]);
         arity = (int)integer(c, site, av[4]); slot = (int)integer(c, site, av[5]);
-        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots++)
+        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots)
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, text(c, site, av[1]));
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
         if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton"))
@@ -311,10 +349,11 @@ void desugar_cext_decls(Compiler *c) {
       } else if (sp_streq(name, "__cext_allocator")) {
         need(c, site, ac, 2); const char *cn = text(c, site, av[0]);
         int alloc = (int)integer(c, site, av[1]);
-        if (alloc != c->cext_extensions[ext].slots++) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        if (alloc != c->cext_extensions[ext].slots) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, NULL);
         int found = 0;
         for (int q = 0; q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn)) {
-          c->cext_classes[q].allocator = alloc; found = 1;
+          c->cext_classes[q].allocator = alloc; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
         buf_puts(&b, "nil");
@@ -328,11 +367,7 @@ void desugar_cext_decls(Compiler *c) {
           c->cext_classes[q].allocator = -2; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
-        owner_open(c, site, &b, cn);
-        buf_printf(&b, "def self.allocate\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_undef_method")) {
         /* Only initialize / initialize_copy of a class without an allocator:
          * new, allocate, dup and clone raise before either could run, so
@@ -354,7 +389,7 @@ void desugar_cext_decls(Compiler *c) {
         int r = boolean(c, site, av[2]), w = boolean(c, site, av[3]);
         if (r || w) { buf_printf(&b, "attr_%s ", r && w ? "accessor" : r ? "reader" : "writer"); symbol(&b, text(c, site, av[1])); }
         buf_puts(&b, "\nend\n");
-      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_extend")) {
+      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_prepend") || sp_streq(name, "__cext_extend")) {
         need(c, site, ac, 2); owner_open(c, site, &b, text(c, site, av[0]));
         const char *mod = text(c, site, av[1]); path(c, site, mod);
         buf_printf(&b, "%s %s\nend\n", name + 7, mod);
@@ -434,9 +469,17 @@ void desugar_cext_decls(Compiler *c) {
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
         } else if (kind == 0) {
+          /* Forwarding &nil hides a private Kernel fallback on a boxed receiver. */
+          int kernel = kernel_private_method(key);
+          if (kernel) buf_puts(&b, "block ? ");
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
           buf_puts(&b, argc ? ", &block)" : "&block)");
+          if (kernel) {
+            buf_puts(&b, " : r.__send__("); symbol(&b, key);
+            for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
+            buf_puts(&b, ")");
+          }
         } else if (kind == 6) {
           /* a spread send: the arguments as one Array (rb_apply, and a
            * rb_funcallv whose count the extension computes) */
@@ -460,14 +503,18 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn = text(c, site, av[0]), *key = text(c, site, av[1]);
         path(c, site, cn); path(c, site, key);
         if (strstr(key, "::")) unsupported_feature(c, site, "C extension constant key must be a single name");
-        int idx = c->cext_extensions[ext].constants++;
+        int idx = c->cext_extensions[ext].constants;
+        name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key);
         if (!sp_streq(cn, "Object")) owner_open(c, site, &b, cn);
-        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", key, ext, idx);
+        /* BEGIN and END are keywords at the start of a statement. Give
+           the imported assignment its recorded name after parsing. */
+        if (sp_streq(key, "BEGIN") || sp_streq(key, "END")) constant = key;
+        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", constant ? "Cext_constant" : key, ext, idx);
         if (!sp_streq(cn, "Object")) buf_puts(&b, "end\n");
       } else unsupported_feature(c, site, "unknown C extension declaration");
     }
     int imported = nt->count;
-    graft(c, site, &b, ext, slot, arity);
+    graft(c, site, &b, ext, slot, arity, constant);
     if (sp_streq(name, "__cext_stub")) {
       nt_node_set_int(nt, site, "cext_extension", ext + 1);
       nt_node_set_int(nt, site, "cext_stub", c->n_cext_stubs);
@@ -638,6 +685,8 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
+    /* The runtime supplies IO and File, and socket classes once socket is loaded. */
+    if (cid < 0 && cc->extension < 0 && io_family_name(cc->path)) continue;
     if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
     /* -2: the allocator is undefined, so instances come only from
      * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */
@@ -700,7 +749,8 @@ static void emit_missing_cext_send(Compiler *c, Buf *b) {
   for (int i = 0; i < count; i++) { emit_str_literal(b, names[i]); buf_puts(b, ",\n"); free(names[i]); }
   free(names);
   buf_puts(b, "NULL}; for (int i = 0; known[i]; i++) if (!strcmp(key, known[i]))\n"
-              "rb_bug(\"C extension called known method %s with uncompiled arity %d\", key, argc); }\n");
+              "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"C extension called %s with %d argument%s, \"\n"
+              "\"a call missing from the compiled send table\", key, argc, argc == 1 ? \"\" : \"s\")); }\n");
 }
 /* Stubs have ordinary call plans and representations; this table only adapts
  * the boxed external ABI to their permanently boxed parameters. */

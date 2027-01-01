@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <time.h>
 #include "sp_gc.h"
+#include "sp_str.h"    /* sp_bytes_all_ascii */
 #include "sp_alloc.h"  /* sp_str_hash_word_store (retirement publication) */
 #include <signal.h>
 #include <unistd.h>
@@ -65,6 +66,7 @@ void (*sp_gc_mark_suspended_fibers_hook)(void) = NULL;
 void (*sp_gc_mark_globals_hook)(void) = NULL;
 void (*sp_gc_mark_static_streams_hook)(void) = NULL;
 #ifdef SP_CEXT
+size_t sp_gc_cext_bytes = 0;
 void (*sp_gc_mark_cext_hook)(void) = NULL;
 void (*sp_gc_sweep_cext_hook)(int full) = NULL;
 #endif
@@ -97,6 +99,7 @@ sp_RbVal (*sp_obj_each_gen_fn)(sp_RbVal) = NULL;
 int (*sp_obj_yields_pair_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal) = NULL;
 int (*sp_obj_has_to_ary_fn)(sp_RbVal) = NULL;
+sp_RbVal (*sp_ostruct_sub_fn)(int, void *) = NULL;
 sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_dig_fn)(sp_RbVal, sp_int, const sp_RbVal *, int *) = NULL;
 sp_RbVal (*sp_obj_size_fn)(sp_RbVal, int *) = NULL;
@@ -121,8 +124,25 @@ const char *(*sp_obj_cls_name_fn)(int cls_id) = NULL;
 int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;
 int sp_ext_sub_live = 0;
 void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed) = NULL;
+void (*sp_ext_sub_isa_fn)(sp_RbVal v, sp_RbVal k, const char *at) = NULL;
 sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept) = NULL;
 sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r) = NULL;
+const char *(*sp_ext_cls_name_fn)(sp_int cls) = NULL;
+sp_Class (*sp_ext_cls_super_fn)(sp_Class c) = NULL;
+/* An element of a String Array that is a host's object (sp_ext_sub_live) runs its own method of the name in CRuby. (Here and not with
+   the Strings: the key compare of each Hash probe needs it, also in an extension that links none of them) */
+void sp_ext_sub_elem(const char *s, const char *name) {
+  struct sp_String_s *o = s ? sp_str_fd_owner(s) : NULL;
+  if (o) sp_ext_sub_check_fn(sp_box_obj(o, SP_BUILTIN_STRBUF), name, 1);
+}
+int sp_str_key_eq_rare(const char *a, const char *k, size_t len) {
+  const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1, *hk = ((const sp_str_hdr *)(k - 1)) - 1;
+  if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) != 0 && !sp_bytes_all_ascii(a, len)) return 0;
+  if (SP_UNLIKELY(sp_ext_sub_live)) sp_ext_sub_elem(k, "eql?");
+  return 1;
+}
+int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b) = NULL;
+sp_RbVal (*sp_ext_object_fn)(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok) = NULL;
 int sp_enum_sub_edited = 0;   /* the program changes Enumerator's or its subclasses' methods */
 int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) = NULL;
 sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h) = NULL;
@@ -130,6 +150,7 @@ void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b) = NULL;
 sp_bool (*sp_time_user_eq_fn)(void *a, void *b) = NULL;
 int (*sp_blank_slate_fn)(int cls_id, const char *m) = NULL;
 int (*sp_cls_visible_fn)(int cls_id) = NULL;
+uint32_t *(*sp_obj_sg_bits_fn)(void *o, int cls_id) = NULL;
 int (*sp_cls_reopen_fn)(int bid) = NULL;
 int (*sp_class_le_id_fn)(int sub, int super) = NULL;
 sp_RbVal (*sp_class_cmp_fn)(sp_RbVal a, sp_RbVal b) = NULL;
@@ -204,6 +225,9 @@ static int sp_gc_max_bytes_init = 0;
 #define SP_GC_PROMOTED_DEAD_CUT (1024/16)   /* dead-at-full per minor, as a share of the live set, in 1/1024ths
                                              (fixed point: no soft-float on FPU-less parts) */
 static int sp_gc_minors_since_full = 0;
+/* A full cycle the cadence scheduled and GC.start(full_mark: false) turned
+   into a minor one: the next collection is full instead (sp_gc_collect). */
+static int sp_gc_full_owed = 0;
 static unsigned long long sp_gc_last_per_minor = 0;   /* 1/1024ths */
 static int sp_gc_fulls_at_min = 0;
 
@@ -224,6 +248,9 @@ static int sp_gc_full_interval = SP_GC_FULL_INTERVAL;
    stays where the last sweep left it. */
 size_t sp_gc_old_live = 0;   /* what the last full found live in the old generation */
 #define SP_GC_OLD_GROWTH_SLACK (4u * 1024u * 1024u)
+#define SP_GC_OLD_DEAD_SLACK (16u * 1024u * 1024u)
+#define SP_GC_OLD_SAMPLE_MIN (1u * 1024u * 1024u)
+static int sp_gc_old_dies = 0;
 /* Promoted garbage the default cadence may carry before the reading below
    takes the cadence under the default: the same slack, by the same reasoning,
    that an old generation is allowed past what is live in it. */
@@ -1793,16 +1820,24 @@ static void sp_gc_collect_body(void){
      and nothing walks those, so with the slab on an aged list object held by
      a slab object promoted this cycle would go unrecorded: aging is off then. */
   if(sp_gc_age_on&&sp_slab_on>0)sp_gc_age_on=0;
-  int full=(sp_gc_cycle%sp_gc_full_interval==0);sp_gc_cycle++;
-  /* GC.start asks for a full collection, as CRuby's does: an object promoted
+  int full=(sp_gc_cycle%sp_gc_full_interval==0)||sp_gc_full_owed;sp_gc_cycle++;
+  /* GC.start(full_mark: false) asks for a minor collection. Where only the
+     cadence made this cycle full, the full one moves to the next collection
+     rather than being skipped: a program that calls it often still gets its
+     old generation swept. The reasons below for a full cycle still win. */
+  if(SP_ATOMIC_EXCHANGE(&sp_gc_minor_next, 0, __ATOMIC_RELAXED)&&full&&sp_gc_minor_on){ full=0; sp_gc_full_owed=1; }
+  /* GC.start without full_mark: false asks for a full collection, as CRuby's does: an object promoted
      while it was live, then dropped, is old, and a minor cycle keeps it */
   if(SP_ATOMIC_EXCHANGE(&sp_gc_full_next, 0, __ATOMIC_RELAXED)) full=1;
   /* Forced by growth rather than by the schedule: the old generation has
      outgrown what the last full found live in it. */
-  int forced_full=0;
-  if(!full&&!sp_gc_full_interval_fixed&&
-     sp_gc_old_bytes>sp_gc_old_live*2+SP_GC_OLD_GROWTH_SLACK){ full=1; forced_full=1; }
-  if(full)sp_gc_full_runs++;
+  int forced_full=0, early_full=0;
+  if(!full&&!sp_gc_full_interval_fixed&&sp_gc_old_bytes>sp_gc_old_live){
+    size_t growth=sp_gc_old_bytes-sp_gc_old_live;
+    if(growth>sp_gc_old_live+SP_GC_OLD_GROWTH_SLACK) full=forced_full=1;
+    else if(sp_gc_old_dies&&growth>sp_gc_old_live/4+SP_GC_OLD_DEAD_SLACK) full=early_full=1;
+  }
+  if(full){ sp_gc_full_runs++; sp_gc_full_owed=0; }
   if(!full)sp_gc_minors_since_full++;
   /* new mark generation: every object becomes unmarked without touching it.
      On the (30-bit) wrap, clear the whole heap once so no stale stamp can
@@ -1924,17 +1959,25 @@ static void sp_gc_collect_body(void){
        held past its death. The second case is not hypothetical: at a fixed
        interval of 128 a workload that promotes and then drops 20k arrays per
        round peaked at 285 MB against 26 at 8, and ran slower for it. */
+    /* When a full sweep reclaimed half the recent growth, limit the next
+       buildup to a quarter of the live set plus slack. Ignore tiny samples. */
+    if(old_before>sp_gc_old_live&&old_before-sp_gc_old_live>=SP_GC_OLD_SAMPLE_MIN){
+      size_t growth=old_before-sp_gc_old_live;
+      size_t dead=old_before>sp_gc_old_bytes?old_before-sp_gc_old_bytes:0;
+      sp_gc_old_dies=dead>=growth/2;
+    }
     sp_gc_old_live=sp_gc_old_bytes;   /* re-baseline the space bound */
 
     /* The survival ratio is a statement about a sample taken ON SCHEDULE. A
        full forced by growth is not that sample -- it is evidence the cadence
        was already too long for this phase, and reading survival there gets the
        answer backwards: growth that is still live reads as ~100% survival and
-       DOUBLES the interval. So shorten on a forced full and do not adapt. */
+       DOUBLES the interval. Shorten on the doubling bound. A full
+       triggered by recent reclamation leaves the interval unchanged. */
     if(!sp_gc_full_interval_fixed&&forced_full){
       if(sp_gc_full_interval>SP_GC_FULL_INTERVAL) sp_gc_full_interval/=2;
     }
-    else if(old_before>0&&!sp_gc_full_interval_fixed){
+    else if(old_before>0&&!sp_gc_full_interval_fixed&&!early_full){
       size_t kept=sp_gc_old_bytes;
       if(kept>old_before-(old_before>>2)){            /* >75% survived */
         /* ...unless the minors between were promoting garbage (below): a
@@ -2065,6 +2108,10 @@ static void sp_gc_collect_body(void){
      near SIZE_MAX, which never fires again (#4073). */
   SP_GC_PH(sp_gc_ph_slotsweep);
   sp_gc_bytes=sp_gc_old_bytes+SP_GC_CTR_GET(sp_gc_young_kept_bytes)+sp_gc_parked_take();   /* the kept young and the pooled headers still occupy the heap */
+#ifdef SP_CEXT
+  /* Native allocations have no object header for the sweep to count. */
+  sp_gc_bytes += sp_gc_cext_bytes;
+#endif
   /* The remembered set has done its job and starts over after EVERY cycle, not
      only a full one. Every young object it led the mark to has just been
      promoted by the sweep above, so a holder that is not written to again has

@@ -2,6 +2,44 @@ require 'tmpdir'
 require 'fileutils'
 require_relative '../../tools/cext-build'
 require 'rbconfig'
+Dir.mktmpdir('spinel-cext-mixed-') do |root|
+  File.write(File.join(root, 'spin.toml'), <<~TOML)
+    [cext.mixed]
+    init = "Init_mixed"
+    sources = ["mixed.c", "helper.cpp"]
+    cflags = ["-std=c11"]
+    require = "mixed"
+  TOML
+  File.write(File.join(root, 'mixed.c'), <<~C)
+    #include <ruby.h>
+    extern int answer(void);
+    void Init_mixed(void) {
+      rb_define_const(rb_define_module("Mixed"), "ANSWER", INT2FIX(answer()));
+    }
+  C
+  File.write(File.join(root, 'helper.cpp'), <<~CPP)
+    #include "answer.hpp"
+    template<class T> T twice(T n) { return n + n; }
+    extern "C" int answer(void) { return twice(NUMBER); }
+  CPP
+  header = File.join(root, 'answer.hpp')
+  File.write(header, "#define NUMBER 21\n")
+  recipe = CextBuild.recipes(root).fetch(0)
+  built = CextBuild.build(recipe, cache: File.join(root, 'cache'))
+  declarations = File.read(File.join(built.fetch('directory'), 'declarations.rb'))
+  raise 'C++ helper was not linked' unless declarations.include?('__cext_constant("Mixed", "ANSWER", "integer", 42,')
+  cc = ENV.fetch('CC', 'cc')
+  key = CextBuild.fingerprint(recipe, cc)
+  previous = ENV['CXX']
+  begin
+    ENV['CXX'] = CextRecord.cxx_compiler(Shellwords.split(cc)).shelljoin + ' -DMIXED=1'
+    raise 'CXX flags were not fingerprinted' if CextBuild.fingerprint(recipe, cc) == key
+  ensure
+    ENV['CXX'] = previous
+  end
+  File.write(header, "#define NUMBER 22\n")
+  raise 'C++ header was not fingerprinted' if CextBuild.fingerprint(recipe, cc) == key
+end
 # A compiler on Windows ends its -M continuations in backslash-CRLF: the
 # fingerprint still reads every header the source includes (not a file "\r").
 Dir.mktmpdir('spinel-cext-crlf-') do |root|
@@ -45,6 +83,13 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   recipe = CextBuild.recipes(root).fetch(0)
   cache = File.join(root, 'cache')
   first = CextBuild.build(recipe, cache: cache)
+  # A source glob can include a standalone build tool (rdiscount's mktags.c).
+  tool = File.join(root, 'tool.c')
+  File.write(tool, 'int main(void) { return 1; }')
+  combined = recipe.merge('sources' => [tool, source])
+  built = CextBuild.build(combined, cache: cache)
+  declarations = File.read(File.join(built.fetch('directory'), 'declarations.rb'))
+  raise 'standalone tool displaced Init_sample' unless declarations.include?('BuildSample')
   timestamp = File.mtime(first.fetch('archive'))
   second = CextBuild.build(recipe, cache: cache)
   raise 'cache hit rebuilt the extension' unless first == second && File.mtime(second.fetch('archive')) == timestamp
@@ -53,6 +98,11 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   File.write(header, "#define ANSWER 9\n")
   changed = CextBuild.build(recipe, cache: cache)
   raise 'included header did not invalidate cache' if changed == first
+  bundled = File.join(root, 'bundled')
+  libs = ['-lz', File.join(root, 'vendor.a'), '-Wl,-U,_optional_hook', '-Wl,-other']
+  CextBuild.bundle(bundled, File.join(bundled, 'out'), [changed.merge('libs' => libs, 'recipe' => recipe)])
+  line = File.read(File.join(bundled, 'sample.rb')).lines.last
+  raise "wrong bundle link inputs: #{line}" unless line.chomp == '__cext_link("out/sample.a", "z;-Wl,-U,_optional_hook")'
   mt = File.join(changed.fetch('directory'), 'extension_mt.a')
   File.delete(mt)
   CextBuild.build(recipe, cache: cache)
@@ -135,5 +185,37 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('declarations differ')
   end
+end
+Dir.mktmpdir('spinel-cext-feature-') do |root|
+  lib = File.join(root, 'lib')
+  FileUtils.mkdir_p(lib)
+  File.write(File.join(root, 'sample.c'), "#include <ruby.h>\nstatic VALUE answer(VALUE self) { (void)self; return INT2FIX(41); }\n" \
+                                          "void Init_sample(void) { rb_define_singleton_method(rb_define_module(\"Sample\"), \"answer\", answer, 0); }\n")
+  File.write(File.join(root, 'spin.toml'), "[package]\nname = \"feature-test\"\n[cext.sample]\ninit = \"Init_sample\"\nsources = [\"sample.c\"]\nrequire = \"sample\"\n")
+  File.write(File.join(lib, 'sample.rb'), "require \"sample.so\"\nmodule Sample\n  def self.next = answer + 1\nend\n")
+  built = CextBuild.build(CextBuild.recipes(root).fetch(0), cache: File.join(root, 'cache'))
+  {"require \"sample\"\np Sample.answer, Sample.next\n" => "41\n42\n", "require \"sample.so\"\np Sample.answer\n" => "41\n"}.each do |code, want|
+    program = File.join(root, 'program.rb')
+    File.write(program, code)
+    CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-I', built.fetch('include'), '-I', lib, '--link', built.fetch('archive'), '-o', File.join(root, 'program'))
+    got = CextRecord.command(File.join(root, 'program'))
+    raise "#{code}: #{got}" unless got == want
+  end
+  # a require by a computed name finds the loader too, where the feature has no wrapper
+  File.delete(File.join(lib, 'sample.rb'))
+  File.write(program = File.join(root, 'program.rb'), "require \"sample\"\n%w[sample sample.so sample.rb].each do |name|\n  p require(name)\nrescue LoadError => e\n  puts e.message\nend\n")
+  CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-I', built.fetch('include'), '-I', lib, '--link', built.fetch('archive'), '-o', File.join(root, 'program'))
+  got = CextRecord.command(File.join(root, 'program'))
+  raise "computed require: #{got}" unless got == "false\nfalse\ncannot load such file -- sample.rb\n"
+  # a wrapper the program was not compiled with is not passed over for the loader
+  File.write(File.join(lib, 'sample.rb'), "require \"sample.so\"\n")
+  got = CextRecord.command(File.join(root, 'program'))
+  raise "wrapper added after the compile: #{got}" unless got == "cannot load such file -- sample\nfalse\ncannot load such file -- sample.rb\n"
+  # a name with no room for the whole suffix has no loader
+  File.write(File.join(root, 'x.s.rb'), "puts 'x.s'\n")
+  File.write(program, "require_relative \"x.s\" if ARGV.size > 5\nbegin\n  require_relative(\"./\" * 2046 + \"x\" + ARGV.join)\nrescue LoadError\n  puts 'none'\nend\n")
+  CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-o', File.join(root, 'program'))
+  got = CextRecord.command(File.join(root, 'program'))
+  raise "long name: #{got}" unless got == "none\n"
 end
 puts 'C extension builder: variants, cache, dependencies and Init refusal passed'

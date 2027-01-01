@@ -22,7 +22,7 @@ static sp_oint fx_oint(sp_RbVal v) { return v.tag == SP_TAG_INT ? sp_oint_of(v.v
 
 /* The arguments as a new poly array. */
 static sp_PolyArray *fx_ary_args(int argc, sp_RbVal *argv) {
-  sp_PolyArray *a = sp_PolyArray_new();
+  sp_PolyArray *a = sp_PolyArray_new_cap(argc);
   SP_GC_ROOT(a);
   for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
   return a;
@@ -108,12 +108,12 @@ static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_poly_array(sp_PolyArray_dup(sp_poly_to_poly_array(from)));
     return 1;
   }
-  sp_PolyArray *a = sp_PolyArray_new();
+  sp_int n = argc ? sp_poly_arg_int_chk(argv[0]) : 0;
+  if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  /* A block can break before a large Array fills. */
+  sp_PolyArray *a = n <= (1 << 20) ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
   SP_GC_ROOT(a);
   *out = sp_box_poly_array(a);
-  if (argc == 0) return 1;
-  sp_int n = sp_poly_arg_int_chk(argv[0]);
-  if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal v = argc == 2 ? argv[1] : sp_box_nil();
     if (blk) {
@@ -488,8 +488,9 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return 1;
   }
   if (argc >= 1 && FX_IS("values_at")) { *out = sp_poly_values_at_n(r, argc, argv); return 1; }
-  /* zip(*others): a Range or an Enumerator operand gives its first
-     members, as many as the receiver has (it can be endless) */
+  /* zip(*others): a Range, an Enumerator or an object with an each of the
+     program gives its first members, as many as the receiver has (it can be
+     endless) */
   if (FX_IS("zip")) {
     sp_PolyArray *ops = fx_ary_args(argc, argv);
     SP_GC_ROOT(ops);
@@ -497,6 +498,15 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     for (sp_int i = 0; i < ops->len; i++) {
       sp_RbVal o = fx_to_ary_of(ops->data[i]);
       sp_PolyArray_set(ops, i, o);
+      if (fx_is_fx_object(o) || (!fx_is_array(o) && fx_find_hook(o, "each"))) {
+        if (n > 0 && (!fx_check_respond_to(o, "each") ||
+                      !sp_poly_truthy(fx_respond_to(o, sp_box_sym(sp_sym_intern("each")), sp_box_bool(0)))))
+          sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(o)));
+        w = fx_enum_first_n(o, n);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        sp_PolyArray_set(ops, i, sp_box_poly_array(w));
+        continue;
+      }
       if (!fx_is_range(o) && !(o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_ENUMERATOR && o.v.p)) continue;
       w = sp_PolyArray_new();
       FxSeq s;
@@ -526,6 +536,16 @@ static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
   FxClass *k = fx_singletons ? fx_singleton_of(v, 0) : NULL;
   if (!k) k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
+}
+
+/* The answer of an implicit conversion (to_int, to_str ...) that a class has by
+   method_missing: its respond_to_missing? says yes to the name, as a delegator
+   does (ActiveSupport::Duration). 0 for a class with none. */
+static int fx_hook_missing(sp_RbVal v, const char *name, sp_RbVal *out) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p || !fx_hook_method(v, "respond_to_missing?") ||
+      !fx_hook_method(v, "method_missing"))
+    return 0;
+  return fx_check_funcall(v, name, 0, NULL, out);
 }
 
 /* a <=> b, for sort, min, max and their kin with no block. With no <=> in
@@ -574,7 +594,8 @@ static sp_int fx_hook_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
    the question with no object, to_ary answers true for a class with it. */
 static sp_RbVal fx_hook_to_ary_u(sp_RbVal v) {
   FxMethod *m = fx_hook_method(v, "to_ary");
-  if (!m) return sp_box_nil();
+  sp_RbVal r;
+  if (!m) return fx_hook_missing(v, "to_ary", &r) ? r : sp_box_nil();
   if (!v.v.p) return sp_box_bool(1);
   SP_GC_ROOT_RBVAL(v);
   return fx_invoke(m, v, 0, NULL);
@@ -600,10 +621,17 @@ static int fx_hook_has_to_ary(sp_RbVal v) {
 }
 
 static sp_RbVal fx_hook_to_a_u(sp_RbVal v) {
-  FxMethod *m = fx_hook_method(v, "to_a");
-  if (!m || !v.v.p) return sp_box_nil();
+  if (!v.v.p) return sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
-  return fx_invoke(m, v, 0, NULL);
+  FxMethod *m = fx_hook_method(v, "to_a");
+  if (m) return fx_invoke(m, v, 0, NULL);
+  if (!fx_is_a(v, fx_builtin("Enumerable")) || !fx_check_respond_to(v, "to_a") ||
+      !sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_a")), sp_box_bool(1))))
+    return sp_box_nil();
+  /* (a call by name finds no method of Enumerable on an object under BasicObject or String) */
+  sp_RbVal r;
+  if ((fx_basic_only(v, "to_a") || fx_is_string(v)) && fx_enum_core_of(v, "to_a", 0, NULL, NULL, &r, 1)) return r;
+  return fx_send(v, "to_a", 0, NULL);
 }
 
 static sp_RbVal fx_hook_to_a(sp_RbVal v) {
@@ -621,9 +649,10 @@ static sp_int fx_hook_to_int_u(int cls_id, void *p, int *ok) {
   sp_RbVal v = sp_box_obj(p, cls_id);
   FxMethod *m = fx_hook_method(v, "to_int");
   *ok = 0;
-  if (!m) return 0;
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal i = fx_invoke(m, v, 0, NULL);
+  sp_RbVal i;
+  if (m) i = fx_invoke(m, v, 0, NULL);
+  else if (!fx_hook_missing(v, "to_int", &i)) return 0;
   if (i.tag != SP_TAG_INT && L.ctl == FX_CTL_NONE) {
     SP_GC_ROOT_RBVAL(i);
     if (fx_is_integer(i)) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
@@ -648,10 +677,11 @@ static sp_RbVal fx_hook_to_str_u(int cls_id, void *p, int *found) {
   sp_RbVal v = sp_box_obj(p, cls_id);
   FxMethod *m = p ? fx_find_method(fx_lookup_class(v), sp_sym_intern("to_str")) : fx_hook_method(v, "to_str");
   *found = m != NULL;
-  if (!m) return sp_box_nil();
-  if (!p) return sp_box_bool(1);
+  if (m && !p) return sp_box_bool(1);
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal s = fx_invoke(m, v, 0, NULL);
+  sp_RbVal s;
+  if (m) s = fx_invoke(m, v, 0, NULL);
+  else if (!(*found = fx_hook_missing(v, "to_str", &s))) return sp_box_nil();
   SP_GC_ROOT_RBVAL(s);
   return sp_str_cmp_conv(s, v) ? s : sp_box_nil();
 }
@@ -664,12 +694,13 @@ static sp_RbVal fx_hook_to_str(int cls_id, void *p, int *found) {
   return r;
 }
 
-/* A class with a singleton to_str, for a Class value in a String slot
-   (sp_poly_arg_str_chk_slow): found is 0 for a class with none. */
-static sp_RbVal fx_hook_class_to_str_u(sp_Class c, int *found) {
+/* A class or module with a singleton to_str or to_path, for a Class value in
+   a String or path slot (sp_poly_arg_str_chk_slow, sp_poly_arg_path_slow):
+   found is 0 for a class with none. */
+static sp_RbVal fx_hook_class_conv_u(sp_Class c, const char *name, int *found) {
   sp_RbVal v = sp_box_class(c);
   FxClass *k = fx_class_value(v);
-  FxMethod *m = k ? fx_find_smethod(k, sp_sym_intern("to_str")) : NULL;
+  FxMethod *m = k ? fx_find_smethod(k, sp_sym_intern(name)) : NULL;
   *found = m != NULL;
   if (!m) return sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
@@ -678,7 +709,13 @@ static sp_RbVal fx_hook_class_to_str_u(sp_Class c, int *found) {
 
 static sp_RbVal fx_hook_class_to_str(sp_Class c, int *found) {
   sp_RbVal r;
-  FX_HOOKED(r = fx_hook_class_to_str_u(c, found));
+  FX_HOOKED(r = fx_hook_class_conv_u(c, "to_str", found));
+  return r;
+}
+
+static sp_RbVal fx_hook_class_to_path(sp_Class c, int *found) {
+  sp_RbVal r;
+  FX_HOOKED(r = fx_hook_class_conv_u(c, "to_path", found));
   return r;
 }
 
@@ -787,9 +824,10 @@ static const char *fx_conv_name(sp_RbVal v);   /* iter.c */
 static const char *fx_hook_to_path_u(int cls_id, void *p) {
   sp_RbVal v = sp_box_obj(p, cls_id);
   FxMethod *m = fx_hook_method(v, "to_path");
-  if (!m) return NULL;
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal s = fx_invoke(m, v, 0, NULL);
+  sp_RbVal s;
+  if (m) s = fx_invoke(m, v, 0, NULL);
+  else if (!fx_hook_missing(v, "to_path", &s)) return NULL;
   if (!fx_is_string(s)) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", fx_conv_name(s)));
   return sp_poly_recv_s(s, "to_path");
 }
@@ -826,12 +864,26 @@ static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
   FxMethod *m = fx_hook_method(v, names[which]);
   if (!m && which == 4)
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_poly_class_name(v)));
-  if (!m) return 0;
+  if (!m) {
+    /* the implicit ones by method_missing too */
+    sp_RbVal r;
+    if ((which != 0 && which != 3 && which != 5) || !fx_hook_missing(v, names[which], &r)) return 0;
+    if (out) *out = r;
+    return 1;
+  }
   if (out) *out = fx_invoke(m, v, 0, NULL);
   return 1;
 }
 
 static int fx_hook_conv(int cls_id, void *p, int which, sp_RbVal *out) {
+  /* A direct boxed integer request can also reach the compiled host's
+     implicit conversion. A presence-only probe must never invoke it. */
+  if (which == SP_CONV_TO_INT && out && fx_kernel_cls(cls_id) && fx_kernel_hooks.to_int) {
+    int ok = 0;
+    sp_int n = fx_kernel_hooks.to_int(cls_id, p, &ok);
+    if (ok) *out = sp_box_int(n);
+    return ok;
+  }
   if (which < 0 || (which > 5 && which != 8 && which != 10 && which != 11 && which != 13) ||
       (cls_id >= 0 && fx_kernel_cls(cls_id))) return 0;
   int r;
@@ -853,6 +905,7 @@ static void fx_array_init(void) {
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_class_user_to_str_fn = fx_hook_class_to_str;
+  sp_class_user_to_path_fn = fx_hook_class_to_path;
   sp_class_user_to_s_fn = fx_hook_class_to_s;
   sp_class_user_inspect_fn = fx_hook_class_inspect;
   sp_class_eq_fn = fx_hook_class_eq;

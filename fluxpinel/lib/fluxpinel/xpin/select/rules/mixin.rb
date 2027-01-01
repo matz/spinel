@@ -22,9 +22,11 @@
 #
 # The interpreter alone has the module among the ancestors of the class:
 # the code that the interpreter runs finds its methods, and the compiled
-# part does not. In the compiled part a call runs the method of the class
-# where the module has one too, and `is_a?` answers with no module. The
-# Edit has a note of it for the user.
+# part does not, and there `is_a?` answers with no module. The Edit has a
+# note of it for the user. A module that hides a compiled method is an
+# error at the call when a script gives the module or wrote the method
+# (src/host.c, fx_mixes_compiled). When the program gives its own module,
+# a call in the compiled part keeps the method of the class.
 #
 # The rule leaves three calls, and the interpreter then runs all of the
 # program, with the module among the ancestors for each caller:

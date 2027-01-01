@@ -3,6 +3,7 @@
    a run of its arms, in their order, and answers 1 when one emitted the call
    (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
@@ -1027,7 +1028,7 @@ static const char *const nil_compare_ops[] = { "<", "<=", ">", ">=" };
 
 /* the operators a definition or an alias of `name` may give nil, a bit each: all for `<=>` and method_missing */
 static unsigned nil_compare_bits(const char *name) {
-  if (sp_streq(name, "<=>") || sp_streq(name, "method_missing")) return 15;
+  if (is_spaceship_name(name) || is_method_missing_method(name)) return 15;
   for (int i = 0; i < 4; i++) if (sp_streq(name, nil_compare_ops[i])) return 1u << i;
   return 0;
 }
@@ -1065,7 +1066,7 @@ static unsigned nil_compare_given(Compiler *c) {
     unsigned bits = nil_compare_bits(s->name);
     if (!bits || comp_scope_is_prelude(c, i)) continue;
     const char *cn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
-    if (s->class_id < 0 || (cn && (sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject"))))
+    if (s->class_id < 0 || (cn && is_object_root(cn)))
       given |= bits;
   }
   return given;
@@ -1344,19 +1345,10 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     return 1;
   }
   /* String#<=> inverse rule (rb_invcmp) for an operand without usable #to_str;
-     skip if recv is a Symbol wearing TY_STRING (literal, typed, or `:s.to_s`). */
+     skip a Symbol receiver, literal or typed. */
   if (lrt == TY_STRING && !str_cmp_conv_shape(c, argv[0]) &&
       (ty_is_object(lat) || ty_is_untyped(lat))) {
-    NodeKind rvt_s_k = nt_kind(nt, recv);
-    int recv_is_sym = (rvty == TY_SYMBOL) || (rvt_s_k == NK_SymbolNode);
-    if (!recv_is_sym && rvt_s_k == NK_CallNode) {
-      const char *rcn = nt_str(nt, recv, "name");
-      int rr = nt_ref(nt, recv, "receiver");
-      NodeKind rrk = nt_kind(nt, rr);
-      if (rcn && is_to_s_name(rcn) &&
-          ((rrk == NK_SymbolNode) || (rr >= 0 && repr_as_ty(c, rr) == TY_SYMBOL)))
-        recv_is_sym = 1;
-    }
+    int recv_is_sym = (rvty == TY_SYMBOL) || (nt_kind(nt, recv) == NK_SymbolNode);
     if (!recv_is_sym) {
       emit_boxed_str_obj_spaceship(c, id, recv, argv[0], b);
       return 1;
@@ -1545,13 +1537,24 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_printf(b, ") %s 0)", name);
     return 1;
   }
+  /* a number beside a value that is none (a Time, a Proc, true), and either beside a
+     Complex: the boxed operator, which coerces or raises as CRuby does. (An Integer,
+     Float or Bignum has arms of its own below for what names its class.) */
+  if (a0r.kind != RK_BOXED && !ty_is_unknown_or_void(a0t) && a0t != TY_POLY &&
+      (rt == TY_COMPLEX || rt == TY_RATIONAL ||
+       (ty_is_numeric(rt) && !ty_is_numeric(a0t) && a0t != TY_RATIONAL && a0t != TY_NIL && a0t != TY_STRING &&
+        a0t != TY_CLASS && !ty_is_array(a0t) && !ty_is_hash(a0t) && !ty_is_object(a0t) &&
+        a0t != TY_RANGE && a0t != TY_FLOAT_RANGE && a0t != TY_STR_RANGE))) {
+    int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+    buf_printf(b, "%s(_t%d, _t%d)", find_rel_op(name)->poly_fn, ta, tb2);
+    return 1;
+  }
   if (ty_is_numeric(rt)) {
     /* a statically non-numeric operand (nil, a string, ...) raises the
        Comparable ArgumentError instead of comparing against a coerced 0 */
-    if (a0t == TY_NIL || a0t == TY_STRING || a0t == TY_BOOL || a0t == TY_SYMBOL) {
+    if (a0t == TY_NIL || a0t == TY_STRING) {
       const char *cn9 = rt == TY_FLOAT ? "Float" : rt == TY_RATIONAL ? "Rational" : "Integer";
-      const char *an9 = a0t == TY_NIL ? "nil" : a0t == TY_STRING ? "String"
-                      : a0t == TY_SYMBOL ? "Symbol" : "boolean";
+      const char *an9 = a0t == TY_NIL ? "nil" : "String";
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b);
       buf_printf(b, "), sp_raise_cls(\"ArgumentError\", \"comparison of %s with %s failed\"), 0)",
@@ -1820,7 +1823,8 @@ static int emit_kind_query_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* (the class the constant names: an alias's is the class it holds) */
     if (!kcn) kcn = nt_str(nt, argv[0], "name");
     int inst_of = is_instance_of_query(name);
-    int yes = ty_matches_class(c, eff_rt, kcn, kcls, inst_of);
+    /* (an object of a host's class is a box here: ext_sub_class_views) */
+    int yes = ty_matches_class_plain(c, eff_rt, kcn, kcls, inst_of);
     /* an Integer or a Float reads its nil flag at run time, as nil?
        does: the nullable-value analysis does not see every way nil reaches
        one. A nullable String slot holds nil as NULL and answers the same way. */
@@ -2077,7 +2081,7 @@ int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, in
   int bit_code = -1, is_shl = 0, is_shr = 0;
   if (po && (po->flags & PBO_REOPEN)) pfn = po->fn;
   else if (po && (po->flags & PBO_POW)) pfn = poly_pow_fn(repr_has_opt(c, recv) ? TY_POLY : repr_as_ty(c, recv));
-  else if (sp_streq(name, "<<")) is_shl = 1;
+  else if (is_shovel_name(name)) is_shl = 1;
   else if (sp_streq(name, ">>")) is_shr = 1;
   else if (sp_streq(name, "&")) bit_code = 0;
   else if (sp_streq(name, "|")) bit_code = 1;
@@ -2630,7 +2634,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       rt != TY_TIME && rt != TY_STR_RANGE &&
       !(rt == TY_STRING && is_add_or_mul(name)) &&
       !((ty_is_array(rt) || rt == TY_POLY_ARRAY) && (is_mul_op(name) || is_minus_op(name)))) {
-    if (rt == TY_POLY && sp_streq(name, "!=") && class_ne_uses_poly_dispatch(c, id) &&
+    if (rt == TY_POLY && is_neq_name(name) && class_ne_uses_poly_dispatch(c, id) &&
         emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && poly_binop_reopened_elsewhere(c, id, name) && emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;

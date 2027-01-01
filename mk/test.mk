@@ -8,12 +8,12 @@
 	thread-puts-test threaded-render-test
 
 TESTS := $(wildcard test/*.rb)
-# Build-incompatible: regexp_unicode_casefold, regexp_unicode_ctype and
-# string_succ_non_ascii_alnum pin what the Unicode case and type tables
-# answer, and either RE_NO_UNICODE_* switch is the ASCII build that leaves
-# both out.
+# Build-incompatible: regexp_block_property, regexp_unicode_casefold,
+# regexp_unicode_ctype and string_succ_non_ascii_alnum pin what the Unicode
+# case and type tables answer, and either RE_NO_UNICODE_* switch is the ASCII
+# build that leaves both out.
 ifneq (,$(findstring RE_NO_UNICODE_,$(RE_CASE_FLAGS)))
-TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb test/string_succ_non_ascii_alnum.rb,$(TESTS))
+TESTS := $(filter-out test/regexp_block_property.rb test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb test/string_succ_non_ascii_alnum.rb,$(TESTS))
 endif
 # Parser-incompatible: a program whose inline RBS annotations decide what
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
@@ -475,7 +475,7 @@ BENCH_PJOBS = $(if $(filter -j%,$(MAKEFLAGS)),1,$(NPROC))
 # and a required file's nodes are counted within their own method or file.
 test-run: tag-check-test
 tag-check-test: $(SPINEL)
-	@tmp=$$(mktemp -d /tmp/spinel-tagcheck.XXXXXX); ok=1; n=0; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-tagcheck.XXXXXX"); ok=1; n=0; \
 	for t in $(call rb_grep,-l 'require_relative',test) $(wildcard test/*/main.rb); do \
 	  n=$$((n + 1)); \
 	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
@@ -488,7 +488,7 @@ tag-check-test: $(SPINEL)
 	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "tag-check-test: pass ($$n programs)" || exit 1
 
 re-lit-test: $(SPINEL)
-	@tmp=$$(mktemp -d /tmp/spinel-relit.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-relit.XXXXXX"); ok=1; \
 	printf 'p(/[z-a]/i)\n' > "$$tmp/bad.rb"; \
 	if $(SPINEL) "$$tmp/bad.rb" -o "$$tmp/bad" >"$$tmp/bad.out" 2>&1; then \
 	  echo "re-lit-test: FAIL (a literal the engine cannot read still built)"; ok=0; \
@@ -537,11 +537,17 @@ endif
 # answers wrongly or refuses today is listed in RBS_SEED_SHARE_SKIP, with a
 # comment naming the bug it waits on. The programs are only discovered when
 # vendor/rbs is fetched, as for rbs-seed-test.
+RBS_SEED_SQLITE = $(shell grep -l '^\# spinel: rbs-seed-check-sqlite3$$' test/rbs-seed/*.rb)
 RBS_SEED_SHARE_SKIP =
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
 RBS_SEED_SHARE_TESTS =
 else
 RBS_SEED_SHARE_NO = $(shell grep -l '^\# spinel: rbs-seed-no-share$$' test/rbs-seed/*.rb)
+ifneq ($(SQLITE3_AVAILABLE),yes)
+RBS_SEED_SHARE_NO += $(RBS_SEED_SQLITE)
+else
+share-strings-test: | packages/sqlite3/build/cext/complete
+endif
 RBS_SEED_SHARE_TESTS = $(foreach t,$(filter-out $(RBS_SEED_SHARE_SKIP) $(RBS_SEED_SHARE_NO),$(wildcard test/rbs-seed/*.rb)),$(if $(wildcard $(t:.rb=.expected)),$(t)))
 endif
 # Each program runs in tools/share_strings_one.sh, one per core: one after
@@ -829,7 +835,7 @@ ext-cruby-test: $(SPINEL) $(SP_RT_LIB)
 	DLEXT=$$(ruby -e 'puts RbConfig::CONFIG["DLEXT"]' 2>/dev/null); \
 	if [ ! -f "$$RH/ruby.h" ]; then echo "ext-cruby-test: skipped (no ruby.h)"; exit 0; fi; \
 	if [ "$$(uname -s)" = Darwin ]; then SOFLAGS="-bundle -Wl,-undefined,dynamic_lookup"; else SOFLAGS="-shared"; fi; \
-	tmp=$$(mktemp -d /tmp/spinel-extrb.XXXXXX); ok=1; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-extrb.XXXXXX"); ok=1; \
 	$(SPINEL) test/ext/kernel.rb -c --no-line-map --ext cruby \
 	  --ext-init spx_init_extk \
 	  --ext-entry ExtKernel.triple,ExtKernel.shout,ExtKernel.sample,ExtKernel.total,ExtKernel.pair_sum,ExtKernel.must_pos,ExtKernel.pause_total \
@@ -852,7 +858,7 @@ ext-cruby-test: $(SPINEL) $(SP_RT_LIB)
 # CRuby answer to snapshot. Each says so in a `# spinel: not-cruby` line. A
 # `.args` file beside the program is passed on the command line, as in test/.
 wrap-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-wrap.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-wrap.XXXXXX"); ok=1; \
 	for t in test/wrap/*.rb; do \
 	  args=""; if [ -f "$$t.args" ]; then args=$$(cat "$$t.args"); fi; \
 	  $(SPINEL) --int-overflow=wrap "$$t" -o "$$tmp/w" >"$$tmp/w.log" 2>&1 || \
@@ -871,7 +877,7 @@ wrap-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 # --defer-refusals: the program the compiler refuses builds anyway; a refused
 # statement raises NotImplementedError when reached.
 defer-refusals-test: $(SPINEL)
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-defer.XXXXXX); \
+	@ok=1; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-defer.XXXXXX"); \
 	for t in $(shell grep -l '^\# spinel: defer-refusals: ' test/defer/*.rb); do \
 	  rest=$$(sed -n 's/^# spinel: defer-refusals: //p' "$$t"); n=$${rest%%:*}; want="$${rest#*:} "; \
 	  msg=$$(sed -n 's/^# spinel: defer-message: //p' "$$t"); msg=$${msg:-ruby2_keywords is not supported}; \
@@ -911,7 +917,7 @@ analysis-forms-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 # the flag but for the comments marking those stores. raw_stores.rb holds the
 # stores master still writes raw; clean_stores.rb, stores that convert.
 check-stores-test: $(SPINEL)
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-stores.XXXXXX); t=test/check-stores/raw_stores.rb; \
+	@ok=1; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-stores.XXXXXX"); t=test/check-stores/raw_stores.rb; \
 	$(SPINEL) --check-stores "$$t" -c -o "$$tmp/k.c" >"$$tmp/k.out" 2>&1 || { echo "check-stores-test: FAIL ($$t did not compile)"; ok=0; }; \
 	n=$$(grep -c 'store check' "$$tmp/k.out"); [ "$$n" -le 1 ] || { echo "check-stores-test: FAIL ($$n reports, want at most 1)"; ok=0; }; \
 	$(SPINEL) "$$t" -c -o "$$tmp/p.c" >/dev/null 2>&1; \
@@ -933,7 +939,7 @@ test-run: symbol-map-test
 # library methods nothing calls, which have no function either; those are
 # not checked here.)
 symbol-map-test: $(SPINEL) $(SP_RT_LIB)
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-symmap.XXXXXX); t=test/symbol-map/replaced_versions.rb; \
+	@ok=1; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-symmap.XXXXXX"); t=test/symbol-map/replaced_versions.rb; \
 	$(SPINEL) "$$t" --emit-symbol-map -o "$$tmp/m.json" >"$$tmp/m.out" 2>&1 || { echo "symbol-map-test: FAIL (--emit-symbol-map)"; sed -n 1,3p "$$tmp/m.out"; ok=0; }; \
 	$(SPINEL) "$$t" --profile -o "$$tmp/p" >"$$tmp/p.out" 2>&1 || { echo "symbol-map-test: FAIL (--profile)"; sed -n 1,3p "$$tmp/p.out"; ok=0; }; \
 	[ "$$("$$tmp/p" 2>&1)" = "$$(printf '"A"\nnew\n[1, 2]')" ] || { echo "symbol-map-test: FAIL (the --profile build's output)"; ok=0; }; \
@@ -988,7 +994,7 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 # whether the program is named from the current directory or by its whole
 # path: the C is one.
 reach-test: $(SPINEL) $(SP_RT_LIB)
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-reach.XXXXXX); \
+	@ok=1; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-reach.XXXXXX"); \
 	for t in test/reach/*.rb; do \
 	  if ! $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/p.c" >"$$tmp/b.out" 2>&1; then \
 	    echo "reach-test: FAIL ($$t: no C)"; sed -n 1,5p "$$tmp/b.out"; ok=0; continue; fi; \
@@ -1009,7 +1015,7 @@ reach-test: $(SPINEL) $(SP_RT_LIB)
 	[ $$ok = 1 ] && echo "reach-test: pass" || exit 1
 
 link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-linknames.XXXXXX); t=test/link-names/regexp_program.rb; \
+	@ok=1; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-linknames.XXXXXX"); t=test/link-names/regexp_program.rb; \
 	for a in $(SP_RT_LIB) $(SP_RT_MT_LIB); do \
 	  s=$$(nm -gP "$$a") || { echo "link-names-test: FAIL (nm could not read $$a)"; ok=0; continue; }; \
 	  n=$$(echo "$$s" | awk '$$1 ~ /^_?mrb_/ && $$2 != "U" { print $$1 }' | sort -u); \
@@ -1056,7 +1062,7 @@ detach-splice-test: $(SPINEL)
 .PHONY: openssl-link-test
 openssl-link-test: $(SPINEL) $(SP_RT_LIB) $(filter packages/openssl/%,$(BUNDLED_NATIVE_OBJS))
 ifeq ($(OPENSSL_AVAILABLE),yes)
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-openssl-link.XXXXXX); \
+	@ok=1; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-openssl-link.XXXXXX"); \
 	if command -v otool >/dev/null 2>&1; then libs="otool -L"; else libs="ldd"; fi; \
 	for n in digest_only tls_context; do \
 	  t=test/openssl-link/$$n.rb; \
@@ -1087,7 +1093,7 @@ endif
 # into libdemo.a, named first.
 .PHONY: link-order-test
 link-order-test: $(SPINEL) $(SP_RT_LIB) packages/json/sp_json.o
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-link-order.XXXXXX); t=test/link-order/archive_after_objects.rb; \
+	@ok=1; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-link-order.XXXXXX"); t=test/link-order/archive_after_objects.rb; \
 	$(CC) -c test/link-order/use.c -o "$$tmp/use.o" && $(CC) -c test/link-order/demo.c -o "$$tmp/demo.o" && \
 	  ar rcs "$$tmp/libdemo.a" "$$tmp/demo.o" || ok=0; \
 	order=$$($(SPINEL) "$$t" --link "$$tmp/libdemo.a" --link "$$tmp/use.o" --print-build 2>/dev/null | sed -n 's/^link //p' | sed 's|.*/||' | tr '\n' ' '); \
@@ -1119,7 +1125,7 @@ reject-test: $(SPINEL)
 # neither is visible to the ordinary harness, which cannot vary the environment
 # per test.
 gc-phases-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-gcph.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcph.XXXXXX"); ok=1; \
 	src=test/gc_minor_thread_local_slot.rb; \
 	$(SPINEL) "$$src" -o "$$tmp/m" >"$$tmp/cc.out" 2>&1; rc=$$?; \
 	[ $$rc -eq 0 ] || \
@@ -1152,7 +1158,7 @@ gc-phases-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 # the 280 of them were the gate's last leg running alone.
 GC_STRESS_TESTS = $(call rb_grep,-l '^\# spinel: gc-stress$$',test)
 gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-gcstress.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcstress.XXXXXX"); ok=1; \
 	if $(CC) -O1 -w -Ilib test/gc-stress/lost.c $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/lost" 2>"$$tmp/cc.err"; then \
 	  for lv in 0 1; do \
 	    SPINEL_GC_STRESS=$$lv $(TIMEOUT60) "$$tmp/lost" > "$$tmp/out" 2>&1; rc=$$?; \
@@ -1183,7 +1189,7 @@ gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 # the collector nor the bookkeeping only a collection reads: the root
 # stack's slow push, the write barrier's slow path and the mark (#10699).
 gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-gcnone.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcnone.XXXXXX"); ok=1; \
 	$(SPINEL) --gc=none test/gc_none_alloc.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  for s in sp_mark_user_globals sp_gc_mark_globals_hook sp_dsym_mark; do \
@@ -1233,7 +1239,7 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 # TU compiled with it references no reporter symbol, and sp_alloc.c compiled
 # with it defines none (no counters, no type-name table, no constructor).
 no-bigint-test: $(SPINEL) $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-nobig.XXXXXX); ok=1; d=test/small-target; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-nobig.XXXXXX"); ok=1; d=test/small-target; \
 	$(SPINEL) --no-bigint --profile $$d/no_bigint_loop.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "no-bigint-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT60) "$$tmp/t" > "$$tmp/out" 2>&1; cmp -s "$$tmp/out" $$d/no_bigint_loop.rb.expected || { echo "no-bigint-test: FAIL (output)"; diff $$d/no_bigint_loop.rb.expected "$$tmp/out" | head -5; ok=0; }; \
@@ -1259,7 +1265,7 @@ no-bigint-test: $(SPINEL) $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SPINEL_TIMEOUT)
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "no-bigint-test: pass"; else exit 1; fi
 
 no-alloc-report-test: $(SPINEL)
-	@tmp=$$(mktemp -d /tmp/spinel-noar.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-noar.XXXXXX"); ok=1; \
 	$(SPINEL) test/small-target/no_alloc_report.rb -S > "$$tmp/t.c" 2>"$$tmp/cc.out" || { echo "no-alloc-report-test: FAIL (emit)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(CC) $(COPT) -w -c -DSP_NO_ALLOC_REPORT -Ilib -Ilib/regexp "$$tmp/t.c" -o "$$tmp/t.o" 2>"$$tmp/t.err" || { echo "no-alloc-report-test: FAIL (TU compile)"; head -5 "$$tmp/t.err"; ok=0; }; \
@@ -1274,7 +1280,7 @@ no-alloc-report-test: $(SPINEL)
 # the loop's back-edge to collect (sp_gc_poll_request): 200000 rounds
 # collected once, at exit, and its memory grew with the rounds (#11106).
 gc-nogc-poll-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-gcpoll.XXXXXX); \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcpoll.XXXXXX"); \
 	$(SPINEL) test/gc_bignum_loop_collects.rb -o "$$tmp/p" >"$$tmp/cc.out" 2>&1 || \
 	  { echo "gc-nogc-poll-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; rm -rf "$$tmp"; exit 1; }; \
 	SPINEL_GC_STATS=1 $(TIMEOUT60) "$$tmp/p" > "$$tmp/out" 2> "$$tmp/err"; \
@@ -1295,7 +1301,7 @@ gc-nogc-poll-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 # puts could land between them. The interleaving of whole lines is free to
 # vary, so the check is by shape: every line is W/I and there are 8 x 300.
 thread-puts-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-tputs.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-tputs.XXXXXX"); ok=1; \
 	$(SPINEL) test/threads/puts_lines_atomic.rb -o "$$tmp/p" >"$$tmp/cc.out" 2>&1; rc=$$?; \
 	[ $$rc -eq 0 ] || \
 	  { echo "thread-puts-test: FAIL (compile, exit $$rc)"; tail -5 "$$tmp/cc.out"; rm -rf "$$tmp"; exit 1; }; \
@@ -1321,7 +1327,7 @@ thread-puts-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	if [ $$ok -eq 1 ]; then echo "thread-puts-test: pass"; else exit 1; fi
 
 byref-capture-test: $(SPINEL) $(RBS_EXTRACT_BIN) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-byrefcap.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-byrefcap.XXXXXX"); ok=1; \
 	$(SPINEL) test/rbs-seed/byref_capture_scan.rb --rbs test/rbs-seed/sig -o "$$tmp/b" >"$$tmp/cc.out" 2>&1; rc=$$?; \
 	[ $$rc -eq 0 ] || \
 	  { echo "byref-capture-test: FAIL (compile, exit $$rc)"; tail -5 "$$tmp/cc.out"; rm -rf "$$tmp"; exit 1; }; \
@@ -1366,7 +1372,7 @@ byref-capture-test: $(SPINEL) $(RBS_EXTRACT_BIN) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 GC_LOCALITY_SRC := test/gc_locality_build.rb
 
 gc-locality-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-gcloc.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcloc.XXXXXX"); ok=1; \
 	$(SPINEL) $(GC_LOCALITY_SRC) -o "$$tmp/l" >"$$tmp/cc.out" 2>&1; rc=$$?; \
 	[ $$rc -eq 0 ] || \
 	  { echo "gc-locality-test: FAIL (compile, exit $$rc)"; tail -5 "$$tmp/cc.out"; rm -rf "$$tmp"; exit 1; }; \
@@ -1418,7 +1424,7 @@ gc-locality-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 THREADED_RENDER_SRC := benchmark/bm_threaded_render.rb
 
 threaded-render-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d /tmp/spinel-thrender.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-thrender.XXXXXX"); ok=1; \
 	$(SPINEL) $(THREADED_RENDER_SRC) -o "$$tmp/r" >"$$tmp/cc.out" 2>&1; rc=$$?; \
 	[ $$rc -eq 0 ] || \
 	  { echo "threaded-render-test: FAIL (compile, exit $$rc)"; tail -5 "$$tmp/cc.out"; rm -rf "$$tmp"; exit 1; }; \
@@ -1484,7 +1490,7 @@ endif
 # The sharing fixtures must exercise their handle and snapshot roots here too.
 build/gc-minor-results/%.res: test/%.rb FORCE | $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	@[ -d "$(@D)" ] || mkdir -p "$(@D)" || exit 1; \
-	tmp=$$(mktemp -d /tmp/spinel-gcminor.XXXXXX) || exit 1; ok=1; src=$<; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcminor.XXXXXX") || exit 1; ok=1; src=$<; \
 	{ \
 	  bn=$${src##*/}; bn=$${bn%.rb}; \
 	  $(SPINEL) "$$src" -o "$$tmp/$$bn" >"$$tmp/cc.out" 2>&1; rc=$$?; \
@@ -1518,7 +1524,7 @@ build/gc-minor-results/%.res: test/%.rb FORCE | $(SPINEL) $(SP_RT_LIB) $(SP_RT_M
 # the order that loses the record (stress collects at every allocation and
 # does not), no holder may go unrecorded.
 build/gc-minor-results/store_value_after_collect.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@mkdir -p $(@D); tmp=$$(mktemp -d /tmp/spinel-gcminor.XXXXXX); ok=1; \
+	@mkdir -p $(@D); tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcminor.XXXXXX"); ok=1; \
 	$(SPINEL) test/gc_minor_store_value_after_collect.rb -o "$$tmp/sv" >/dev/null 2>&1 || { echo "gc-minor-test: FAIL (store_value_after_collect: compile)"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  SPINEL_GC_VERIFY_GEN=1 SPINEL_GC_THRESHOLD_KB=64 $(TIMEOUT60) "$$tmp/sv" > "$$tmp/out" 2>&1; \
@@ -1527,7 +1533,7 @@ build/gc-minor-results/store_value_after_collect.chk: FORCE | $(SPINEL) $(SP_RT_
 	fi; \
 	rm -rf "$$tmp"; echo $$ok > $@
 build/gc-minor-results/byref_param_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@mkdir -p $(@D); tmp=$$(mktemp -d /tmp/spinel-gcminor.XXXXXX); ok=1; \
+	@mkdir -p $(@D); tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcminor.XXXXXX"); ok=1; \
 	$(SPINEL) test/gc_minor_byref_param_same_name_cell.rb --no-line-map -c -o "$$tmp/bp.c" >/dev/null 2>&1; \
 	sed -E -n '/^[^ ].* sp_emit\((const char \* \*_cell_io|sp_String \* lv_io)\) \{$$/,/^}$$/p' "$$tmp/bp.c" > "$$tmp/bp.emit"; \
 	if [ ! -s "$$tmp/bp.emit" ] || grep -q sp_gc_wb "$$tmp/bp.emit"; then \
@@ -1537,7 +1543,7 @@ build/gc-minor-results/byref_param_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(S
 # column 0 and ending with `{` (#9197): the function runs to the next
 # `static` line, not to the first `}` at column 0.
 build/gc-minor-results/byref_param_cond_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@mkdir -p $(@D); tmp=$$(mktemp -d /tmp/spinel-gcminor.XXXXXX); ok=1; \
+	@mkdir -p $(@D); tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcminor.XXXXXX"); ok=1; \
 	$(SPINEL) test/gc_minor_byref_param_cond_store.rb --no-line-map -c -o "$$tmp/bc.c" >/dev/null 2>&1; \
 	awk '/^[^ ].* sp_layout_into\((const char \* \*_cell_io|sp_String \* lv_io), .*\) \{$$/ { f = 1; print; next } f && /^static / { exit } f' "$$tmp/bc.c" > "$$tmp/bc.into"; \
 	if [ ! -s "$$tmp/bc.into" ] || ! grep -qE '_cell_io|lv_io' "$$tmp/bc.into" || grep -q sp_gc_wb "$$tmp/bc.into"; then \
@@ -1546,7 +1552,7 @@ build/gc-minor-results/byref_param_cond_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB
 # (a literal's String is its handle, a static object that is never swept
 # and holds nothing collectable, so its store takes no barrier either)
 build/gc-minor-results/never_young_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@mkdir -p $(@D); tmp=$$(mktemp -d /tmp/spinel-gcminor.XXXXXX); ok=1; \
+	@mkdir -p $(@D); tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-gcminor.XXXXXX"); ok=1; \
 	$(SPINEL) test/gc_minor_never_young_store.rb --no-line-map -c -o "$$tmp/ny.c" >/dev/null 2>&1; \
 	sed -n '/^[^ ].* sp_Node_initialize(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.init"; \
 	sed -n '/^[^ ].* sp_grow(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.grow"; \
@@ -1566,7 +1572,7 @@ build/gc-minor-results/never_young_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(S
 # every overflow mode, not as the nil sentinel (#7612). Run in wrap too, the mode
 # a bitboard program uses.
 int-min-test: $(SPINEL) $(SP_RT_LIB)
-	@tmp=$$(mktemp -d /tmp/spinel-intmin.XXXXXX); ok=1; \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-intmin.XXXXXX"); ok=1; \
 	for m in raise wrap; do \
 	  $(SPINEL) --int-overflow=$$m test/int_min_plain_locals.rb -o "$$tmp/im" >"$$tmp/im.err" 2>&1 || \
 	    { echo "int-min-test: FAIL (compile, $$m)"; sed -n 1,3p "$$tmp/im.err"; ok=0; continue; }; \
@@ -1601,7 +1607,7 @@ rbs-test: $(RBS_EXTRACT_BIN)
 	  fi; \
 	done; \
 	if [ -t 1 ]; then printf '\n'; fi; \
-	tmp=$$(mktemp -d /tmp/spinel-rbscyc.XXXXXX); \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-rbscyc.XXXXXX"); \
 	awk '{printf "%s\r\n", $$0}' test/rbs/positions.rbs > "$$tmp/positions.rbs"; \
 	for f in test/rbs/positions.rbs "$$tmp/positions.rbs"; do \
 	  if ! $(RBS_EXTRACT_BIN) --positions "$$f" > "$$tmp/positions.seed" 2>"$$tmp/positions.err"; then \
@@ -1662,6 +1668,11 @@ rbs-seed-test:
 	+@$(MAKE) --no-print-directory rbs-seed-test
 else
 RBS_SEED_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-check$$' test/rbs-seed/*.rb)) contradicted_returns
+ifeq ($(SQLITE3_AVAILABLE),yes)
+RBS_SEED_SQLITE_CASES := $(patsubst test/rbs-seed/%.rb,%,$(RBS_SEED_SQLITE))
+RBS_SEED_CHECKS += $(RBS_SEED_SQLITE_CASES)
+$(addprefix build/rbs-seed-results/,$(addsuffix .res,$(RBS_SEED_SQLITE_CASES))): | packages/sqlite3/build/cext/complete
+endif
 RBS_SEED_RUN_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-run$$' test/rbs-seed/*.rb))
 RBS_SEED_RESULTS := $(patsubst %,build/rbs-seed-results/%.res,$(RBS_SEED_CHECKS)) \
                     $(patsubst %,build/rbs-seed-results/%.run,$(RBS_SEED_RUN_CHECKS))
@@ -1677,7 +1688,7 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	  sh tools/rbs_seed_case.sh "$*" "$@"
 build/rbs-seed-results/%.run: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	@[ -d "$(@D)" ] || mkdir -p "$(@D)" || exit 1; \
-	tmp=$$(mktemp -d /tmp/spinel-rbsseed.XXXXXX) || exit 1; ok=1; t=$*; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-rbsseed.XXXXXX") || exit 1; ok=1; t=$*; \
 	{ \
 	  $(SPINEL) test/rbs-seed/$$t.rb --rbs test/rbs-seed/sig -c --no-line-map -o "$$tmp/$$t.c" 2>/dev/null; \
 	  if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/$$t.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/$$t" 2>"$$tmp/$$t.err"; then \
@@ -1744,7 +1755,7 @@ IRB := test/inline-rbs
 IRB_IGNORED = for fl in "" --int-overflow=promote; do tools/inline_rbs_ignored.sh $(SPINEL) $(IRB)/$(1) $$fl || ok=0; done
 build/inline-rbs-results/%.par: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	@[ -d "$(@D)" ] || mkdir -p "$(@D)" || exit 1; \
-	tmp=$$(mktemp -d /tmp/spinel-inlinerbs.XXXXXX) || exit 1; ok=1; t=$*; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-inlinerbs.XXXXXX") || exit 1; ok=1; t=$*; \
 	{ \
 	  $(SPINEL) $(IRB)/$$t.rb -c --no-line-map -o "$$tmp/inline.c" 2>"$$tmp/inline.err" || { echo "inline-rbs-test: FAIL ($$t: the inline compile failed)"; sed -n 1,5p "$$tmp/inline.err"; ok=0; }; \
 	  if [ "$$t" = association ]; then \

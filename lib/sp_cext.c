@@ -15,7 +15,7 @@ typedef struct sp_cext_handle {
     } u;
     size_t pins;
     unsigned marked;
-    unsigned in_pinned;
+    unsigned char in_pinned, allocated;
     /* a handle's address is its VALUE: on a 32-bit target the struct is 28 bytes, and a handle
        inside a chunk at an address ending in 0x0c read as a Symbol (SYMBOL_P); 16-byte alignment
        keeps every handle clear of the immediate tags, as malloc's alignment did */
@@ -51,6 +51,7 @@ static sp_cext_handle *handle_alloc(void) {
     return &handle_chunks->items[handle_chunk_used++];
 }
 static void handle_free(sp_cext_handle *h) {
+    h->allocated = 0;
     h->u.next_free = handle_freelist;
     handle_freelist = h;
 }
@@ -90,6 +91,7 @@ void sp_cext_set_errinfo(VALUE value) {
     sp_cext_errinfo = value;
 }
 int (*sp_cext_data_class_fn)(int);
+int (*sp_cext_package_data_fn)(int);
 static sp_cext_handle **table;
 static size_t capacity, count;
 static SP_TLS sp_cext_handle **arena;
@@ -104,8 +106,11 @@ static inline void ensure_hooks(void) {
     if (SP_UNLIKELY(!sp_gc_mark_cext_hook)) install_hooks();
 }
 
-/* A class known by name is keyed by its characters: the runtime and the program
- * each hold a literal for a builtin name, and the linker may not merge them. */
+/* The runtime and program can hold separate literals for the same encoding
+ * or builtin class name. Compare the characters across translation units. */
+static int keyed_by_name(sp_RbVal v) {
+    return v.tag == SP_TAG_ENCODING || (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME);
+}
 static uint64_t name_bits(const char *s) {
     uint64_t bits = UINT64_C(0xcbf29ce484222325);
     for (; s && *s; ++s) bits = (bits ^ (unsigned char)*s) * UINT64_C(0x100000001b3);
@@ -113,7 +118,7 @@ static uint64_t name_bits(const char *s) {
 }
 static uint64_t payload(sp_RbVal v) {
     uint64_t bits = 0;
-    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) bits = name_bits(v.v.s);
+    if (keyed_by_name(v)) bits = name_bits(v.v.s);
     else if (v.tag == SP_TAG_FLT) memcpy(&bits, &v.v.f, sizeof(v.v.f));
     else if (v.tag == SP_TAG_INT || v.tag == SP_TAG_SYM ||
              (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME)) bits = (uint64_t)v.v.i;
@@ -126,7 +131,7 @@ static int name_immortal(const char *s) {
 }
 static int same_key(sp_RbVal a, sp_RbVal b, uint64_t bp) {
     if (a.tag != b.tag || a.cls_id != b.cls_id || payload(a) != bp) return 0;
-    if (a.tag == SP_TAG_CLASS && a.cls_id == SP_CLASS_BY_NAME)
+    if (keyed_by_name(a))
         return a.v.s == b.v.s || (a.v.s && b.v.s && !strcmp(a.v.s, b.v.s));
     return 1;
 }
@@ -194,7 +199,7 @@ VALUE sp_cext_value(sp_RbVal v) {
     size_t i = slot(v);
     if (!table[i]) {
         sp_cext_handle *h = handle_alloc();
-        h->u.value = v; h->pins = 0; h->marked = 0; h->in_pinned = 0;
+        h->u.value = v; h->pins = 0; h->marked = 0; h->in_pinned = 0; h->allocated = 1;
         table[i] = h; ++count;
     } else if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && !name_immortal(table[i]->u.value.v.s) && name_immortal(v.v.s)) {
         /* the handle outlives a heap copy of the name once an immortal one names it */
@@ -223,18 +228,45 @@ sp_cext_arena_mark sp_cext_arena_snapshot(void) {
     sp_cext_arena_mark mark = {arena_n, arena_depth}; return mark;
 }
 void sp_cext_arena_restore(sp_cext_arena_mark mark) {
-    if (mark.depth > arena_depth || mark.handles > arena_n) abort();
+    if (mark.depth > arena_depth || (mark.handles != SP_CEXT_KEEP_PINS && mark.handles > arena_n)) abort();
     while (arena_n > mark.handles) handle_unpin(arena[--arena_n]);
     arena_depth = mark.depth;
 }
 size_t sp_cext_handle_count(void) { return count; }
 size_t sp_cext_handle_capacity(void) { return capacity; }
 
+/* The extension lock serializes reports. Update the shared counter directly
+ * so a release on another worker can offset the allocation. */
+void rb_gc_adjust_memory_usage(ssize_t diff) {
+    if (diff > 0) {
+        size_t n = (size_t)diff;
+        if (n > SIZE_MAX / 2 - sp_gc_cext_bytes) n = SIZE_MAX / 2 - sp_gc_cext_bytes;
+        sp_gc_cext_bytes += n;
+        SP_GC_CTR_ADD(sp_gc_bytes, n);
+    } else if (diff < 0) {
+        size_t n = 0 - (size_t)diff;
+        if (n > sp_gc_cext_bytes) n = sp_gc_cext_bytes;
+        sp_gc_cext_bytes -= n;
+        SP_GC_CTR_SUB(sp_gc_bytes, n);
+    }
+}
+
 void rb_gc_mark(VALUE v) {
     if (SPECIAL_CONST_P(v)) return;
     sp_cext_handle *h = (sp_cext_handle *)(uintptr_t)v;
     h->marked = sp_gc_mark_gen;
     sp_mark_rbval(h->u.value);
+}
+void rb_gc_mark_maybe(VALUE v) {
+    if (SPECIAL_CONST_P(v)) return;
+    for (sp_cext_handle_chunk *c = handle_chunks; c; c = c->next) {
+        uintptr_t offset = (uintptr_t)v - (uintptr_t)c->items;
+        if (offset >= sizeof c->items) continue;
+        size_t i = offset / sizeof(sp_cext_handle);
+        if (offset % sizeof(sp_cext_handle) || (c == handle_chunks && i >= handle_chunk_used)) return;
+        if (c->items[i].allocated) rb_gc_mark(v);
+        return;
+    }
 }
 void rb_gc_mark_movable(VALUE v) { rb_gc_mark(v); }
 VALUE rb_gc_location(VALUE v) { return v; }
@@ -321,7 +353,10 @@ static int live(sp_cext_handle *h, int full) {
     }
     /* Heap liveness above is authoritative even on a GC generation wrap;
        an old handle stamp must never retain a pointer the sweep will free. */
-    return h->marked == sp_gc_mark_gen;
+    /* These values have no collected object to check. Minor collections
+       skip old write-barrier-protected holders, so keep a marked handle
+       until a full collection can visit its holder again. */
+    return h->marked == sp_gc_mark_gen || (!full && h->marked);
 }
 void sp_cext_sweep_handles(int full) {
     if (!capacity) return;
@@ -341,8 +376,6 @@ void sp_cext_sweep_handles(int full) {
                 handle_free(h);
                 table[i] = NULL;
                 --count;
-            } else {
-                h->marked = 0;
             }
         }
         rehash(target);
@@ -364,7 +397,6 @@ void sp_cext_sweep_handles(int full) {
             --count;
             delete_at(i);
         } else {
-            h->marked = 0;
             ++step;
         }
     }

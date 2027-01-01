@@ -84,9 +84,15 @@ static inline void sp_fd_own(sp_String *s){
 }
 static inline void sp_fd_publish(sp_String *s){
   sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
+#ifdef SP_THREADS
+  /* Another worker can set the flag while this worker still has an entry. */
+  int was_ascii = 0;
+#else
+  int was_ascii = (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) != 0;
+#endif
   h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
   sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
-  sp_str_lcache_drop_only(s->data);
+  if (SP_UNLIKELY(!was_ascii)) sp_str_lcache_drop_only(s->data);
 }
 static inline int sp_fd_is_ascii7(const sp_String *s){
   return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;
@@ -122,18 +128,17 @@ static inline int sp_bytes_all_ascii7_small(const char *t, size_t tl){
    payload out (sp_fd_grow_inline, lib/sp_string.c), off the inlined path. */
 static inline int sp_fd_is_inline(sp_String *s){return sp_fd_base(s->data)==(char*)(s+1);}
 SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
-/* The room a growth gives: twice what it needs, so a String built by
-   appending is copied O(log n) times. An empty String's first growth by
-   SP_FD_EXACT_MIN bytes or more is a copy of a known size (`+"" << s`, a
-   buffer filled once), and gets what it needs and a little over: doubling
-   there gave a 9.1 KB copy an 18.2 KB block, where dup and
-   String.new(s) give it its size. A String that goes on growing doubles from
-   its second growth. A smaller first append keeps the doubling: it is how a
-   builder starts, and the extra growth cost a 100-piece builder 17% more
-   CPU for a few hundred bytes. */
+/* A large first append to an empty String usually copies a known size.
+   When one append more than doubles the old capacity, leave an eighth
+   spare for a suffix. Small or incremental appends keep doubling the
+   requested size so a builder takes O(log n) copies. */
 #define SP_FD_EXACT_MIN 1024
 static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
-  return (s->len == 0 && need >= SP_FD_EXACT_MIN) ? need + 16 : (need * 2) + 16;
+  if (need >= SP_FD_EXACT_MIN) {
+    if (s->len == 0) return need + 16;
+    if (need > s->cap * 2) return need + (need >> 3) + 16;
+  }
+  return (need * 2) + 16;
 }
 /* An outside payload a growth moved is not freed there: a view of its bytes
    may still be held (a root, a Hash key, a box), and the mark reads the
@@ -188,10 +193,9 @@ static inline void sp_String_init_embedded(sp_String*r){
    bytes are read into a stack copy first, for the reason sp_String_new_len
    copies before it allocates. */
 #define SP_FD_INLINE_MAX 192
-static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
-  int64_t cap=(len*2)+16;
+static inline sp_String*sp_String_new_inline_cap(const char*s,int64_t len,int64_t cap){
   size_t sz=sizeof(sp_String)+SP_FD_OVH+(size_t)cap;
-  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len(s,len);
+  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len_cap(s,len,cap);
   char tmp[SP_FD_INLINE_MAX];
   memcpy(tmp,s,(size_t)len);
   sp_String*r=(sp_String*)sp_gc_alloc(sz,NULL,NULL);
@@ -201,6 +205,9 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   ((sp_str_hdr *)sp_fd_base(data))->len = (uint32_t)len;
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
+}
+static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
+  return sp_String_new_inline_cap(s,len,(len*2)+16);
 }
 /* A copy of a known size (String#b): the bytes and their NUL, rounded to a
    word, as sp_str_dup sizes dup's copy; a small one still goes inside its
@@ -249,7 +256,6 @@ static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s
 /* Replace the buffer contents in place (the handle stays stable, so every
    alias and container holding it observes the new value; #3227). A US-ASCII
    name's copy that takes bytes above ASCII is a UTF-8 String. */
-static inline int sp_str_ascii_name(const char *s);
 static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(!s||!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
@@ -270,7 +276,6 @@ static inline void sp_String_set_read_bytes(sp_String*s,const char*t){
   s->binary=1;sp_fd_publish(s);
   if(a7)sp_fd_mark_ascii7(s);
 }
-static inline int sp_str_ascii_name(const char *s);
 /* sp_String_set_bin taking t's encoding as well: a splice whose result
    the compatibility rule made binary (or text) leaves the handle so */
 static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
@@ -284,6 +289,13 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
   else if(s->binary){s->binary=0;s->ascii_name=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
   else if(s->ascii_name&&!a7&&!sp_str_ascii_only(s->data)){s->ascii_name=0;}
 }
+/* String#replace takes the argument's US-ASCII name too, or drops the receiver's */
+static inline void sp_String_replace_enc(sp_String*s,const char*t){
+  if(!s||!t)return;
+  int tasc=sp_str_ascii_name(t);
+  sp_String_set_bin_enc(s,t);
+  if(!s->binary)s->ascii_name=tasc;
+}
 /* The encoding `s << t` leaves s in, read before t's tl bytes go in, as
    CRuby's compatibility rule picks it (sp_str_cat_binary): an ASCII-only
    operand keeps the receiver's, an ASCII-only receiver takes the operand's
@@ -293,8 +305,7 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
    when the first non-ASCII byte arrives. */
 void sp_str_enc_incompatible(int recv_bin);
 /* -1 preserves the receiver's encoding, otherwise take t's binary tag. */
-static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
-  int tb=sp_str_is_binary(t);
+static inline int sp_String_append_enc_as(sp_String*s,const char*t,size_t tl,int tb){
   if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return -1;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
@@ -303,18 +314,36 @@ static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
     }
   return -1;
 }
-/* the first tl bytes of t: the append form of an interpolation (emit_interp_append).
-   Callers such as gsub tails and rb_str_cat may pass interior or raw C pointers
-   without a sp_str_hdr at t[-1], so ASCII7 preservation verifies short spans
-   directly on t[0..tl-1] rather than trusting t[-1]. */
-static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
+static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
+  return sp_String_append_enc_as(s,t,tl,sp_str_is_binary(t));
+}
+/* A gsub tail points inside the subject. Read the encoding from the
+   subject and check the bytes of the span itself for ASCII. */
+static inline void sp_String_append_span(sp_String*s,const char*subject,const char*t,size_t tl){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
   int recv_a7=(s->len==0)||sp_fd_is_ascii7(s);
   int keep_a7=recv_a7&&tl<=64&&sp_bytes_all_ascii7_small(t,tl);
-  int enc=keep_a7?-1:sp_String_append_enc(s,t,tl);
+  int enc=keep_a7?-1:sp_String_append_enc_as(s,t,tl,sp_str_is_binary(subject));
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
+  if(keep_a7)sp_fd_mark_ascii7(s);
+}
+static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
+  sp_String_append_span(s,t,t,tl);
+}
+static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a7){
+  int keep_a7=t_a7&&(s->len==0||sp_fd_is_ascii7(s));
+  if(SP_EXPECT(t_a7&&tl<(size_t)(s->cap-s->len),1)){
+    /* An ASCII append that fits preserves the encoding. t may alias s. */
+    memmove(s->data+s->len,t,tl);
+    s->len+=(int64_t)tl;
+    s->data[s->len]=0;
+    sp_fd_publish(s);
+  }else{
+    int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
+    sp_fd_append_encoded(s,t,(int64_t)tl,enc);
+  }
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
 static inline void sp_String_append_bin(sp_String*s,const char*t){
@@ -323,10 +352,7 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
   size_t tl=sp_str_byte_len(t);
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
-  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
-  if(keep_a7)sp_fd_mark_ascii7(s);
+  sp_fd_append_known(s,t,tl,t_a7);
 }
 /* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
    and 7-bit bit, which its const header holds, are the compiler's constants */
@@ -334,10 +360,7 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
-  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
-  if(keep_a7)sp_fd_mark_ascii7(s);
+  sp_fd_append_known(s,t,tl,t_a7);
 }
 /* concat(a, b, ...) with the arguments already taken (CRuby's
    rb_str_concat_multi: every argument is a value before the first change, so
@@ -431,23 +454,6 @@ const char*sp_sym_to_s_frozen(sp_sym id);
    its frame (six saved registers and the stack guard) cost a literal's
    store about 45 instructions (`@e = "c"` in a by-value object's
    initialize, bm_object_new_init). */
-/* U2 (string-u2-design.md): the handle a heap String was born inside
-   (sp_str_alloc_born), or NULL for one that was not: the header's link names
-   the handle right in front of it */
-static inline sp_String*sp_str_born_owner(const char*s){
-  const sp_str_hdr*h=((const sp_str_hdr*)(s-1))-1;
-  sp_String*o=(sp_String*)(void*)h->next;
-  return o&&(const char*)(o+1)==(const char*)h?o:NULL;
-}
-/* A copy can be interned before a slot adopts its bytes. Read the
-   name encoding from either form, independently of the ASCII7 cache. */
-static inline int sp_str_ascii_name(const char *s) {
-  if (!s) return 0;
-  unsigned char mk = sp_str_marker_load(s);
-  sp_String *owner = mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
-    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
-  return owner && owner->ascii_name;
-}
 /* A slot takes such a String: its handle becomes the String, over the bytes
    where they are (the length and the binary tag from the header, a frozen
    mark into the handle's), and the bytes become its payload (0xfd). No
@@ -553,6 +559,14 @@ enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2 };
 static inline int sp_str_encoding_mode_of(const char *s) {
   return sp_str_is_binary(s) ? SP_STR_BINARY : sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
 }
+/* Start a substitution in the subject's encoding, before the first append. */
+static inline sp_String *sp_String_new_empty_like(const char *s) {
+  SP_GC_ROOT_STR(s);
+  sp_String *out = sp_String_new("");
+  out->binary = sp_str_is_binary(s);
+  out->ascii_name = sp_str_ascii_name(s);
+  return out;
+}
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
@@ -624,7 +638,7 @@ sp_String*sp_String_dup(sp_String*s);
    (spinel_rt.h owns it and marks it from its roots), compiled once in
    lib/sp_string.c. lits points at the unit's frozen literals, which the
    first request enters and clears. The heap lock guards the table. */
-typedef struct { const char **tab; size_t cap, len; } sp_fstr_table;
+typedef struct { const char **tab; size_t cap, len, marked; } sp_fstr_table;   /* marked: len at the last collection */
 /* The frozen String of s's bytes and encoding, a frozen copy of s entered
    when there is none. */
 const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char *s, int ascii_name);
@@ -637,7 +651,7 @@ void sp_fstr_mark(sp_fstr_table *t);
 /* Typed Symbol#name's cache of one frozen String per Symbol, one per
    generated unit as its Symbol ids are (spinel_rt.h owns and marks it),
    filled here through the unit's frozen-string table. */
-typedef struct { sp_String **tab; sp_int cap; } sp_sym_name_cache;
+typedef struct { sp_String **tab; sp_int cap; int added; } sp_sym_name_cache;   /* added: since the last collection */
 sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id);
 /* NoMethodError#name of the Symbol id, in a unit whose first nstatic ids
    are its static Symbols: the Symbol, or for one interned at run time the

@@ -185,6 +185,11 @@ typedef struct { int nv; int np; } sp_gc_frame_hdr;
    which a null pointer passes). SP_GC_SLOT_PTR(NULL) clears it where the
    scope opens and closes. */
 #define SP_GC_SLOT_PTR(ptr) ((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = SP_BUILTIN_OBJECT, .v = { .p = (void *)(ptr) } })
+/* The same for a String temporary (`const char *`), marked as its root was,
+   through sp_mark_string. The tag is one no boxed value has: only a frame's
+   mark reads it (sp_gc_mark_frame). Cleared as a pointer's slot is. */
+#define SP_GC_SLOT_STR_TAG (-1)
+#define SP_GC_SLOT_STR(ptr) ((sp_RbVal){ .tag = SP_GC_SLOT_STR_TAG, .v = { .s = (ptr) } })
 #define SP_GC_ROOT_FRAME(f) ((void)_sp_gc_root_push((void**)((uintptr_t)&(f) | (uintptr_t)3)))
 #define SP_GC_ENTRY_PTR(v)   ((void**)((uintptr_t)&(v) | _SP_GC_SLOT_TAG(v)))
 #define SP_GC_ENTRY_RBVAL(v) ((void**)((uintptr_t)&(v) | (uintptr_t)1))
@@ -282,7 +287,7 @@ extern int sp_gc_obj_budget_mode;   /* 0 obj, 1 walk, 2 gated (default) */
 extern size_t sp_gc_obj_alpha1024;  /* the last gate decision, in 1024ths */
 extern int sp_gc_obj_budget_fixed;
 /* The barrier proper. Out of line and behind the mode test: with the minor
-   mark off, which is the default, every store site pays one predictable
+   mark off (SPINEL_GC_MINOR=0), every store site pays one predictable
    branch instead of carrying the tag protocol and the remembered-set push
    inline. Inlining all of it cost ~5% on optcarrot, whose inner loops write
    object references per scanline. */
@@ -330,7 +335,7 @@ static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #else
   /* Nothing reads the remembered set unless a minor mark runs, and whether one
      can is decided once, from the environment, before main. So with the
-     generational mark off -- the default -- the whole barrier is bookkeeping
+     generational mark off (SPINEL_GC_MINOR=0) the whole barrier is bookkeeping
      for a reader that never comes. rubys observed the other half of this from
      the source: `old` is set on every survivor regardless of the mode, so the
      barrier was doing its full work in both. */
@@ -586,6 +591,7 @@ int   sp_slab_sweep_idle(int wid, int full);   /* a sweep of this worker's chunk
 void  sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st);
 void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), void *arg);
 void  sp_slab_release(void);
+int   sp_slab_release_due(int wid);
 void  sp_slab_release_worker(int wid);   /* one worker's lists, by their owner, beside the program */
 void  sp_slab_release_from(int first);   /* the slots from `first` on, under the barrier */
 #if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)
@@ -681,6 +687,8 @@ void sp_gc_mark_drain(void);
 extern int sp_gc_minor;
 extern int sp_gc_young_probe_on, sp_gc_young_probe_hit;
 extern int sp_gc_age_survivors, sp_gc_age_on, sp_gc_root_phase;
+/* A minor collection keeps previous survivors unless aging left them young. */
+static inline int sp_gc_minor_keeps_marked(void) { return sp_gc_minor && !sp_gc_age_on; }
 extern size_t sp_gc_old_live;
 extern size_t sp_gc_young_kept_bytes, sp_gc_npromoted;
 extern int sp_gc_minor_on;
@@ -727,6 +735,7 @@ extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
+extern int sp_gc_minor_next;   /* GC.start(full_mark: false): the next collection may stay minor (sp_alloc.c) */
 long long sp_gc_live_objects(void);   /* GC.stat's heap_live_slots: the objects the heap holds (sp_gc.c) */   /* GC.start's: the next collection is a full one (sp_alloc.c) */
 long long sp_gc_total_allocated_objects(void);   /* GC.stat's total_allocated_objects: cumulative GC allocations (sp_slab.c) */
 #ifdef SP_THREADS
@@ -777,6 +786,7 @@ extern int sp_gc_trimmer_on;
 void sp_gc_collect_retune(void);
 void sp_stw_collect(void);
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_start(int full_mark);    /* GC.start(full_mark:): a full collection, or a minor one when 0 */
 /* ObjectSpace finalizers left pending by a collection. They run at a safe
    point of the program -- a method's entry, a loop's back-edge, GC.start,
    exit -- never inside the allocation that collected, where the runtime may
@@ -822,6 +832,7 @@ extern int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id);
 extern void (*sp_gc_mark_globals_hook)(void);
 extern void (*sp_gc_mark_static_streams_hook)(void);
 #ifdef SP_CEXT
+extern size_t sp_gc_cext_bytes;
 extern void (*sp_gc_mark_cext_hook)(void);
 extern void (*sp_gc_sweep_cext_hook)(int full);
 #endif
@@ -940,6 +951,8 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
 extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
+/* the member table of an object of the program's own subclass of OpenStruct (builtins/ostruct.rb), nil for another */
+extern sp_RbVal (*sp_ostruct_sub_fn)(int cls_id, void *p);
 /* What #to_str gives by method_missing for an object whose #to_ary comes the same way, nil for none: Array#join
    asks it ahead of the #to_ary. */
 extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);
@@ -1010,11 +1023,22 @@ extern int (*sp_bsub_cls_fn)(sp_RbVal v);
    ahead would not run. */
 extern int sp_ext_sub_live;
 extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed);   /* (typed: the call asks no hook, `s == "a"` of a String) */
-/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it. The
-   answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
+/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it (bit 0),
+   or ask it for its class (bit 1). A name behind "\1<", "\1=", "\1?" or "\1@" is a question whose answer the host
+   compares: an instance of the module (or the class of the id), of that very class, respond_to?, an ivar. The answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
    value that is no such object */
 extern sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept);
 extern sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r);
+/* ...and where it asks whether its copy of v is an instance of its argument k */
+extern void (*sp_ext_sub_isa_fn)(sp_RbVal v, sp_RbVal k, const char *at);
+/* What a host answers of its own classes, whose ids the class table of the program (sp_ClassTab) does not have: the
+   name, the superclass, and whether b is among a's ancestors */
+extern const char *(*sp_ext_cls_name_fn)(sp_int cls);
+extern sp_Class (*sp_ext_cls_super_fn)(sp_Class c);
+extern int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b);
+/* A call of a method of Object that the host answers for an object of its own class (instance_variable_get, dup):
+   ok is false for another value */
+extern sp_RbVal (*sp_ext_object_fn)(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok);
 extern int sp_enum_sub_edited;
 /* the program's own <=> of a reopened Hash, Array or Time (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
@@ -1038,6 +1062,10 @@ extern int (*sp_blank_slate_fn)(int cls_id, const char *m);
 /* the class id Ruby sees for a user class id: a synthesized singleton class
    answers as the class it hides behind (generated sp_cls_visible) */
 extern int (*sp_cls_visible_fn)(int cls_id);
+/* which statements have given program object o accessors of its own (`class << self; attr_reader :x; end` in a method),
+   one bit each: Ruby sees no singleton class while none has. NULL for an object of any other class, and no
+   function in a program with no such statement (written by the generated C) */
+extern uint32_t *(*sp_obj_sg_bits_fn)(void *o, int cls_id);
 /* the class index of the program's reopening of builtin class id bid, -1
    when it has none: such a class value is named by the index, as the
    constant is (generated sp_cls_reopen) */
@@ -1155,7 +1183,10 @@ static inline void sp_gc_mark_root_entry_flat(void **e) {
    the zero the frame started with, and is skipped. */
 static inline void sp_gc_mark_frame(const sp_gc_frame_hdr *h) {
   const sp_RbVal *v = (const sp_RbVal *)(h + 1);
-  for (int i = 0; i < h->nv; i++) sp_mark_rbval(v[i]);
+  for (int i = 0; i < h->nv; i++) {
+    if (v[i].tag == SP_GC_SLOT_STR_TAG) sp_mark_string(v[i].v.s);
+    else sp_mark_rbval(v[i]);
+  }
   void **const *p = (void **const *)(v + h->nv);
   for (int i = 0; i < h->np; i++) if (p[i]) sp_gc_mark_root_entry_flat(p[i]);
 }

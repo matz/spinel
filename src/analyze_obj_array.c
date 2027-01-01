@@ -103,6 +103,14 @@ static int oa_find(OAS *sl, int n, int sidx, LocalVar *lv) {
   }
   return -1;
 }
+/* The slot of the local lv as a node of scope s names it. A define_method
+   block reads and writes its definer's locals from a scope of its own
+   (Scope.env_host), and the slot is the definer's: looked up under the
+   block's scope, a write there (`rows = [[1.5]]`) was no evidence and the
+   table it replaced was still read as one of Integer rows. */
+static int oa_find_named(Compiler *c, OAS *sl, int n, int s, LocalVar *lv) {
+  return oa_find(sl, n, c->scopes[s].env_host > 0 ? lv->owner : s, lv);
+}
 static int oa_uf_find(OAS *sl, int i) {
   while (sl[i].uf != i) { sl[i].uf = sl[sl[i].uf].uf; i = sl[i].uf; }
   return i;
@@ -600,7 +608,6 @@ typedef struct {
   struct OaSpelled *named;   /* the round's names (oa_call_value_dropped), from step 4 on */
 } OaCtx;
 static int oa_ignores_block_value(Compiler *c, int call);
-static int oa_value_dropped(Compiler *c, int id);
 static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc);
 static inline void oa_set_read_slot(OaCtx *ctx, int nid, int si) {
   if (si < 0 || nid < 0 || nid >= ctx->nc) return;
@@ -717,7 +724,7 @@ static int oa_ivar_write_tracked(Compiler *c, const OaCtx *ctx, int w) {
   return oa_instance_slot(c, (OaCtx *)ctx, w) >= 0;
 }
 static int oa_branches_all_valued(const NodeTable *nt, int v);
-static int oa_local_slot(Compiler *c, OaCtx *ctx, int id);
+static int oa_local_slot(Compiler *c, const OaCtx *ctx, int id);
 static int oa_is_walk_disc(Compiler *c, OaCtx *ctx, int id);
 static int oa_call_value_dropped(Compiler *c, const int *par, struct OaSpelled *named, int v, int depth);
 /* A tail's value is thrown away: where it stands, by a walk that drops it,
@@ -808,14 +815,8 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
         } }
       return oa_stmt_value_ok(c, ctx, p, id);
     }
-    if (pk == NK_LocalVariableWriteNode && ctx->has_lv_slot && nt_ref(nt, p, "value") == id) {
-      int sidx = c->nscope[p];
-      if (sidx >= 0 && sidx < c->nscopes && ctx->has_lv_slot[sidx]) {
-        const char *nm = nt_str(nt, p, "name");
-        LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
-        if (lv && oa_find(ctx->sl, ctx->n, sidx, lv) >= 0) return 1;
-      }
-    }
+    if (pk == NK_LocalVariableWriteNode && ctx->has_lv_slot && nt_ref(nt, p, "value") == id &&
+        oa_local_slot(c, ctx, p) >= 0) return 1;
     if (pk == NK_InstanceVariableWriteNode && nt_ref(nt, p, "value") == id && oa_ivar_write_tracked(c, ctx, p)) return 1;
     return 0;
   }
@@ -825,12 +826,7 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
   }
   if (ctx->has_lv_slot) {
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-      if (nt_ref(nt, w, "value") != id) continue;
-      int sidx = c->nscope[w];
-      if (sidx < 0 || sidx >= c->nscopes || !ctx->has_lv_slot[sidx]) continue;
-      const char *nm = nt_str(nt, w, "name");
-      LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
-      if (lv && oa_find(ctx->sl, ctx->n, sidx, lv) >= 0) return 1;
+      if (nt_ref(nt, w, "value") == id && oa_local_slot(c, ctx, w) >= 0) return 1;
     }
   }
   if (ctx->flags[id] & OA_VOK_NONRET_TAIL) return 0;
@@ -1220,7 +1216,11 @@ static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, in
      (`Array.new(n) { Array.new(m, 0) }`) would store it into a widened
      copy. On a local the row was written to, the local widened to a copy
      and the store was lost. */
-  if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local) return 1;
+  if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local) {
+    /* (a pushed nil widens the local instead, to a copy the push went into) */
+    for (int k = 0; is_push_alias(cn) && k < an; k++) if (nt_kind(nt, av[k]) == NK_NilNode) return 0;
+    return 1;
+  }
   if (is_push_alias(cn) || sp_streq(cn, "unshift") || sp_streq(cn, "prepend")) first = 0;
   else if (sp_streq(cn, "insert")) first = 1;
   else if (sp_streq(cn, "[]=")) first = an - 1;
@@ -1240,9 +1240,10 @@ static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, in
     if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
     if (!walk_row_store_fits(c, av[k], et)) return 0;
   }
-  /* a block's value is stored: map!, collect!, fill with a block */
+  /* a block's value is stored: map!, collect!, fill with a block. A local that is a general Array by now
+     (`x = row || []`) stays one through such a call, and would take the typed row as a copy. */
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && first == an &&
-      !walk_row_value_fits(infer_map_block_elem_ty(c, blk), et)) return 0;
+      (infer_type(c, r) == TY_POLY_ARRAY || !walk_row_value_fits(infer_map_block_elem_ty(c, blk), et))) return 0;
   return 1;
 }
 /* narrow_object_arrays' arm for a walk on slot S that yields the row: each,
@@ -4812,7 +4813,7 @@ static int oa_yield_write_value_dropped(Compiler *c, int w) {
   }
   return seen > 0;
 }
-static int oa_value_dropped(Compiler *c, int id) {
+int oa_value_dropped(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   VpUp up;
@@ -6478,11 +6479,11 @@ static int oa_instance_slot(Compiler *c, OaCtx *ctx, int id) {
   return slot;
 }
 
-static int oa_local_slot(Compiler *c, OaCtx *ctx, int id) {
+static int oa_local_slot(Compiler *c, const OaCtx *ctx, int id) {
   int s = c->nscope[id];
-  if (s < 0 || s >= c->nscopes || !ctx->has_lv_slot || !ctx->has_lv_slot[s]) return -1;
+  if (s < 0 || s >= c->nscopes || !ctx->has_lv_slot || !(ctx->has_lv_slot[s] || c->scopes[s].env_host > 0)) return -1;
   LocalVar *lv = scope_local_node(c->nt, &c->scopes[s], id);
-  return lv ? oa_find(ctx->sl, ctx->n, s, lv) : -1;
+  return lv ? oa_find_named(c, ctx->sl, ctx->n, s, lv) : -1;
 }
 
 /* Readers share the existing field-name limit with the slot analysis.
@@ -6736,7 +6737,7 @@ static int oa_target_slot(Compiler *c, OAS *sl, int n, int t) {
   }
   if (nt_kind(nt, t) != NK_LocalVariableTargetNode) return -1;
   LocalVar *lv = oa_scope_local_node(c, t);
-  return lv ? oa_find(sl, n, c->nscope[t], lv) : -1;
+  return lv ? oa_find_named(c, sl, n, c->nscope[t], lv) : -1;
 }
 /* Step 5f: `x, y = m(...)` where m answers a fixed tuple (`[a, b]` last, or
    `return a, b`) and every call of m is taken apart so: target i holds
@@ -8356,7 +8357,8 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
   if (ecopy >= 0 && nt_kind(nt, ecopy) == NK_DefNode) {
     int ms = -1;
     for (int i = 0; i < c->nscopes && ms < 0; i++) if (c->scopes[i].def_node == ecopy) ms = i;
-    return ms >= 0 && oa_def_yields_dropped(c, par, named, ms, depth);
+    /* (a copy no call runs, left out of the analysis: its yields are not read) */
+    return ms >= 0 && !an_reach_skips(c, ms) && oa_def_yields_dropped(c, par, named, ms, depth);
   }
   int recv = nt_ref(nt, call, "receiver"), cls = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {

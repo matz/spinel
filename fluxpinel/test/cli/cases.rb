@@ -179,6 +179,27 @@ CLI_CASES = [
     env: { "GEM_HOME" => nil, "GEM_PATH" => "/nope:gems" }, out: /\A"1\.10\.0"\n\z/ },
   { args: ["--disable=gems", "-e", "require 'tablegem'"], env: { "GEM_HOME" => "gems", "GEM_PATH" => nil },
     out: /\A\z/, status: 1, stderr: /cannot load such file -- tablegem \(LoadError\)/ },
+  # bundler/setup: the version of locked/Gemfile.lock. The LoadError of a
+  # later require names the gems of the lock that are not installed, and no
+  # gem whose library Spinel has (json, io-console, prism).
+  { args: ["-rbundler/setup", "-e", "p require('tablegem/version'), Tablegem::VERSION; require 'lostgem'"],
+    env: { "GEM_HOME" => "gems", "GEM_PATH" => nil, "BUNDLE_GEMFILE" => "locked/Gemfile" }, out: /\Atrue\n"1\.2\.0"\n\z/, status: 1,
+    stderr: /cannot load such file -- lostgem \(LoadError\)\nGems of the lockfile that are not installed: lostgem-2\.0\.0, tablegem-dep-0\.9\.0$/ },
+  # a path gem with no lib, whose gemspec names another folder
+  { args: ["-rbundler/setup", "-e", "require 'gonepart'"], env: { "BUNDLE_GEMFILE" => "locked/gone/Gemfile" }, out: /\A\z/, status: 1,
+    stderr: /cannot load such file -- gonepart \(LoadError\)\nGems of the lockfile that are not installed: gonepart-1\.0\.0$/ },
+  # a lock that has lost its first lines, and one with the marks of a merge
+  { args: ["-rbundler/setup", "-e", "p 1"], env: { "BUNDLE_GEMFILE" => "locked/cut/Gemfile" }, out: /\A\z/, status: 1,
+    stderr: %r{locked/cut/Gemfile\.lock is not a lockfile of Bundler \(Bundler::LockfileError\)} },
+  { args: ["-rbundler/setup", "-e", "p 1"], env: { "BUNDLE_GEMFILE" => "locked/marks/Gemfile" }, out: /\A\z/, status: 1,
+    stderr: %r{locked/marks/Gemfile\.lock is not a lockfile of Bundler \(Bundler::LockfileError\)} },
+  { args: ["--disable=gems", "-rbundler/setup", "-e", "require 'tablegem'"],
+    env: { "GEM_HOME" => "gems", "GEM_PATH" => nil, "BUNDLE_GEMFILE" => "locked/Gemfile" }, out: /\A\z/, status: 1,
+    stderr: /cannot load such file -- tablegem \(LoadError\)\n(?!Gems)/ },
+  # a method of Bundler that is not here: the error says so
+  { args: ["-rbundler/setup", "-e", "p Bundler.respond_to?(:setup); Bundler.setup(:default)"],
+    env: { "BUNDLE_GEMFILE" => "locked/Gemfile" }, out: /\Afalse\n\z/, status: 1,
+    stderr: /undefined method 'setup' for module Bundler: Fluxpinel does not have Bundler\.setup \(NoMethodError\)/ },
   { args: ["--disable", "all", "-e", "p defined?(Gem)"] },
   { args: ["--enable=gems", "--disable=yjit,zjit,error_highlight,syntax_suggest,rubyopt", "-e", "p defined?(Gem)"] },
   { args: ["--enable=frozen-string-literal", "-e", "p 'a'.frozen?, \"a\#{1}\".frozen?, String.new('a').frozen?"] },

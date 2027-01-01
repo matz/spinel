@@ -31,3 +31,13 @@ p CextObjectClass.of(ClassHash.new) == ClassHash
 [nil, true, false, 7, 1.5, :symbol, "text", [1], {"a" => 2}, Object, ClassScope].each do |value|
   p CextObjectClass.name_of(CextObjectClass.of(value))
 end
+[ClassScope::Parent, ClassScope, String, ClassScope::Parent.singleton_class, ClassScope.singleton_class].each do |klass|
+  path = CextObjectClass.path(klass)
+  name = CextObjectClass.name(klass)
+  p [path.sub(/0x\h+/, "0x"), name, path.frozen?, name.frozen?]
+end
+
+p CextObjectClass.real(ClassScope::Child) == ClassScope::Child
+p CextObjectClass.real(ClassScope) == ClassScope
+p CextObjectClass.real(ClassScope::Parent.singleton_class) == Class
+p CextObjectClass.real(ClassScope.singleton_class) == Module

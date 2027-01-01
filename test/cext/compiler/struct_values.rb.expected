@@ -9,3 +9,21 @@ true
 [1, "bytes"]
 [:a, [2]]
 [1, "other"]
+"other"
+"two"
+1
+"two"
+1
+"two"
+NameError
+"no member 'z' in struct"
+IndexError
+"offset 2 too large for struct(size:2)"
+IndexError
+"offset -3 too small for struct(size:2)"
+5
+nil
+[5, nil]
+FrozenError
+[2, [:x, :y], [:x, :y]]
+[2, [:type, :payload], [:type, :payload]]

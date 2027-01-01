@@ -11,14 +11,36 @@ static int finalized;
 static void finalize(void *p) { (void)p; ++finalized; }
 typedef struct { VALUE child; } payload;
 static int data_freed, data_marked;
-static void mark_data(void *p) { ++data_marked; rb_gc_mark(((payload *)p)->child); }
+static void mark_data(void *p) {
+    VALUE child = ((payload *)p)->child;
+    ++data_marked;
+    rb_gc_mark_maybe((VALUE)(uintptr_t)p);
+    rb_gc_mark_maybe(INT2FIX(17));
+    rb_gc_mark_maybe(child + 16);
+    rb_gc_mark_maybe(child);
+}
 static void free_data(void *p) { ++data_freed; free(p); }
 static const rb_data_type_t parent_type = {.wrap_struct_name = "Parent"};
 static const rb_data_type_t data_type = {
     .wrap_struct_name = "Child", .function = {.dmark = mark_data, .dfree = free_data},
     .parent = &parent_type
 };
+static void check_external_bytes(void) {
+    size_t before = sp_gc_bytes;
+    rb_gc_adjust_memory_usage(4096);
+    rb_gc_adjust_memory_usage(-1024);
+    assert(sp_gc_bytes == before + 3072);
+    sp_gc_full_next = 1;
+    sp_gc_collect();
+    assert(sp_gc_bytes >= 3072);
+    size_t after = sp_gc_bytes;
+    rb_gc_adjust_memory_usage(-3072);
+    assert(sp_gc_bytes == after - 3072);
+    rb_gc_adjust_memory_usage(-1);
+    assert(sp_gc_bytes == after - 3072);
+}
 int main(void) {
+    check_external_bytes();
     void *early = sp_gc_alloc(sizeof(long), NULL, NULL);
     sp_RbVal early_value = {SP_TAG_OBJ, 123, {.p = early}};
     (void)sp_cext_value(early_value); /* no arena: must still install weak-table hooks */
@@ -33,6 +55,23 @@ int main(void) {
     rb_gc_unregister_address(&registered);
     for (int i = 0; i < 256 && sp_cext_handle_count(); ++i) sp_gc_collect();
     assert(sp_cext_handle_count() == 0);
+    /* A protected data object marks its child at a full collection.
+       The next minor sweeps skip the old holder. */
+    {
+        sp_RbVal number = {SP_TAG_FLT, 0, {.f = 1e300}};
+        VALUE child = sp_cext_value(number);
+        rb_gc_mark(child);
+        sp_cext_sweep_handles(1);
+        for (int i = 0; i < 2; i++) {
+            ++sp_gc_mark_gen;
+            sp_cext_sweep_handles(0);
+            assert(sp_cext_handle_count() == 1);
+            assert(sp_cext_rbval(child).v.f == 1e300);
+        }
+        ++sp_gc_mark_gen;
+        sp_cext_sweep_handles(1);
+        assert(sp_cext_handle_count() == 0);
+    }
     /* A class name large enough to use malloc instead of a slab slot. */
     {
         char *bytes = sp_str_alloc(4096);
@@ -173,6 +212,9 @@ int main(void) {
     sp_gc_collect();
     assert(sp_cext_arena_snapshot().depth == 0);
     outer = sp_cext_arena_enter();
+    static char runtime_name[] = "UTF-8", program_name[] = "UTF-8";
+    sp_RbVal encoding = {SP_TAG_ENCODING, 0, {.s = runtime_name}};
+    VALUE utf8 = sp_cext_value(encoding);
     VALUE many[200];
     for (int i = 0; i < 200; ++i) {
         long *p = sp_gc_alloc(sizeof(long), NULL, NULL);
@@ -185,6 +227,10 @@ int main(void) {
         sp_RbVal v = sp_cext_rbval(many[i]);
         assert(*(long *)v.v.p == i && sp_cext_value(v) == many[i]);
     }
+    encoding.v.s = program_name;
+    assert(sp_cext_value(encoding) == utf8);
+    encoding.v.s = "ASCII-8BIT";
+    assert(sp_cext_value(encoding) != utf8);
     size_t grown = sp_cext_handle_capacity();
     sp_cext_arena_restore(outer);
     for (int i = 0; i < 256; ++i) sp_gc_collect();

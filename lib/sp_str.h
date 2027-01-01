@@ -317,6 +317,7 @@ sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
 const char *sp_str_encode_dflt(const char *s);
+const char *sp_str_encode_xml(int xml, const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
 int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf);
 const char *sp_str_newline_apply(const char *s, int mode);
 const char *sp_str_encode_into(const char *s, const char *t);
@@ -380,8 +381,11 @@ static inline int sp_str_eq(const char *a, const char *b) {
   }
   return sp_str_eq_slow(a, b);
 }
+/* ...the rest of it for the same bytes: of two encodings, or where k is the bytes of a handle */
+int sp_str_key_eq_rare(const char *a, const char *k, size_t len);
 /* The key compare of a Hash's probe loop. Kept out-of-line so sp_str_probe_eq
-   keeps only the same-pointer check inline. */
+   keeps only the same-pointer check inline. An equal k that is a host's
+   object has an eql? of its own to ask (sp_ext_sub_live). */
 static SP_O0_INLINE SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) {
   if (!a || !k || *a != *k) return 0;
   if (sp_str_has_hdr(a) && sp_str_has_hdr(k)) {
@@ -390,8 +394,9 @@ static SP_O0_INLINE SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) 
     uint32_t la = ha->len, lk = hk->len;
     if (la != SP_STR_LEN_UNSET && lk != SP_STR_LEN_UNSET) {
       if (la != lk || memcmp(a, k, la) != 0) return 0;
-      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0) return 1;
-      return sp_bytes_all_ascii(a, la);
+      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0 &&
+          SP_LIKELY(((const unsigned char *)k)[-1] != SP_STR_MARKER_PAYLOAD)) return 1;
+      return sp_str_key_eq_rare(a, k, la);
     }
   }
   return sp_str_eq_slow(a, k);
@@ -473,12 +478,11 @@ static inline uint64_t sp_str_hash_n(const char*s,size_t n,int*hip){
    header can hold bytes past it ("\0" + packed bytes), and its length
    carries them on, or every key that agreed up to the NUL hashed alike. */
 static inline size_t sp_str_hash_len(const char*s,unsigned char m){
-  size_t n=strlen(s);
   if(sp_str_marker_has_hdr(m)){
     uint32_t l=(((const sp_str_hdr*)(s-1))-1)->len;
-    if(l!=SP_STR_LEN_UNSET&&l>n)return l;
+    if(l!=SP_STR_LEN_UNSET)return l;
   }
-  return n;
+  return strlen(s);
 }
 static inline uint64_t sp_str_hash_bytes(const char*s,int*saw_high){
   return sp_str_hash_n(s,sp_str_hash_len(s,((const unsigned char*)s)[-1]),saw_high);
@@ -511,44 +515,29 @@ static inline int sp_str_fd_hash_kept(const char*s){
 }
 /* Cold path: compute (and, for a heap/heap-frozen string, cache) the
    hash. Kept out-of-line so sp_str_hash's inline fast path -- a cached-hash
-   read -- stays tiny and doesn't bloat every call site's code layout. A
-   String that goes on past a NUL is hashed by sp_str_hash_miss_nul, a tail
-   call, so this function calls nothing and needs no frame. */
-static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss_nul(const char*s,unsigned char m){
+   read -- stays tiny and doesn't bloat every call site's code layout. */
+static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
   /* Whether the hash may be kept is decided before the walk: frozenness
      is monotonic, so a payload kept now is immutable for the whole walk,
      where deciding after it would cache a pre-freeze (or torn) hash on a
      String frozen under the walk. */
   int keep=m!=SP_STR_MARKER_RETIRED&&(m!=SP_STR_MARKER_PAYLOAD||sp_str_fd_hash_kept(s));
-  uint64_t h=sp_str_hash_compute(s);
-  /* A retired view uses the hash word for its mark generation. */
-  if(!keep)return h;
-  if(sp_str_marker_load(s)!=m)return h;  /* retired or adopted under the walk: keep no hash */
-  sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
-  uint64_t stored=h?h:1;
-  sp_str_hash_word_store(hd,stored);
-  return stored;
-}
-static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
-  int keep=m!=SP_STR_MARKER_RETIRED&&(m!=SP_STR_MARKER_PAYLOAD||sp_str_fd_hash_kept(s));
-  size_t n=strlen(s);
-  /* one marker test for the three questions a header answers: whether the
-     String goes on past the NUL (an unset length goes to
-     sp_str_hash_miss_nul too, which reads it), whether it is BINARY, and
-     whether it keeps its hash */
+  /* one marker test for the three questions a header answers: how long the
+     String is (strlen only where the length is unset), whether it is BINARY,
+     and whether it keeps its hash */
   if(sp_str_marker_has_hdr(m)){
     sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
-    if(SP_UNLIKELY(hd->len>n))return sp_str_hash_miss_nul(s,m);
-    int hi;uint64_t h=sp_str_hash_n(s,n,&hi);
+    uint32_t l=hd->len;
+    int hi;uint64_t h=sp_str_hash_n(s,l!=SP_STR_LEN_UNSET?l:strlen(s),&hi);
     if(hi&&(sp_str_hdr_size_load(hd)&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
     /* A retired view uses the hash word for its mark generation. */
     if(!keep)return h;
-    if(sp_str_marker_load(s)!=m)return h;
+    if(sp_str_marker_load(s)!=m)return h;  /* retired or adopted under the walk: keep no hash */
     uint64_t stored=h?h:1;
     sp_str_hash_word_store(hd,stored);
     return stored;
   }
-  int hi;return sp_str_hash_n(s,n,&hi);
+  int hi;return sp_str_hash_n(s,strlen(s),&hi);
 }
 static inline uint64_t sp_str_hash(const char*s){
   /* nil hashes like any other absent key: a String-keyed lookup with a nil

@@ -255,7 +255,7 @@ static int masgn_to_ary_kept(Compiler *c, NodeTable *nt, int id, int value, int 
    desugar converts only what it can name, so such a value is left whole. */
 static int masgn_element_may_convert(Compiler *c, int id, TyKind e) {
   return ty_is_untyped(e) ||
-         (ty_is_object(e) && comp_implicit_to_ary_mi(c, id, -1, ty_object_class(e)) >= 0);
+         (ty_is_object(e) && cplan_to_ary_table_method(c, id, -1, ty_object_class(e)) >= 0);
 }
 /* ...and the elements of a literal value a nested target destructures
    (`a, (b, c) = 1, obj`): a left target takes the element at its index, a

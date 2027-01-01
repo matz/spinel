@@ -85,14 +85,13 @@ int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s)
  * connect_timeout_ip then names the address that connect was waiting on,
  * as sock_ip names a socket's: its IP as text into ipbuf, and the port
  * returned (-1 when there is none).
- * connect_from is connect_timeout from a local address: a local_port other
- * than SP_NET_NO_LOCAL binds the socket to local_host
+ * connect_from is connect_timeout from a local address: a local_port that
+ * is not NULL binds the socket to local_host
  * (NULL for the loopback) and that port first; take_local_failed tells a
  * failure to look that address up or to bind it, 1 once, from one of the
  * connect. */
 int sp_net_connect_timeout(const char *host, int port, double timeout_s);
-#define SP_NET_NO_LOCAL INT_MIN
-int sp_net_connect_from(const char *host, int port, const char *local_host, int local_port, double timeout_s);
+int sp_net_connect_from(const char *host, int port, const char *local_host, const int *local_port, double timeout_s);
 int sp_net_take_local_failed(void);
 int sp_net_take_connect_timeout(void);
 int sp_net_connect_timeout_ip(char *ipbuf, int cap);
@@ -147,6 +146,9 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
 /* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap);
+/* The same of a service as text: a name, digits, or NULL for none */
+int sp_net_getaddrinfo_service(const char *host, const char *service, int family, int socktype, int protocol,
+                               int flags, sp_net_addr_row *rows, int cap);
 /* What gethostbyname(3) and gethostbyaddr(3) say of a host. `names` is
    malloc'd: the name and each alias, NUL-terminated, and an empty string at
    the end; `addrs` is malloc'd: naddrs addresses of addrlen bytes. */

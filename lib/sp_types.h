@@ -752,6 +752,7 @@ typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head
    when the body may delete); the head (first, shift) reads order[ohead]. */
 typedef struct{sp_int ndead;sp_int ohead;sp_int*opos;sp_int opos_cap;uint64_t*odead;}sp_HOrd;
 #ifdef SP_THREADS
+#define SP_HORD_FIELD
 void sp_hord_shift_cursors(const void *owner, sp_int pos);
 /* Keep the order dense on deletion so concurrent readers never write to it. */
 #define SP_HDENSE(h) ((void)0)
@@ -771,6 +772,7 @@ void sp_hord_shift_cursors(const void *owner, sp_int pos);
 #define SP_HORD_TRIM(h) ((void)0)
 #define sp_hord_free(owner, t, cap) ((void)0)
 #else
+#define SP_HORD_FIELD sp_HOrd ho;
 void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap);
 void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap);
 void sp_hord_kill(void *owner, sp_HOrd *t, sp_int pos, sp_int olen, sp_int cap);
@@ -795,8 +797,8 @@ void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
     (h)->len++; \
   } while (0)
 /* The entry of slot idx (`ent` in the order) leaves h's order: its place
-   becomes a tombstone, found through opos (built again, through FIND, when it
-   does not check out). The caller then takes len down. */
+   is found through opos (built again through FIND on a miss). The caller
+   then takes len down. */
 #define SP_HORD_DROP(h, idx, ent, FIND) do { \
     sp_int _op = (h)->ho.opos_cap == (h)->cap ? (h)->ho.opos[idx] : -1; \
     if (!SP_HOPOS_OK(h, _op, ent)) { SP_HORD_BUILD(h, FIND); _op = (h)->ho.opos[idx]; } \
@@ -823,10 +825,10 @@ void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
    index: the head for the first, else the order without tombstones. */
 #define SP_HPOS(h, i) ((i) == 0 ? SP_HHEAD(h) : (SP_HDENSE(h), (i)))
 
-typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_StrIntHash;
-typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_StrStrHash;
-typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_IntStrHash;
-typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_IntIntHash;
+typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HORD_FIELD}sp_StrIntHash;
+typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;SP_HORD_FIELD}sp_StrStrHash;
+typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;SP_HORD_FIELD}sp_IntStrHash;
+typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HORD_FIELD}sp_IntIntHash;
 
 /* Signal table bound (0..64): shared by the trap state in the generated TU
    and the trap machinery in lib/sp_cold.c. */
@@ -848,18 +850,5 @@ void sp_sig_blocking_raise(void);
 #define SP_SIG_BLOCKING(expr) \
   __extension__ ({ sp_sig_async_ok++; if (sp_sig_default_pending[0] | sp_sig_default_pending[1]) sp_sig_blocking_raise(); \
                    __typeof__(expr) _sp_sb_r = (expr); sp_sig_async_ok--; _sp_sb_r; })
-/* SP_SIG_BLOCKING for a bare system call that SA_RESTART resumes and that
-   moves no bytes (open(2) of a FIFO, flock(2)), at a site whose collectable
-   values are all rooted: in a program with no trap thread a trap proc runs
-   from the handler while the call waits, as CRuby's runs on the EINTR its
-   handler gives the call, and the call goes on after it. A delivery
-   recorded before the call runs as it begins. Not for a C library call
-   that may allocate or hold a lock around the wait (fopen, stdio reads,
-   getaddrinfo): the proc would run inside it. (lib/sp_cold.c) */
-extern volatile int sp_sig_trap_inline;
-void sp_sig_trap_inline_begin(void);
-#define SP_SIG_TRAPWAIT(expr) \
-  __extension__ ({ sp_sig_trap_inline_begin(); \
-                   __typeof__(expr) _sp_tw_r = SP_SIG_BLOCKING(expr); sp_sig_trap_inline--; _sp_tw_r; })
 
 #endif

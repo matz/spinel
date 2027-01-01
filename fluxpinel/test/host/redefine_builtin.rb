@@ -82,7 +82,7 @@ class Note
   def to_s = "note"
   def ==(o) = true
   def method_missing(name, *) = name
-  def respond_to_missing?(*) = true
+  def respond_to_missing?(name, *) = name == :any
   def self.name = "N"
 end
 class Title < String

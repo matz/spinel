@@ -16,6 +16,16 @@
 # the way of Sinatra: an include in a class method. Spinel does not
 # compile that call either, and the interpreter alone has the modules
 # among the ancestors of the app. A block of the app calls their methods.
+#
+#   helpers do
+#     def shout(text) = text.upcase
+#   end
+#
+# `helpers` with a block is a class_eval of the block, in the way of
+# Sinatra. Spinel compiles that call in a program that has no def in a
+# proc, in a lambda or in a block that a method stores. The block is one
+# of the file that the program loads, so the interpreter runs it and has
+# its methods. This file gives `helpers` of spinatra.rb the modules too.
 
 require_relative "../spinatra"
 
@@ -32,7 +42,8 @@ module Spinatra
     def self.enable(option) = set(option, true)
     def self.disable(option) = set(option, false)
 
-    def self.helpers(*extensions)
+    def self.helpers(*extensions, &block)
+      class_eval(&block) if block
       include(*extensions) if extensions.any?
       self
     end
@@ -48,7 +59,7 @@ end
 def set(option, value) = Spinatra::Application.set(option, value)
 def enable(option) = Spinatra::Application.enable(option)
 def disable(option) = Spinatra::Application.disable(option)
-def helpers(*extensions) = Spinatra::Application.helpers(*extensions)
+def helpers(*extensions, &block) = Spinatra::Application.helpers(*extensions, &block)
 def get(path, &block) = Spinatra::Application.get(path, &block)
 def post(path, &block) = Spinatra::Application.post(path, &block)
 def put(path, &block) = Spinatra::Application.put(path, &block)

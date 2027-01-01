@@ -194,8 +194,8 @@ static const char *const SP_EXC_HIER[][2] = {
    and sends the question to the name walk, so an id answer is never a guess. */
 /* indexed by -id - SP_EXC_ID_LO: the class ids start at -100, so the tables
    hold only the span the ids use (half the RAM of indexing by -id) */
-#define SP_EXC_ID_LO 100
-#define SP_EXC_ID_SPAN 96
+#define SP_EXC_ID_LO   SP_BUILTIN_CLASS_ID_LO
+#define SP_EXC_ID_SPAN SP_BUILTIN_CLASS_ID_SPAN
 #define X(k, n, id, flags) _Static_assert((id) == 0 || ((id) <= -SP_EXC_ID_LO && (id) > -SP_EXC_ID_LO - SP_EXC_ID_SPAN), "move SP_EXC_ID_LO or raise SP_EXC_ID_SPAN");
 SP_BUILTIN_CLASSES(X)
 #undef X
@@ -579,6 +579,7 @@ SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pe
    #name answers as that String */
 SP_COLD void sp_exc_stage_name_str(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 16; }
 SP_COLD void sp_exc_stage_name_bytes(const char *nm) { sp_exc_stage_name_str(nm); sp_pending_exc_flags |= SP_PENDING_NAME_BYTES; }
+SP_COLD void sp_exc_stage_name_counted(const char *nm) { sp_exc_stage_name(nm); sp_pending_exc_flags |= SP_PENDING_NAME_BYTES; }
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -840,6 +841,13 @@ sp_Exception *sp_exc_clone(sp_Exception *e) {
     ((sp_gc_hdr *)((char *)n - sizeof(sp_gc_hdr)))->frozen = 1;
   return n;
 }
+/* Exception#clone(freeze: true) or (freeze: false): a dup, frozen or not whatever the receiver is (freeze -1: nil) */
+sp_Exception *sp_exc_clone_freeze(sp_Exception *e, int freeze) {
+  if (freeze < 0) return sp_exc_clone(e);
+  sp_Exception *n = sp_exc_dup(e);
+  if (n && freeze) ((sp_gc_hdr *)((char *)n - sizeof(sp_gc_hdr)))->frozen = 1;
+  return n;
+}
 static SP_NORETURN void sp_raise_method_name_error(sp_RbVal recv, const char *name, int string_name, const char *msg) {
   sp_exc_stage_recv(recv);
   sp_pending_exc_name = name;
@@ -894,7 +902,9 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {
     sp_gc_wb(e);
   } else if ((sp_pending_exc_flags & 8) && sp_json_sym_intern_fn) {
     SP_GC_ROOT(e);
-    e->xname = sp_box_sym(sp_json_sym_intern_fn(sp_pending_exc_name));   /* the program's interner */
+    const char *nm = sp_pending_exc_name;   /* the program's interner */
+    e->xname = sp_box_sym((sp_pending_exc_flags & SP_PENDING_NAME_BYTES) && sp_sym_intern_n_fn
+                            ? sp_sym_intern_n_fn(nm, sp_str_byte_len(nm)) : sp_json_sym_intern_fn(nm));
   }
   return e;
 }
@@ -2095,6 +2105,15 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   x->rrn = rrn;
   for (int i = 0; i < rrn; i++)
     if (x->rrf[i].kind == SP_POLY_RECUR_HASH_ITER) { hash_context_add(x); break; }
+}
+/* The final transfer skips the usual context save. Keep the arena
+   with the finished fiber so context disposal can release its storage. */
+void sp_exc_ctx_keep_cext(void *p) {
+#ifdef SP_CEXT
+  sp_cext_arena_context_save(&((sp_exc_ctx_t *)p)->cext_arena);
+#else
+  (void)p;
+#endif
 }
 void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;

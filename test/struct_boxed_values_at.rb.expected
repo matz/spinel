@@ -1,0 +1,8 @@
+[]
+[10, 20, 20, 10]
+[10, 20, nil]
+[10, 20]
+[2, IndexError, "offset 2 too large for struct(size:2)"]
+[-3, IndexError, "offset -3 too small for struct(size:2)"]
+[:rng, RangeError]
+[nil, nil]

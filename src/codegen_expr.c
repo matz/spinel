@@ -1,3 +1,4 @@
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include <ctype.h>
 
@@ -1956,14 +1957,19 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
   const char *name = nt_str(c->nt, id, "name");
   int ci = sg_activates_ci(c, id), recv = nt_ref(c->nt, id, "receiver");
   sg_refused_def(c, id);
+  Buf wb = {0};
+  int cw = emit_vis_cell_write(c, id, &wb);
   int activate = ci >= 0 && recv >= 0;
+  if (activate || cw) buf_puts(b, "(");
   if (activate) {
-    buf_puts(b, "((void)"); emit_sg_frozen_check(c, ci, id, recv, b);
+    buf_puts(b, "(void)"); emit_sg_frozen_check(c, ci, id, recv, b);
     buf_puts(b, ", ((void)("); emit_sg_mark(c, ci, id, recv, b);
     buf_puts(b, ")), ");
   }
+  if (cw) buf_printf(b, "%s, ", wb.p);
+  free(wb.p);
   buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, name ? name : ""));
-  if (activate) buf_puts(b, ")");
+  if (activate || cw) buf_puts(b, ")");
 }
 
 /* How many expressions enclose the one being emitted: a call nested in an
@@ -1975,7 +1981,7 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
    body or a class method, one of Class's or Module's own? */
 static int defined_bare_builtin(Compiler *c, int id, const char *cn) {
   Scope *s = comp_scope_of(c, id);
-  if (basicobject_own_method(cn) && !sp_streq(cn, "initialize") && !sp_streq(cn, "method_missing"))
+  if (basicobject_own_method(cn) && !is_initialize_name(cn) && !is_method_missing_method(cn))
     return 1;
   if (builtin_object_method_known(cn))
     return !(s && !s->is_cmethod && s->class_id >= 0 && class_is_blank_slate(c, s->class_id));
@@ -2471,6 +2477,14 @@ void emit_local_orw(Compiler *c, int id, int value_form, int indent, Buf *b) {
 static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_LocalVariableReadNode) {
     const char *lrn = nt_str(nt, id, "name");
+    /* (the `&blk` of a method spliced into its call names no C local: the call's block as a proc, the proc handed in,
+       or nil; the test of it is emit_cond's) */
+    { Scope *bs = lrn && repr_of(c, id).kind != RK_BOXED ? comp_scope_of(c, id) : NULL;
+      if (bs && bs->yields && bs->blk_param && sp_streq(bs->blk_param, lrn) && sp_streq(rename_local(lrn), lrn)) {
+        if (g_cg.yield.block_id >= 0) emit_proc_literal(c, g_cg.yield.block_id, b);
+        else buf_puts(b, g_cg.yield.proc_ref ? g_cg.yield.proc_ref : "((sp_Proc *)NULL)");
+        return 1;
+      } }
     /* a splat operand the length dispatch reads (splat_operand_read): a boxed
        one is the Array the splat makes of it, a scalar wrapped in one */
     static int in_splat_view;
@@ -2509,6 +2523,15 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         if (nlv && nlv->type == nn && nlv->type != TY_POLY) {
           free(rb2.p);
           emit_local_read_face(c, id, lrn, nlv, b);
+          return 1;
+        }
+      }
+      /* A narrowed read that the call around it views as a box (emit_call, ext_sub_class_views): the slot's own. */
+      {
+        LocalVar *blv = lrn ? scope_local(comp_scope_of(c, id), lrn) : NULL;
+        if (blv && blv->type == TY_POLY && repr_of(c, id).kind == RK_BOXED) {
+          buf_puts(b, rb2.p ? rb2.p : "");
+          free(rb2.p);
           return 1;
         }
       }
@@ -3192,6 +3215,14 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
         return 1;
       }
     }
+    /* `$. = n` as a value: n, after the write sets $. and ARGF's count */
+    if (nt_name_is(nt, id, SYM_GVAR_LINENO)) {
+      int lv = nt_ref(nt, id, "value");
+      buf_puts(b, "sp_set_last_lineno(");
+      if (lv >= 0) emit_int_expr(c, lv, b); else buf_puts(b, "0");
+      buf_puts(b, ")");
+      return 1;
+    }
     /* `$0 = v` as a value: the program name after the write */
     if (nm && is_program_name_global(nm)) {
       /* a String value is the expression's value; $0 holds a frozen copy */
@@ -3273,7 +3304,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        stream has to consult that global, or `$stderr = $stdout` writes to the
        real stderr anyway and `$stderr == $stdout` answers false (#3406).
        A program that never assigns has no such global and emits as before. */
-    if (nm && (is_std_stream_global(nm))) {
+    if (nm && is_std_stream_global(nm)) {
       const char *base = sp_streq(nm, "$stdin") ? "sp_io_stdin()" : sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
       HolderRef sh;
       LocalVar *sv = holder_of_node_slot(c, id, &sh) ? sh.lv : NULL;
@@ -3297,9 +3328,11 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       {"$$",     "((sp_int)getpid())",       SC_RAW},
       {"$;",     "0",                        SC_RAW},
       {"$,",     "0",                        SC_RAW},
+      {"$.",     "sp_last_lineno",           SC_RAW},   /* the line number of the last line a reader took */
+      {"$<",     "(&sp_argf_obj)",           SC_RAW},   /* ARGF's object, whatever a program's ARGF constant holds */
     };
     if (EMIT_SCOPED_CONST(gvar_rows, nm, b)) return 1;
-    if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }
+    if (nm && is_program_name_global(nm)) { buf_puts(b, "sp_program_name"); return 1; }
     if (is_loaded_features_global(nm)) { buf_puts(b, "sp_get_loaded_features()"); return 1; }
     if (is_load_path_global(nm)) { buf_puts(b, "sp_get_load_path()"); return 1; }
     if (is_errinfo_gvar_name(nm)) { buf_puts(b, "((sp_Exception *)sp_errinfo())"); return 1; }
@@ -3803,6 +3836,18 @@ static int builtin_path_has_scope(Compiler *c, int id) {
   int par = nt_ref(nt, id, "parent");
   return par < 0 || (!const_path_misses_member(c, id) && !const_read_raises(c, par));
 }
+/* Whether NM read on the Class value PAR is a builtin's own constant for a
+   value PAR may be (`v = [Math, Integer][i]; v::PI`): a local that is always
+   one builtin is asked for that builtin alone. */
+static int value_may_hold_builtin_const(Compiler *c, int par, const char *nm) {
+  TyKind pt = repr_of(c, par).as_ty, tys[16], rt;
+  const char *owners[16];
+  int n = pt == TY_CLASS || pt == TY_POLY ? builtin_owners_of_const(c, nm, owners, tys, 16, &rt) : 0;
+  const char *only = n > 0 ? local_static_builtin(c, par) : NULL;
+  if (!only) return n > 0;
+  for (int i = 0; i < n; i++) if (sp_streq(owners[i], only)) return 1;
+  return 0;
+}
 
 /* The NameError of a read in the body of `self::X`'s reader
    (desugar_self_const_get), in a class method that takes the class the call
@@ -4165,9 +4210,11 @@ static void emit_const_path_undefined(Compiler *c, int id, Buf *b, Buf *checks, 
     }
   }
   int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_pass_flag(nt, par_idc, NT_PF_CMX_BI);
-  if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
+  int on_value = nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi);
+  if (!pbi && !(on_value && value_may_hold_builtin_const(c, par_idc, nm)) &&
+      !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
     warn_undefined_constant(c, id, fullname);
-  if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi) &&
+  if (on_value &&
       emit_const_path_dyn_builtin(c, id, b, nt, par_idc, par_r, par_t, nm))
     return;
   /* CRuby resolves the path left to right and names the first missing segment */
@@ -5764,8 +5811,22 @@ else {
         if (shn && sp_streq(shn, hn)) {
           /* same-variant source: a direct typed merge. */
           Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, src, &sb);
+          int lone = n == 1 && kw_lone_on(c) && (nt_kind(nt, id) == NK_KeywordHashNode || nt_int(nt, id, "kw_hash", 0));
+          char tn[24];
+          if (lone && c->bivar_table) {   /* (held: its variables are read after its pairs) */
+            char ct[64];
+            snprintf(ct, sizeof ct, "sp_%sHash", hn);
+            snprintf(tn, sizeof tn, "_t%d", ++g_tmp);
+            emit_indent(g_pre, g_indent);
+            emit_root_ptr(g_pre, ct, g_tmp, sb.p ? sb.p : "NULL", "\n");
+          }
+          const char *from = lone && c->bivar_table ? tn : sb.p ? sb.p : "";
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_%sHash_update(_t%d, %s);\n", hn, t, sb.p ? sb.p : "");
+          buf_printf(g_pre, "sp_%sHash_update(_t%d, %s);\n", hn, t, from);
+          if (lone && (c->bivar_table || (poly_poly && ext_sub_ahead(c, src)))) {
+            emit_kw_lone_copy(c, sh, t, sh, from, g_pre);
+            buf_puts(g_pre, "\n");
+          }
           free(sb.p);
         }
         else if ((shr.kind == RK_BOXED || ty_is_unknown_or_void(sh) || shn) && poly_poly) {
@@ -5779,6 +5840,12 @@ else {
           st = hold_operand_pre(c, src, TY_POLY, 1, st, 1);
           emit_indent(g_pre, g_indent);
           buf_printf(g_pre, "sp_kw_merge_any(_t%d, _t%d);\n", t, st);
+          if (n == 1 && kw_lone_on(c) && (nt_kind(nt, id) == NK_KeywordHashNode || nt_int(nt, id, "kw_hash", 0))) {
+            char tn[24];
+            snprintf(tn, sizeof tn, "_t%d", st);
+            emit_kw_lone_copy(c, TY_POLY_POLY_HASH, t, TY_POLY, tn, g_pre);
+            buf_puts(g_pre, "\n");
+          }
         }
         else {
           unsupported(c, id, "hash double-splat of an unmergeable source"); return 1;
@@ -7410,6 +7477,16 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
   }
   if (nt_int(c->nt, id, "box_self", 0)) {   /* (self of a reopened Time or String, read as a boxed value: bsc_box_self) */
     const Scope *bs = comp_scope_of(c, id);
+    if (bs && bs->class_id >= 0 && c->classes[bs->class_id].core_slot < 0) {   /* (of a class: write_block_call_self) */
+      emit_call_self_boxed(c, id, b);
+      return;
+    }
+    /* (of a builtin's reopening: a super's method_missing that yields, mm_below_pick) */
+    if (bs && bs->class_id >= 0 && bs->class_id != comp_core_class(c, CORE_STRING) && bs->class_id != comp_core_class(c, CORE_TIME)) {
+      if (repr_self_boxed(c, (int)(bs - c->scopes))) buf_puts(b, g_cg.self.self);
+      else emit_boxed_text(c, ty_object(g_cg.self.emitting_class_id >= 0 ? g_cg.self.emitting_class_id : bs->class_id), g_cg.self.self, b);
+      return;
+    }
     int str = bs && bs->class_id >= 0 && bs->class_id == comp_core_class(c, CORE_STRING);
     buf_printf(b, "%s(%s)", !str ? "sp_box_time" : repr_self_handle(c, (int)(bs - c->scopes)) ? "sp_strface_box_h" : "sp_box_str",
                g_cg.self.self);
@@ -7927,7 +8004,13 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   for (int i = 0; i < en && nback; i++)
     if (back[i] && g_argov.n < MAX_ARG_OVERRIDE)
       view_bind_typed_temp(c, els[i], back[i], TY_POLY);
-  emit_expr(c, value, b);
+  /* A call whose C function answers no value (it only raises, or returns
+     nil) has already run in the statement; its value is nil. */
+  { int vv = nt_paren_single(c->nt, value);
+    if (vv >= 0 && nt_kind(c->nt, vv) == NK_CallNode && repr_of(c, vv).as_ty == TY_UNKNOWN &&
+        call_answers_no_value(c, vv))
+      buf_puts(b, "sp_box_nil()");
+    else emit_expr(c, value, b); }
   view_unwind(mark);
 }
 
@@ -8276,6 +8359,7 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
     return;
   }
   if (ty_k == NK_UndefNode) {
+    if (g_plan_check) ucall_emitted(id);
     if (!emit_body_remove_undef(c, id, b, 0, 1)) {
       Repr r = repr_of(c, id);
       buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil()" : "0");

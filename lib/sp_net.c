@@ -1422,21 +1422,37 @@ int sp_net_host_by_addr(const void *addr, int len, int family, sp_net_hostent *o
    sp_net_getaddrinfo_all's; -1 with the error kept when it fails. */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap) {
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    return sp_net_getaddrinfo_service(host, portbuf, family, socktype, protocol, flags, rows, cap);
+}
+/* The service as getaddrinfo(3) takes it, so that a name has the ports of
+   the socket types it is listed for. Copied first, as sp_net_service_port
+   copies it. */
+int sp_net_getaddrinfo_service(const char *host, const char *service, int family, int socktype, int protocol,
+                               int flags, sp_net_addr_row *rows, int cap) {
     if (!rows || cap <= 0) { sp_net_gai_error = 0; return -1; }
+    char svc[256];
+    size_t slen = service ? strlen(service) : 0;
+    if (slen >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    if (service) memcpy(svc, service, slen + 1);
+    else memcpy(svc, "0", 2);
+    /* (a number, leading zeros and all, 65536 for any past a port, or -1 for a name) */
+    int port = 0;
+    for (const char *p = svc; *p && port >= 0; p++)
+        port = *p < '0' || *p > '9' ? -1 : port > 65535 ? 65536 : port * 10 + (*p - '0');
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = family > 0 ? family : AF_UNSPEC;
     hints.ai_socktype = socktype > 0 ? socktype : 0;
     hints.ai_protocol = protocol > 0 ? protocol : 0;
     hints.ai_flags    = flags;
-    char portbuf[16];
-    snprintf(portbuf, sizeof(portbuf), "%d", port);
     const char *h = sp_net_host_name(host);
     /* a socket type with no ports (a protocol such as ICMP, which answers
        SOCK_RAW) refuses any service: looked up without one, the port is
        the one given, as CRuby answers it. No type has a port that is none. */
     int noserv = 0;
-    if (sp_net_resolve(h, portbuf, &hints, &res) != 0) {
+    if (sp_net_resolve(h, svc, &hints, &res) != 0) {
         if (sp_net_gai_error != EAI_SERVICE || port < 0 || port > 65535) return -1;
         if (sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
         noserv = 1;
@@ -1560,18 +1576,21 @@ int sp_net_take_local_failed(void) {
 /* Bind a socket about to connect to `to` to the address of its family among
    `local`, as CRuby's TCPSocket.new does with a local host or port. With
    none, the first there is, so bind(2) tells what is wrong. */
+static const struct addrinfo *sp_net_local_of(const struct addrinfo *local, int family) {
+    while (local && local->ai_family != family) local = local->ai_next;
+    return local;
+}
 static int sp_net_bind_local(int fd, const struct addrinfo *local, const struct addrinfo *to) {
-    const struct addrinfo *l = local;
-    while (l && l->ai_family != to->ai_family) l = l->ai_next;
+    const struct addrinfo *l = sp_net_local_of(local, to->ai_family);
     if (!l) l = local;
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     return bind(fd, l->ai_addr, l->ai_addrlen);
 }
 
-/* `local_port` is the local address's port, or SP_NET_NO_LOCAL for a connect
+/* `local_port` is the local address's port, or NULL for a connect
    from wherever the system picks, which has no `local_host` either. */
-static int sp_net_connect_impl(const char *host, int port, const char *local_host, int local_port,
+static int sp_net_connect_impl(const char *host, int port, const char *local_host, const int *local_port,
                                int has_timeout, double timeout_s) {
     SP_STACK_ASK(6144);
     sp_net_connect_failed_len = 0;
@@ -1592,8 +1611,8 @@ static int sp_net_connect_impl(const char *host, int port, const char *local_hos
     sp_fiber_defer_inject();
     struct addrinfo *local = NULL;
     int at_local = 0;
-    if (local_port != SP_NET_NO_LOCAL) {
-        snprintf(portbuf, sizeof(portbuf), "%d", local_port);
+    if (local_port) {
+        snprintf(portbuf, sizeof(portbuf), "%d", *local_port);
         at_local = sp_net_resolve(sp_net_host_name(local_host), portbuf, &hints, &local) != 0;
     }
     /* One deadline for every address the name resolves to, started after
@@ -1603,8 +1622,10 @@ static int sp_net_connect_impl(const char *host, int port, const char *local_hos
     for (struct addrinfo *ai = at_local ? NULL : res; ai != NULL; ai = ai->ai_next) {
         if (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) break;
         if (has_timeout && sp_net_now() >= deadline) { sp_net_connect_gave_up(ai); break; }
+        /* (an address no local one can reach is tried only for want of another, as in CRuby) */
+        if (local && !sp_net_local_of(local, ai->ai_family) && (ai->ai_next || err)) continue;
         fd = sp_net_socket_cloexec(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) { err = errno; sp_net_connect_failed_len = 0; continue; }
+        if (fd < 0) { err = errno; at_local = 0; sp_net_connect_failed_len = 0; continue; }
         at_local = local && sp_net_bind_local(fd, local, ai) != 0;
         int rc = at_local ? -1
                : has_timeout ? sp_net_connect_until(fd, ai->ai_addr, ai->ai_addrlen, deadline)
@@ -1638,7 +1659,7 @@ static int sp_net_connect_impl(const char *host, int port, const char *local_hos
 }
 
 int sp_net_connect(const char *host, int port) {
-    return sp_net_connect_impl(host, port, NULL, SP_NET_NO_LOCAL, 0, 0.0);
+    return sp_net_connect_impl(host, port, NULL, NULL, 0, 0.0);
 }
 
 /* The address of sp_net_connect's last failed connect, packed into out;
@@ -1689,12 +1710,12 @@ int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s)
 
 /* sp_net_connect with a deadline of timeout_s seconds, from a local address
    (see sp_net.h). */
-int sp_net_connect_from(const char *host, int port, const char *local_host, int local_port, double timeout_s) {
+int sp_net_connect_from(const char *host, int port, const char *local_host, const int *local_port, double timeout_s) {
     sp_net_connect_timed_out = 0;
     return sp_net_connect_impl(host, port, local_host, local_port, timeout_s >= 0, timeout_s);
 }
 int sp_net_connect_timeout(const char *host, int port, double timeout_s) {
-    return sp_net_connect_from(host, port, NULL, SP_NET_NO_LOCAL, timeout_s);
+    return sp_net_connect_from(host, port, NULL, NULL, timeout_s);
 }
 
 /* Whether this worker's last timed connect gave up on its deadline; clears it. */

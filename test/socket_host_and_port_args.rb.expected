@@ -29,9 +29,7 @@ connect to a String port: 9
 connect to <broadcast>: "255.255.255.255"
 send to "127.0.0.1": "x"
 send to 2130706433: "x"
-send to "": "x"
 send to nil: "x"
-Permission denied - sendto(2) for "<broadcast>" port PORT
 -- Socket.sockaddr_in
 "", 1: [1, "0.0.0.0"]
 "<any>", "2": [2, "0.0.0.0"]

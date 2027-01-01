@@ -1380,11 +1380,11 @@ int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name)
 }
 
 /* 1 if local `name` in scope `sc` has at least one write and every write
-   assigns an empty `[]` array literal -- the array analogue of
-   local_all_writes_empty_hash. Such a local carries no element evidence of
+   assigns an empty `[]` array literal or a bare `Array.new` -- the array
+   analogue of local_all_writes_empty_hash. Such a local carries no element evidence of
    its own, so it can adopt the poly element type a callee's push forced. */
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name) {
-  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 0);
+  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 1);
 }
 
 /* 1 iff every write of local `name` in `sc` builds a new array (and there is
@@ -8390,6 +8390,7 @@ static void wbas_touch(void);
 static void wbas_share_begin(int *changed, int *any);
 static void wbas_share_step(int *changed, int *any);
 static int wbas_share_end(void);
+static int wbas_lift_take(void);
 /* A Hash subclass instance's merge, compact, dup ... answers a copy that
    is an instance of its class (BOPF_COPY_CLASS): the Hash the call builds
    goes into the class's Hash, so a Hash of another variant (a merge with a
@@ -10588,6 +10589,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     changed |= iwcu_fold_slot(c, nt, &ivw_ix, id, recv, &st, slot, slot_lv, slot_reset, watch_nm, watch_cls);
   }
   changed |= wbas_share_end();
+  changed |= wbas_lift_take();
   if (!g_infer_optimistic) changed |= widen_general_ivar_params(c) | widen_general_pattern_subjects(c) | widen_general_slot_rows(c);
   return changed | any;
 }
@@ -10875,8 +10877,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
          nil. Array / hash RHS would splat and is handled elsewhere, so skip
          those. */
       int multi_src = nt_is_multi_src_kind(vk);
+      TyKind st = value >= 0 ? infer_type(c, value) : TY_UNKNOWN;
       if (vty && value >= 0 && !multi_src) {
-        TyKind st = infer_type(c, value);
         /* an object the plan converts boxed gives its targets the boxed
            conversion's elements (cplan_typed_to_ary), as any boxed value
            gives its targets boxed ones; a value the assignment takes whole
@@ -10933,7 +10935,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
       }
       /* any expression returning a typed array: assign element types to targets */
       if (value >= 0) {
-        TyKind st = infer_type(c, value);
+        /* Keep the boxed conversion above for post-splat targets too. */
         /* poly RHS: destructure gives poly elements. So does a hash, or a
            scalar from a call (which could have answered an array): codegen
            boxes it and destructures it at run time as itself. */
@@ -11546,7 +11548,7 @@ static int class_value_fill_evidence(Compiler *c) {
       if (c->classes[root].ary_hash) now = TY_POLY_POLY_HASH;
       /* A spread can supply the fill value or the array to copy. Its
          argument nodes alone cannot establish a typed element layout. */
-      else if (f == CVC_NEW_VECTOR) now = TY_POLY_ARRAY;
+      else if (f == CVC_NEW_VECTOR || nt_int(nt, id, "cv_list", 0)) now = TY_POLY_ARRAY;
       else {
         /* `[]` holds its arguments; `new(n, v)` n copies of v, `new(a)` a's
            elements, and any other form (a size, a block) nils or block values */
@@ -17264,6 +17266,19 @@ int cmr_opt_begin(Compiler *c) {
   return on;
 }
 void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
+/* The loop has settled once and goes on with its guesses taken back: the lists of the initializers a `new` runs are
+   asked afresh here too, for a desugar of the first rounds may have changed them. Found so only where the loop ends
+   (cmr_opt_exit), the whole of it settled again for them; here the rounds that follow anyway take them in. */
+void cmr_opt_turn(Compiler *c, int opt) {
+  if (!opt) return;
+  g_cmr_opt = 0;
+  int ok = cplan_new_initializers_hold(c);
+  g_cmr_opt = opt;
+  if (ok) return;
+  if (c->an_main) iai_memo_free(c->an_main);
+  cplan_new_initializers_drop();
+  comp_touch_global();
+}
 void cmr_opt_drop_typed(Compiler *c) { container_memo_drop_typed(c); }
 int cmr_opt_exit(Compiler *c, int *opt) {
   if (!*opt) return 1;
@@ -20610,19 +20625,28 @@ typedef struct { unsigned gen; TyKind hk, hv; signed char depth, poly_depth; } W
 static struct { int cap; WbhsRec *rec; } wbhs_memo;
 static struct { int cap, used; const LocalVar **key; WbhsRec *rec; } wbhs_lmemo;
 static unsigned wbas_gen = 1, wbas_gen_next = 1;
+/* the generation the walks' records of a visit that changed nothing hold in
+   (wbas_memo, wbas_lmemo, wbhs_memo, wbhs_lmemo). A change a pass reports
+   between its walks ends wbas_gen, which the kept type answers go by, and
+   leaves this one: what the change gives such a visit to widen is widened by
+   a later round, each of which starts with no record, and the fixpoint ends
+   only on a round that changed nothing. (Each ended it too, and a pass that
+   moved thousands of parameters walked the program's containers again after
+   each of them.) */
+static unsigned wbas_rec_gen = 1;
 static int wbas_shared = 0;
 static int *wbas_share_changed, *wbas_share_any;
 static void wbas_touch(void);
 static void wbas_share_step(int *changed, int *any);
 static int wbhs_rec_holds(const WbhsRec *r, TyKind hk, TyKind hv, int depth) {
-  if (r->gen != wbas_gen) return 0;
+  if (r->gen != wbas_rec_gen) return 0;
   if (r->poly_depth <= depth) return 1;
   return wbhs_kind_subsumes(r->hk, hk) && wbhs_kind_subsumes(r->hv, hv) && r->depth <= depth;
 }
 static void wbhs_rec_put(WbhsRec *r, TyKind hk, TyKind hv, int depth) {
   int is_poly = hk == TY_POLY && hv == TY_POLY;
-  if (r->gen != wbas_gen) {
-    r->gen = wbas_gen; r->hk = hk; r->hv = hv;
+  if (r->gen != wbas_rec_gen) {
+    r->gen = wbas_rec_gen; r->hk = hk; r->hv = hv;
     r->depth = (signed char)depth;
     r->poly_depth = is_poly ? (signed char)depth : 127;
     return;
@@ -20639,7 +20663,7 @@ static int wbhs_seen(int v, TyKind hk, TyKind hv, int depth) {
   return v >= 0 && v < wbhs_memo.cap && wbhs_rec_holds(&wbhs_memo.rec[v], hk, hv, depth);
 }
 static void wbhs_note(Compiler *c, int v, TyKind hk, TyKind hv, int depth, unsigned gen) {
-  if (v < 0 || gen != wbas_gen) return;
+  if (v < 0 || gen != wbas_rec_gen) return;
   if (v >= wbhs_memo.cap) {
     int cap = c->nt->count > v ? c->nt->count : v + 1;
     wbhs_memo.rec = sp_xrealloc(wbhs_memo.rec, sizeof(WbhsRec) * (size_t)cap);
@@ -20651,7 +20675,7 @@ static void wbhs_note(Compiler *c, int v, TyKind hk, TyKind hv, int depth, unsig
 static int wbhs_local_slot(const LocalVar *lv) {
   unsigned mask = (unsigned)(wbhs_lmemo.cap - 1);
   unsigned h = (unsigned)(((uintptr_t)lv >> 3) * 2654435761u) & mask;
-  while (wbhs_lmemo.rec[h].gen == wbas_gen && wbhs_lmemo.key[h] != lv) h = (h + 1) & mask;
+  while (wbhs_lmemo.rec[h].gen == wbas_rec_gen && wbhs_lmemo.key[h] != lv) h = (h + 1) & mask;
   return (int)h;
 }
 static int wbhs_local_seen(const LocalVar *lv, TyKind hk, TyKind hv, int depth) {
@@ -20660,10 +20684,10 @@ static int wbhs_local_seen(const LocalVar *lv, TyKind hk, TyKind hv, int depth) 
   return wbhs_lmemo.key[h] == lv && wbhs_rec_holds(&wbhs_lmemo.rec[h], hk, hv, depth);
 }
 static void wbhs_local_note(const LocalVar *lv, TyKind hk, TyKind hv, int depth, unsigned gen) {
-  if (gen != wbas_gen) return;
+  if (gen != wbas_rec_gen) return;
   if (2 * (wbhs_lmemo.used + 1) > wbhs_lmemo.cap) {
     int ocap = wbhs_lmemo.cap, live = 0;
-    for (int i = 0; i < ocap; i++) live += wbhs_lmemo.rec[i].gen == wbas_gen;
+    for (int i = 0; i < ocap; i++) live += wbhs_lmemo.rec[i].gen == wbas_rec_gen;
     const LocalVar **okey = wbhs_lmemo.key;
     WbhsRec *orec = wbhs_lmemo.rec;
     int cap = ocap ? ocap : 256;
@@ -20672,7 +20696,7 @@ static void wbhs_local_note(const LocalVar *lv, TyKind hk, TyKind hv, int depth,
     wbhs_lmemo.key = sp_xcalloc((size_t)cap, sizeof(LocalVar *));
     wbhs_lmemo.rec = sp_xcalloc((size_t)cap, sizeof(WbhsRec));
     for (int i = 0; i < ocap; i++) {
-      if (orec[i].gen != wbas_gen) continue;
+      if (orec[i].gen != wbas_rec_gen) continue;
       int h = wbhs_local_slot(okey[i]);
       wbhs_lmemo.key[h] = okey[i]; wbhs_lmemo.rec[h] = orec[i]; wbhs_lmemo.used++;
     }
@@ -20754,6 +20778,7 @@ static int widen_hash_elems_of(Compiler *c, int r, const char *rk, TyKind hk, Ty
 }
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
+static int upc_ask_block_param(Compiler *c, int si, const char *nm, int hash, TyKind k, TyKind v, int depth);
 static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   TyKind vt = infer_type(c, v);
@@ -20839,13 +20864,12 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
   int own = scope_env_owner(c, sc, lv) == sc;
   if (own && wbhs_local_seen(lv, hk, hv, depth)) return 0;
   if (wb_active_has(WBA_H_LOCAL, si, lv, hk, hv, depth)) return 0;
-  unsigned lgen = wbas_gen;
+  unsigned lgen = wbas_rec_gen;
   int stops = wbhs_by_name_stops;
   int pushed = wb_active_push(WBA_H_LOCAL, si, lv, hk, hv, depth);
   int ch = 0;
   if (lv->is_block_param) {
-    ch = widen_block_param_hash_args(c, sc, nm, hk, hv, depth + 1) |
-         widen_iter_param_hashes(c, sc, nm, hk, hv, depth);
+    ch = upc_ask_block_param(c, si, nm, 1, hk, hv, depth);
   } else {
     for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
       NodeKind wk = nt_kind(nt, w);
@@ -20867,7 +20891,7 @@ static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind 
   }
   int ch = 0;
   if (!wbhs_seen(v, hk, hv, depth) && !wb_active_has(WBA_H_NODE, v, NULL, hk, hv, depth)) {
-    unsigned gen = wbas_gen;
+    unsigned gen = wbas_rec_gen;
     int stops = wbhs_by_name_stops;
     int pushed = wb_active_push(WBA_H_NODE, v, NULL, hk, hv, depth);
     ch = widen_boxed_store_hash_sources_1(c, v, hk, hv, depth);
@@ -21189,10 +21213,11 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
    bind_args_params, and it closes with the pass. The write pass's stores
    (infer_write_container_usage) share the same way: a boxed receiver's
    arrays are the same from each of its stores, and a change it reports
-   ends the generation at the next store or walk. */
+   ends the generation at the next store or walk. (The generation of the kept
+   type answers: the records here outlive such a step, wbas_rec_gen.) */
 typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } WbasRec;
 /* the walks for a container's stores, each at 4 levels (widen_container_call_stores) */
-enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_WRITES, SW_INNER, SW_HANDED, SW_COUNT, STORE_LEVELS = 4 };
+enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_WRITES, SW_INNER, SW_HANDED, SW_COPIES, SW_COUNT, STORE_LEVELS = 4 };
 #define STORE_WALK(walk, level) ((walk) * STORE_LEVELS + (level))
 /* WBAS_METHOD: by scope, the values a method answers whatever its call hands it (widen_method_value_sources_k) */
 enum { WBAS_WALKS = 5, WBAS_METHOD = WBAS_WALKS + SW_COUNT * STORE_LEVELS, WBAS_KINDS };
@@ -21201,6 +21226,11 @@ static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
    and a walk from outside them (wbas_walks), whose writes end its generation as theirs do */
 static int wbas_walks;
+/* a shared walk marked a boxed call's new Array as the general one (box_lift_arr). No walk asks a boxed call for the mark
+   but the one that sets it, so what the walks found unchanged stands: the pass that shares them reports the change as it
+   ends (wbas_lift_take), where a change reported at once would end the generation, and every walk after it start over */
+static int wbas_lifted;
+static int wbas_lift_take(void) { int l = wbas_lifted; wbas_lifted = 0; return l; }
 static unsigned wbas_shared_gen(void) { return wbas_shared || wbas_walks ? wbas_gen : 0; }
 static void wbas_touch(void) {
   if (++wbas_gen_next == 0) {
@@ -21211,17 +21241,17 @@ static void wbas_touch(void) {
     for (int i = 0; i < wbhs_lmemo.cap; i++) wbhs_lmemo.rec[i].gen = 0;
     wbas_gen_next = 1;
   }
-  wbas_gen = wbas_gen_next;
+  wbas_gen = wbas_rec_gen = wbas_gen_next;
 }
 /* 1 when `r` lets a visit at `depth` carrying `elem` be skipped */
 static int wbas_rec_holds(const WbasRec *r, TyKind elem, int depth) {
-  if (r->gen != wbas_gen) return 0;
+  if (r->gen != wbas_rec_gen) return 0;
   if (r->poly_depth <= depth) return 1;
   return r->elem == elem && r->depth <= depth;
 }
 static void wbas_rec_put(WbasRec *r, TyKind elem, int depth) {
-  if (r->gen != wbas_gen) {
-    r->gen = wbas_gen; r->elem = elem;
+  if (r->gen != wbas_rec_gen) {
+    r->gen = wbas_rec_gen; r->elem = elem;
     r->depth = (signed char)depth;
     r->poly_depth = elem == TY_POLY ? (signed char)depth : 127;
     return;
@@ -21238,7 +21268,7 @@ static int wbas_seen(int f, int v, TyKind elem, int depth) {
   return v >= 0 && v < wbas_memo[f].cap && wbas_rec_holds(&wbas_memo[f].rec[v], elem, depth);
 }
 static void wbas_note(Compiler *c, int f, int v, TyKind elem, int depth, unsigned gen) {
-  if (v < 0 || gen != wbas_gen) return;
+  if (v < 0 || gen != wbas_rec_gen) return;
   if (v >= wbas_memo[f].cap) {
     int cap = c->nt->count > v ? c->nt->count : v + 1;
     wbas_memo[f].rec = sp_xrealloc(wbas_memo[f].rec, sizeof(WbasRec) * (size_t)cap);
@@ -21253,7 +21283,7 @@ static void wbas_note(Compiler *c, int f, int v, TyKind elem, int depth, unsigne
 static int wbas_local_slot(const LocalVar *lv) {
   unsigned mask = (unsigned)(wbas_lmemo.cap - 1);
   unsigned h = (unsigned)(((uintptr_t)lv >> 3) * 2654435761u) & mask;
-  while (wbas_lmemo.rec[h].gen == wbas_gen && wbas_lmemo.key[h] != lv) h = (h + 1) & mask;
+  while (wbas_lmemo.rec[h].gen == wbas_rec_gen && wbas_lmemo.key[h] != lv) h = (h + 1) & mask;
   return (int)h;
 }
 static int wbas_local_seen(const LocalVar *lv, TyKind elem, int depth) {
@@ -21262,10 +21292,10 @@ static int wbas_local_seen(const LocalVar *lv, TyKind elem, int depth) {
   return wbas_lmemo.key[h] == lv && wbas_rec_holds(&wbas_lmemo.rec[h], elem, depth);
 }
 static void wbas_local_note(const LocalVar *lv, TyKind elem, int depth, unsigned gen) {
-  if (gen != wbas_gen) return;
+  if (gen != wbas_rec_gen) return;
   if (2 * (wbas_lmemo.used + 1) > wbas_lmemo.cap) {
     int ocap = wbas_lmemo.cap, live = 0;
-    for (int i = 0; i < ocap; i++) live += wbas_lmemo.rec[i].gen == wbas_gen;
+    for (int i = 0; i < ocap; i++) live += wbas_lmemo.rec[i].gen == wbas_rec_gen;
     const LocalVar **okey = wbas_lmemo.key;
     WbasRec *orec = wbas_lmemo.rec;
     int cap = ocap ? ocap : 256;
@@ -21274,7 +21304,7 @@ static void wbas_local_note(const LocalVar *lv, TyKind elem, int depth, unsigned
     wbas_lmemo.key = sp_xcalloc((size_t)cap, sizeof(LocalVar *));
     wbas_lmemo.rec = sp_xcalloc((size_t)cap, sizeof(WbasRec));
     for (int i = 0; i < ocap; i++) {
-      if (orec[i].gen != wbas_gen) continue;
+      if (orec[i].gen != wbas_rec_gen) continue;
       int h = wbas_local_slot(okey[i]);
       wbas_lmemo.key[h] = okey[i]; wbas_lmemo.rec[h] = orec[i]; wbas_lmemo.used++;
     }
@@ -21288,9 +21318,13 @@ static void wbas_local_note(const LocalVar *lv, TyKind elem, int depth, unsigned
   wbas_rec_put(&wbas_lmemo.rec[h], elem, depth);
 }
 /* infer_param_types' per-node step: a change it reported ends the
-   generation, and is kept in *any */
+   generation, but not the walks' records (wbas_rec_gen), and is kept in *any */
 static void wbas_share_step(int *changed, int *any) {
-  if (*changed) { wbas_touch(); *any = 1; *changed = 0; }
+  if (!*changed) return;
+  unsigned rec = wbas_rec_gen;
+  wbas_touch();
+  if (wbas_gen_next != 1) wbas_rec_gen = rec;   /* (1: the count wrapped, and wbas_touch cleared the records) */
+  *any = 1; *changed = 0;
 }
 /* The pass's own `changed` and `any`, which bind_args_params steps on as it
    starts: a write the pass made earlier on the same node, between two of its
@@ -21317,7 +21351,7 @@ static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth)
   v = nt_paren_single(c->nt, v);
   int ch = 0;
   if (!wbas_seen(0, v, elem, depth) && !wb_active_has(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth)) {
-    unsigned gen = wbas_gen;
+    unsigned gen = wbas_rec_gen;
     int pushed = wb_active_push(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth);
     wbas_walks++;
     ch = widen_boxed_array_sources_1(c, v, elem, depth);
@@ -21640,16 +21674,29 @@ static int upc_runs_proc(Compiler *c, int i) {
 }
 /* One such ask: the Arrays (or with `hash` the Hashes) handed at position pos (UPC_REST: a rest's, at any) take k (and v) */
 enum { UPC_REST = -1 };
-typedef struct { int hash, pos; TyKind k, v; int depth, by_name; } UpcAsk;
+typedef struct { int hash, pos; TyKind k, v; int depth; const char *nm; int si, next, by_name, wcause_scope; const char *wcause_name; } UpcAsk;
+/* (with nm: what binds block parameter nm of scope si, rather than any call's argument at pos; the parameter a reverse
+   binding asks for, g_wcause_name, goes with the ask, as a widening it makes is taken back by it) */
+static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth, int level);
+static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
+static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth);
 /* The asks of the open share (wbas_share_begin), made once where it ends: which parameter asked is nothing they read,
    and made at each parameter a walk meets they went over every such call again after each change of a type. */
-static struct { int n, cap, running; UpcAsk *v; Compiler *c; } upc_asks;
+static struct { int n, cap, running; UpcAsk *v; Compiler *c; int head[1024]; } upc_asks;   /* (head: 1 + the first of a bucket) */
+static int upc_ask_bucket(const UpcAsk *a) { return a->nm ? (int)((sp_strhash(a->nm) * 31u + (unsigned)a->si) % 1023u) + 1 : 0; }
 static int upc_ask_covers(const UpcAsk *a, const UpcAsk *b) {
-  if (a->hash != b->hash || (a->pos != b->pos && a->pos != UPC_REST) || a->depth > b->depth || a->by_name > b->by_name) return 0;
+  if (a->hash != b->hash || a->depth > b->depth || a->by_name > b->by_name || !a->nm != !b->nm) return 0;
+  if (a->wcause_name != b->wcause_name || a->wcause_scope != b->wcause_scope) return 0;
+  if (a->nm ? a->si != b->si || !sp_streq(a->nm, b->nm) : a->pos != b->pos && a->pos != UPC_REST) return 0;
   return a->hash ? wbhs_kind_subsumes(a->k, b->k) && wbhs_kind_subsumes(a->v, b->v) : a->k == b->k || a->k == TY_POLY;
 }
 static int upc_ask_make(Compiler *c, const UpcAsk *a) {
   const NodeTable *nt = c->nt;
+  if (a->nm) {
+    Scope *sc = &c->scopes[a->si];
+    if (a->hash) return widen_block_param_hash_args(c, sc, a->nm, a->k, a->v, a->depth + 1) | widen_iter_param_hashes(c, sc, a->nm, a->k, a->v, a->depth);
+    return widen_iter_param_elems(c, sc, a->nm, a->k, a->depth, 0) | widen_block_param_arrays(c, sc, a->nm, a->k, a->depth + 1);
+  }
   WbpCtx ax = { a->k, a->depth };
   WbhCtx hx = { a->k, a->v, a->depth };
   BlockValueVisit visit = a->hash ? wbp_hash : wbp_array;
@@ -21685,27 +21732,35 @@ static int upc_asks_run(Compiler *c) {
     for (int i = 0; i < upc_asks.n; i++) {
       UpcAsk a = upc_asks.v[i];
       int covered = 0;
-      for (int q = 0; q < upc_asks.n && !covered; q++) covered = q != i && upc_ask_covers(&upc_asks.v[q], &a);
+      for (int q = upc_asks.head[upc_ask_bucket(&a)] - 1; q >= 0 && !covered; q = upc_asks.v[q].next) covered = q != i && upc_ask_covers(&upc_asks.v[q], &a);
       if (covered) continue;
-      wbhs_by_name = a.by_name;
+      wbhs_by_name = a.by_name; g_wcause_scope = a.wcause_scope; g_wcause_name = a.wcause_name;
       if (upc_ask_make(c, &a)) { ch = 1; wbas_touch(); }
+      g_wcause_scope = -1; g_wcause_name = NULL;
       wbhs_by_name = 0;
     }
     any |= ch;
   } while (ch);
   upc_asks.n = upc_asks.running = 0;
+  memset(upc_asks.head, 0, sizeof upc_asks.head);
   return any;
 }
 static int upc_ask(Compiler *c, UpcAsk a) {
   if (!wbas_shared) return upc_ask_make(c, &a);
   /* (made later as it would be now: a walk by the name alone still stops at a parameter, and is not remembered) */
-  a.by_name = wbhs_by_name > 0;
+  a.by_name = wbhs_by_name > 0; a.wcause_scope = g_wcause_scope; a.wcause_name = g_wcause_name;
   wbhs_by_name_stops += a.by_name;
-  for (int i = 0; i < upc_asks.n; i++) if (upc_ask_covers(&upc_asks.v[i], &a)) return 0;
+  int b = upc_ask_bucket(&a);
+  for (int i = upc_asks.head[b] - 1; i >= 0; i = upc_asks.v[i].next) if (upc_ask_covers(&upc_asks.v[i], &a)) return 0;
   SP_VEC_ENSURE(upc_asks.v, upc_asks.cap, upc_asks.n + 1, 16);
   upc_asks.c = c;
+  a.next = upc_asks.head[b] - 1;
   upc_asks.v[upc_asks.n++] = a;
+  upc_asks.head[b] = upc_asks.n;
   return 0;
+}
+static int upc_ask_block_param(Compiler *c, int si, const char *nm, int hash, TyKind k, TyKind v, int depth) {
+  return upc_ask(c, (UpcAsk){ .hash = hash, .k = k, .v = v, .depth = depth, .nm = nm, .si = si });
 }
 /* #10058's rule where a block's or a literal's runs are out of sight (bp_holder_out_of_sight): the arrays a call
    running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
@@ -21817,7 +21872,9 @@ static int wbls_take(Compiler *c, Scope *sc, const char *nm, int val, TyKind ele
 static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind elem, int depth, int named) {
   const NodeTable *nt = c->nt;
   int mi = nt_kind(nt, rhs) == NK_CallNode && nt_ref(nt, rhs, "block") < 0 ? backprop_call_target(c, rhs) : -1;
-  if (mi < 0) return named ? widen_boxed_elem_sources_at(c, rhs, at, elem, depth + 1) : widen_handed_on_elem_sources(c, rhs, elem, depth + 1);
+  if (mi < 0 && named) return widen_boxed_elem_sources_at(c, rhs, at, elem, depth + 1);
+  /* (`m, = a` over a rest: the element its callers lay there) */
+  if (mi < 0) return widen_handed_on_elem_sources(c, rhs, elem, depth + 1) | widen_param_elem_sources(c, rhs, at, elem, depth + 1);
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || method_has_other_body(c, mi)) return 0;
   int lv[16], ch = 0;
@@ -21892,10 +21949,10 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes), ch = 0;
   if (lv->is_block_param) {
-    ch |= widen_iter_param_elems(c, sc, nm, elem, depth, 0);
-    /* what the sites that bind it pass there: a yield or a block's call
-       in a method the block is handed to, a proc or lambda literal's call */
-    ch |= widen_block_param_arrays(c, sc, nm, elem, depth + 1);
+    /* what an iterator hands it, and what the sites that bind it pass
+       there: a yield or a block's call in a method the block is handed to,
+       a proc or lambda literal's call */
+    ch |= upc_ask_block_param(c, si, nm, 0, elem, TY_UNKNOWN, depth);
   }
   /* a `for` variable, bound as a block parameter is */
   int nfor = 0;
@@ -22568,7 +22625,7 @@ static int widen_typed_row_sources(Compiler *c, int v, TyKind elem, int depth) {
   int ch = 0, si = (int)(sc - c->scopes);
   /* (one walk of its writes for all its reads) */
   if (wbas_local_seen(lv, elem, depth) || wb_active_has(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth)) return 0;
-  unsigned gen = wbas_gen;
+  unsigned gen = wbas_rec_gen;
   int pushed = wb_active_push(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth);
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     /* (each arm of a conditional, and another local: `q = r`, through the memo of widen_boxed_array_sources) */
@@ -22679,7 +22736,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
        another reads W times */
     int si = (int)(sc - c->scopes);
     if (wbas_local_seen(lv, elem, depth) || wb_active_has(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth)) return 0;
-    unsigned gen = wbas_gen;
+    unsigned gen = wbas_rec_gen;
     int pushed = wb_active_push(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth);
     int ch = widen_boxed_local_sources(c, sc, nm, lv, elem, depth);
     wb_active_pop(pushed);
@@ -22731,8 +22788,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   int lifted = 0;
   if (vt == TY_POLY && r >= 0 && fresh_array_builtin_name(nm) && v < c->node_cap && !c->box_lift_arr[v]) {
     c->box_lift_arr[v] = 1;
-    wbas_touch();
-    lifted = 1;
+    if (wbas_shared) wbas_lifted = 1;
+    else { wbas_touch(); lifted = 1; }
   }
   /* A builtin copy, slice, or receiver-returning mutator preserves the
      receiver's typed-array storage kind. */
@@ -22753,7 +22810,9 @@ int widen_boxed_arrays_of(Compiler *c, int v) {
   int step = 0, any = 0;
   wbas_share_begin(&step, &any);
   int ch = widen_boxed_array_sources(c, v, TY_POLY, 0);
-  return ch | wbas_share_end();
+  /* (the share's end may run the Proc-argument walks, which set the lift flag: taken after it) */
+  ch |= wbas_share_end();
+  return ch | wbas_lift_take();
 }
 
 /* The nodes whose values the call `r` to a method of the program answers, appended to out at n: each value the method
@@ -22910,6 +22969,20 @@ static int wbp_elem(Compiler *c, int v, int how, void *ctx) {
   return x->depth > 6 ? 0 : wbp_elements(c, v, how, wbp_elem, &sx) |
                             widen_handed_on_level(c, v, x->elem, x->depth + 1, how == BV_ELEM ? 2 : 3);
 }
+static int widen_once_per_variable(Compiler *c, int r, TyKind elem, int depth, int level, int walk_id,
+                                   int (*walk)(Compiler *, int, TyKind, int, int));
+/* widen_param_elem_sources for the variables the local `r` reads is written as they are */
+static int widen_copied_param_elems(Compiler *c, int r, TyKind elem, int depth, int level) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, r, "name");
+  int ch = 0, si = (int)(comp_scope_of(c, r) - c->scopes);
+  (void)level;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_paren_single(nt, nt_ref(nt, w, "value")) : -1;
+    if (v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode) ch |= widen_param_elem_sources(c, v, ELEM_ANY, elem, depth + 1);
+  }
+  return ch;
+}
 /* The arrays that are elements of what a parameter `r` reads, followed
    back through its binding: for a block's or a proc literal's parameter,
    what its sites pass (block_param_values) -- a rest's elements are the
@@ -22935,6 +23008,8 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
   /* a method's `**opts` records it as its rest does, for any key */
   if (lv->is_param && sc->kwrest_idx >= 0 && sc->pnames[sc->kwrest_idx] && sp_streq(sc->pnames[sc->kwrest_idx], nm))
     return fold_store_kind(&lv->rest_elem_store, elem);
+  /* a local a parameter is copied to as it came (`t = a`) holds the same elements */
+  if (!lv->is_param) return widen_once_per_variable(c, r, elem, depth, 0, SW_COPIES, widen_copied_param_elems);
   if (!lv->is_param || sc->rest_idx < 0 || !sc->pnames[sc->rest_idx] || !sp_streq(sc->pnames[sc->rest_idx], nm)) return 0;
   /* a literal index names the value laid there while the body leaves the
      rest as laid; otherwise it may be any of them */
@@ -22966,7 +23041,7 @@ static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth
 static int widen_boxed_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
   if (depth > 6) return 0;
   if (wbas_seen(1, r, elem, depth) || wb_active_has(WBA_A_ELEM, r, NULL, elem, TY_UNKNOWN, depth)) return 0;
-  unsigned gen = wbas_gen;
+  unsigned gen = wbas_rec_gen;
   int pushed = wb_active_push(WBA_A_ELEM, r, NULL, elem, TY_UNKNOWN, depth);
   int ch = widen_boxed_elem_sources_1(c, r, elem, depth);
   wb_active_pop(pushed);
@@ -23293,7 +23368,7 @@ static int widen_rows_level(Compiler *c, int r, TyKind elem, int depth, int leve
   if (r < 0 || depth > 6 || level > 4) return 0;
   int kind = WBA_A_ROWS + level - 2;
   if (wbas_seen(level, r, elem, depth) || wb_active_has(kind, r, NULL, elem, TY_UNKNOWN, depth)) return 0;
-  unsigned gen = wbas_gen;
+  unsigned gen = wbas_rec_gen;
   int pushed = wb_active_push(kind, r, NULL, elem, TY_UNKNOWN, depth);
   ContainerLiterals lits = {0};
   container_literals(c, r, &lits, 0);
@@ -23544,7 +23619,7 @@ static int widen_once(Compiler *c, int r, TyKind elem, int depth, int level, int
   if (depth > 6 || level < 0 || level >= STORE_LEVELS) return 0;
   int memo = WBAS_WALKS + STORE_WALK(walk_id, level), active = WBA_A_WALKS + STORE_WALK(walk_id, level);
   if (wbas_seen(memo, r, elem, depth) || wb_active_has(active, r, NULL, elem, TY_UNKNOWN, depth)) return 0;
-  unsigned gen = wbas_gen;
+  unsigned gen = wbas_rec_gen;
   int pushed = wb_active_push(active, r, NULL, elem, TY_UNKNOWN, depth);
   int ch = walk(c, r, elem, depth, level);
   wb_active_pop(pushed);
@@ -26198,6 +26273,26 @@ static int note_rest_splat_stores(Compiler *c, int call_id, Scope *m, const int 
   }
   return ch;
 }
+/* ...and the Arrays a splat hands a boxed parameter (`g(*a)` over `def g(m) = m << "x"`): each that cannot hold a
+   store of a known kind widens where it is built, or is recorded on the caller's rest (widen_param_elem_sources). */
+static int widen_splat_elem_arrays(Compiler *c, Scope *m, const int *argv, const ArgLayout *L) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  if (g_infer_optimistic) return 0;
+  for (int i = 0; i < m->nparams && i < L->n; i++) {
+    if ((L->from[i] != ARG_ELEM && L->from[i] != ARG_GATHERED) || i == m->rest_idx || !m->pnames[i]) continue;
+    LocalVar *p = scope_local(m, m->pnames[i]);
+    if (!p || p->rbs_seeded || p->type != TY_POLY || p->boxed_known_elem == TY_UNKNOWN) continue;
+    for (int s = 0; s < L->pos_argc; s++) {
+      if (nt_kind(nt, argv[s]) == NK_BlockArgumentNode) continue;
+      if (!L->gather ? s != L->splat : !gather_reaches(c, m, argv, L->pos_argc, L->gather_kwh, s, i)) continue;
+      if (nt_kind(nt, argv[s]) == NK_SplatNode)
+        ch |= widen_boxed_elem_sources(c, nt_ref(nt, argv[s], "expression"), p->boxed_known_elem, 0);
+      else ch |= widen_boxed_array_sources(c, argv[s], p->boxed_known_elem, 0);
+    }
+  }
+  return ch;
+}
 /* The Hashes the rest of method m gathers from a call, where stores through
    the rest's elements are recorded on it (note_rest_splat_stores): each that
    cannot hold them widens as it does where a boxed parameter takes it, and a
@@ -26431,11 +26526,11 @@ static void resolve_untyped_pos_arg(Compiler *c, const LocalVar *p, int anode,
   /* (so is a call on such a local, whose answer the local's type gives:
      `id(a << e)` with `a` the memo of `each_with_object(m)`, `m = []`) */
   int unk_read = anode;
-  while (at == TY_UNKNOWN && c->an.final_bind_pass && unk_read >= 0 &&
+  while (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && unk_read >= 0 &&
          nt_kind(nt, unk_read) == NK_CallNode &&
          !nt_safe_nav(nt, unk_read) && infer_type(c, unk_read) == TY_UNKNOWN)
     unk_read = nt_ref(nt, unk_read, "receiver");
-  if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
+  if (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && p->type != TY_UNKNOWN && p->type != TY_POLY &&
       unk_read >= 0 && nt_kind(nt, unk_read) == NK_LocalVariableReadNode) {
     Scope *as = comp_scope_of(c, unk_read);
     LocalVar *al = scope_local_node(nt, as, unk_read);
@@ -26795,6 +26890,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   call_layout(c, m, argv, argc, &L);
   changed |= note_rest_splat_stores(c, call_id, m, argv, pos_argc, &L);
   changed |= widen_rest_gathered_stores(c, call_id, m, argv, pos_argc, &L);
+  changed |= widen_splat_elem_arrays(c, m, argv, &L);
   bind_positional_params(c, call_id, mi, m, argv, argc, pos_argc, kwh, &L, &changed, &any_changed);
   arg_layout_free(&L);
   if (kwh >= 0) bind_keyword_params(c, m, kwh, &changed, &any_changed);
@@ -28552,6 +28648,9 @@ int bind_coerce_operator_params(Compiler *c) {
         if (m->nparams < 1 || !m->pnames[0]) continue;
         LocalVar *p = scope_local(m, m->pnames[0]);
         if (!p || p->rbs_seeded) continue;
+        /* The comparison receives the second member of the coerced pair.
+           A local at the call site cannot narrow that argument. */
+        if (is_cmp_op(nm)) p->poly_dispatch_widened = 1;
         if (lv_widen(p, TY_POLY)) changed = 1;
       }
     }
@@ -28588,6 +28687,8 @@ int struct_super_spreads(Compiler *c, const ClassInfo *cls, int args) {
   /* (a Data's positional may be the Hash of its keywords) */
   if (cls->is_data && an > 0 && nt_kind(nt, av[0]) != NK_KeywordHashNode && nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode)
     return 1;
+  /* (more than a Struct has members: the spread raises, `struct size differs`) */
+  if (!cls->is_data && cls->nmembers > 0 && an > cls->nmembers) return 1;
   return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 
@@ -31482,7 +31583,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     changed |= widen_param_own_arrays(c, m);
   }
   changed |= wbas_share_end();
-  return changed | any;
+  return changed | any | wbas_lift_take();
 }
 
 /* The type a `for` loop binds to its index variable: position `pos` of a
@@ -39183,7 +39284,8 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       int bdflt = rt0 == TY_POLY &&
                   (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
                    is_hash_merge(name) ||
-                   ((is_scan_name(name) || sp_streq(name, "match")) && nt_ref(nt, id, "block") >= 0));
+                   ((is_scan_name(name) || sp_streq(name, "match") || sp_streq(name, "sub") || sp_streq(name, "gsub") ||
+                     sp_streq(name, "sub!") || sp_streq(name, "gsub!")) && nt_ref(nt, id, "block") >= 0));
       { TyKind byt[4];
         if (rt0 == TY_POLY && !bdflt && (ty_block_yield(TY_POLY_ARRAY, name, byt, 4) > 0 ||
                                          ty_block_yield(TY_POLY_POLY_HASH, name, byt, 4) > 0))
@@ -39281,6 +39383,8 @@ static void infer_bp_bind_behind(Compiler *c, int id, int block, int mi, int *ou
 }
 
 static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
+  /* The Bignum copy can yield a wider value to the same block. */
+  if (nt_int(nt, id, "bx_big_call", -1) >= 0) return block_params_box(c, block) | 2;
   int changed = 0;
   if (infer_bp_env_arm(c, block, name, recv, &changed)) return changed | 2;
   if (infer_bp_method_arg_arm(c, nt, id, block, name, recv, &changed)) return changed | 2;
@@ -43039,6 +43143,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   }
   if (ty_k == NK_CallNode) {
     nm = nt_str(nt, id, "name");
+    if (cls_side_name(nm)) cr_add_name(out, n, cap, cls_side_name(nm));
     /* a call desugar_builtin_scalar_calls rewrote onto an Integer or Float
        copy still runs nil's method of its name for a receiver that can be
        nil (emit_onum_nil_program_call): NilClass's, or Object's */
@@ -44912,7 +45017,7 @@ void analyze_pass_caches_free(Compiler *c) {
   memset(&wbhs_memo, 0, sizeof wbhs_memo);
   free(wbhs_lmemo.key); free(wbhs_lmemo.rec);
   memset(&wbhs_lmemo, 0, sizeof wbhs_lmemo);
-  wbas_gen = wbas_gen_next = 1; wbas_shared = wbas_walks = 0;
+  wbas_gen = wbas_rec_gen = wbas_gen_next = 1; wbas_shared = wbas_walks = 0;
   cext_shared.live = 0;
   wbas_share_changed = wbas_share_any = NULL;
 

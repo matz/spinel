@@ -1097,8 +1097,8 @@ static int lookup_regexp_class_arm(const char *name, int argc) {
     { "last_match",   0,  0, RCA_LAST_MATCH_0 },
     { "last_match",   1,  1, RCA_LAST_MATCH_1 },
     { "try_convert",  1,  1, RCA_TRY_CONVERT  },
-    { "timeout",      0,  1, RCA_TIMEOUT      },
-    { "timeout=",     0,  1, RCA_TIMEOUT      },
+    { "timeout",      0, -1, RCA_TIMEOUT      },
+    { "timeout=",     0, -1, RCA_TIMEOUT      },
     { "escape",       1,  1, RCA_ESCAPE       },
     { "quote",        1,  1, RCA_ESCAPE       },
     { "union",        0, -1, RCA_UNION        },
@@ -1133,10 +1133,25 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     return 1;
   case RCA_TIMEOUT:
-    /* Regexp.timeout / Regexp.timeout= -> spinel enforces no global match timeout;
-       the getter is nil and the setter is a no-op returning its argument. */
-    if (argc == 0) { buf_puts(b, "sp_box_nil()"); return 1; }
-    buf_puts(b, "("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    /* No match is stopped by the timeout; the value is kept for the getter. */
+    {
+      int want = sp_streq(name, "timeout=") ? 1 : 0, splat = 0;
+      for (int i = 0; i < argc; i++) splat |= nt_kind(nt, argv[i]) == NK_SplatNode || arg_may_be_no_keywords(c, argv[i]);
+      if (splat) {   /* (how many it gives, only the run tells) */
+        int t = ++g_tmp;
+        buf_puts(b, "({ "); emit_splat_args(c, t, 0, argc, argv, b);
+        buf_printf(b, "sp_arity_check(_t%d->len, %d, %d, NULL); ", t, want, want);
+        if (want) buf_printf(b, "sp_re_set_timeout(_t%d->data[0]); })", t);
+        else buf_puts(b, "sp_re_timeout(); })");
+      }
+      else if (argc != want) {
+        buf_puts(b, "(");
+        for (int i = 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "), "); }
+        buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"), sp_box_nil())", argc, want);
+      }
+      else if (!want) buf_puts(b, "sp_re_timeout()");
+      else { buf_puts(b, "sp_re_set_timeout("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
+    }
     return 1;
   case RCA_LAST_MATCH_1: {
     /* Regexp.last_match(n) -> nth capture group string, or whole match for n=0 */
@@ -1814,7 +1829,7 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   int bind;
   ViewMark v;
   /* the second argument runs before either form reads the first */
-  int b2 = -1;
+  ViewMark second = view_mark();
   if (two) {
     int argc;
     const int *argv = call_args(c->nt, id, &argc);
@@ -1822,9 +1837,8 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
       /* held as what it is, an Integer or a box (the row converts it) */
       Repr r1 = repr_of(c, argv[1]);
       int bx = r1.kind == RK_BOXED || r1.as_ty != TY_INT || r1.kind == RK_OPT || r1.may_nil;
-      b2 = g_argov.n;
       int t2 = hold_operand(c, argv[1], bx ? TY_POLY : TY_INT, bx, ++g_tmp, 1, " ", b);
-      view_bind_temp(argv[1], t2);
+      view_bind_typed_temp(c, argv[1], t2, bx ? TY_POLY : TY_INT);
     }
   }
   /* a nil receiver raises once the arguments ran, before the form is picked */
@@ -1853,7 +1867,7 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   emit_op_string_slice(c, &arm, b);
   view_unbind(bind);
   buf_printf(b, "; } _t%d; }); })", tr);
-  if (b2 >= 0) view_unbind(b2);
+  view_unwind(second);
   return 1;
 }
 

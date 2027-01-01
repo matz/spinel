@@ -1,0 +1,64 @@
+"NoMethodError: undefined method 'foo' for an instance of C"
+"NoMethodError: undefined method 'blk' for an instance of C"
+"NoMethodError: undefined method 'blk' for an instance of C"
+"NoMethodError: undefined method 'kw' for an instance of C"
+"NoMethodError: undefined method 'rest' for an instance of C"
+"NoMethodError: undefined method 'each_two' for an instance of C"
+"NoMethodError: undefined method 'foo' for an instance of C"
+"NoMethodError: undefined method 'rest' for an instance of C"
+false
+"NameError: undefined method 'foo' for class 'C'"
+"NoMethodError: undefined method 'foo' for an instance of C"
+"NoMethodError: undefined method 'foo' for an instance of D"
+"NoMethodError: undefined method 'blk' for an instance of D"
+"NoMethodError: undefined method 'blk' for an instance of D"
+"NoMethodError: undefined method 'kw' for an instance of D"
+"NoMethodError: undefined method 'rest' for an instance of D"
+"NoMethodError: undefined method 'each_two' for an instance of D"
+"NoMethodError: undefined method 'foo' for an instance of D"
+"NoMethodError: undefined method 'rest' for an instance of D"
+false
+"NameError: undefined method 'foo' for class 'D'"
+"NoMethodError: undefined method 'foo' for an instance of D"
+5
+9
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+"NoMethodError: undefined method 'kw' for an instance of E"
+"NoMethodError: undefined method 'rest' for an instance of E"
+"NoMethodError: undefined method 'each_two' for an instance of E"
+5
+"NoMethodError: undefined method 'rest' for an instance of E"
+true
+5
+5
+4
+2
+4
+[1, 2]
+[1, 2]
+[1, 2]
+4
+[1]
+true
+4
+4
+"NoMethodError: undefined method 'blk' for an instance of C"
+"NoMethodError: undefined method 'kw' for an instance of C"
+"NoMethodError: undefined method 'rest' for an instance of D"
+"NoMethodError: undefined method 'each_two' for an instance of C"
+"NoMethodError: undefined method 'foo' for an instance of C"
+[4]
+false
+false
+true
+true
+false
+false
+nil
+"method"
+4
+4
+4
+4
+4
+4

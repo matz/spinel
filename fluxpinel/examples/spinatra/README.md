@@ -27,7 +27,7 @@ examples/spinatra/
 ├── site.rb                  the classic style: an app at the top level
 ├── views/                   its templates: `page.erb` and `layout.erb`
 ├── bin/serve.rb             its main: loads the app at each run
-├── requests.txt             15 requests
+├── requests.txt             16 requests
 └── gen.rb                   writes many requests
 ```
 
@@ -38,6 +38,15 @@ examples/spinatra/
 - `before` and `after` filters, for each path or for a pattern
 - `halt`, `pass` and `redirect`
 - `status`, `body`, `headers` and `content_type`
+- The value of the block of a route, of `not_found` or of `error` as
+  the answer: a String is the body, an Integer is the status, and an
+  Array is the status, the headers (not mandatory) and the body
+  (`[202, { "x-post" => "2" }, "kept"]`). `[404]` is the status alone,
+  and an Array with no status is the body. `halt` takes the same
+  forms as its arguments, also in a filter
+  (`halt 403, { "x-a" => "1" }, "no"`).
+- `request`, with `request_method`, `path_info`, `query_string`,
+  `content_type` and `body`
 - `not_found`, and `error` for a class of exception
 - A subclass of an app, which has the routes, the filters and the
   handlers of its parent too
@@ -45,17 +54,36 @@ examples/spinatra/
 - `erb`, with a layout and with locals (`lib/spinatra/erb.rb`)
 
 The framework has no socket. `Blog.call(verb, path, query)` answers the
-status, the headers and the body of one request. `lib/spinatra/webrick.rb`
-gives the requests of a WEBrick server to that call.
+status, the headers and the body of one request. The call takes the
+body and the content type of the request as 2 more arguments.
+`lib/spinatra/webrick.rb` gives the requests of a WEBrick server to
+that call.
 
 ## Differences from Sinatra
 
-- `params` has String keys only. `params[:id]` is `nil`.
-- A route answers a String, which is the body. An Integer or an Array
-  is not a status.
-- After `halt 404, "text"`, the body is the text. Sinatra runs the
-  `not_found` block for each answer with the status 404.
-- The framework does not decode the query (`%20`, `+`).
+- `params` is a Hash with String keys. `params[:id]` reads
+  `params["id"]`. `params.key?(:id)` is `false`, and
+  `params.fetch(:id)` raises `KeyError`. Write with a String key:
+  `params["title"] = "x"`.
+- A value of a block that is not a String, an Integer, an Array or
+  `nil` is the body, through `to_s`. Sinatra takes such a value as the
+  body only when it has `each`.
+- After `halt 404, "text"` or a value with the status 404, the body is
+  the text. Sinatra runs the `not_found` block for each answer with
+  the status 404.
+- `halt` with no argument keeps the body that the app has set. Sinatra
+  gives an empty body.
+- The framework decodes the query and a form body with
+  `URI.decode_www_form_component` of the `uri` package. For a key or a
+  value with a `%` and no 2 hex digits after it, the answer has the
+  status 400, and no filter and no route runs.
+- The pairs of a body go in `params` only for the content type
+  `application/x-www-form-urlencoded`. A body with no content type is
+  not a form. The framework does not read a multipart body.
+- `request.body` has `read` and `rewind` only. `request` has no `env`
+  and no cookies. `request.content_type` is `""` for a request with no
+  content type.
+- The framework does not decode the path.
 - `pass` works in a route only. After a `pass`, the parameters of the
   route stay in `params`.
 - A filter with no path puts the path in `params["splat"]`.
@@ -117,6 +145,8 @@ In another terminal:
 ```sh
 curl http://127.0.0.1:9292/posts/2
 # post 2: Spinel
+curl -H 'content-type: application/json' -d '{"rate":"100%"}' http://127.0.0.1:9292/notes
+# a note of 15 bytes (application/json)
 ```
 
 Spinel compiles the app, the framework and the source of the gem. The
@@ -125,8 +155,10 @@ server of this example does not run, and `--defer-refusals` moves that
 refusal to the run. CRuby runs the same file:
 `ruby examples/spinatra/bin/blog_server.rb`.
 
-The server listens on 127.0.0.1 only. The app gets the query of the URL
-and then the body of the request as one query (`title=Nine`).
+The server listens on 127.0.0.1 only. The app gets the query of the
+URL in `params`. The pairs of a form in the body go in `params` too
+(`title=Nine`). A route reads a body of another content type with
+`request.body.read`.
 
 ## The classic style
 

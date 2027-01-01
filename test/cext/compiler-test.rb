@@ -177,6 +177,7 @@ cruby_oracle('fdmax')
 cruby_oracle('catch_throw')
 cruby_oracle('ensure_exits')
 cruby_oracle('frozencheck')
+cruby_oracle('rescues')
 cruby_oracle('held_values')
 cruby_oracle('endproc')
 cruby_oracle('makebt') do |tmp, archive|

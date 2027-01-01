@@ -14749,7 +14749,8 @@ static int lr_core_own_known(Compiler *c, int a, const char *n) {
   if (a < 0 || a >= c->nclasses || !n || !c->classes[a].is_builtin_const || comp_class_is_module(c, &c->classes[a])) return 0;
   const char *cn = c->classes[a].name;
   if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class")) return 0;
-  return builtin_method_known(cn, n) && !builtin_object_method_known(n);
+  /* (...but the text of a value, which each of these classes has of its own: to_s, inspect) */
+  return builtin_method_known(cn, n) && (!builtin_object_method_known(n) || is_to_s_name(n) || is_inspect_name(n));
 }
 /* ...or one of Object's methods that answer from self alone, the core class having none of its own (String's tap,
    then, itself; not != or ===, which call the receiver's ==): a reopening's def of it, made after a call, is late as

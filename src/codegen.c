@@ -18911,9 +18911,11 @@ static void emit_reopen_ran_test(Compiler *c, const char *conv, const char *g, B
     const int *av = nt_call_args(nt, marked ? nt_ref(nt, pred, "left") : pred, &ac);
     if (ac != 1 || !sp_streq(nt_str(nt, av[0], "name") ? nt_str(nt, av[0], "name") : "", g) || nt_int(nt, f, "mo_builtin", 0)) continue;
     if (!marked) { free(t.p); return; }
-    av = nt_call_args(nt, nt_ref(nt, pred, "right"), &ac);
+    /* (__reopen_ran(mark) reads its mark; a version slot is the whole `$slot == n`) */
+    int ran = nt_ref(nt, pred, "right");
+    if (nt_ref(nt, ran, "receiver") < 0) ran = nt_call_args(nt, ran, &ac)[0];
     buf_printf(&t, "%s", n++ ? " || " : "");
-    buf_puts(&t, "sp_poly_truthy("); emit_boxed(c, av[0], &t); buf_puts(&t, ")");
+    buf_puts(&t, "sp_poly_truthy("); emit_boxed(c, ran, &t); buf_puts(&t, ")");
   }
   if (n) buf_printf(b, " && (%s)", t.p);
   free(t.p);
@@ -21361,6 +21363,15 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
     emit_root_new(b, "sp_PolyArray", ct, " ");
     for (int i = 0; i < n; i++) {
       int op = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+      if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {   /* (`**k` of an empty k passes nothing) */
+        int tk = ++g_tmp;
+        Buf kb; memset(&kb, 0, sizeof kb);
+        emit_boxed(c, av[i], &kb);
+        emit_root_rbval(b, tk, kb.p ? kb.p : "sp_box_nil()", " ");
+        buf_printf(b, "if (sp_poly_length(_t%d)) sp_PolyArray_push(_t%d, _t%d); ", tk, ct, tk);
+        free(kb.p);
+        continue;
+      }
       buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
       if (op >= 0) emit_splat_operand_array(c, op, b);
       else emit_boxed(c, av[i], b);
@@ -23102,7 +23113,7 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
 
 static void emit_super_object_init(Compiler *c, int id, Scope *s, int fwd, Buf *b) {
   /* A named rest or an explicit splat needs a runtime arity check. */
-  int rest = fwd && s->rest_idx >= 0 && s->pnames[s->rest_idx];
+  int rest = fwd && s->rest_idx >= 0 && s->pnames[s->rest_idx] && !zsuper_has_keywords(c, s);
   int gather = !rest && (fwd ? s->nparams > 0 : nt_ref(c->nt, id, "arguments") >= 0);
   if (rest) (void)emit_zsuper_gather(c, s, NULL);
   if (gather) {

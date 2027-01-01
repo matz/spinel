@@ -1556,14 +1556,22 @@ sp_StrArray*sp_StrArray_uniq(sp_StrArray*a){SP_GC_ROOT(a);sp_StrArray*b=sp_StrAr
     return b;
   }
   for(sp_int i=0;i<a->len;i++){int found=0;for(sp_int j=0;j<b->len;j++){if(b->data[j]==a->data[i]||(b->data[j]&&a->data[i]&&!sp_str_cmp_bytes(SP_SEB(b->data[j]),SP_SEB(a->data[i])))){found=1;break;}}if(!found)sp_StrArray_push_e(b,a->data[i]);}return b;}
+/* One part of a String array's join. `high` is set once the joined bytes are
+   known to have a high byte: US-ASCII after UTF-8 then needs no scan of them. */
+static inline int sp_join_step(int st, int *high, const char *acc, size_t acc_len, const char *part, size_t len, int mode) {
+  if (st == mode || (*high && st == SP_STR_UTF8 && mode == SP_STR_US_ASCII) || sp_bytes_all_ascii(part, len)) return st;
+  st = sp_str_enc_step(st, acc, acc_len, part, len, mode);
+  *high = 1;
+  return st;
+}
 /* byte_len for both the separator and each element: an embedded NUL is a byte
    of the string, and strlen stopped at it (the opportunistic NUL policy). Two-
-   pass exact-size sp_str_alloc with inline sp_str_enc_step_i. */
+   pass exact-size sp_str_alloc with sp_join_step. */
 const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (!a) return sp_str_empty;
   sp_int n = a->len;
-  if (n == 0) return sp_str_alloc(0);
+  if (n == 0) return sp_str_apply_encoding(sp_str_alloc(0), SP_STR_US_ASCII);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   size_t total = 0;
   if (sl > 0 && n > 1) {
@@ -1579,13 +1587,15 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
     }
   }
   char *r = sp_str_alloc(total);
-  int st = -1;
+  const char *first = SP_SEB(a->data[0]);
+  int st = first ? sp_str_encoding_mode_of(first) : SP_STR_US_ASCII;
   size_t off = 0;
-  int sb = sep ? sp_str_is_binary(sep) : 0;
+  int sb = sep ? sp_str_encoding_mode_of(sep) : 0;
+  int high = 0;
   for (sp_int i = 0; i < n; i++) {
     if (i > 0 && sl > 0) {
       memcpy(r + off, sep, sl);
-      st = sp_str_enc_step_i(st, r, off, sep, sl, sb);
+      st = sp_join_step(st, &high, r, off, sep, sl, sb);
       off += sl;
     }
     const char *e = SP_SEB(a->data[i]);
@@ -1593,13 +1603,12 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
       size_t el = sp_str_byte_len(e);
       if (el > 0) {
         memcpy(r + off, e, el);
-        st = sp_str_enc_step_i(st, r, off, e, el, sp_str_is_binary(e));
+        st = sp_join_step(st, &high, r, off, e, el, sp_str_encoding_mode_of(e));
         off += el;
       }
     }
   }
-  if (st == 1) sp_str_mark_binary(r);
-  return r;
+  return sp_join_result(r, total, st);
 }
 /* An element is rooted as one (SP_GC_ROOT): it is the handle,
    which SP_GC_ROOT_STR read as bytes and kept nothing of, so the handle

@@ -58,7 +58,7 @@ get("/pages/:id") do
   erb :page, locals: { title: title, tags: %w[ruby spinel] }
 end
 
-get("/old/:id") { redirect "/posts/#{params["id"]}" }
+get("/old/:id") { redirect "/posts/#{params[:id]}" }
 
 get("/admin/stats") { "#{POSTS.size} posts of #{settings.title}" }
 

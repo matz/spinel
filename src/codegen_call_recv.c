@@ -13594,8 +13594,12 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
       buf_printf(b, "_u%d = (void *)SPL(\"%s\"); else ", ht, is_inspect_name(name) ? "nil" : "");
     else buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for nil\"); ", c_lit_text(name));
   }
-  char *head = nomethod_instance_head(SP_VIS_PUBLIC, name);
-  buf_puts(b, "sp_raise_cls(\"NoMethodError\",");
+  /* (a bare `name` on self: CRuby's NameError) */
+  int vcall = nt_vcall(nt, id);
+  Buf vh = {0};
+  if (vcall) buf_printf(&vh, "undefined local variable or method '%s' for an instance of ", c_lit_text(name));
+  char *head = vcall ? vh.p : nomethod_instance_head(SP_VIS_PUBLIC, name);
+  buf_printf(b, "sp_raise_cls(\"%s\",", vcall ? "NameError" : "NoMethodError");
   if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, class_ruby_name(c, cid));
   free(head);
   buf_puts(b, "); ");
@@ -16593,7 +16597,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nat == TY_POLY && has_blk &&
       (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE ||
        kind == PF_ORANGE || kind == PF_RATIONAL) &&
-      is_integer_iteration(name))
+      is_integer_iteration(name) && cplan_user(c, id).via != UC_REOPEN)
     nat = as;
   /* ...and so does a written-back mutator its row says always answers the
      receiver (delete_if, keep_if, sort!, merge!): inside the break wrapper

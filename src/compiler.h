@@ -2680,7 +2680,7 @@ typedef struct {
   /* Per-Compiler analysis pass state (yield-value recursion stack and
      pass-level mode flags). */
   struct {
-    int final_bind_pass;
+    int final_bind_pass;       /* 1: settle what is an empty array; 2: widen what an untyped local reaches */
     int bam_open_recv_boxed;   /* converged: a Method's receiver no round typed is the boxed value codegen reads (desugar_builtin_method_obj) */
     /* Set for the one pass that decides, on the settled types, the container
        seeds a box reached while the fixpoint ran: a parameter's, a return's and
@@ -3532,8 +3532,11 @@ typedef struct {
   int always;
 } ConstDefinedPresence;
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own);
-ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own);
-int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own);
+/* A qualified leaf is present on a match, or on a fallback unless shadowed. */
+typedef struct {
+  ConstDefinedPresence match, shadow, fallback;
+} ConstDefinedLeaf;
+ConstDefinedLeaf const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own);
 int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own, int first_seg, int *out, int cap);
 void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);
@@ -4169,6 +4172,9 @@ int collect_mode(void);
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n);
 /* ...the same of the scopes whose own name (Scope.name) is name */
 int *comp_scopes_named(Compiler *c, const char *name, int *n);
+/* Does a scope (other than the program's scope 0) whose own name is name answer answers(c, s)? Read from the
+   scopes entered by name (smx), for an asker that walked every scope of the program on each call. */
+int comp_any_scope_named(Compiler *c, const char *name, int (*answers)(const Compiler *, int));
 /* Has scope mi's method another body a call bound to it can reach: a scope other than mi (and the program's
    scope 0) of its name and side on its class, or on a class that descends from it (is_descendant)? Read from
    the scopes filed by name (smx), and by name and class where no class inherits from mi's. */
@@ -4539,6 +4545,7 @@ int class_is_exc_reopen(Compiler *c, int ci);
 int any_exc_reopen(Compiler *c);
 const int *comp_exc_reopenings(Compiler *c, int *n);
 int comp_class_is_module(Compiler *c, const ClassInfo *ci);
+int comp_class_root(Compiler *c, int cid);
 int scope_is_initialize(const Scope *s);
 
 #if defined(SP_TY_GUARD) && !defined(SP_NODE_FACT_OWNER)

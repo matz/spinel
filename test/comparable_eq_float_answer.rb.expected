@@ -1,0 +1,44 @@
+[[true, false, true], [true, false, true], [true, false, true], [false, true, false], [false, true, false], [false, true, false]]
+[false, true, false]
+[true, true, true, false, false, false]
+[false, false]
+[Plain, [true, false, true], [false, true, false], [true, false, true], [false, true, false], [true, false, true]]
+[true, false, true, 1, true]
+[Partial, [true, false, true], [false, true, false], [true, false, true], [false, true, false], [true, false, true]]
+[true, false, true, 1, true]
+[Either, [true, false, true], [false, true, false], [true, false, true], [false, true, false], [true, false, true]]
+[true, false, true, 1, true]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+[true, false, true]
+[true, false, true]
+[true, false, true]
+[true, false]
+true
+false
+false
+true
+false
+true
+true
+false
+false
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+true
+false
+true
+false
+[true, false, true]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+true
+false
+true
+false
+true
+false

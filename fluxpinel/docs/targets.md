@@ -206,13 +206,13 @@ the output of the binary is the same as CRuby (2026-12-17, d0fb732e8c).
 The app is a subclass of `Spinatra::Base` (`blog.rb`, the class
 `Site`), and the main requires it (`bin/blog.rb`).
 
-Results (2027-01-01, 2d52f23664 with the query decoded by `uri`):
+Results (2027-01-01, 3af8763cb6 with the list of 16 requests):
 
 | Form     | Output         | Run             | Build  | What the interpreter runs |
 |----------|----------------|-----------------|--------|---------------------------|
-| `cruby`  |                | 3.52 s, 16 MB   |        |                           |
-| `interp` | same as CRuby  | 25.49 s, 17 MB  |        | all of the app            |
-| `select` | same as CRuby  | 1.42 s, 6 MB    | 6 s    | nothing                   |
+| `cruby`  |                | 3.91 s, 16 MB   |        |                           |
+| `interp` | same as CRuby  | 30.22 s, 17 MB  |        | all of the app            |
+| `select` | same as CRuby  | 1.48 s, 6 MB    | 7 s    | nothing                   |
 
 `spinel` compiles all of the app of this step, so the binary of the
 `select` form has no interpreter. The step has these parts of Sinatra:
@@ -223,6 +223,7 @@ Results (2027-01-01, 2d52f23664 with the query decoded by `uri`):
 - `not_found`, and `error` for a class of exception
 - a subclass of an app
 - `helpers` with a block of defs
+- the value of a block as the status, the headers and the body
 
 Each block of the app runs with `instance_exec` on the object of the
 request.
@@ -240,14 +241,14 @@ in the way of Sinatra, and `lib/spinatra/erb.rb` has `erb`:
   call, and the interpreter runs the block of the loaded app.
 - `erb` is an `ERB.new(text).result(binding)` in a method of the app.
 
-Results (2027-01-01, 2d52f23664 with the query decoded by `uri`; 1
-request of 15 has a template in a layout):
+Results (2027-01-01, 3af8763cb6 with the list of 16 requests; 1
+request of 16 has a template in a layout):
 
 | Form     | Output         | Run             | Build  | What the interpreter runs |
 |----------|----------------|-----------------|--------|---------------------------|
-| `cruby`  |                | 6.97 s, 18 MB   |        |                           |
-| `interp` | same as CRuby  | 34.01 s, 19 MB  |        | all of the app            |
-| `select` | same as CRuby  | 5.94 s, 21 MB   | 130 s  | 4 places, and the app     |
+| `cruby`  |                | 7.32 s, 17 MB   |        |                           |
+| `interp` | same as CRuby  | 37.60 s, 20 MB  |        | all of the app            |
+| `select` | same as CRuby  | 5.89 s, 21 MB   | 131 s  | 4 places, and the app     |
 
 - The 4 places are the `load` of the app, the call on
   `singleton_class` in `set`, the `include` in `helpers`, and the
@@ -265,7 +266,7 @@ request of 15 has a template in a layout):
 - For a template, the compiled part reads the file and makes the Ruby
   source (`ERB#src` of the `erb` package). The interpreter runs the
   source, with the object of the request as self.
-- The `select` form takes 85% of the time of CRuby, and about 1/6 of
+- The `select` form takes 80% of the time of CRuby, and about 1/6 of
   the time of the interpreter alone.
 
 Limits that this step shows:
@@ -274,6 +275,10 @@ Limits that this step shows:
   keys and String values. A block of the loaded app stores a pair of
   Strings with `headers["x-posts"] = "3"`. A value of another kind
   raises `TypeError`, where CRuby stores it.
+- A block of the loaded app does not call `read` of a StringIO that
+  the compiled part made. The call raises `NoMethodError`
+  (2027-01-01, 61e43d4c39). So `request.body` of the
+  framework is an object of a class in Ruby, with `read` and `rewind`.
 - The compiled part does not read a setting. See the side that calls,
   below.
 - The compiled part does not see a method of `helpers`. A call there of
@@ -291,8 +296,9 @@ Limits that this step shows:
   [work_items.md](work_items.md), section 3.
 
 The cost of the `uri` package. The framework calls 1 method of the
-package, `URI.decode_www_form_component`. The numbers are from the
-same day and commit. The framework of the column "No `uri`" has no
+package, `URI.decode_www_form_component`. The numbers are from
+2027-01-01, 2d52f23664, with a list of 15 requests (no `PUT`). The
+framework of the column "No `uri`" has no
 `require "uri"`, and decodes the query with a method of its own:
 
 | Measure                                  | No `uri`  | With `uri` |
@@ -314,7 +320,8 @@ same day and commit. The framework of the column "No `uri`" has no
   automatically.
 - That list is correct for `site.rb`. A loaded app that calls a class
   out of the list gets an error
-  ([app_guide.md](app_guide.md), section 3.8).
+  ([app_guide.md](app_guide.md), section 3.8). An app that reads
+  `request` needs `Spinatra::Request` and `Spinatra::Body` in the list.
 - The run of section 6.1 is slower for requests with no query too
   (1.03 s to 1.19 s for 173,334 requests). So the decode is not the
   main cause. The cause is open.

@@ -222,6 +222,43 @@ Matz. This list has no check boxes.
   neither the package nor an added file gives has no support
   ([guidelines/libraries.md](guidelines/libraries.md), rule 2). The
   open point is how the build learns of such a call.
+- **The time of the C compiler in a build with the interpreter**: the
+  build compiles the interpreter and the C of `spinel` as 1 unit, on 1
+  core. For Spinatra with the `uri` package, the C compiler takes about
+  125 s of the 130 s ([targets.md](targets.md), section 6.2). A trial
+  cut that unit in 12 parts with the splitter of Spinel
+  (`src/csplit.c`). It compiled the parts at the same time. The
+  numbers are from 2027-01-01, with the compiler of 95ba78505b, the
+  example of b2b9110840, gcc 15.2.0 and 12 threads:
+
+  | C compile             | Compile and link | Run     |
+  |-----------------------|------------------|---------|
+  | 1 unit                | about 125 s      | 5.6 s   |
+  | 12 parts              | 18 s             | 6.5 s   |
+  | 12 parts with `-flto` | 19 s             | 6.1 s   |
+
+  - The run is the user time of 200,000 requests. The output is the
+    same in the 3 forms.
+  - The trial used a copy of the sources with 2 structs changed. A
+    script wrote the sizes of the arrays into the header of the parts.
+  - Spinel says that a part cannot inline a function of another part
+    (`src/main.c`, the comment of the native step).
+
+  The run is slower with parts. So the proposal is a setting of `xpin`
+  for development, and not a new default. The change needs 2 things:
+  - The parts do not compile as they are: 33 places of `fluxpinel/src`
+    need a change. The places are a `sizeof` of an array with no
+    written size, and a struct that is defined in the statement of its
+    variable.
+  - `xpin` has no way to call the splitter. `spinel` splits only a unit
+    that it compiles itself, and `xpin` takes the C of `spinel -c`.
+
+  The open points are the setting of `xpin`, and the way to call the
+  splitter.
+
+  A build that compiles the methods with no compiled caller at a lower
+  optimization level is not a candidate. A script of the interpreter
+  can call a heavy method, and that method must be fast.
 - **The differences of IRB from the IRB of CRuby**: the sessions of
   `test/irb` leave out 3 differences.
   - A backtrace has no line for the methods that CRuby calls inside a

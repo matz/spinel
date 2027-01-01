@@ -1,10 +1,11 @@
+# spinel: not-cruby -- GC.stat[:cycle] is Spinel's count of collections; CRuby has no :cycle key
 # Inline split arguments must stay valid across compiled split calls with
 # GC-managed pressure nearby. The pressure loop grows retained int arrays so
 # runtime allocation and collection paths are exercised before each split.
 
 def churn_gc
   keep = []
-  while GC.stat["bytes"] <= GC.stat["threshold"] && keep.length < 64
+  while GC.stat[:bytes] <= GC.stat[:threshold] && keep.length < 64
     chunk = []
     j = 0
     while j < 65536

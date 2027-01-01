@@ -24132,8 +24132,10 @@ static int emit_definer_unrun(Compiler *c, int id, Buf *b, int indent) {
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1) return 0;
   if (definer_name_written(nt, argv[0]) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
-  /* (one at the top level is main's, which has no define_method) */
-  if (g_cg.self.class_body_id < 0 && !definer_in_def(c, id)) return 0;
+  /* (one at the top level is main's, which has no define_method; a define_singleton_method is left out there but for
+     a name with a NUL in it) */
+  int nul = is_define_singleton_method_name(nt_str(nt, id, "name")) && nt_is_str_or_sym_kind(nt_kind(nt, argv[0])) && !definer_name_written(nt, argv[0]);
+  if (g_cg.self.class_body_id < 0 && !definer_in_def(c, id) && !nul) return 0;
   if (definer_registered(c, id)) return 0;
   char what[160];
   snprintf(what, sizeof what, "%s with a name known only at run time, or through send,", nt_str(nt, id, "name"));

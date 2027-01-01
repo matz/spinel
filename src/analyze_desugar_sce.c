@@ -2593,6 +2593,8 @@ static void dmu_fold_names(Compiler *c, int node) {
         int base = nt->count, r = nt_new_node(nt, "CallNode"), st = nt_new_node(nt, "StatementsNode"), sv[2] = { av[0], r };
         exc_raise_node(nt, r, "NotImplementedError", "spinel: define_singleton_method with a name known only at run time, or through send, is not supported",
                        NULL, 0, 0);
+        nt_node_set_int(nt, r, "kernel_recv", 1);   /* (not a raise of the class's own) */
+        nt_mark_builtin_call(nt, r);
         nt_node_set_arr(nt, st, "body", sv, 2);
         for (int j = base; j < nt->count; j++) nt_copy_loc(nt, j, node);
         nt_node_reset_keep_loc(nt, node, "ParenthesesNode");

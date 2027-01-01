@@ -3517,7 +3517,18 @@ int scope_match_is_callers(const Compiler *c, const Scope *m) {
   return g_cgp.reads_match_regs && bam_is_wrapper(c, m->idx);
 }
 
+/* May a C extension's rb_reg_match set this method's registers? A C method is reached by
+   names the call does not show (an alias, super, an operator, to_s, new), so each method of
+   the program's own counts. The extension's wrappers and the compiler's forwarding defs keep
+   none, the write being their caller's. */
+static int scope_may_match_in_c(Compiler *c, int si) {
+  if (!c->n_cext_extensions || !g_cgp.reads_match_regs || si <= 0) return 0;
+  int def = c->scopes[si].def_node;
+  return def >= 0 && !comp_scope_is_prelude(c, si) && !nt_int(c->nt, def, "cext_extension", 0) &&
+         !nt_pass_flag(c->nt, def, NT_PF_COND_DISPATCH);
+}
 static int scope_performs_match(Compiler *c, int si) {
+  if (scope_may_match_in_c(c, si)) return 1;
   int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
   for (int k = 0; k < nids; k++)
     if (node_performs_match(c, ids[k])) return 1;
@@ -3529,6 +3540,8 @@ static int scope_performs_match(Compiler *c, int si) {
 static int subtree_performs_match(Compiler *c, int id) {
   if (id < 0) return 0;
   if (nt_is_scope_owner_kind(nt_kind(c->nt, id))) return 0;
+  /* (any code may reach a C method that matches: a block, a proc or an argument too) */
+  if (c->n_cext_extensions && g_cgp.reads_match_regs) return 1;
   if (node_performs_match(c, id)) return 1;
   int ch;
   for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )

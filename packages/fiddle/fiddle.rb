@@ -256,7 +256,7 @@ module Fiddle
         @free_func = f.is_a?(Function) ? f : Function.new(addr, [Fiddle::TYPE_VOIDP], Fiddle::TYPE_VOID)
       end
       @freed = false
-      f
+      nil
     end
 
     def call_free

@@ -58,7 +58,11 @@ gives the requests of a WEBrick server to that call.
   is not a status.
 - After `halt 404, "text"`, the body is the text. Sinatra runs the
   `not_found` block for each answer with the status 404.
-- The framework does not decode the query (`%20`, `+`).
+- The framework decodes the query with `URI.decode_www_form_component`
+  of the `uri` package. For a key or a value with a `%` and no 2 hex
+  digits after it, the answer has the status 400, and no filter and no
+  route runs.
+- The framework does not decode the path.
 - `pass` works in a route only. After a `pass`, the parameters of the
   route stay in `params`.
 - A filter with no path puts the path in `params["splat"]`.
@@ -129,7 +133,9 @@ refusal to the run. CRuby runs the same file:
 `ruby examples/spinatra/bin/blog_server.rb`.
 
 The server listens on 127.0.0.1 only. The app gets the query of the URL
-and then the body of the request as one query (`title=Nine`).
+and then the body of the request as one query (`title=Nine`). The server
+reads a body of each content type as a query. So a JSON body with a
+`%` gets the status 400.
 
 ## The classic style
 

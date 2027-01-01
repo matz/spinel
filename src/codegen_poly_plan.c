@@ -1416,9 +1416,8 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
 
 /* Does the program give Hash (`hash` set) or Array, or one of its
    subclasses, its own method `name`: a reopen's def, or a module it
-   includes or prepends? A reopen's def that calls super is left out: its
-   super does not reach the builtin method on this path, so the helper
-   answers it as before. */
+   includes or prepends? A reopen's def whose super reaches Enumerable's
+   method is left out: the helper answers it. */
 /* Which boxed values of the kind (a Hash, `hash`, or an Array) a method of
    the program answers `name` for: 1 a plain one (the reopened class's own
    def, or a module it includes or prepends), 2 a subclass's instance; OR'd.
@@ -1436,7 +1435,8 @@ static int poly_builtin_kind_owns(Compiler *c, int id, int hash, const char *nam
     MethodLookup ml; memset(&ml, 0, sizeof ml); ml.def_class = -1;
     int mi = cplan_method_target(c, id, k, name, 0, &ml);
     if (mi < 0) continue;
-    if (bci >= 0 && ml.def_class == bci && scope_calls_super(c, mi)) continue;
+    /* (Enumerable's sum, which the super reaches ahead of Object's: the helper's answer) */
+    if (bci >= 0 && ml.def_class == bci && scope_calls_super(c, mi) && builtin_enumerable_call_arity(name, &(int){0})) continue;
     if (k == bci) own |= 1;
     else if (*nsubs < 16) { own |= 2; subs[(*nsubs)++] = k; }
     else own |= 1;  /* (too many to list: every value takes the switch) */
@@ -1562,8 +1562,13 @@ static void emit_pre0_class_reflect(Compiler *c, int id, const char *name, const
 static void emit_pre0_poly_to_a(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr, Buf *b) {
   const char *view = nt_str(c->nt, id, "enum_yield_view");
   if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
-                " || sp_poly_is_array_kind(_t%d.cls_id)", tv, tv, tv);
+  /* (a Hash or an Array whose class the program gives a to_a of its own is left to that arm) */
+  int own_hash = !view && an_builtin_reopen_owner(c, id, CORE_HASH, name) >= 0;
+  int own_ary = !view && an_builtin_reopen_owner(c, id, CORE_ARRAY, name) >= 0;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
+  if (own_hash && own_ary) buf_puts(b, "0");
+  else if (own_hash || own_ary) buf_printf(b, "sp_poly_is_%s_kind(_t%d.cls_id)", own_hash ? "array" : "hash", tv);
+  else buf_printf(b, "sp_poly_is_hash_kind(_t%d.cls_id) || sp_poly_is_array_kind(_t%d.cls_id)", tv, tv);
   if (!range_redefines(c, id, name))
     buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
   buf_puts(b, ")");

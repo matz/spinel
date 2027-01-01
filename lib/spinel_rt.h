@@ -6520,12 +6520,7 @@ SP_BIGINT_POLY_CMP(ge, sp_poly_ge, >=)
 /* `a < b` etc. where a user class's operator may answer a non-bool (ruby-vips'
    Image#> builds an image): the user method's own value, else the builtin
    comparison boxed. */
-static SP_O0_INLINE sp_RbVal sp_poly_relop_v(const char *op, sp_RbVal a, sp_RbVal b) {
-  sp_RbVal u;
-  if (sp_poly_user_cmp(op, a, b, &u)) return u;
-  if (op[0] == '<') return sp_box_bool(op[1] == '=' ? sp_poly_le(a, b) : sp_poly_lt(a, b));
-  return sp_box_bool(op[1] == '=' ? sp_poly_ge(a, b) : sp_poly_gt(a, b));
-}
+sp_RbVal sp_poly_relop_v(const char *op, sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
 /* Comparable#between? is defined on `<=>` alone: CRuby computes
    `(self <=> min) >= 0 && (self <=> max) <= 0` and raises "comparison failed"
    when either answers nil. Lowering it to `>=` and `<=` instead would
@@ -12923,9 +12918,10 @@ static SP_O0_INLINE sp_File *sp_File_open_arg(sp_RbVal arg, sp_RbVal mode, sp_bo
   else if (mode.tag != SP_TAG_NIL) m = sp_poly_arg_str_chk(mode);
   return sp_File_for_fd_path(arg.v.i, m, autoclose, path);
 }
-/* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
-   (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
-   File::Stat this backend models (#2775, #2790). */
+/* File.stat(path) / File#stat: a handle that keeps the struct stat read when it
+   was made, which its metadata methods (size/mtime/atime/ctime/ftype/mode)
+   answer -- the pragmatic subset of File::Stat this backend models (#2775,
+   #2790). */
 void sp_file_stat_scan(void *p);
 sp_File *sp_file_stat_handle(const char *path);
 sp_File *sp_io_stat_handle(sp_File *f);   /* IO#stat: fstat(2) of the descriptor, kept in the handle */
@@ -12933,7 +12929,6 @@ sp_Time *sp_io_birthtime(sp_File *f);     /* File#birthtime / File::Stat#birthti
 sp_int sp_File_chmod(sp_File *f, sp_int mode);            /* File#chmod: fchmod(2) */
 sp_int sp_File_chown(sp_File *f, sp_int uid, sp_int gid); /* File#chown: fchown(2) */
 sp_File *sp_file_lstat_handle(const char *path);
-sp_bool sp_stat_nofollow(sp_File *f);
 sp_oint sp_stat_size(sp_File *f);                  /* File::Stat#size: nil when the stat fails */
 sp_oint sp_stat_field(sp_File *f, sp_int which);   /* uid/gid/nlink/dev/ino/blksize/blocks/rdev; nil when the stat fails */
 sp_int sp_stat_pred(sp_File *f, sp_int kind);     /* pipe?/zero?/readable?/... (kinds 0..6) */

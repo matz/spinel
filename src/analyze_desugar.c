@@ -29961,23 +29961,13 @@ static int recv_may_reach_program_method(Compiler *c, int call, TyKind rt, const
   return !own && cplan_object_method_named(c, name);
 }
 
-/* The in-place Array iterators have no blockless form yet (CRuby's
-   Enumerator). A method's own block forwarded to one, where the method is
-   also called without a block, stays an `&` and is refused: split on
-   block_given?, the blockless arm raised NoMethodError at run time. A
-   method every call of which hands it a block (a literal, or a callable
-   that is never nil: an_fwd_block_may_be_nil) forwards it. */
-static int fwd_own_block_to_inplace_iter(Compiler *c, int id, int anon, int ex, TyKind rt, const char *name) {
-  static const char *const inplace[] = { "map!", "collect!", "select!", "filter!", "reject!",
-    "keep_if", "delete_if", "sort_by!", NULL };
-  const NodeTable *nt = c->nt;
-  int hit = 0;
-  for (int k = 0; inplace[k] && !hit; k++) hit = sp_streq(name, inplace[k]);
-  if (!hit || !ty_is_array(rt)) return 0;
-  Scope *ms = comp_scope_of(c, id);
-  int own = anon || (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && ms && ms->blk_param &&
-                     nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), ms->blk_param));
-  return own && fwd_method_called_blockless(c, ms) && an_fwd_block_may_be_nil(c, id);
+/* A method's own block forwarded to map! or collect! on an Array of one kind of element, where the method is also
+   called without one: the Enumerator that call answers stores what a block given to it later answers, which the
+   Array's elements are not typed for (widen_arrays_from_map_bang widens a local alone). It stays an `&` and is refused. */
+static int fwd_own_block_to_typed_map_bang(Compiler *c, int id, int anon, int ex, TyKind rt, const char *name) {
+  if (!is_map_bang_alias(name) || !ty_is_array(rt) || rt == TY_POLY_ARRAY) return 0;
+  return (anon || fwd_own_named_block(c, id, ex)) && fwd_method_called_blockless(c, comp_scope_of(c, id)) &&
+         an_fwd_block_may_be_nil(c, id);
 }
 
 /* The values the Array iterator row of `name` at call id's argument count
@@ -30017,6 +30007,13 @@ static int array_iter_same_at_all_arities(const char *name) {
   return 0;
 }
 
+/* An Array iterator that takes no argument ever (map!, select!, sort_by!): a splat ahead of its block is empty, or the
+   call raises ArgumentError */
+static int array_iter_takes_none(const char *name) {
+  return is_map_bang_alias(name) || is_select_reject_bang(name) || sp_streq(name, "keep_if") || sp_streq(name, "delete_if") ||
+         sp_streq(name, "sort_by!");
+}
+
 static int fwd_call_has_splat(const NodeTable *nt, int id) {
   int n; const int *av = nt_call_args(nt, id, &n);
   return nt_argv_has_splat(nt, av, n);
@@ -30025,9 +30022,10 @@ static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name,
   int argc = 0;
   const int *av = call_args(c->nt, id, &argc);
   if (anon && fwd_lazy_run_call(c, id)) return 0;
-  const IterRow *r = iter_row(BOP_ANY_ARRAY, name, argc, 0);
+  int splat = nt_argv_has_splat(c->nt, av, argc), none = splat && argc == 1 && array_iter_takes_none(name);
+  const IterRow *r = iter_row(BOP_ANY_ARRAY, name, none ? 0 : argc, 0);
   if (!r || r->nyield < 1 || r->nyield > 4) return 0;
-  if (nt_argv_has_splat(c->nt, av, argc) && !array_iter_same_at_all_arities(name)) return 0;
+  if (splat && !none && !array_iter_same_at_all_arities(name)) return 0;
   for (int k = 0; k < r->nyield; k++)
     pty[k] = r->yield[k] == YS_ELEM || r->yield[k] == YS_INDEX ? iter_yield_kind(r, k, rt) : TY_UNKNOWN;
   return r->nyield;
@@ -30084,14 +30082,15 @@ static int fwd_inplace_filter(const char *name) {
          is_select_reject(name);
 }
 
-/* An arm of a filter split on a boxed receiver (fwd_poly_split_on_array):
+/* An arm of a call split on a boxed receiver (fwd_poly_split_on_array):
    each arm forwards the named `&b` as `b.call` with its own count of
    values, and an arm a method of the program's may take keeps `&b`, so
    the arms keep the parameter a value (fwd_blk_param_read_elsewhere no
    longer counts the other forwards as reads) */
 static int fwd_filter_arm(const NodeTable *nt, int id) {
+  const char *name = nt_str(nt, id, "name");
   return (nt_int(nt, id, "fwd_hash_arm", 0) || nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0)) &&
-         fwd_inplace_filter(nt_str(nt, id, "name"));
+         (fwd_inplace_filter(name) || array_iter_takes_none(name));
 }
 
 /* recv reads an instance variable or a parameter of its method: a slot a
@@ -30276,8 +30275,9 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
       (iter_row(BOP_ANY_HASH, name, -1, 0) && !fwd_inplace_filter(name))) return 0;
   int argc = 0;
   const int *av = call_args(nt, id, &argc);
-  for (int k = 0; k < argc; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
-  if (!iter_row(BOP_ANY_ARRAY, name, argc, 0)) return 0;
+  int none = argc == 1 && nt_kind(nt, av[0]) == NK_SplatNode && array_iter_takes_none(name);
+  if (!none && nt_argv_has_splat(nt, av, argc)) return 0;
+  if (!iter_row(BOP_ANY_ARRAY, name, none ? 0 : argc, 0)) return 0;
   int aci = comp_core_class(c, CORE_ARRAY);
   int ami = aci >= 0 ? call_target(c, id, aci, name, CT_METHODS, NULL) : -1;
   if (ami >= 0 && c->scopes[ami].def_node >= 0 && !nt_int(nt, c->scopes[ami].def_node, "node_bi", 0)) return 0;
@@ -30904,7 +30904,7 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
       *changed_io = 1;
     return -1;
   }
-  if (fwd_own_block_to_inplace_iter(c, id, fi->anon, ex, rt, name)) return -1;
+  if (fwd_own_block_to_typed_map_bang(c, id, fi->anon, ex, rt, name)) return -1;
   return arity;
 }
 
@@ -31214,7 +31214,9 @@ int desugar_value_callable_forwards(Compiler *c) {
     }
     if (g_infer_optimistic && ty_is_array(rt) && fwd_inplace_filter(name) && fwd_recv_may_widen(c, recv))
       continue;
-    if (rt == TY_POLY && ((!fi.anon && recv_may_reach_program_method(c, id, rt, name)) || fwd_inplace_filter(name)) &&
+    /* (the method's own block too, for an iterator that changes its Array in place) */
+    if (rt == TY_POLY && (fwd_inplace_filter(name) || ((!fi.anon || (ex >= 0 && array_iter_takes_none(name))) &&
+                                                       recv_may_reach_program_method(c, id, rt, name))) &&
         fwd_poly_split_on_array(c, id, recv, name)) {
       changed = 1; continue;
     }

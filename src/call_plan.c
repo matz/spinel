@@ -45307,11 +45307,12 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     if (nr == 0 || nr == 1) yes = nr;
     else if (nr == 2) return rto;
   }
-  /* (a nullable pointer receiver — object, Exception, Time subclass, or nil-fact-tracked
-     pointer — may hold nil, whatever branch resolved the non-nil answer) */
+  /* (a nullable pointer receiver — object, Exception, Time subclass, a Proc (`&blk` of a
+     call with no block), or nil-fact-tracked pointer — may hold nil, whatever branch
+     resolved the non-nil answer) */
   if (resolved && recv >= 0 &&
       ((ty_is_object(rt) && !comp_ty_value_obj(c, rt)) || rt == TY_EXCEPTION ||
-       comp_ty_is_timesub(c, rt) ||
+       comp_ty_is_timesub(c, rt) || (rt == TY_PROC && node_may_be_null_nil(c, recv)) ||
        (rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv))))
     rto.nil_obj = 1;
   if (resolved) rto.ans = yes;

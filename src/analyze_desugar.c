@@ -64668,10 +64668,30 @@ static int rbp_pattern_binds(const NodeTable *nt, int node, const char *name, in
   return 0;
 }
 
-/* rbp_reassigned for the block or lambda id: a lambda's parameter is split only where a pattern binds it */
+/* Does the subtree at node, a default, write the local `name`? */
+static int rbp_default_writes(const NodeTable *nt, int node, const char *name, int level) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_class_mod_def_kind(k)) return 0;
+  if (nt_is_lvar_write_kind(k) && sp_streq(nt_str(nt, node, "name"), name) && nt_int(nt, node, "depth", 0) == level) return 1;
+  int inner = nt_is_block_kind(k) ? level + 1 : level;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (rbp_default_writes(nt, ch, name, inner)) return 1;
+  return 0;
+}
+
+/* rbp_reassigned for the block or lambda id: a lambda's parameter that a default writes keeps its slot, as the split's
+   write runs after the default and would undo it */
 static int rbp_split(const NodeTable *nt, int id, int ps, int body, int p) {
-  return rbp_reassigned(nt, ps, body, p) &&
-         (nt_kind(nt, id) != NK_LambdaNode || rbp_pattern_binds(nt, body, nt_str(nt, p, "name"), 0, 0));
+  if (!rbp_reassigned(nt, ps, body, p)) return 0;
+  const char *pn = nt_str(nt, p, "name");
+  if (nt_kind(nt, id) != NK_LambdaNode || rbp_pattern_binds(nt, body, pn, 0, 0)) return 1;
+  int on = 0, kn = 0;
+  const int *opts = nt_arr(nt, ps, "optionals", &on), *kws = nt_arr(nt, ps, "keywords", &kn);
+  for (int i = 0; i < on; i++) if (rbp_default_writes(nt, nt_ref(nt, opts[i], "value"), pn, 0)) return 0;
+  for (int i = 0; i < kn; i++) if (rbp_default_writes(nt, nt_ref(nt, kws[i], "value"), pn, 0)) return 0;
+  return 1;
 }
 
 /* The `**x` of method d a pattern binds, or -1: split too, as each call fills it with a Hash of the kind the parameter

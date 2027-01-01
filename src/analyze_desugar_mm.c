@@ -4912,7 +4912,7 @@ typedef struct {
 /* MmLateClasses of call id, whose receiver's set is set; 0 where there are too many of them */
 static int mm_late_classes(Compiler *c, int id, const ClsSet *set, MmLateClasses *l) {
   char first[32] = "", cell[32];
-  int val0 = 0, nc = c->cls_fact_ncls;
+  int val0 = 0, nc = c->cls_fact_ncls, late0 = -1, ran0 = -1;
   l->n = l->nown = 0;
   l->one = 1;
   l->root = -1;
@@ -4928,12 +4928,16 @@ static int mm_late_classes(Compiler *c, int id, const ClsSet *set, MmLateClasses
       l->own[l->nown++] = k;
     }
     else if (val && l->root < 0) l->root = k;
+    if (!val && h >= 0 && (ran0 < 0 || h == ran0) && cplan_class_hook_ran(c, id, k)) { ran0 = h; continue; }
     if (!val || !c->classes[k].name) { l->one = 0; continue; }
     if (l->n == (int)(sizeof l->k / sizeof *l->k)) return 0;
-    if (!l->n) { val0 = val; memcpy(first, cell, sizeof first); }
+    if (!l->n) { val0 = val; late0 = h; memcpy(first, cell, sizeof first); }
     else if (val != val0 || !sp_streq(first, cell)) l->one = 0;
     l->k[l->n++] = k;
   }
+  /* (a class whose hook is there at the call passes the others' test where they fall to that one: a subclass made
+     after its superclass's def, beside the superclass. One def makes several, a cell each, in a body run for each) */
+  if (ran0 >= 0 && ran0 != late0) l->one = 0;
   return 1;
 }
 

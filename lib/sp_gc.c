@@ -225,6 +225,9 @@ static int sp_gc_max_bytes_init = 0;
 #define SP_GC_PROMOTED_DEAD_CUT (1024/16)   /* dead-at-full per minor, as a share of the live set, in 1/1024ths
                                              (fixed point: no soft-float on FPU-less parts) */
 static int sp_gc_minors_since_full = 0;
+/* A full cycle the cadence scheduled and GC.start(full_mark: false) turned
+   into a minor one: the next collection is full instead (sp_gc_collect). */
+static int sp_gc_full_owed = 0;
 static unsigned long long sp_gc_last_per_minor = 0;   /* 1/1024ths */
 static int sp_gc_fulls_at_min = 0;
 
@@ -1817,8 +1820,13 @@ static void sp_gc_collect_body(void){
      and nothing walks those, so with the slab on an aged list object held by
      a slab object promoted this cycle would go unrecorded: aging is off then. */
   if(sp_gc_age_on&&sp_slab_on>0)sp_gc_age_on=0;
-  int full=(sp_gc_cycle%sp_gc_full_interval==0);sp_gc_cycle++;
-  /* GC.start asks for a full collection, as CRuby's does: an object promoted
+  int full=(sp_gc_cycle%sp_gc_full_interval==0)||sp_gc_full_owed;sp_gc_cycle++;
+  /* GC.start(full_mark: false) asks for a minor collection. Where only the
+     cadence made this cycle full, the full one moves to the next collection
+     rather than being skipped: a program that calls it often still gets its
+     old generation swept. The reasons below for a full cycle still win. */
+  if(SP_ATOMIC_EXCHANGE(&sp_gc_minor_next, 0, __ATOMIC_RELAXED)&&full&&sp_gc_minor_on){ full=0; sp_gc_full_owed=1; }
+  /* GC.start without full_mark: false asks for a full collection, as CRuby's does: an object promoted
      while it was live, then dropped, is old, and a minor cycle keeps it */
   if(SP_ATOMIC_EXCHANGE(&sp_gc_full_next, 0, __ATOMIC_RELAXED)) full=1;
   /* Forced by growth rather than by the schedule: the old generation has
@@ -1829,7 +1837,7 @@ static void sp_gc_collect_body(void){
     if(growth>sp_gc_old_live+SP_GC_OLD_GROWTH_SLACK) full=forced_full=1;
     else if(sp_gc_old_dies&&growth>sp_gc_old_live/4+SP_GC_OLD_DEAD_SLACK) full=early_full=1;
   }
-  if(full)sp_gc_full_runs++;
+  if(full){ sp_gc_full_runs++; sp_gc_full_owed=0; }
   if(!full)sp_gc_minors_since_full++;
   /* new mark generation: every object becomes unmarked without touching it.
      On the (30-bit) wrap, clear the whole heap once so no stale stamp can

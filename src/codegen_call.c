@@ -18310,12 +18310,30 @@ static void emit_hold_receiver(Compiler *c, int recv, int hold, Buf *rb, Buf *b)
   free(rb->p); memset(rb, 0, sizeof *rb);
   buf_printf(rb, "_t%d", t);
 }
+/* A splat's list ta reached the arm for a call nothing takes: a receiver tr whose builtin class has the method, and
+   not for this many arguments, raises ArgumentError with that class's counts, as the call written with them does. */
+static void emit_gathered_count_raises(Compiler *c, int id, const char *nm, int tr, int ta, Buf *b) {
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32]; char ntst[POLY_ARITY_MAX][64];
+  int blk = nt_ref(c->nt, id, "block") >= 0;
+  /* (asked for more arguments than a builtin with an upper bound takes: one without never refuses them) */
+  int n = poly_arity_rows(c, id, nm, blk, 64, 0, 1, tests, exps, ntst);
+  for (int q = 0; q < n; q++) {
+    int lo = 0, hi = 0, got = sscanf(exps[q], "%d..%d", &lo, &hi);
+    if (got < 1) continue;
+    if (got == 1) hi = lo;
+    buf_puts(b, " if ((");
+    buf_printf(b, tests[q], tr, tr, tr);
+    buf_printf(b, ") && (_t%d->len < %d || _t%d->len > %d)) sp_raise_arity(_t%d->len, %d, %d, 0);", ta, lo, ta, hi, ta, lo, hi);
+  }
+}
 /* Stage a list whose final count depends on a splat or keywords. The
    receiver and arguments must survive a conversion of the block argument. */
 static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, const char *text, int tr,
                                        int argc, const int *argv, Buf *b) {
   int ta = ++g_tmp;
   emit_gather_call_args(c, argv, argc, ta, b);
+  if (nm && !text && nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT) && !nt_argv_has(c->nt, argv, argc, NT_ARG_KEYWORDS))
+    emit_gathered_count_raises(c, id, nm, tr, ta, b);
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
     CgPre sv = cg_pre_enter(b, 0);
@@ -19549,7 +19567,9 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
      `k.downcase` on a String bind to an unrelated `def self.downcase`
      and fail with that method's arity (#3520). */
   Buf other = {0};
-  if (g_cg.arm.cls_value_recv != recv) emit_cls_other_value(c, id, recv, tv, 1, &other);
+  /* (the copy of a splat call its test leaves to the class methods, splat_rest_owner_split, meets no other value: a
+     builtin's arm there would read the splat whole) */
+  if (g_cg.arm.cls_value_recv != recv && !(nt_int(nt, id, "splat_rest_cls", 0) && nt_int(nt, id, "splat_rest_kept", 0))) emit_cls_other_value(c, id, recv, tv, 1, &other);
   const char *fallback = other.len ? other.p : miss.p;
   const char *cls_raise = miss.p;
   char arity[256], am[96];
@@ -19877,6 +19897,8 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   const NodeTable *nt = c->nt;
   CplanTagFallback fallback = cplan_cls_tag_fallback(c, id);
   TyKind bt = fallback.result;
+  /* (none was recorded for a call whose arguments a splat's count gave it) */
+  if (fallback.kind == CP_TAG_BUILTIN && bt == TY_UNKNOWN && nt_int(nt, id, "splat_rest_cls", 0)) bt = an_read_builtin_arm(c, id, 0);
   /* what the builtin puts ahead of its answer (the receiver read as a String)
      belongs to this arm: in the statement's prelude it ran ahead of the tag
      test, for the Class value too */

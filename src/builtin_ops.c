@@ -3439,7 +3439,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "freeze",                0, 127, BF_ANY,      BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "replace",               0, 127, BF_ANY,      BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN },
   { BOP_ANY_ARRAY, "values_at",             1, 127, BF_ANY,      BOPR_SELF,     BOPE_ARRAY_VALUES_AT, NULL, 0, 0, BOPF_ELEM_NIL },
-  { BOP_ANY_ARRAY, "union",                 0,   0, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "sp_$AArray_union($r, NULL)", 0, 0, BOPF_ARGS_BUILTIN | BOPF_KEEP_ELEMS },
+  { BOP_ANY_ARRAY, "union",                 0,   0, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "sp_$AArray_uniq($r)", 0, 0, BOPF_ARGS_BUILTIN | BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "fetch_values",          1, 127, BF_NONE,     BOPR_SELF,     BOPE_ARRAY_FETCH_VALUES, NULL, 0, 0, BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "fetch_values",          1, 127, BF_REQUIRED, TY_POLY_ARRAY, BOPE_ARRAY_FETCH_VALUES },  /* fallback values mix in (#2368) */
   { BOP_ANY_ARRAY, "zip",                   0, 127, BF_NONE,     TY_POLY_ARRAY, BOPE_NONE, NULL, 0, 0, BOPF_ARGS_BUILTIN },
@@ -4108,6 +4108,16 @@ const BuiltinOp *bop_kernel_fn_named(const char *name) {
   for (int i = bop_kfn_chain(name); i >= 0; i = bop_kfn_next[i])
     if (bop_kernel_fn_rows[i].name[0] == name[0] && sp_streq(bop_kernel_fn_rows[i].name, name)) return &bop_kernel_fn_rows[i];
   return NULL;
+}
+/* See builtin_ops.h. */
+int bop_kernel_fn_passed_on(const char *name) {
+  const BuiltinOp *r = bop_kernel_fn_named(name);
+  if (!r) return name && sp_streq(name, "open");
+  switch (r->emit) {
+  case BOPE_KERNEL_FORMAT: case BOPE_KERNEL_RAND: case BOPE_KERNEL_INPUT: case BOPE_KERNEL_OUTPUT: return 1;
+  case BOPE_KERNEL_PROCESS: return !sp_streq(name, "fork") && !sp_streq(name, "at_exit");
+  default: return sp_streq(name, "system");
+  }
 }
 const BuiltinOp *bop_kernel_fn_row(int i) { return i >= 0 && i < BOP_NKFN ? &bop_kernel_fn_rows[i] : NULL; }
 

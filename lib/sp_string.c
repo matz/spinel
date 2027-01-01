@@ -2,7 +2,7 @@
    prepend / insert / replace / dup are off the hot string-building path, so they
    are compiled once here instead of inline in every generated TU. */
 #include "sp_string.h"
-#include "sp_str.h"   /* sp_str_concat (sp_str_keep_copy) */
+#include "sp_str.h"   /* sp_str_dup (sp_str_keep_copy) */
 #include <string.h>
 
 void sp_String_prepend(sp_String*s,const char*t){SP_GC_ROOT(s);SP_GC_ROOT_STR(t);if (SP_UNLIKELY(!s)) sp_nil_recv("prepend"); if (!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}int64_t tl=(int64_t)strlen(t);if(!sp_fd_grow(s,s->len+tl))return;memmove(s->data+tl,s->data,s->len+1);memcpy(s->data,t,tl);s->len+=tl;sp_fd_publish(s);}
@@ -211,7 +211,7 @@ const char*sp_sym_to_s_frozen(sp_sym id){
   return r;
 }
 
-const char *sp_str_keep_copy(const char *s) { return sp_str_concat(s, sp_str_empty); }
+const char *sp_str_keep_copy(const char *s) { return sp_str_retained(sp_str_dup(s)); }
 /* A key freezes on insertion, so the copy needs no growth capacity. */
 static sp_String *sp_hash_key_new(const char *data, size_t len) {
   return sp_String_new_inline_cap(data, (int64_t)len, (int64_t)len);
@@ -229,6 +229,7 @@ const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin) {
 const char *sp_hash_key_from_str(const char *data) {
   size_t len = sp_str_byte_len(data);
   int bin = sp_str_is_binary(data);
+  int ascii_name = sp_str_ascii_name(data);
   /* the source is read again after the copy allocates, so root it here:
      a caller may hold only the handle, whose payload another thread's
      growth can retire under the allocation's collection */
@@ -263,6 +264,7 @@ const char *sp_hash_key_from_str(const char *data) {
     }
   }
   sp_String *h = sp_hash_key_new(data, len);
+  h->ascii_name = ascii_name;
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
@@ -308,7 +310,9 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   int frozen = sp_str_is_frozen_val(s);
   int64_t len = (int64_t)sp_str_byte_len(s);
   int a7 = (len == 0) || sp_str_is_ascii7(s);
+  int ascii_name = sp_str_ascii_name(s);
   sp_String *r = sp_String_new_inline_len(s, len);
+  r->ascii_name = ascii_name;
   if (bin) { r->binary = 1; sp_fd_publish(r); }
   if (a7) sp_fd_mark_ascii7(r);
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }

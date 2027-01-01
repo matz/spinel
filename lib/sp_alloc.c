@@ -362,6 +362,12 @@ SP_WEAK void (*sp_gc_collect_fn)(void) = sp_gc_collect;
    (sp_gc_collect clears it). Here, not in sp_gc.c, so the --gc=none archive
    that names no collector still links GC.start. */
 int sp_gc_full_next = 0;
+/* Set by GC.start(full_mark: false): the next collection may be a minor one
+   even where the cadence would have made it full (sp_gc_collect clears it).
+   A full collection something else asks for -- sp_gc_full_next, an old
+   generation outgrowing its last live total, an overflowed remembered set --
+   still wins, as CRuby's need_major_gc does. */
+int sp_gc_minor_next = 0;
 /* GC.disable. An allocation then collects only when the heap has no room for it (sp_gc_alloc_or_collect); GC.start
    collects as ever, as CRuby's does. */
 int sp_gc_disabled = 0;
@@ -1154,8 +1160,10 @@ static void *sp_alloc_report_reader(void *arg) {
    the one a signal handler touches and it must never block. Both are
    close-on-exec, so an exec'd child does not inherit a pipe nobody reads.
    Failure here is not fatal: the handler falls back to the flag. */
+int sp_fd_up(int fd);   /* lib/sp_io.c */
 static void sp_alloc_report_start_reader(void) {
   if (pipe(sp_alloc_report_pipe) != 0) { sp_alloc_report_pipe[0] = sp_alloc_report_pipe[1] = -1; return; }
+  for (int i = 0; i < 2; i++) sp_alloc_report_pipe[i] = sp_fd_up(sp_alloc_report_pipe[i]);
   fcntl(sp_alloc_report_pipe[0], F_SETFD, FD_CLOEXEC);
   fcntl(sp_alloc_report_pipe[1], F_SETFD, FD_CLOEXEC);
   fcntl(sp_alloc_report_pipe[1], F_SETFL,
@@ -1185,6 +1193,9 @@ SP_CONSTRUCTOR static void sp_alloc_report_boot(void) {
       sa.sa_handler = sp_alloc_report_handler;
       sigemptyset(&sa.sa_mask);
       sa.sa_flags = SA_RESTART;
+#ifdef SA_ONSTACK
+      sa.sa_flags |= SA_ONSTACK;
+#endif
       sigaction(sp_resolve_report_signal(), &sa, NULL); }
     atexit(sp_alloc_report_dump);
   }

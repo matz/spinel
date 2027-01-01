@@ -1,0 +1,6 @@
+minor: no major run true, a minor run true
+plain: a major run true
+full_mark true: a major run true
+nil: no major run true
+[:a, :b, :c]
+young!

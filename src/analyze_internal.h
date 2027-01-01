@@ -2147,6 +2147,8 @@ int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_record_to_h_super(Compiler *c);
+int desugar_record_sent_initialize(Compiler *c);
+int program_calls_initialize(const NodeTable *nt);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_class_new_self_super(Compiler *c);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);

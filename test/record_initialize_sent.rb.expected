@@ -1,0 +1,30 @@
+FrozenError: can't modify frozen M: #<data M amount=1, unit="km">
+#<data M amount=1, unit="km">
+#<struct P x=nil, y=nil>
+true
+FrozenError: can't modify frozen P: #<struct P x=nil, y=nil>
+"a (3)"
+3
+ArgumentError: missing keyword: :age
+ArgumentError: unknown keyword: :z
+#<data Empty>
+#<data M amount=1, unit="km">
+true
+true
+true
+true
+#<data M amount=1, unit=#<data M:...>>
+#<struct K x=4>
+#<struct K x=1>
+ArgumentError: unknown keywords: z
+#<struct P x=1, y=nil>
+#<struct P x="s", y=2.5>
+#<struct P x=1, y=nil>
+#<struct P x=1, y="s">
+#<struct P x={x: 1}, y=2>
+ArgumentError: struct size differs
+ArgumentError: missing keyword: :unit
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: unknown keyword: :z
+ArgumentError: missing keyword: :unit
+"<4>"

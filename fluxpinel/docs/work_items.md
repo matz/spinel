@@ -158,6 +158,30 @@ needs it.
   the present methods have no comment that names the reason
   ([guidelines/builtins.md](guidelines/builtins.md), rule 3). With the
   comments, `make census` can list the candidates for spinel.
+- **A package that only the compiled part requires** (no check box):
+  the interpreter of a binary does not know the packages that the
+  compiled part requires. For a class in C of a package (StringIO,
+  StringScanner), code of the interpreter then has the class with no
+  methods:
+  - `StringIO.new` raises `NotImplementedError`.
+  - A call with no block on an instance that the compiled part made
+    raises `NoMethodError`.
+  - CRuby and the interpreter alone run the two.
+  - A `require` of the package in code of the interpreter binds the
+    methods, and the two work ([app_guide.md](app_guide.md), section
+    3.16). That `require` answers `true`, where CRuby answers `false`.
+  - A package in Ruby is the reverse. `URI.parse` works in a loaded
+    file with no `require`, and raises `TypeError` after a
+    `require "uri"` there. The cause is open.
+  - The candidate: the binary loads the copy of the interpreter for
+    each package of the compiled part with a class in C. A package
+    with C and Ruby (`openssl`, `zlib`) has no test of this. No target
+    needs it.
+- **A subclass of a class in C of a package, from a loaded file** (no
+  check box, the cause is open): a loaded file defines
+  `class Sub < StringIO` and gives an instance to a method of the
+  compiled part. A call of `read` there raises `NoMethodError`. CRuby
+  and the interpreter alone run it. No target needs it.
 
 ## 6. Hooks that tell of a wait
 
@@ -222,6 +246,43 @@ Matz. This list has no check boxes.
   neither the package nor an added file gives has no support
   ([guidelines/libraries.md](guidelines/libraries.md), rule 2). The
   open point is how the build learns of such a call.
+- **The time of the C compiler in a build with the interpreter**: the
+  build compiles the interpreter and the C of `spinel` as 1 unit, on 1
+  core. For Spinatra with the `uri` package, the C compiler takes about
+  125 s of the 130 s ([targets.md](targets.md), section 6.2). A trial
+  cut that unit in 12 parts with the splitter of Spinel
+  (`src/csplit.c`). It compiled the parts at the same time. The
+  numbers are from 2027-01-01, with the compiler of 95ba78505b, the
+  example of b2b9110840, gcc 15.2.0 and 12 threads:
+
+  | C compile             | Compile and link | Run     |
+  |-----------------------|------------------|---------|
+  | 1 unit                | about 125 s      | 5.6 s   |
+  | 12 parts              | 18 s             | 6.5 s   |
+  | 12 parts with `-flto` | 19 s             | 6.1 s   |
+
+  - The run is the user time of 200,000 requests. The output is the
+    same in the 3 forms.
+  - The trial used a copy of the sources with 2 structs changed. A
+    script wrote the sizes of the arrays into the header of the parts.
+  - Spinel says that a part cannot inline a function of another part
+    (`src/main.c`, the comment of the native step).
+
+  The run is slower with parts. So the proposal is a setting of `xpin`
+  for development, and not a new default. The change needs 2 things:
+  - The parts do not compile as they are: 33 places of `fluxpinel/src`
+    need a change. The places are a `sizeof` of an array with no
+    written size, and a struct that is defined in the statement of its
+    variable.
+  - `xpin` has no way to call the splitter. `spinel` splits only a unit
+    that it compiles itself, and `xpin` takes the C of `spinel -c`.
+
+  The open points are the setting of `xpin`, and the way to call the
+  splitter.
+
+  A build that compiles the methods with no compiled caller at a lower
+  optimization level is not a candidate. A script of the interpreter
+  can call a heavy method, and that method must be fast.
 - **The differences of IRB from the IRB of CRuby**: the sessions of
   `test/irb` leave out 3 differences.
   - A backtrace has no line for the methods that CRuby calls inside a

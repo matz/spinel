@@ -737,24 +737,18 @@ void an_const_presence(Compiler *c) {
     int body_send = ss && !ss->name && is_send_family(cn) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && holder_cbody(c, id) >= 0;
     int listed = cn && (sn ? is_constants_list_name(sn) : body_send),
         computed = cn && !rn && is_const_query_name(cn) && nt_ref(nt, id, "arguments") >= 0;
-    /* `A.const_defined?(:X)` with X keyed by owner only (A__X, B__X: two
-       modules own an X) asks the slot A's chain finds; a receiver known
-       only at run time asks each constant of that leaf */
-    int leaf_q = !lv && rn && cn && is_const_query_name(cn) && !strstr(rn, "::");
-    if (leaf_q) {
-      int r = nt_ref(nt, id, "receiver");
-      NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-      if (nt_is_const_ref_kind(rk)) {
-        lv = const_defined_slot(c, const_get_recv_class(c, id, r), rn);
-        if (lv) leaf_q = 0;
-      }
+    /* A bare query on a known receiver may identify a single keyed
+       slot. For a qualified query the owner is the resolved prefix,
+       not the receiver. As for a dynamic receiver, keep every slot of
+       the requested leaf eligible for an early-read flag. */
+    const char *leaf = !lv && rn && cn && is_const_query_name(cn) ? class_leaf(rn) : NULL;
+    if (leaf && leaf == rn && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      lv = const_defined_slot(c, const_get_recv_class(c, id, rv), rn);
+      if (lv) leaf = NULL;
     }
-    if ((!lv && !listed && !computed && !leaf_q) || !cw_placed(&w, id)) continue;
+    if ((!lv && !listed && !computed && !leaf) || !cw_placed(&w, id)) continue;
     for (int i = lv ? cw_index(&w, lv) : 0, end = lv ? i + 1 : c->nconsts; i < end; i++) {
-      if (leaf_q) {
-        const char *kn = c->consts[i].name, *lf = const_key_leaf(kn);
-        if (lf == kn || !sp_streq(lf, rn)) continue;
-      }
+      if (leaf && !sp_streq(c->consts[i].name, leaf) && !sp_streq(const_key_leaf(c->consts[i].name), leaf)) continue;
       if (!first_settled[i] && !an_const_read_finds(c, id, c->consts[i].name))
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;
     }
@@ -1149,10 +1143,21 @@ static int leaf_cmp(const void *a, const void *b) {
 }
 /* Disqualify each class whose leaf name is `leaf` (`by`: the class indices
    sorted by leaf) */
-static void plain_drop_leaf(Compiler *c, const int *by, int n, const char *leaf) {
+static void plain_drop_leaf(Compiler *c, const int *by, int n, const char *leaf, int owner) {
   int a = 0, b = n;
   while (a < b) { int m = (a + b) / 2; if (strcmp(class_leaf(c->classes[by[m]].name), leaf) < 0) a = m + 1; else b = m; }
-  for (; a < n && sp_streq(class_leaf(c->classes[by[a]].name), leaf); a++) plain_first[by[a]] = -1;
+  for (; a < n && sp_streq(class_leaf(c->classes[by[a]].name), leaf); a++) {
+    int ci = by[a];
+    /* A write on another owner cannot establish this header's constant.
+       Keep the conservative rule for unresolved paths. */
+    if (owner >= 0) {
+      int enclosing = c->classes[ci].enclosing_class;
+      if (enclosing >= 0 && enclosing != owner) continue;
+      const char *path = class_ruby_name(c, ci);
+      if (enclosing < 0 && path && !strstr(path, "::") && owner != comp_core_class(c, CORE_OBJECT)) continue;
+    }
+    plain_first[ci] = -1;
+  }
 }
 static void plain_headers_build(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -1178,7 +1183,7 @@ static void plain_headers_build(Compiler *c) {
     int hc = elab_header_class(c, id, NULL, NULL);
     /* (a header the record maps to no class counts as one of each class
        with its leaf name) */
-    if (hc < 0 || hc >= n) { plain_drop_leaf(c, by, nb, hl); continue; }
+    if (hc < 0 || hc >= n) { plain_drop_leaf(c, by, nb, hl, -1); continue; }
     if (plain_first[hc] < 0) continue;
     LoadPoint hp = elab_point_of(c, id);
     if (hp.region != 0 || elab_point_may(c, id) || elab_in_method_body(c, id)) plain_first[hc] = -1;
@@ -1188,7 +1193,7 @@ static void plain_headers_build(Compiler *c) {
   for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, wk[k], id) {
     int t = k ? nt_ref(nt, id, "target") : id;
     const char *wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
-    if (wn) plain_drop_leaf(c, by, nb, wn);
+    if (wn) plain_drop_leaf(c, by, nb, wn, elab_const_write_owner(c, id));
   }
   free(by);
 }
@@ -1480,27 +1485,6 @@ int bca_hides_binding(const NodeTable *nt, int id) {
   return 0;
 }
 
-/* The path the reference spells (`A::B`), into buf; 0 for one that is no plain path. A leading `::` or `Object::` is
-   dropped. */
-static int bca_path(const NodeTable *nt, int id, char *buf, size_t n) {
-  const char *nm = id >= 0 ? nt_str(nt, id, "name") : NULL;
-  if (!nm) return 0;
-  int k = 0;
-  if (nt_kind(nt, id) == NK_ConstantPathNode) {
-    int p = nt_ref(nt, id, "parent");
-    const char *pn = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
-    if (p >= 0 && !(pn && sp_streq(pn, "Object"))) {
-      if (!bca_path(nt, p, buf, n)) return 0;
-      k = (int)strlen(buf);
-      if ((size_t)k + 3 > n) return 0;
-      memcpy(buf + k, "::", 3);
-      k += 2;
-    }
-  }
-  else if (nt_kind(nt, id) != NK_ConstantReadNode) return 0;
-  return snprintf(buf + k, n - (size_t)k, "%s", nm) < (int)(n - (size_t)k);
-}
-
 static int bca_has(const ANameIndex *x, const char *nm) {
   int i = ani_first(x, nm);
   return i < x->n && sp_streq(x->e[i].name, nm);
@@ -1522,7 +1506,7 @@ static const char *bca_alias_of(Bca *b, int id) {
     return NULL;
   }
   char buf[512];
-  if (b->no_paths || !bca_path(nt, id, buf, sizeof buf)) return NULL;
+  if (b->no_paths || !nt_const_path_text(nt, id, buf, sizeof buf, NT_CP_STRIP_OBJECT, NULL)) return NULL;
   size_t h = strlen(a->holder);
   if (!h) return sp_streq(buf, nm) ? a->cls : NULL;
   if (strncmp(buf, a->holder, h) != 0 || strncmp(buf + h, "::", 2) != 0 || !sp_streq(buf + h + 2, nm)) return NULL;
@@ -1568,7 +1552,7 @@ static const char *bca_value_class(Bca *b, int v) {
   const NodeTable *nt = b->c->nt;
   const char *al = bca_alias_of(b, v);
   char buf[512];
-  if (al || !nt_is_const_ref_kind(v >= 0 ? nt_kind(nt, v) : NK_NONE) || !bca_path(nt, v, buf, sizeof buf)) return al;
+  if (al || !nt_const_path_text(nt, v, buf, sizeof buf, NT_CP_STRIP_OBJECT, NULL)) return al;
   const char *in = bca_nested(buf);
   if (in) {
     *strstr(buf, "::") = 0;
@@ -1946,4 +1930,5 @@ void rtconst_note_reads(Compiler *c) {
     }
     else rtc_note_naming(c, nt, id);
   }
+  nt_parents_unpin(nt);
 }

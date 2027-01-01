@@ -589,6 +589,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (!name) return 0;
+  if (cls_side_name(name)) return 1;   /* (the dispatch on class methods takes it as a proc) */
   int recv = nt_ref(nt, id, "receiver");
   /* (not left to the program-method checks below: the boxed dispatch makes a forward's block a proc though no class defines the name) */
   { int fb = nt_ref(nt, id, "block");
@@ -1141,6 +1142,27 @@ static int an_program_reads_yielder_yield(Compiler *c) {
   memo_nt = nt; memo_n = nt->count;
   return memo;
 }
+/* Can a method that an Enumerator of the program's runs (to_enum's, whose block is an enum_tramp) read the shape of the
+   block it is given: does the program call arity, parameters or lambda? on a value? The Enumerator's each then hands its
+   block on as a proc, whose shape the method reads (sp_proc_take_shape). */
+int an_program_reads_enum_block_shape(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  int tramp = 0, reads = 0;
+  for (int id = 0; id < nt->count && !(tramp && reads); id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_BlockNode) tramp |= nt_str(nt, id, "enum_tramp") != NULL;
+    else if (k == NK_CallNode && nt_ref(nt, id, "receiver") >= 0) {
+      const char *nm = nt_str(nt, id, "name");
+      reads |= nm && (sp_streq(nm, "arity") || sp_streq(nm, "parameters") || sp_streq(nm, "lambda?"));
+    }
+  }
+  memo = tramp && reads;
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 /* The in-place calls whose blockless form answers an Enumerator holding
    the receiver (sp_enum_bang_new), whose each with a block changes it */
 int an_blockless_bang_enum_name(const char *nm) {
@@ -1242,7 +1264,7 @@ int an_each_collector_arm(Compiler *c, int id) {
   if ((nt_kind(nt, recv) == NK_SelfNode ||
        (nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF))) &&
       !is_with_object_alias(enum_walk_name(c, id, recv, NULL))) return 0;
-  return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c);
+  return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c) || an_program_reads_enum_block_shape(c);
 }
 
 /* Can a boxed value in the program be an IO? A conservative syntactic
@@ -1433,8 +1455,8 @@ int an_mark_kept_blocks(Compiler *c) {
   }
   for (int i = 0; i < nmark; i++)
     nt_node_set_int(nt, cids[i], "blk_kept", 1);
+  if (nmark) ver_memo_drop_kept(c, cids, nmark);   /* (the versions kept before are asked again) */
   free(cids);
-  if (nmark) ver_memo_drop(c);   /* (the versions kept before are asked again) */
   return nmark > 0;
 }
 

@@ -502,6 +502,7 @@ static inline int is_initialize_hook_name(const char *n) { return is_initialize_
 static inline int is_iso8601_alias(const char *n) { return n && (sp_streq(n, "iso8601") || sp_streq(n, "xmlschema")); } /* iso8601 xmlschema */
 static inline int is_rfc2822_alias(const char *n) { return n && (sp_streq(n, "rfc2822") || sp_streq(n, "rfc822")); }   /* rfc2822 rfc822 */
 static inline int is_time_native_format(const char *n) { return is_iso8601_alias(n) || (n && sp_streq(n, "httpdate")) || is_rfc2822_alias(n); }   /* iso8601 xmlschema httpdate rfc2822 rfc822: Time#x and Time.x the runtime answers once "time" is required */
+static inline int is_time_answer_name(const char *n) { return n && (sp_streq(n, "utc") || sp_streq(n, "gmtime") || sp_streq(n, "getutc") || sp_streq(n, "getgm") || sp_streq(n, "gm") || sp_streq(n, "local") || sp_streq(n, "mktime")); }   /* getgm getutc gm gmtime local mktime utc: of the runtime's own methods only Time's (its class's) have these names; each answers a Time and takes no zone object */
 static inline int is_time_parser_name(const char *n) { return (n && (sp_streq(n, "parse") || sp_streq(n, "strptime"))) || is_time_native_format(n); }   /* parse strptime and the native formats: Time's class-method parsers */
 static inline int sock_const_always(const char *n) { return bn_has(n, BN_SOCK_CONST_ALWAYS); } /* Socket constants every platform defines */
 static inline int is_exception_message(const char *n) { return n && (sp_streq(n, "message") || sp_streq(n, "to_s")); } /* message to_s */
@@ -994,7 +995,8 @@ static inline int is_method_removal_name(const char *n) { return is_remove_metho
 static inline int is_check_funcall_name(const char *n) { return bn_has(n, BN_P_IS_CHECK_FUNCALL_NAME); }   /* respond_to? respond_to_missing? method_missing: what rb_check_funcall asks */
 static inline int is_implicitly_private_name(const char *n) { return n && (is_initialize_hook_name(n) || sp_streq(n, "respond_to_missing?")); } /* initialize initialize_copy/_clone/_dup respond_to_missing? */
 static inline int is_class_body_word_name(const char *n) {  /* the words of Module's, but attr_*, whose own def in a class a macro's run follows (ct_exec_super) */
-  return n && (sp_streq(n, "alias_method") || sp_streq(n, "private_constant") || sp_streq(n, "define_method") || is_method_removal_name(n));
+  return n && (sp_streq(n, "alias_method") || sp_streq(n, "private_constant") || sp_streq(n, "define_method") || is_method_removal_name(n) ||
+               sp_streq(n, "private") || sp_streq(n, "public") || sp_streq(n, "protected"));
 }
 static inline int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"); }  /* alias_method */
 int is_class_declaration_call(const char *n);  /* visibility, attr_*, include/extend/prepend, alias_method, undef/remove_method */
@@ -1066,8 +1068,10 @@ enum {
   LR_POPEN_BLOCK,      /* desugar_io_popen_block */
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
   LR_SOCKET_OPEN_BLOCK,   /* desugar_socket_open */
+  LR_ADDRINFO_OPEN,    /* desugar_socket_open */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */
   LR_ENUM_WALK,        /* desugar_enum_walk_calls */
+  LR_ZIP_SPLAT,        /* desugar_zip_splat_args */
   LR_QUANT_CALLABLE,   /* desugar_quant_callable_pattern: any?(pattern) with a Proc or a Method for the pattern */
   LR_STR_WALK,         /* the String walk with an index (desugar_iter_receivers) */
   LR_ENUM_NAME,        /* desugar_builtin_enum_calls: a name for a builtins/enumerable.rb definition */
@@ -1079,6 +1083,7 @@ enum {
   LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
   LR_PRODUCE_SIZE,     /* desugar_enumerator_produce_at: a size: it converts at run time */
   LR_GETIFADDRS,       /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
+  LR_SOCKET_SERVER,    /* none: builtins/socket_server.rb defines Socket.tcp_server_loop and the others itself */
   LR_RANDOM_DRAWS,     /* desugar_random_draws */
   LR_RECVMSG           /* none: the runtime makes and reads the Socket::AncillaryData of the message calls */
 };
@@ -1094,7 +1099,8 @@ enum {
   LR_NO_SPLAT = 32,      /* no argument is a splat */
   LR_PLAIN_ARGS = 64,    /* no argument is a splat, a keyword hash or a block argument */
   LR_HAS_RECV = 128,     /* the call has a receiver (for the receiver call: of its own) */
-  LR_NO_ARGS = 256       /* no ArgumentsNode at all (a synthesized call may carry an empty one) */
+  LR_NO_ARGS = 256,      /* no ArgumentsNode at all (a synthesized call may carry an empty one) */
+  LR_SPLATS = 512        /* every argument is a splat */
 };
 typedef struct {
   int family;                      /* LR_*: the desugar that reads it */
@@ -1112,9 +1118,12 @@ typedef struct {
 } LowerRow;
 const LowerRow *lower_row_at(int i);              /* the i-th row, NULL past the last */
 int sp_feature_required(const char *name);        /* spinel_parse.c */
-/* Does row `r` apply to the program? #recvmsg or #sendmsg is a socket's only where the
-   program requires that library: any class may have a method of the name. */
-static inline int lower_row_loaded(const LowerRow *r) { return r->family != LR_RECVMSG || sp_feature_required("socket"); }
+/* Does row `r` apply to the program? #recvmsg or #sendmsg is a socket's, and #connect
+   or #listen with a block an Addrinfo's, only where the program requires that library:
+   any class may have a method of the name. */
+static inline int lower_row_loaded(const LowerRow *r) {
+  return (r->family != LR_RECVMSG && r->family != LR_ADDRINFO_OPEN) || sp_feature_required("socket");
+}
 /* SPINEL_LOWER_ROWS_CHECK: the rows a call's parse matched travel on its node
    as a mask of row indices (`lr_rows`), so only this many rows are checked */
 #define LOWER_ROWS_MASK_BITS 63
@@ -1182,6 +1191,7 @@ static inline int is_hash_const_name(const char *n) { return n && sp_streq(n, "H
 static inline int is_erb_const_name(const char *n) { return n && sp_streq(n, "ERB"); }      /* ERB: a class of the program's own by that name */
 static inline int is_ffi_registry_name(const char *n) { return n && sp_streq(n, "FFI__Registry"); }   /* FFI__Registry: the module the bundled ffi package defines */
 static inline int is_hash_read_only(const char *n) { return bn_has(n, BN_HASH_READ_ONLY); }      /* the Hash calls that read a table and leave it as it is */
+static inline int is_to_ary_name(const char *n) { return n && sp_streq(n, "to_ary"); }       /* to_ary: implicit Array conversion */
 static inline int is_to_a_name(const char *n) { return n && sp_streq(n, "to_a"); }           /* to_a: the receiver's own Array, for an Array */
 static inline int is_hash_self_answer(const char *n) { return bn_has(n, BN_HASH_SELF_ANSWER); }    /* each each_pair each_key each_value freeze to_h: answer the Hash itself */
 static inline int is_core_change_call(const char *n) { return bn_has(n, BN_CORE_CHANGE_CALL); }    /* class_eval .. module_exec include prepend define_method send family alias_method remove_method undef_method: may change a class's methods */
@@ -1234,4 +1244,7 @@ static inline int is_object_space_name(const char *n) { return n && sp_streq(n, 
 int is_pure_numeric_const(const char *mod, const char *name);
 /* Does CRuby hold a constant `nm` under a builtin class or module? */
 int is_cruby_scoped_const(const char *nm);
+/* Builtin defaults that read a splat directly: key lists, String
+   prefix and suffix lists, and line reader arguments. */
+int poly_splat_keyed(const char *name);
 #endif

@@ -178,6 +178,16 @@ if [ $ok -eq 1 ]; then
   else echo "ext-test: FAIL (top_def_over_kernel host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
 fi;
 if [ $ok -eq 1 ]; then
+  if ! "$SPINEL" test/ext/class_display.rb -c --no-line-map --ext-init Init_ext_show \
+      --ext-class ExtShow -o "$tmp/cd.c" >/dev/null 2>&1; then
+    echo "ext-test: FAIL (class_display emission)"; ok=0;
+  elif $CC -O1 -w $PLATFORM_FLAGS -Ilib -I"$tmp" test/ext/class_display_host.c "$tmp/cd.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/cdhost" 2>"$tmp/cc.err"; then
+    "$tmp/cdhost" > "$tmp/out" 2>&1; rc=$?;
+    printf 'shown <shown> astr ary int\n' | cmp -s - "$tmp/out" && [ $rc -eq 0 ] ||
+      { echo "ext-test: FAIL (class_display host output mismatch, or status $rc)"; cat "$tmp/out"; ok=0; };
+  else echo "ext-test: FAIL (class_display host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
+fi;
+if [ $ok -eq 1 ]; then
   if ! "$SPINEL" test/ext/rbs_object_array.rb -c --no-line-map --ext-init Init_ext_geo \
       --ext-entry ExtGeo.pts,ExtGeo.length -o "$tmp/g.c" >"$tmp/g.out" 2>&1; then
     echo "ext-test: FAIL (rbs_object_array emission)"; ok=0;
@@ -217,7 +227,7 @@ if [ $ok -eq 1 ]; then
     echo "ext-test: FAIL (all_builtins emission)"; ok=0;
   elif $CC -O1 -w $PLATFORM_FLAGS -Ilib test/ext/all_builtins_host.c "$tmp/ab.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/abhost" 2>"$tmp/cc.err"; then
     "$tmp/abhost" > "$tmp/out" 2>&1; rc=$?;
-    printf '[1, 2]\n[1, 2, 3]\n[3, 3, 1, 1, 2, 2]\n' | cmp -s - "$tmp/out" && [ $rc -eq 0 ] ||
+    cmp -s "$tmp/out" test/ext/expected_all_builtins && [ $rc -eq 0 ] ||
       { echo "ext-test: FAIL (--ext-class all lost a builtins/ method, or status $rc)"; cat "$tmp/out"; ok=0; };
   else echo "ext-test: FAIL (all_builtins host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
   if ! "$SPINEL" test/ext/all_builtins_process.rb -c --no-line-map --ext-init Init_ext_all_builtins_process \
@@ -307,6 +317,17 @@ if [ $ok -eq 1 ]; then
     SPINEL_GC_STRESS=1 "$tmp/kwhost" > "$tmp/out" 2>&1; rc=$?;
     cmp -s "$tmp/out" test/ext/expected_methods_kw && [ $rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class keyword host output mismatch under GC stress, or status $rc)"; diff -u test/ext/expected_methods_kw "$tmp/out" || true; ok=0; };
   else echo "ext-test: FAIL (--ext-class keyword host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
+fi;
+if [ $ok -eq 1 ]; then
+  if ! "$SPINEL" test/ext/methods_kind.rb -c --no-line-map --rbs test/ext/methods_kind_sig --ext-init Init_ext_methods_kind \
+      --ext-class all -o "$tmp/k.c" >/dev/null 2>&1; then
+    echo "ext-test: FAIL (--ext-class declared kind emission)"; ok=0;
+  elif $CC -O1 -w $PLATFORM_FLAGS -Ilib -I"$tmp" test/ext/methods_kind_host.c "$tmp/k.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/kindhost" 2>"$tmp/cc.err"; then
+    for gc in 0 1; do
+      SPINEL_GC_STRESS=$gc "$tmp/kindhost" > "$tmp/out" 2>&1; rc=$?;
+      cmp -s "$tmp/out" test/ext/expected_methods_kind && [ $rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class declared kind host output mismatch, GC stress $gc, or status $rc)"; diff -u test/ext/expected_methods_kind "$tmp/out" || true; ok=0; };
+    done;
+  else echo "ext-test: FAIL (--ext-class declared kind host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
 fi;
 if [ $ok -eq 1 ]; then
   if ! "$SPINEL" test/ext/methods_rec.rb -c --no-line-map --ext-init Init_ext_methods_rec \

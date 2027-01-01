@@ -952,6 +952,7 @@ void comp_free(Compiler *c) {
   c->ver_ix_nb = 0; c->ver_ix_n = c->ver_init_ncls = 0;
   free(c->ver_pins); c->ver_pins = NULL; c->nver_pins = 0;
   free(c->ver_pin_bits); c->ver_pin_bits = NULL; c->ver_pin_bits_cap = 0;
+  free(c->presence_reads); c->presence_reads = NULL; c->npresence_reads = c->presence_reads_cap = 0;
   free(c->ver_cell_dropped); c->ver_cell_dropped = NULL; c->nver_cell_dropped = 0;
   free(c->top_self_marks); c->top_self_marks = NULL; c->top_self_stamp = 0;
   free(c->ver_vis_after); c->ver_vis_after = NULL; c->nver_vis_after = 0;
@@ -999,6 +1000,7 @@ void comp_free(Compiler *c) {
     free(sc->lidx);
     free_str_vec(sc->pnames, sc->nparams);
     free(sc->pdefault);
+    free(sc->entry_arms);
   }
   free(c->scopes);
   free(c->scope_super_facts);
@@ -3402,6 +3404,21 @@ static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
 /* See compiler.h. */
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 1); }
 int *comp_scopes_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 0); }
+/* See compiler.h. */
+int comp_any_scope_named(Compiler *c, const char *name, int (*answers)(const Compiler *, int)) {
+  if (!name) return 0;
+  smx_sync(c);
+  CompCaches *cc = comp_caches(c);
+  if (!cc->smx.by_name.nb) return 0;
+  unsigned h = sp_strhash(name);
+  for (int k = cc->smx.by_name.head[h & (unsigned)(cc->smx.by_name.nb - 1)]; k >= 0; k = cc->smx.by_name.e[k].next) {
+    NT_WORK();
+    int s = cc->smx.by_name.e[k].s;
+    if (cc->smx.by_name.e[k].h != h || s < 1 || !c->scopes[s].name || !sp_streq(c->scopes[s].name, name)) continue;
+    if (answers(c, s)) return 1;
+  }
+  return 0;
+}
 /* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
    code names: more than it answers, never fewer), of the class count and shape they were read at */
 /* (and each class's direct subclasses by parent link, a list from head[]
@@ -3491,6 +3508,7 @@ int comp_method_in_class(Compiler *c, int class_id, const char *name) {
 }
 
 int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
+  name = cls_side_plain(name);
   if (g_method_table_check) mtab_read(c, MT_CMETHOD_IN_CLASS, class_id, MTS_CMETH, name);
   int mi = sm_lookup(c, class_id, name, 1);
   if (mi >= 0) IMEMO_DEP_SCOPE(mi);
@@ -3817,6 +3835,7 @@ static int cab_classes_below(Compiler *c, int k, const int **out) {
 int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n) {
   *out = NULL; *n = 0;
   if (is_cm < 0 || is_cm > 2) return 0;
+  if (is_cm == 1) name = cls_side_plain(name);
   int j = cmc_slot_idx(c, name);
   if (j == -1) return 0;
   CompCaches *cc = comp_caches(c);
@@ -3972,6 +3991,11 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
   return mi;
 }
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
+  const char *side = cls_side_name(name);
+  if (side) {
+    if (is_cm != 1) return -1;
+    name = side;
+  }
   int j = class_id >= 0 && class_id < c->nclasses ? cmc_slot_idx(c, name) : -1;
   return chain_lookup_at(c, class_id, name, def_class, is_cm, j);
 }
@@ -4155,6 +4179,7 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
    insertion grows and rehashes the table, so the slot is found again before
    the list is stored, or the list would land under another name. */
 const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, int *n) {
+  if (is_cm == 1) name = cls_side_plain(name);
   int sid = cmc_slot(c, name, is_cm);
   if (sid == -2) {
     *n = 0;
@@ -4198,6 +4223,7 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
 }
 
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
+  if (is_cm == 1) name = cls_side_plain(name);
   const int *resp = comp_name_responders_nodep(c, name, is_cm, n);
   /* (the responders are read over every class, and each method found is
      what the asker reads next. The list is the memo's, kept while the class
@@ -4569,6 +4595,13 @@ int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   if (sp_streq(n, "!=")) {
     MethodLookup eq = { .def_class = -1 };
     if (call_target(c, id, cid, "==", 0, &eq) >= 0 && (ro < 0 || eq.def_class != ro)) return 0;
+    int nd = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    for (int i = 0; i < nd; i++) {
+      MethodLookup dl = { .def_class = -1 };
+      if (call_target(c, id, ds[i], "!=", CT_METHODS, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+      if (call_target(c, id, ds[i], "==", CT_OWN, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+    }
   }
   /* Time's comparisons come from Comparable, which asks <=>: a Time
      subclass defining its own <=> answers them with it */
@@ -4874,6 +4907,7 @@ void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
    (elab_only_inherited_words): a later change of the parent's reaches it. */
 int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *at) {
   if (!name) return SP_VIS_PUBLIC;
+  name = cls_side_plain(name);
   int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, 6) : -1;
   if (sid == -2) return SP_VIS_PUBLIC;
   if (sid >= 0) {
@@ -7465,9 +7499,8 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
-/* Does an instance of class cid, or of one below it, answer the call `self.class`
-   at recv with a method `class` of the program's, or a reader? */
-static int own_class_method_below(Compiler *c, int recv, int cid) {
+/* See compiler.h */
+int comp_own_class_method_below(Compiler *c, int recv, int cid) {
   for (int k = 0; k < c->nclasses; k++)
     if ((k == cid || is_descendant(c, k, cid)) && call_answers(c, recv, k, "class", 0, NULL)) return 1;
   return 0;
@@ -7486,7 +7519,7 @@ int comp_self_class_root(Compiler *c, int recv) {
   const ClassInfo *ci = &c->classes[k];
   if (!ci->name || ci->is_singleton_of || ci->def_node < 0 || nt_kind(nt, ci->def_node) != NK_ClassNode ||
       is_builtin_class_name(ci->name) || is_builtin_exception_name(ci->name)) return -1;
-  return own_class_method_below(c, recv, k) ? -1 : k;
+  return comp_own_class_method_below(c, recv, k) ? -1 : k;
 }
 
 /* The class-method candidates of `name` among class `root` and those below
@@ -9927,9 +9960,20 @@ int self_class_static_ci(Compiler *c, int recv) {
   int ie = ie_class_of(c, cr);
   if (ie < -1) return -1;
   Scope *s = comp_scope_of(c, recv);
+  /* (in a class method self is a class, whose class is Class) */
+  if (ie < 0 && s && s->is_cmethod) return -1;
   int cid = ie >= 0 ? ie : s ? s->class_id : -1;
   if (cid < 0 || comp_class_is_module(c, &c->classes[cid])) return -1;
-  return comp_class_is_leaf(c, cid) && !own_class_method_below(c, recv, cid) ? cid : -1;
+  return comp_class_is_leaf(c, cid) && !comp_own_class_method_below(c, recv, cid) ? cid : -1;
+}
+
+/* ...for a name looked up among that class's instance methods. In a class
+   method self is the class and `self.class` is Class, but in a block an
+   object runs (`new.instance_eval { self.class }`). */
+int self_class_of_instance_ci(Compiler *c, int recv) {
+  int k = self_class_static_ci(c, recv);
+  const Scope *s = k >= 0 ? comp_scope_of(c, recv) : NULL;
+  return s && s->is_cmethod && ie_class_of(c, nt_ref(c->nt, recv, "receiver")) < 0 ? -1 : k;
 }
 
 /* A `super` in a class's own `def self.allocate` that no class method
@@ -10015,7 +10059,7 @@ int self_class_base_ci(Compiler *c, int recv) {
   if (cid < 0 || cid >= c->nclasses || s->is_cmethod || comp_class_is_module(c, &c->classes[cid])) return -1;
   const char *rn = nt_str(nt, recv, "name");
   int rr = nt_ref(nt, recv, "receiver");
-  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !own_class_method_below(c, recv, cid) ? cid : -1;
+  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !comp_own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
 /* A Class-valued receiver that carries its class only at run time: a variable,
@@ -10384,6 +10428,9 @@ static int cls_display_mi_ok(Compiler *c, int mi, const char *nm) {
 }
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
   if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) return -1;
+  /* (an error's text asks a class's name from no site: not a method an undef has taken away by the end of the
+     program. to_s and inspect have sites of their own, which may come before the undef) */
+  if (site < 0 && sp_streq(nm, "name") && cplan_sg_cm_absent_at(c, -1, k, nm, 0) == 2) return -1;
   return cls_display_mi_ok(c, cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL), nm);
 }
 /* ...the method a builtin class or module value displays by (sp_class_user_to_s and the like): the reopened Class's
@@ -10873,4 +10920,11 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
     if (subtree_writes_var(c, ch, nm, kind)) return 1;
   return 0;
+}
+
+int comp_class_root(Compiler *c, int cid) {
+  int hop = 0;
+  while (cid >= 0 && cid < c->nclasses && c->classes[cid].parent >= 0 && hop++ < 64)
+    cid = c->classes[cid].parent;
+  return cid;
 }

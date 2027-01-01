@@ -190,14 +190,30 @@ fi
 # each time (799 rebuilds at 800 uses): 2.35x here, against 2.07x for the same
 # program with the class named directly.
 : "${ALIAS_RECEIVERS_LIMIT:=2.2}"
+# The wrappers of boxed Method objects a run-time name asks for (test/scale/boxed_method_wrappers.sh): 58 names, at 50
+# and 200 classes. A wrapper is a def, so making one aged the load record and the names a method may take, and the next
+# capture read the whole program for both again, and asked every class for its method_missing: 10.5x. Asked once,
+# 4.9x; the rest is the dispatch of 58 methods over every class.
+: "${BOXED_METHOD_WRAPPERS_LIMIT:=5.4}"
 # N `rescue Alias` sites, each with a `raise Alias`, among N classes of other
 # code (test/scale/alias_raise_targets.sh), at 400 and 800 sites: the same
 # question, asked by the raise and the rescue arm (const_node_match_class).
 : "${ALIAS_RAISE_LIMIT:=2.2}"
+# N yielding `self.new` calls beside N classes each made with and without a
+# block (test/scale/new_block_sites.sh), at 100 and 200: 3.2x, 7.3x where each
+# site's ask walked the program's calls again.
+: "${NEW_BLOCK_SITES_LIMIT:=4.5}"
 # Computed sends nested in each other's arguments (test/scale/nested_sends.sh),
 # at 2 and 4 deep: with the argument under each arm of the send, the walks
 # met the innermost one once for each way to it, 585x.
 : "${NESTED_SENDS_LIMIT:=1.6}"
+# Calls of a class's own `map` nested in each other's blocks, on values that may
+# be the class or an Array (test/scale/class_value_blocks.sh), at 4 and 8 deep:
+# such a call is written for each of the two, its block with it, and calls in a
+# copied block go through one helper: 1.71x.
+: "${CLASS_VALUE_BLOCKS_LIMIT:=1.9}"
+# The same with a splat in each call (test/scale/class_value_splat_blocks.sh): 1.22x.
+: "${CLASS_VALUE_SPLAT_BLOCKS_LIMIT:=1.4}"
 # Open method histories (test/scale/cond_defs.sh), compiled to C at K=200 and
 # K=400: K define_methods under a run-time condition and K defs in one
 # iterator's block of one class, and K classes with one of each. Each history
@@ -511,6 +527,10 @@ fi
 # path into it (152M at N=20, N=40 past a minute); 2.82x with the record
 # kept (widen_boxed_array_sources). Each compile runs under a CPU-time limit.
 : "${MERGE_ANSWER_CYCLES_LIMIT:=3.5}"
+# Doubling the nesting of equal? arguments from 6 to 12 grew method
+# emission work 65x when both visibility arms emitted each subtree,
+# 1.8x with the receiver and arguments shared.
+: "${ROOT_WORD_ARGS_LIMIT:=3.0}"
 # N methods each reading `row[0]` off the elements of an Array local that
 # may hold a Struct class, an Array, or a class with its own `[]`, beside N
 # constants of a 300-element literal that grow the table
@@ -1253,12 +1273,17 @@ add_job case_timeout test/builtin_arm_results.rb \
 add_job case_ratio ie_forward_chain 2 4 "$IE_FORWARD_LIMIT" \
   "instance_eval forwarding work at 2x the wrappers is" \
   "the instance_eval forwarding walk grew superlinearly in the wrapper classes, see build_ie_map"
+add_job case_ratio boxed_method_wrappers 50 200 "$BOXED_METHOD_WRAPPERS_LIMIT" \
+  "boxed method wrappers" "a wrapper of a boxed Method walks the program again"
 add_job case_ratio alias_receivers 400 800 "$ALIAS_RECEIVERS_LIMIT" \
   "alias receiver work at 2x the uses is" \
   "an alias receiver's ask rebuilt the load record, see const_node_class_index"
 add_job case_ratio alias_raise_targets 400 800 "$ALIAS_RAISE_LIMIT" \
   "alias raise and rescue work at 2x the sites is" \
   "a raised or rescued alias's ask rebuilt the load record, see const_node_match_class"
+add_job case_ratio new_block_sites 100 200 "$NEW_BLOCK_SITES_LIMIT" \
+  "new-with-a-block work at 2x the sites is" \
+  "a site's ask walked the program's calls again, see an_new_keeps_return"
 add_job case_ratio -f --emit-rbs -L 4.00 str_chain 100 400 "$STR_CHAIN_LIMIT" \
   "the analysis of a String chain at 4x the links is" \
   "the analysis grew superlinearly in the length of a chain: infer_type re-inferred the chain per node, see infer_memo_boundary and SPINEL_IMEMO=shadow, #8852"
@@ -1333,6 +1358,12 @@ add_job case_ratio dot_forwarders 200 400 "$DOT_FORWARDERS_LIMIT" \
 add_job case_ratio nested_sends 2 4 "$NESTED_SENDS_LIMIT" \
   "nested computed send work at 2x the depth is" \
   "the arms of a send shared an argument that is a send itself: see desugar_nested_sends"
+add_job case_ratio class_value_blocks 4 8 "$CLASS_VALUE_BLOCKS_LIMIT" \
+  "nested class value block work at 2x the depth is" \
+  "a copied block held calls that were copied again: see desugar_cls_value_blocks"
+add_job case_ratio class_value_splat_blocks 4 8 "$CLASS_VALUE_SPLAT_BLOCKS_LIMIT" \
+  "nested class value block work with splats at 2x the depth is" \
+  "a splatted call in a copied block has no helper: see csb_argc"
 add_job case_ratio cond_defs 200 400 "$COND_DEFS_LIMIT" \
   "open method history work at 2x the histories is" \
   "the open histories' entries or their cell writes grew superlinearly: see ver_named_one and ver_cells_write"
@@ -1492,6 +1523,9 @@ add_job case_ratio -t 20 block_forward_cycles 20 40 "$BLOCK_FORWARD_CYCLES_LIMIT
 add_job case_ratio -t 20 merge_answer_cycles 20 40 "$MERGE_ANSWER_CYCLES_LIMIT" \
   "boxed-Array source work at 2x a cycle of merge methods answering each other is" \
   "a boxed-Array source walk kept no record for a visit that came back to one still running and walked the cycle again on each path into it: see widen_boxed_array_sources"
+add_job case_ratio -s cg_methods root_word_args 6 12 "$ROOT_WORD_ARGS_LIMIT" \
+  "method emission work at 2x the conditional private calls nested in arguments is" \
+  "both arms of a visibility guard emitted the nested argument: see emit_root_word_refusal"
 add_job case_ratio -s cg_methods boxed_class_aref 100 200 "$BOXED_CLASS_AREF_LIMIT" \
   "boxed [] emission work at 2x the methods is" \
   "a boxed [] re-entry made the next boxed call walk the whole table: see program_has_basic_object and pivs_local_escapes"

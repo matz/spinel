@@ -1003,9 +1003,11 @@ static int fx_process_wait(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
   return 0;
 }
 
-/* GC.start(full_mark:, immediate_mark:, immediate_sweep:): one collector
-   and one kind of collection, so the options change nothing. */
-static int fx_gc_start_opts(int argc, sp_RbVal *argv) {
+/* GC.start(full_mark:, immediate_mark:, immediate_sweep:): full_mark: false
+   (any falsy value) asks for a minor collection, written to *full; the other
+   options change nothing. */
+static int fx_gc_start_opts(int argc, sp_RbVal *argv, int *full) {
+  *full = 1;
   if (argc == 0) return 1;
   if (argc > 1 || !fx_is_hash(argv[0]) || argv[0].v.p != L.kwhash) return 0;
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[0]);
@@ -1013,18 +1015,20 @@ static int fx_gc_start_opts(int argc, sp_RbVal *argv) {
     sp_RbVal k = kw->keys[kw->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
     if (strcmp(kn, "full_mark") && strcmp(kn, "immediate_mark") && strcmp(kn, "immediate_sweep")) return 0;
+    if (!strcmp(kn, "full_mark")) *full = sp_poly_truthy(kw->vals[kw->order[i]]) ? 1 : 0;
   }
   return 1;
 }
 
 static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if ((FX_IS("start") && fx_gc_start_opts(argc, argv)) || (FX_IS("compact") && argc == 0)) {
-    sp_gc_collect_request();
+  int full = 1;
+  if ((FX_IS("start") && fx_gc_start_opts(argc, argv, &full)) || (FX_IS("compact") && argc == 0)) {
+    sp_gc_start(full);
     *out = sp_box_nil();
     return 1;
   }
   /* GC.stat, GC.stat(nil) and GC.stat(hash): a Hash of the statistics with
-     Spinel's String keys, written into hash when one is given. GC.stat(foo: 1)
+     Symbol keys, written into hash when one is given. GC.stat(foo: 1)
      writes them into a new Hash of the keywords. */
   if (FX_IS("stat") && argc > 1) fx_arity_error(argc, 0, 1, 0);
   if (FX_IS("stat") && (argc == 0 || argv[0].tag == SP_TAG_NIL || fx_is_hash(argv[0]))) {
@@ -1032,14 +1036,10 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
     sp_PolyPolyHash *h = argc == 0 || argv[0].tag == SP_TAG_NIL ? sp_PolyPolyHash_new()
                          : kw ? fx_hash_dup(sp_poly_as_poly_poly_hash(argv[0])) : fx_hash_mut(argv[0], "stat");
     SP_GC_ROOT(h);
-    sp_StrIntHash *s = sp_gc_stat();
+    sp_SymPolyHash *s = sp_gc_stat_syms();
     SP_GC_ROOT(s);
-    sp_RbVal k = sp_box_nil();
-    SP_GC_ROOT_RBVAL(k);
-    for (sp_int i = 0; i < SP_HLEN(s); i++) {
-      k = sp_box_str_new(s->order[i]);
-      sp_PolyPolyHash_set(h, k, sp_box_int(sp_StrIntHash_get(s, s->order[i])));
-    }
+    for (sp_int i = 0; i < SP_HLEN(s); i++)
+      sp_PolyPolyHash_set(h, sp_box_sym(s->order[i]), sp_SymPolyHash_get(s, s->order[i]));
     *out = argc == 1 && !kw && argv[0].tag != SP_TAG_NIL ? argv[0] : fx_hash_box(h);
     return 1;
   }

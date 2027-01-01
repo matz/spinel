@@ -793,7 +793,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     if (!strcmp(name, "-")) { *out = sp_poly_sub(r, a); return 1; }
     if (!strcmp(name, "*")) { *out = sp_poly_mul(r, a); return 1; }
     if (!strcmp(name, "/")) { *out = sp_poly_div(r, a); return 1; }
-    if (!strcmp(name, "%")) { *out = sp_poly_mod(r, a); return 1; }
+    if (!strcmp(name, "%") && !fx_is_numeric_obj(r)) { *out = sp_poly_mod(r, a); return 1; }   /* (fx_numeric_core) */
     if (!strcmp(name, "**")) { *out = sp_poly_pow(r, a); return 1; }
     /* the bit operators of Integer, which answer a Bignum too */
     if (fx_is_integer(r)) {
@@ -816,7 +816,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     /* str << other on a mutable String: the handle grows in place */
     if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF && fx_is_string(a) &&
         (!strcmp(name, "<<") || !strcmp(name, "concat"))) {
-      sp_String_append((sp_String *)r.v.p, sp_poly_recv_s(a, name));
+      sp_String_append_bin((sp_String *)r.v.p, sp_poly_recv_s(a, name));
       *out = r;
       return 1;
     }
@@ -877,7 +877,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     }
     /* String#eql? is true only for another String. sp_poly_eql would call
        the == of an operand that has a to_str. */
-    if (!strcmp(name, "eql?")) {
+    if (!strcmp(name, "eql?") && !fx_is_numeric_obj(r)) {
       *out = sp_box_bool((!fx_is_string(r) || fx_is_string(a)) && sp_poly_eql(r, a));
       return 1;
     }
@@ -1036,25 +1036,27 @@ static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *arg
 static struct {
   int ready;
   sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
-    length, pop, shift;
+    length, pop, shift, evenp, oddp, zerop;
 } fx_ops;
 
 /* The kinds of receiver of fx_fast_call, with the names that it answers
    for each. A bit of fx_fast_off (1 << the index of the kind) is set while
    the program answers a name of the kind in place of the builtin method. */
-enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_STR = 32, FX_FAST_KINDS = 6 };
+enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_STR = 32,
+       FX_FAST_KINDS = 6, FX_FAST_NAMES = 22 };
 static const struct {
   const char *cls;
-  const char *names[19];
+  const char *names[FX_FAST_NAMES];
 } fx_fast_kinds[FX_FAST_KINDS] = {
-  { "Integer", { "[]", "==", "===", "+", "-", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=", "!=", "*", "/", "%" } },
+  { "Integer", { "[]", "==", "===", "+", "-", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=", "!=", "*", "/", "%",
+                 "even?", "odd?", "zero?" } },
   { "Float", { "+", "-", "*", "/", "<", "<=", ">", ">=" } },
   { "Symbol", { "==", "===" } },
   { "Array", { "size", "length", "[]", "[]=", "<<", "pop", "shift" } },
   { "Hash", { "[]" } },
   { "String", { "<<" } },
 };
-static sp_sym fx_fast_syms[FX_FAST_KINDS][19];
+static sp_sym fx_fast_syms[FX_FAST_KINDS][FX_FAST_NAMES];
 static int fx_fast_off;
 
 static SP_NOINLINE SP_COLD void fx_ops_init(void) {
@@ -1082,6 +1084,9 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.length = sp_sym_intern("length");
   fx_ops.pop = sp_sym_intern("pop");
   fx_ops.shift = sp_sym_intern("shift");
+  fx_ops.evenp = sp_sym_intern("even?");
+  fx_ops.oddp = sp_sym_intern("odd?");
+  fx_ops.zerop = sp_sym_intern("zero?");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
   fx_ops.ready = 1;
@@ -1147,6 +1152,11 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (argc == 0) {
+    if (r.tag == SP_TAG_INT && !(fx_fast_off & FX_FAST_INT)) {
+      if (s == fx_ops.evenp) { *out = sp_box_bool((r.v.i & 1) == 0); return 1; }
+      if (s == fx_ops.oddp) { *out = sp_box_bool(r.v.i & 1); return 1; }
+      if (s == fx_ops.zerop) { *out = sp_box_bool(r.v.i == 0); return 1; }
+    }
     if ((s == fx_ops.size || s == fx_ops.length) && r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id) &&
         r.v.p && fx_fast_obj(r, FX_FAST_ARY)) {
       if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
@@ -1339,6 +1349,27 @@ static int fx_enum_slice(sp_RbVal recv, const char *name, int argc, sp_RbVal *ar
   return fx_slice_enum(recv, name, argc, argv, blk, out);
 }
 
+/* Enumerable#zip with no element asks each operand for each, where Array#zip,
+   which takes the elements, does not. The operands are asked here and the
+   answer is given here, so that each is converted once. */
+static int fx_zip_empty(sp_int n, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (n) return 0;
+  for (int i = 0; i < argc; i++) {
+    sp_RbVal o = fx_to_ary_of(argv[i]);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (fx_is_array(o)) continue;
+    SP_GC_ROOT_RBVAL(o);
+    /* (a respond_to? of the program is asked with the name alone, as rb_respond_to asks it) */
+    sp_RbVal each = sp_box_sym(sp_sym_intern("each"));
+    FxMethod *rt = fx_find_hook(o, "respond_to?");
+    int has = sp_poly_truthy(rt ? fx_invoke(rt, o, 1, &each) : fx_respond_to(o, each, sp_box_bool(0)));
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (!has) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(o)));
+  }
+  *out = blk ? sp_box_nil() : sp_box_poly_array(sp_PolyArray_new());
+  return 1;
+}
+
 /* zip on a Hash, a Range with an end or an Enumerator: the Array of the
    elements takes it. */
 static int fx_zip_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -1358,6 +1389,7 @@ static int fx_zip_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal 
   }
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
+  if (fx_zip_empty(sp_poly_length(a), argc, argv, blk, out)) return 1;
   *out = fx_send_b(a, name, argc, argv, blk);
   return 1;
 }
@@ -1641,7 +1673,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     return 1;
   }
   if (blk) {
-    if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) return 0;
+    if (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send")) return 0;
     /* a method that does not read its block, by the table of CRuby's */
     if (fx_block_ignored(recv, name)) {
       if (recv.tag != SP_TAG_CLASS) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
@@ -2126,7 +2158,8 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (fx_builtin_call(recv, name, argc, argv, blk, &out)) {
     return out;
   }
-  if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
+  if ((!argc || blk) && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
+    if (!argc) sp_raise_cls("ArgumentError", "no method name given");
     if (name[0] == 'p') fx_flagged_kw = L.kwnone = NULL;   /* (fx_passes_kept) */
     return fx_send_v(recv, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
   }

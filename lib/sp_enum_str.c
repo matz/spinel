@@ -24,11 +24,12 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s);
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 sp_int sp_enum_ary_len(sp_RbVal a);
 sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
+sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value);
 sp_bool sp_enum_hash_recv(sp_RbVal v);
 sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at);
 sp_bool sp_enum_hash_holds(sp_RbVal h, sp_int i, sp_RbVal pair);
-/* (an Enumerator over a Hash is one over an Array of its pairs, but for a #next run, which reads the pairs the Hash has
-   where the run starts: a key deleted during it does not move the ones after it) */
+/* Hash#each snapshots keys and reads values as it yields. Other
+   layouts still use an Array of pairs. */
 static sp_bool sp_enum_ary_hashed(const sp_EnumStr *t) { return t->ary_hash; }
 
 /* the Enumerator of a blockless each_char, each_line,
@@ -279,8 +280,16 @@ sp_Enumerator *sp_enum_derive(sp_Enumerator *e, unsigned char kind, sp_int arg) 
    sp_enum_der_items pairs or groups them */
 static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, sp_int arg) {
   if (kind == SP_ENUM_ARY_EACH) return snap;
-  if (kind != SP_ENUM_ARY_REV && kind != SP_ENUM_ARY_BSEARCH) return sp_enum_der_items(snap, kind, arg);
+  if (kind == SP_ENUM_ARY_PAIRS || kind == SP_ENUM_ARY_SLICES || kind == SP_ENUM_ARY_CONS) return sp_enum_der_items(snap, kind, arg);
   SP_GC_ROOT(snap);
+  if (kind == SP_ENUM_ARY_INDEX || kind == SP_ENUM_ARY_KEY || kind == SP_ENUM_ARY_VALUE) {
+    /* (the snapshot of a Hash holds its pairs) */
+    sp_PolyArray *a = snap->len > 0 ? sp_PolyArray_new_cap(snap->len) : sp_PolyArray_new();
+    for (sp_int i = 0; i < snap->len; i++)
+      a->data[i] = kind == SP_ENUM_ARY_INDEX ? sp_box_int(i) : ((sp_PolyArray *)snap->data[i].v.p)->data[kind == SP_ENUM_ARY_VALUE];
+    a->len = snap->len;
+    return a;
+  }
   if (kind == SP_ENUM_ARY_BSEARCH) {
     /* (the elements a search visits when every answer is nil: the middle of the upper half each time) */
     sp_PolyArray *seen = sp_PolyArray_new(); SP_GC_ROOT(seen);
@@ -298,7 +307,7 @@ static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, 
   return a;
 }
 /* The Enumerator of a blockless each, reverse_each, each_with_index,
-   each_slice or each_cons over an Array (and of a blockless map, select or
+   each_index, each_slice or each_cons over an Array (and of a blockless map, select or
    another name that walks as each does) holds the Array, as CRuby's does,
    and reads it when it is walked, not when it is made. Its items are laid
    out at once, as any materialized Enumerator's are, from the elements
@@ -351,11 +360,12 @@ static void sp_enum_ary_sync(sp_Enumerator *e) {
   t->ary_snap = snap; e->items = items;
 }
 /* A copy of e at its start, with no #next run of its own */
-static sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
+sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
   e = sp_enum_str_dup(e);
   e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE; sp_enum_run_clear(e);
   e->feed = sp_box_nil(); e->has_feed = FALSE;
-  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
+  sp_enum_str(e)->ext = NULL;
+  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL; sp_enum_str(e)->ary_live = FALSE;
   return e;
 }
 /* The Enumerator a walk reads: e, its items laid out again where the Array
@@ -380,10 +390,77 @@ sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e) {
   sp_enum_ary_sync(e);
   return e;
 }
+sp_Enumerator *sp_enum_hash_each_run(sp_Enumerator *e);
+sp_bool sp_enum_hash_each(sp_Enumerator *e) {
+  if (!e || !e->str_tail) return FALSE;
+  sp_EnumStr *t = sp_enum_str(e);
+  if (!t->has_ary || !t->ary_hash || !e->meth) return FALSE;
+  if (t->ary_kind == SP_ENUM_ARY_KEY || t->ary_kind == SP_ENUM_ARY_VALUE) return TRUE;
+  if (t->ary_kind == SP_ENUM_ARY_PAIRS) return !strcmp(e->meth, "each_with_index");
+  return t->ary_kind == SP_ENUM_ARY_EACH &&
+         (!strcmp(e->meth, "each") || !strcmp(e->meth, "each_pair") || !strcmp(e->meth, "each_entry") ||
+          !strcmp(e->meth, "map") || !strcmp(e->meth, "collect"));
+}
+/* External pulls and feed share a cursor, even before the first yield.
+   Internal walks still get a fresh run. */
+sp_Enumerator *sp_enum_hash_cursor(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_EnumStr *t = sp_enum_str(e);
+  if (!t->ext) {
+    sp_Enumerator *run = sp_enum_hash_each_run(e);
+    sp_gc_wb(e);
+    t->ext = run;
+  }
+  return t->ext;
+}
+sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e) {
+  if (sp_enum_hash_each(e)) return sp_enum_hash_each_run(e);
+  return sp_enum_ary_run(e);
+}
+static sp_RbVal sp_enum_ary_item(sp_EnumStr *t, sp_int i) {
+  if (t->ary_kind == SP_ENUM_ARY_INDEX) return sp_box_int(i);
+  sp_RbVal v = sp_enum_ary_at(t->ary, i);
+  if (t->ary_kind != SP_ENUM_ARY_PAIRS) return v;
+  SP_GC_ROOT_RBVAL(v);
+  return sp_poly_entry_pair(v, sp_box_int(t->ary_arg + i));
+}
+/* A block walk has its own cursor. Never advance the Enumerator's #next
+   cursor or consume its pending peek. Other layouts use their items. */
+int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out) {
+  sp_EnumStr *t = sp_enum_str(e);
+  if (!t->has_ary || t->ary_hash ||
+      (t->ary_kind != SP_ENUM_ARY_EACH && t->ary_kind != SP_ENUM_ARY_INDEX && t->ary_kind != SP_ENUM_ARY_PAIRS)) return -1;
+  if (*cursor >= sp_enum_ary_len(t->ary)) return 0;
+  *out = sp_enum_ary_item(t, (*cursor)++);
+  return 1;
+}
 /* A copy of an Enumerator over an Array for a walk of its own that reads the Array with sp_enum_ary_pull, or NULL */
 sp_Enumerator *sp_enum_ary_fresh(sp_Enumerator *e) {
   if (!e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_ary_hashed(sp_enum_str(e))) return NULL;
   return sp_enum_ary_rewound(e);
+}
+/* The run of e a block's walk pulls (sp_enum_prepare_run): over an Array's slices, windows or elements from its end a
+   copy that reads each element when its turn comes, as sp_enum_ary_step does for the rest, so one the block adds is
+   walked and one it removes is not */
+sp_Enumerator *sp_enum_ary_run(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_EnumStr *t = sp_enum_str(e);
+  sp_bool own = t->ary_kind == SP_ENUM_ARY_SLICES || t->ary_kind == SP_ENUM_ARY_CONS || t->ary_kind == SP_ENUM_ARY_REV;
+  sp_Enumerator *run = t->ary_live || !own ? NULL : sp_enum_ary_fresh(e);
+  if (!run) return sp_enum_ary_walk(e);
+  sp_enum_str(run)->ary_live = TRUE;
+  return run;
+}
+/* ...its next step: 1 with the value in *out, 0 at the end, -1 where run is no such copy */
+int sp_enum_ary_run_step(sp_Enumerator *run, sp_RbVal *out) {
+  sp_EnumStr *t = sp_enum_str(run);
+  if (!t->ary_live) return -1;
+  /* (reverse_each's steps past the first, whose walk keeps no items) */
+  if (t->ary_kind == SP_ENUM_ARY_REV && run->cursor > 1 && !t->ary_run && !run->gen_finished) {
+    sp_int at = run->cursor - 1, len = sp_enum_ary_len(t->ary);
+    if (at <= len) { run->cursor = at; *out = sp_enum_ary_at(t->ary, at - 1); return 1; }
+  }
+  return sp_enum_ary_pull(run, FALSE, out);
 }
 /* The #size of an Enumerator over an Array, from the Array's length now,
    as CRuby's size functions count it: the elements, or the slices or
@@ -410,15 +487,26 @@ sp_int sp_enum_ary_size(sp_Enumerator *e) {
    nothing of its run) */
 static sp_bool sp_enum_ary_answers_source(sp_Enumerator *e) {
   const char *m = e->meth;
-  return m && (!strcmp(m, "each") || !strcmp(m, "reverse_each") || !strcmp(m, "each_entry") ||
+  return m && (!strcmp(m, "each") || !strcmp(m, "reverse_each") || !strcmp(m, "each_entry") || !strcmp(m, "each_index") ||
                (!strcmp(m, "each_with_index") && !(e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR)) ||
                !strncmp(m, "each_slice", 10) || !strncmp(m, "each_cons", 9));
+}
+sp_RbVal sp_enum_next_item(sp_Enumerator *e);
+sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
+/* Is e over an Array, with a walk that answers the Array? */
+sp_bool sp_enum_ary_streams(sp_Enumerator *e) {
+  return e->str_tail && sp_enum_str(e)->has_ary && !sp_enum_ary_hashed(sp_enum_str(e)) && sp_enum_ary_answers_source(e);
 }
 sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
   if (!t->has_ary) return FALSE;
   if (sp_enum_ary_hashed(t)) {
+    if (sp_enum_hash_each(e)) {
+      sp_Enumerator *run = sp_enum_hash_cursor(e);
+      *out = peek ? sp_enum_peek_item(run) : sp_enum_next_item(run);
+      return TRUE;
+    }
     if (e->cursor == 0 && !e->peeked && !e->gen_finished) sp_enum_ary_sync(e);
     return FALSE;
   }
@@ -453,6 +541,8 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
         if (!g) { SP_GC_ROOT_RBVAL(x); g = sp_PolyArray_new(); SP_GC_ROOT(g); }
         sp_PolyArray_push(g, x);
       }
+      /* (each has ended once a slice is short: one its block adds after that is not read) */
+      if (g && g->len < t->ary_arg) e->cursor = INTPTR_MAX;
     }
     else {
       sp_PolyArray *w = t->ary_win;
@@ -487,13 +577,7 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     e->has_feed = FALSE; e->feed = sp_box_nil();
     return FALSE;
   }
-  if (k != SP_ENUM_ARY_SLICES && k != SP_ENUM_ARY_CONS) v = sp_enum_ary_at(t->ary, i);
-  if (k == SP_ENUM_ARY_PAIRS) {
-    SP_GC_ROOT_RBVAL(v);
-    sp_PolyArray *pair = sp_PolyArray_new();
-    pair->data[0] = v; pair->data[1] = sp_box_int(t->ary_arg + i); pair->len = 2;
-    v = sp_box_poly_array(pair);
-  }
+  if (k != SP_ENUM_ARY_SLICES && k != SP_ENUM_ARY_CONS) v = sp_enum_ary_item(t, i);
   SP_GC_ROOT_RBVAL(v);
   if (t->ary_run) sp_PolyArray_push(t->ary_run, v);
   if (peek) { sp_gc_wb((void *)e); e->peek_val = v; e->peeked = TRUE; }

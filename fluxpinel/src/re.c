@@ -33,8 +33,7 @@ static sp_RbVal fx_re_box(mrb_regexp_pattern *p) {
 
 /* A runtime string as a new String value, or nil for NULL. */
 static sp_RbVal fx_re_str(const char *s) {
-  SP_GC_ROOT_STR(s);
-  return s ? fx_new_string_like(s, (const uint8_t *)s, sp_str_byte_len(s)) : sp_box_nil();
+  return sp_box_nullable_str_new(sp_str_dup(s));
 }
 
 static sp_RbVal fx_re_md(sp_MatchData *m) {
@@ -52,12 +51,7 @@ static sp_MatchData *fx_re_md_set(sp_MatchData *m) {
 /* A copy of the bytes of a String. $~ keeps the subject, so a match reads
    a copy that a later change to the receiver (slice!, a block) cannot reach. */
 static const char *fx_re_subject(sp_RbVal r, const char *name) {
-  const char *s = sp_poly_recv_s(r, name);
-  size_t n = sp_str_byte_len(s);
-  char *d = sp_str_alloc(n);
-  memcpy(d, s, n);
-  d[n] = 0;
-  return sp_str_bin_like(s, d);   /* a binary String matches by bytes */
+  return sp_str_dup(sp_poly_recv_s(r, name));
 }
 
 /* ---- literals ---- */
@@ -559,10 +553,6 @@ static int fx_is_kwhash(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.v.p == L.kwhash && v.v.p;
 }
 
-/* Regexp.timeout: whole nanoseconds as in CRuby, 0 for nil. A value
-   past the largest count is the largest count. */
-static uint64_t fx_re_timeout_ns;
-
 /* Regexp.new, .compile, .escape, .quote, .union, .last_match, .timeout and .timeout=. */
 static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
@@ -588,7 +578,7 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     sp_RbVal a = argv[0];
     if (a.tag == SP_TAG_SYM) a = fx_re_str(sp_sym_to_s((sp_sym)a.v.i));
     SP_GC_ROOT_RBVAL(a);
-    *out = fx_re_str(sp_re_escape(sp_poly_arg_str_chk(a)));
+    *out = sp_box_str_new(sp_re_escape(sp_poly_arg_str_chk(a)));
     return 1;
   }
   if (FX_IS("union")) {
@@ -612,24 +602,14 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     *out = fx_re_box(sp_re_union_array(a));
     return 1;
   }
-  if (FX_IS("timeout") && argc == 0) {
-    *out = fx_re_timeout_ns ? sp_box_float((double)fx_re_timeout_ns / 1e9) : sp_box_nil();
+  if (FX_IS("timeout")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    *out = sp_re_timeout();
     return 1;
   }
-  if (FX_IS("timeout=") && argc == 1) {
-    sp_RbVal a = argv[0];
-    if (a.tag == SP_TAG_NIL) {
-      fx_re_timeout_ns = 0;
-    } else {
-      if (a.tag != SP_TAG_INT && a.tag != SP_TAG_FLT && a.tag != SP_TAG_BIGINT && !sp_poly_is_rat_kind(a))
-        sp_raise_cls("TypeError", sp_sprintf("no implicit conversion to float from %s",
-                                             fx_is_string(a) ? "string" : sp_poly_class_name(a)));
-      double t = sp_poly_to_f_with_rational(a);
-      if (t <= 0.0) sp_raise_cls("ArgumentError", sp_sprintf("invalid timeout: %s", sp_poly_to_s(a)));
-      double ns = t * 1e9;
-      fx_re_timeout_ns = t != t ? 0 : ns >= 18446744073709551615.0 ? UINT64_MAX : (uint64_t)ns;
-    }
-    *out = a;
+  if (FX_IS("timeout=")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    *out = sp_re_set_timeout(argv[0]);
     return 1;
   }
   if (FX_IS("last_match") && argc <= 1) {
@@ -787,7 +767,9 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     fx_re_subst_piece(&st, acc, s + pos, (size_t)(b - pos), sbin);
     sp_re_set_last_match(pat, s, caps, n);
     if (!once) sp_re_keep_match(&last);
-    m = fx_new_string_like(s, (const uint8_t *)s + b, (size_t)(e - b));
+    /* Only gsub with a Hash looks up fresh bytes instead of a subject slice. */
+    m = (once || blk) ? sp_box_str_new(sp_str_substr(s, b, e - b))
+                      : fx_new_string_like(s, (const uint8_t *)s + b, (size_t)(e - b));
     if (blk) v = fx_y1(blk, m);
     else v = fx_send(hash, "[]", 1, &m);
     FX_STOP();
@@ -896,14 +878,13 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
     sp_re_set_last_match(pat, s, caps, n);
     int pairs = (n > ncaps ? ncaps : n) / 2;
     if (pairs <= 1) {
-      v = fx_new_string_like(s, (const uint8_t *)s + caps[0], (size_t)(caps[1] - caps[0]));
+      v = sp_box_str_new(sp_str_substr(s, caps[0], caps[1] - caps[0]));
     } else {
       sp_PolyArray *row = sp_PolyArray_new();
       v = sp_box_poly_array(row);
       for (int g = 1; g < pairs; g++)
         sp_PolyArray_push(row, caps[g * 2] < 0 ? sp_box_nil()
-                                               : fx_new_string_like(s, (const uint8_t *)s + caps[g * 2],
-                                                                 (size_t)(caps[g * 2 + 1] - caps[g * 2])));
+                                               : sp_box_str_new(sp_str_substr(s, caps[g * 2], caps[g * 2 + 1] - caps[g * 2])));
     }
     last = pos;
     pos = caps[1];

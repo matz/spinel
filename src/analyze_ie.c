@@ -143,6 +143,8 @@ int ie_implicit_self_class(Compiler *c, int id) {
   if (bk != NK_BlockNode && bk != NK_BlockArgumentNode) return -1;
   Scope *s = comp_scope_of(c, id);
   if (!s || s->class_id < 0 || s->is_cmethod) return -1;
+  /* (one that a remove_method, an undef or a later def changes for the class's instances is not known to run) */
+  if (!cplan_ie_plain(c, id) && cplan_ie_own_class(c, id, s->class_id) && elab_instance_settled(c, s->class_id, nm, 1)) return -1;
   return s->class_id;
 }
 
@@ -862,9 +864,9 @@ int ie_own_recv_block(Compiler *c, int call) {
   if (!nm || !is_instance_eval_family(nm) || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || blk < 0) return -1;
   /* a receiver whose class writes its own instance_exec runs that method,
      which yields as any method does: the block keeps its self */
-  if (an_user_defines_method(c, nm)) {
+  if (cplan_ie_has_own(c, nm)) {
     TyKind rt = infer_type(c, recv);
-    if (ty_is_object(rt) && call_target(c, call, ty_object_class(rt), nm, 0, NULL) >= 0) return -1;
+    if ((ty_is_object(rt) || !cplan_ie_plain(c, call)) && cplan_ie_recv(c, call, recv, rt) == IE_RUN_OWN) return -1;
   }
   if (nt_kind(nt, blk) != NK_BlockArgumentNode) return blk;
   int x = nt_ref(nt, blk, "expression");
@@ -1540,7 +1542,9 @@ static int ie_name_may_forward(Compiler *c, const char *nm) {
 /* (*rb as ie_forward_target's, for the targets taken) */
 /* A forward to a boxed receiver's instance_eval/exec runs literal blk on the
    one class its self calls pick (ie_poly_self_classes), the proc checked
-   there at run time (emit_ie_proc); -1 when they pick none or several. */
+   there at run time (emit_ie_proc); when they pick none or several, on a
+   self of no one class (-2 - call_id) where the method the call names does
+   nothing else with the block, and so runs it in place, else -1. */
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out) {
   if (t <= IE_FWD_CLASS && t > IE_FWD_POLY) {
     int enc = IE_FWD_CLASS - t;
@@ -1551,7 +1555,13 @@ static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int
   if (t > IE_FWD_POLY) return t;
   int site = (IE_FWD_POLY - t) >> 1, body = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? nt_ref(c->nt, blk, "body") : -1, k[2];
   if (body < 0) return -1;
-  if (ie_poly_self_classes(c, site, nt_str(c->nt, site, "name"), body, k, 2, NULL) != 1) return -1;
+  if (ie_poly_self_classes(c, site, nt_str(c->nt, site, "name"), body, k, 2, NULL) != 1) {
+    const Scope *fs = comp_scope_of(c, site);
+    const char *nm = nt_str(c->nt, call_id, "name");
+    if (!fs || !fs->name || !nm || !sp_streq(fs->name, nm) || !fs->blk_param || !fs->blk_param[0] ||
+        !ie_blk_only_evaled(c, fs->body, fs->blk_param, 0)) return -1;
+    k[0] = -2 - call_id;
+  }
   *rb |= (IE_FWD_POLY - t) & 1;
   return k[0];
 }
@@ -3044,6 +3054,38 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
     for (int j = 0; j < m; j++) { ie_own_maker_calls(c, ids[j], mk); ids = nt_arr_at(nt, n, i, &m); }
   }
 }
+/* Is call n, without a receiver, of a name that nothing in the program or the runtime has? */
+int ie_call_unknown(Compiler *c, int n) {
+  const char *nm = nt_str(c->nt, n, "name");
+  return nm && !ie_call_stays_bare(c, n) && an_scopes_named_first(c, nm) < 0 && !is_kernel_module_function(nm) &&
+         !bop_kernel_internal(nm) && !is_codegen_intrinsic_name(nm) && !ie_rself_name_selfish(c, nm) &&
+         !ie_rself_name_builtin(c, nm) && !builtin_object_method_known(nm);
+}
+/* A split call's receiverless call of a name that nothing in the program or the runtime has raises for the self the
+   block runs on, which the literal reads at run time: it takes `self` as its receiver. 1 when it gave one. */
+static int ie_own_unknown_calls(Compiler *c, int n, int lit) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || nt_is_block_kind(nt_kind(nt, n)) || ie_rself_boundary(c, n)) return 0;
+  int gave = 0;
+  if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) &&
+      ie_call_unknown(c, n)) {
+    int sn = ie_rself_new_self(c, n);
+    if (sn >= 0) {
+      /* (a literal marked before is not marked again: ie_rself_literal) */
+      if (lit) nt_node_set_int(nt, sn, "ie_rself", IE_RSELF_BOXED);
+      nt_set_self_receiver(nt, n, sn);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
+      nt_set_vcall(nt, n, 0);
+      gave = 1;
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) gave |= ie_own_unknown_calls(c, nt_ref_at(nt, n, i), lit);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { gave |= ie_own_unknown_calls(c, ids[j], lit); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  return gave;
+}
 /* A boxed receiver's `o.instance_exec(v) { }` or `o.instance_eval { }`
    where a class of the program defines the method itself and takes the
    block (cplan_ie_own_any): the call is split by class (emit_ie_own_split),
@@ -3071,7 +3113,13 @@ static void ie_own_split_blocks(Compiler *c) {
   }
   for (int i = 0; i < n; i++) {
     int id = ids[i], blk = nt_ref(nt, id, "block"), takes = 0;
-    if (infer_type(c, nt_ref(nt, id, "receiver")) != TY_POLY || !cplan_ie_own_any(c, id, &takes) || !takes) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    TyKind rt = infer_type(c, recv);
+    /* (a local that has held nil alone so far, or an Integer that may outgrow the machine's, is boxed once the types
+       settle) */
+    if (!cplan_ie_plain(c, id) && (rt == TY_NIL || (rt == TY_INT && g_promote_mode)) && nt_kind(nt, recv) == NK_LocalVariableReadNode) rt = TY_POLY;
+    if ((rt != TY_POLY && !cplan_ie_typed_split(c, id, nt_str(nt, id, "name"), recv, rt)) ||
+        !cplan_ie_own_any(c, id, &takes) || !takes) continue;
     /* (a class's method that may pass the block on yet has no parameter for
        it: not split, the splice runs for every value) */
     if (takes & 2) { nt_node_set_int(nt, id, "ie_own_split", 2); continue; }
@@ -3081,6 +3129,10 @@ static void ie_own_split_blocks(Compiler *c) {
     if (u & (2 | IE_SELF_NESTED)) continue;
     nt_node_set_int(nt, blk, "ie_own_proc", 1);
     c->an.ie_own_procs = 1;
+    if (!cplan_ie_plain(c, id)) {
+      int lit = nt_ref(nt, blk, "body") >= 0 && nt_int(nt, nt_ref(nt, blk, "body"), "ie_rself_lit", 0);
+      u |= ie_own_unknown_calls(c, nt_ref(nt, blk, "body"), lit) | ie_own_unknown_calls(c, nt_ref(nt, blk, "parameters"), lit);
+    }
     if (u) {
       /* (the body and the parameters' defaults, whether or not the literal
          was made a runtime-self one earlier) */
@@ -3165,7 +3217,7 @@ void build_ie_map(Compiler *c) {
   for (int i = 0; i < ncands; i++) {
     int id = cands[i], blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
     if (r < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC) ||
-        infer_type(c, r) != TY_CLASS) continue;
+        infer_type(c, r) != TY_CLASS || (!cplan_ie_plain(c, id) && cplan_ie_recv(c, id, r, TY_CLASS) == IE_RUN_OWN)) continue;
     int b = ie_block_body(c, blk);
     if (b >= 0) ncl[ncl_n++] = b;
   }
@@ -3192,6 +3244,8 @@ void build_ie_map(Compiler *c) {
     }
     else {
       TyKind rt = infer_type(c, recv);
+      /* (a block that reads its self at run time keeps its mark) */
+      if (!ty_is_object(rt) && !cplan_ie_plain(c, id) && nt_int(nt, id, "ie_own_split", 0) != 1 && cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN) continue;
       /* (a Proc literal a class value's instance_eval runs as well runs on
          its receiver at run time here too: an untraced site, whose literal
          no class is marked on) */
@@ -3225,7 +3279,7 @@ void build_ie_map(Compiler *c) {
       if (cls == -1) continue;
       /* (an instance_eval or instance_exec the receiver's class writes
          itself is such a method too: its yield keeps the block's self) */
-      if (ty_is_object(rt) && (!is_instance_eval_family(nm) || call_target(c, id, cls, nm, 0, NULL) >= 0)) {
+      if (ty_is_object(rt) && (!is_instance_eval_family(nm) || cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN)) {
         /* not a direct instance_eval/exec: maybe a trampoline method on `cls`? */
         if (!comp_trampoline_kind(c, call_target(c, id, cls, nm, 0, NULL))) {
           cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb, &cls_ie);
@@ -3627,10 +3681,12 @@ int vis_decl_call(Compiler *c, int id) {
       if (nt_kind(nt, ev[i]) != NK_SymbolNode && !(cm && nt_kind(nt, ev[i]) == NK_StringNode)) return 0;
     return cm ? VIS_DECL_SELF : VIS_DECL_ARRAY;
   }
+  if (an == 1 && !cm && attr_decl_call(c, av[0])) return VIS_DECL_ARRAY;
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (nt_is_str_or_sym_kind(k)) continue;
     if (k == NK_DefNode && (nt_ref(nt, av[i], "receiver") >= 0) == cm) continue;
+    if (!cm && dm_decl_call(c, av[i])) continue;
     return 0;
   }
   return cm ? VIS_DECL_SELF : an == 1 ? (nt_kind(nt, av[0]) == NK_StringNode ? VIS_DECL_STR : VIS_DECL_SYM) : VIS_DECL_ARRAY;
@@ -3655,6 +3711,40 @@ int attr_decl_call(Compiler *c, int id) {
     if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
   }
   return self_class_body(c, id) >= 0;
+}
+
+/* A registered define_method call whose value is read (e.g.
+   `c && define_method(:m) { }`, `x = define_method(:m) { }`): returns
+   the defined method's name, or NULL. */
+const char *dm_decl_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return NULL;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !is_define_method_name(nm)) return NULL;
+  if (nt_int(nt, id, "define_method_name", 0) || nt_str(nt, id, "dm_name")) return NULL;
+  if (c->ie_map.cls && id < c->ie_map.cap && c->ie_map.cls[id] != -1) return NULL;
+  int si = elab_def_scope_of(c, id);
+  if (si <= 0 || cplan_main_singleton_call(c, id) || call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return NULL;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return NULL;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (an < 1) return NULL;
+  const char *mname = an_literal_name(nt, av[0]);
+  if (!mname) return NULL;
+  /* (a user override on the enclosing class runs instead, matching
+     emit_invocation_stmt) */
+  int cls = self_class_body(c, id);
+  const Scope *sc = cls < 0 ? comp_scope_of(c, id) : NULL;
+  if (recv >= 0 && (c->scopes[si].class_id < 0 || (cls < 0 && !(sc && sc->is_cmethod)))) return NULL;
+  int dcls = cls >= 0 ? cls : (sc ? sc->class_id : -1);
+  int is_inst = cls < 0 && sc && !sc->is_cmethod;
+  if (dcls >= 0 && call_target(c, id, dcls, "define_method", is_inst ? CT_METHODS : CT_CMETHOD, NULL) >= 0) return NULL;
+  if (dcls >= 0 && sc && sc->is_cmethod) {
+    int nd = 0; const int *ds = comp_descendants(c, dcls, &nd);
+    for (int i = 0; i < nd; i++)
+      if (call_target(c, id, ds[i], "define_method", CT_CMETHOD, NULL) >= 0) return NULL;
+  }
+  return mname;
 }
 
 /* Register an ivar first assigned inside an instance_exec/instance_eval block on

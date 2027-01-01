@@ -116,10 +116,22 @@ typedef struct {
   struct { int def, alone; } of[2][1024];
 } ElabSuperCache;
 
+/* The versions of a name a window holds on a class, as lr_span_live keeps them: what it was asked (vers the name's
+   place in LoadRecord.vers, p0 and p1 the window, bits its side and flags), how many there are, and which */
+enum { LR_SPAN_KEPT_MAX = 3 };
+typedef struct { unsigned gen; int vers, cls, n; LoadPoint p0, p1; unsigned char bits; const LrDef *v[LR_SPAN_KEPT_MAX]; } LrSpanKept;
+typedef struct { ElabStamp rec; unsigned vers, shape; int nclasses; long nentries; } LrSpanTableOf;   /* what they were answered from */
+typedef struct { LrSpanKept *at; int n, cap; unsigned gen; LrSpanTableOf of; } LrSpanTable;
 struct LoadRecord {
+  LrSpanTable spans;
   unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
   int cdefiner;
   signed char const_set_any;   /* an_const_set_any, asked once: 1 yes, -1 no */
+  unsigned ast_rec_ver, ast_rec_elab_ver;
+  int ast_rec_count;
+  unsigned long ast_rec_hgen;
+  unsigned char ast_rec_glob;  /* bit 0: built; bit 1: global invariants ok; bit 2: mixins ok */
+  SpStrIntMap ast_rec_names;   /* unrecorded instance method names -> 1 (owned keys) */
   unsigned *own_seen; int own_cap; unsigned own_mark;   /* [own_cap] the defs lr_attr_runs_own's walk has followed: those at own_mark */
   ANameHash own_defs; char own_defs_made;               /* the names of the program's defs with no receiver */
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */
@@ -159,6 +171,7 @@ struct LoadRecord {
   unsigned char hold_dirty;  /* 1 when nodes changed/extended while held, forcing refresh after outermost release */
   unsigned long placed;      /* the nodes the registration's walk and its lookups have placed (elab_ref_memo_state) */
   /* the histories (elab_program) */
+  struct { unsigned ver; unsigned long edits; int count, answer; } freeze_scan;   /* elab_may_freeze_class: 0 unknown, 1 no, 2 yes */
   int recorded;
   int frontier;              /* the statements recorded so far, in seq order: while the walk records, a query at p is complete for p.seq <= frontier (lr_ready) */
   struct ElabRec *rec;       /* the record's state while elab_program makes it */
@@ -373,6 +386,7 @@ struct LoadRecord {
   signed char fin_guard;     /* ...elab_dsend_guards_consts' answer for this index, -1 not asked */
   /* Cached AST-scan portion of lr_plain_head_decls_ok (val: 0 uncached, 1 ok, -1 not ok). */
   struct { int builds, nst, nnames; long entries; const int *at; unsigned ver; unsigned long edits; signed char val; } plain_head_of;
+  struct { const NodeTable *nt; int cnt, any; unsigned ver; unsigned long edits; ANameHash names; } taken;   /* lr_name_taken_away's: the names taken away, any for one not spelled */
   int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
   unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */
@@ -555,7 +569,7 @@ typedef struct LrHeader { int node, cls, owner, verdict, found, want, next; char
 typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef, parted, hook_tell; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
-typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, has_extend;
+typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, has_extend, unrecorded;   /* unrecorded: made after the walk, holds nothing (elab_hold_singleton) */
                          int ob_n, ob_cnt; unsigned ob_ver; unsigned long ob_edits;   /* (elab_class_bodies: the table state its bodies were read at, ob_n of them) */
                          unsigned plain_at; unsigned char plain;   /* lr_mixins_plain's yes, at LoadRecord.mix_edits + 1 == plain_at */
                          int *mix_head, *mix_next, mix_buckets, mix_idx_n;   /* (lazy statement-node index into mix[] in ascending order) */
@@ -663,6 +677,7 @@ int lr_object_table(Compiler *c, int cls);
 int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth);
 int lr_word_gated(Compiler *c, const LrDef *d);
 int lr_ready(Compiler *c, LoadPoint p);
+int lr_jumps(const NodeTable *nt, int node);   /* may node leave the body it is in early (a return, a break, a throw)? */
 int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
 void lr_run_points(Compiler *c);
 int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);

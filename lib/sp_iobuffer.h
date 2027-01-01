@@ -267,6 +267,7 @@ sp_IOBuffer *sp_IOBuffer_slice2(sp_IOBuffer *b, sp_int off, sp_int len);
 sp_IOBuffer *sp_IOBuffer_transfer(sp_IOBuffer *b);
 sp_IOBuffer *sp_IOBuffer_free_m(sp_IOBuffer *b);
 sp_IOBuffer *sp_IOBuffer_dup_m(sp_IOBuffer *b);
+extern void *(*sp_native_copy_fn)(void *object);
 sp_IOBuffer *sp_IOBuffer_become_for(sp_IOBuffer *b, const char *s);
 sp_IOBuffer *sp_IOBuffer_borrow_string(sp_IOBuffer *owner, const char *s);
 sp_IOBuffer *sp_IOBuffer_end_borrow(sp_IOBuffer *owner);

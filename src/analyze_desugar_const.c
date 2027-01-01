@@ -586,7 +586,7 @@ void scg_qual_free(ScgQual *q, int n0) {
 int scg_qual_resolve(const NodeTable *nt, const int *parent, const ScgQual *q, int scope, int path) {
   char w[512];
   int rooted = 0;
-  if (!cbs_path_text(nt, path, w, sizeof w, &rooted)) return -1;
+  if (!nt_const_path_text(nt, path, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) return -1;
   SP_NAME(t);
   for (int a = rooted ? -1 : scope; a >= 0; a = inh_scope_of(nt, parent, a)) {
     if (!q->qn[a]) continue;
@@ -1160,7 +1160,7 @@ static int scg_written_class(const NodeTable *nt, const int *parent, const ScgQu
       if (sc < 0) continue;
       char w[512];
       int rooted = 0;
-      if (!cbs_path_text(nt, sc, w, sizeof w, &rooted) || sp_streq(w, "BasicObject")) return 0;
+      if (!nt_const_path_text(nt, sc, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted) || sp_streq(w, "BasicObject")) return 0;
       next = scg_qual_resolve(nt, parent, q, inh_scope_of(nt, parent, x), sc);
       if (next < 0) return 0;
       has_super = 1;
@@ -1826,9 +1826,110 @@ static int scg_defines_get(const NodeTable *nt, int owner) {
   return 0;
 }
 
+/* raise NameError.new("uninitialized constant #{name}::X", :X, receiver: self), the class the lookup ran on named as
+   CRuby names it: cname, or the name the node var holds (read twice) */
+static int scg_raise_uninit(NodeTable *nt, int like, const char *cname, int var) {
+  SP_NAME(tail);
+  int nm = dc_call0(nt, like, fwd_new_node_like(nt, like, "SelfNode"), "name");
+  nt_set_ignore_visibility(nt, nm, 1);
+  int parts[4] = { nt_new_frozen_str_like(nt, like, "uninitialized constant "), fwd_new_node_like(nt, like, "EmbeddedStatementsNode"),
+                   nt_new_frozen_str_like(nt, like, cname ? sp_namef(&tail, "::%s", cname) : "::"), -1 };
+  nt_node_set_ref(nt, parts[1], "statements", dc_stmts1(nt, like, nm));
+  if (!cname) {
+    parts[3] = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
+    nt_node_set_ref(nt, parts[3], "statements", dc_stmts1(nt, like, nt_clone_subtree(nt, var)));
+  }
+  int msg = fwd_new_node_like(nt, like, "InterpolatedStringNode");
+  nt_node_set_arr(nt, msg, "parts", parts, cname ? 3 : 4);
+  int as = fwd_new_node_like(nt, like, "AssocNode");
+  nt_node_set_ref(nt, as, "key", dc_symbol(nt, like, "receiver"));
+  nt_node_set_ref(nt, as, "value", fwd_new_node_like(nt, like, "SelfNode"));
+  int kw = fwd_new_node_like(nt, like, "KeywordHashNode");
+  nt_node_set_arr(nt, kw, "elements", &as, 1);
+  int ev[3] = { msg, cname ? dc_symbol(nt, like, cname) : dc_call0(nt, like, nt_clone_subtree(nt, var), "to_sym"), kw };
+  return dc_call1(nt, like, -1, "raise", dc_call(nt, like, dc_const_read(nt, like, "NameError"), "new", ev, 3));
+}
+/* The class or module statement whose body the call id is written in, straight in it (self is the class): -1 elsewhere */
+static int scg_body_owner(const NodeTable *nt, const int *parent, int id) {
+  int p = parent[id];
+  while (p >= 0 && !class_def_opens_frame(nt, p)) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_BlockNode || k == NK_LambdaNode) return -1;
+    p = parent[p];
+  }
+  return p;
+}
+/* Is call id in a block that may run with another self (an instance_eval's, a define_method's), inside its method? */
+static int scg_in_rebound_block(const NodeTable *nt, const int *parent, int id) {
+  static const char *const rebinds[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+                                         "define_method", "define_singleton_method", "new", NULL };
+  for (int p = parent[id]; p >= 0 && nt_kind(nt, p) != NK_DefNode && !class_def_opens_frame(nt, p); p = parent[p]) {
+    if (nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "block") < 0) continue;
+    const char *nm = nt_str(nt, p, "name");
+    for (int i = 0; nm && rebinds[i]; i++) if (sp_streq(nm, rebinds[i])) return 1;
+  }
+  return 0;
+}
+/* Does the program write a const_get, const_defined? or const_missing: a def, or the name as a
+   Symbol (an alias, a define_method)? */
+static int scg_writes_const_methods(const NodeTable *nt) {
+  static const char *const names[] = { "const_get", "const_defined?", "const_missing", NULL };
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    const char *nm = k == NK_DefNode ? nt_str(nt, i, "name") : k == NK_SymbolNode ? nt_str(nt, i, "value") : NULL;
+    for (int n = 0; nm && names[n]; n++) if (sp_streq(nm, names[n])) return 1;
+  }
+  return 0;
+}
+/* `const_get(:X, false)` on self in a class method or a class body reads self's own constant alone, where the class it
+   runs on may be one below the method's. With the name X or a local's, and the flag not `true`:
+     const_defined?(:X, false) ? const_get(:X) : raise(NameError...)
+   An own constant is the first the plain const_get finds. Not in a builtin class, whose own names const_defined? does
+   not list on self, nor where the program writes one of the methods. */
+static int scg_own_only_gets(NodeTable *nt) {
+  int n0 = nt->count, changed = 0, *parent = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), an;
+    if (!nm || !sp_streq(nm, "const_get") || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, id, "block") >= 0) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an != 2) continue;
+    NodeKind fk = nt_kind(nt, av[1]), nk = nt_kind(nt, av[0]);
+    const char *cname = sym_or_str_literal(nt, av[0]);
+    /* (a run-time name's arms take a flag of these kinds alone) */
+    if (fk == NK_TrueNode || fk == NK_SplatNode || fk == NK_KeywordHashNode ||
+        (!cname && fk != NK_FalseNode && fk != NK_NilNode && fk != NK_LocalVariableReadNode)) continue;
+    if (cname ? cname[0] < 'A' || cname[0] > 'Z' || strstr(cname, "::") != NULL : nk != NK_LocalVariableReadNode) continue;
+    if (!parent) {
+      if (scg_writes_const_methods(nt)) return 0;
+      parent = an_parent_map(nt);
+      if (!parent) return 0;
+    }
+    int owner = scg_enclosing_owner(nt, parent, id, -1);
+    if (owner < 0) owner = scg_body_owner(nt, parent, id);
+    const char *on = owner >= 0 ? scg_const_name(nt, nt_ref(nt, owner, "constant_path")) : NULL;
+    if (!on || is_builtin_class_name(on) || is_builtin_module_name(on) || is_builtin_exception_name(on) ||
+        scg_in_rebound_block(nt, parent, id)) continue;
+    int name = av[0], flag = av[1];
+    int dv[2] = { nt_clone_subtree(nt, name), flag };
+    int def = dc_call(nt, id, fwd_new_node_like(nt, id, "SelfNode"), "const_defined?", dv, 2);
+    int get = dc_call1(nt, id, fwd_new_node_like(nt, id, "SelfNode"), "const_get", name);
+    int miss = scg_raise_uninit(nt, id, cname, name);
+    int e = fwd_new_node_like(nt, id, "ElseNode");
+    nt_node_set_ref(nt, e, "statements", dc_stmts1(nt, id, miss));
+    nt_node_reset_keep_loc(nt, id, "IfNode");
+    nt_node_set_ref(nt, id, "predicate", def);
+    nt_node_set_ref(nt, id, "statements", dc_stmts1(nt, id, get));
+    nt_node_set_ref(nt, id, "subsequent", e);
+    changed = 1;
+  }
+  free(parent);
+  return changed;
+}
 int desugar_self_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int changed = scg_own_only_gets(nt), n0 = nt->count;
   int *parent = NULL;
   ScgQual q; memset(&q, 0, sizeof q);
   char *seen = NULL;

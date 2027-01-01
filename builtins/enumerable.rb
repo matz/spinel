@@ -57,9 +57,8 @@ module Enumerable
       rounds = 0
       __no_false(n, "Integer") unless nil.equal?(n)
       if n
-        raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer) || n.is_a?(Float)
         forever = false
-        rounds = n.to_i
+        rounds = __enum_count_int(n)
       end
       # (a BasicObject has no is_a?: Kernel === self keeps it from the test,
       # and its walk below raises the NoMethodError that names cycle)
@@ -95,7 +94,7 @@ module Enumerable
       end
       nil
     else
-      each
+      __cycle_enum(n)
     end
   end
 
@@ -153,7 +152,7 @@ module Enumerable
         best
       end
     else
-      n.nil? ? __enum_named(each) : __min_by_enum(n)
+      n.nil? ? __enum_named(each) : __nmin_by_enum(n, false)
     end
   end
 
@@ -190,7 +189,7 @@ module Enumerable
         best
       end
     else
-      n.nil? ? __enum_named(each) : __max_by_enum(n)
+      n.nil? ? __enum_named(each) : __nmin_by_enum(n, true)
     end
   end
 
@@ -792,23 +791,32 @@ module Enumerable
     end
   end
 
-  # The blockless min_by(n) / max_by(n) answer an Enumerator that runs the
-  # counted walk with its consumer's block; the count is checked as it runs.
-  def __min_by_enum(n)
+  # The blockless cycle answers an Enumerator that runs the rounds with its
+  # consumer's block; the count is checked as it runs.
+  def __cycle_enum(n)
     recv = self
     size = lambda do
-      recv.size
-    rescue NoMethodError => e
-      raise unless e.receiver.equal?(recv)
-      nil
+      # (an object with no size has none to count by; what its size raises is its own)
+      each = recv.respond_to?(:size) ? recv.size : nil
+      if each.nil? || each == 0
+        each
+      elsif nil.equal?(n)
+        Float::INFINITY
+      else
+        rounds = __enum_count_int(n)
+        rounds > 0 ? each * rounds : 0
+      end
     end
-    __enum_as_call(Enumerator.new(size) do |y|
-      __no_false(n, "Integer")
-      recv.__nmin_by(__enum_count_int(n), false) { |x| y.yield(x) }
-    end, recv, :min_by, n)
+    if nil.equal?(n)
+      __enum_as_call(Enumerator.new(size) { |y| recv.cycle { |x| y.yield(x) } }, recv, :cycle)
+    else
+      __enum_as_call(Enumerator.new(size) { |y| recv.cycle(n) { |x| y.yield(x) } }, recv, :cycle, n)
+    end
   end
 
-  def __max_by_enum(n)
+  # The blockless min_by(n) / max_by(n) answer an Enumerator that runs the
+  # counted walk with its consumer's block; the count is checked as it runs.
+  def __nmin_by_enum(n, rev)
     recv = self
     size = lambda do
       recv.size
@@ -816,10 +824,11 @@ module Enumerable
       raise unless e.receiver.equal?(recv)
       nil
     end
-    __enum_as_call(Enumerator.new(size) do |y|
+    walk = Enumerator.new(size) do |y|
       __no_false(n, "Integer")
-      recv.__nmin_by(__enum_count_int(n), true) { |x| y.yield(x) }
-    end, recv, :max_by, n)
+      recv.__nmin_by(__enum_count_int(n), rev) { |x| y.yield(x) }
+    end
+    rev ? __enum_as_call(walk, recv, :max_by, n) : __enum_as_call(walk, recv, :min_by, n)
   end
 
   # min_by(n) / max_by(n)'s cut, CRuby's nmin_filter: a quickselect over the

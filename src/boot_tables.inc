@@ -16,7 +16,7 @@ static const char *const sp_gen_boot_builtins_encoding_converter[] = {
   "c:Encoding::Converter", "c:Spinel__Econv"
 };
 static const char *const sp_gen_boot_builtins_enumerable[] = {
-  "l:__drop_while_enum", "l:__max_by_enum", "l:__min_by_enum", "l:__nmin_by", "l:__nmin_cmp_fail",
+  "l:__cycle_enum", "l:__drop_while_enum", "l:__nmin_by", "l:__nmin_by_enum", "l:__nmin_cmp_fail",
   "l:__nmin_filter", "l:__nmin_sort", "l:__no_false", "l:__take_while_enum", "m:all?", "m:any?",
   "m:count", "m:cycle", "m:drop_while", "m:each_with_index", "m:each_with_object", "m:filter_map",
   "m:find", "m:find_index", "m:flat_map", "m:grep", "m:grep_v", "m:group_by", "m:inject",
@@ -29,32 +29,32 @@ static const char *const sp_gen_boot_builtins_enumerator[] = {
   "l:__enumw_map", "l:__enumw_reject", "l:__enumw_select", "l:__enumw_sort_by",
   "l:__enumw_str_bytes_with_index", "l:__enumw_str_chars_with_index",
   "l:__enumw_str_codepoints_with_index", "l:__enumw_str_lines_with_index", "l:__enumw_sum0",
-  "l:__enumw_sum1", "l:__enumw_uniq", "l:__enumw_with_index", "l:__enumw_zip0",
-  "l:__enumw_zip0_any", "l:__enumw_zip0_safe", "l:__enumw_zip1", "l:__quantc_all", "l:__quantc_any",
-  "l:__quantc_none", "l:__quantc_one", "l:__strw_chain_all", "l:__strw_chain_all_p",
-  "l:__strw_chain_any", "l:__strw_chain_any_p", "l:__strw_chain_find", "l:__strw_chain_find_index",
-  "l:__strw_chain_find_index_of", "l:__strw_chain_first", "l:__strw_chain_first_n",
-  "l:__strw_chain_include", "l:__strw_chain_none", "l:__strw_chain_none_p", "l:__strw_chain_one",
-  "l:__strw_chain_one_p", "l:__strw_chain_take_while", "l:__strw_chain_walk", "l:__strw_chars_all",
-  "l:__strw_chars_all_p", "l:__strw_chars_any", "l:__strw_chars_any_p", "l:__strw_chars_find",
-  "l:__strw_chars_find_index", "l:__strw_chars_find_index_of", "l:__strw_chars_first",
-  "l:__strw_chars_first_n", "l:__strw_chars_include", "l:__strw_chars_none",
-  "l:__strw_chars_none_p", "l:__strw_chars_one", "l:__strw_chars_one_p",
-  "l:__strw_chars_take_while", "l:__strw_chars_wi_all", "l:__strw_chars_wi_any",
-  "l:__strw_chars_wi_find", "l:__strw_chars_wi_find_index", "l:__strw_chars_wi_none",
-  "l:__strw_chars_wi_one", "l:__strw_chars_wi_take_while"
+  "l:__enumw_sum1", "l:__enumw_sum_splat", "l:__enumw_uniq", "l:__enumw_with_index",
+  "l:__enumw_zip0", "l:__enumw_zip0_any", "l:__enumw_zip0_safe", "l:__enumw_zip1", "l:__quantc_all",
+  "l:__quantc_any", "l:__quantc_none", "l:__quantc_one", "l:__strw_chain_all",
+  "l:__strw_chain_all_p", "l:__strw_chain_any", "l:__strw_chain_any_p", "l:__strw_chain_find",
+  "l:__strw_chain_find_index", "l:__strw_chain_find_index_of", "l:__strw_chain_first",
+  "l:__strw_chain_first_n", "l:__strw_chain_include", "l:__strw_chain_none",
+  "l:__strw_chain_none_p", "l:__strw_chain_one", "l:__strw_chain_one_p",
+  "l:__strw_chain_take_while", "l:__strw_chain_walk", "l:__strw_chars_all", "l:__strw_chars_all_p",
+  "l:__strw_chars_any", "l:__strw_chars_any_p", "l:__strw_chars_find", "l:__strw_chars_find_index",
+  "l:__strw_chars_find_index_of", "l:__strw_chars_first", "l:__strw_chars_first_n",
+  "l:__strw_chars_include", "l:__strw_chars_none", "l:__strw_chars_none_p", "l:__strw_chars_one",
+  "l:__strw_chars_one_p", "l:__strw_chars_take_while", "l:__strw_chars_wi_all",
+  "l:__strw_chars_wi_any", "l:__strw_chars_wi_find", "l:__strw_chars_wi_find_index",
+  "l:__strw_chars_wi_none", "l:__strw_chars_wi_one", "l:__strw_chars_wi_take_while"
 };
 static const char *const sp_gen_boot_builtins_enumerator_lazy[] = {
   "l:__sp_absent", "l:__sp_ary", "l:__sp_count", "l:__sp_init", "l:__sp_int_range?",
-  "l:__sp_not_lazy", "l:__sp_of", "l:__sp_run", "l:__sp_stage", "l:__sp_walked", "l:__sp_zip_at",
-  "l:__sp_zip_source", "m:+", "m:chunk", "m:chunk_while", "m:collect", "m:collect_concat",
-  "m:compact", "m:cycle", "m:drop", "m:drop_while", "m:each", "m:each_cons", "m:each_entry",
-  "m:each_slice", "m:each_with_index", "m:each_with_object", "m:eager", "m:entries", "m:filter",
-  "m:filter_map", "m:find_all", "m:first", "m:flat_map", "m:force", "m:grep", "m:grep_v",
-  "m:inspect", "m:is_a?", "m:kind_of?", "m:lazy", "m:map", "m:next", "m:next_values", "m:peek",
-  "m:peek_values", "m:reject", "m:reverse_each", "m:rewind", "m:select", "m:size", "m:slice_after",
-  "m:slice_before", "m:slice_when", "m:take", "m:take_while", "m:to_a", "m:uniq", "m:with_index",
-  "m:with_object", "m:zip"
+  "l:__sp_not_lazy", "l:__sp_of", "l:__sp_place", "l:__sp_run", "l:__sp_stage", "l:__sp_walked",
+  "l:__sp_zip_at", "l:__sp_zip_source", "m:+", "m:chunk", "m:chunk_while", "m:collect",
+  "m:collect_concat", "m:compact", "m:cycle", "m:drop", "m:drop_while", "m:each", "m:each_cons",
+  "m:each_entry", "m:each_slice", "m:each_with_index", "m:each_with_object", "m:eager", "m:entries",
+  "m:filter", "m:filter_map", "m:find_all", "m:first", "m:flat_map", "m:force", "m:grep",
+  "m:grep_v", "m:inspect", "m:is_a?", "m:kind_of?", "m:lazy", "m:map", "m:next", "m:next_values",
+  "m:peek", "m:peek_values", "m:reject", "m:reverse_each", "m:rewind", "m:select", "m:size",
+  "m:slice_after", "m:slice_before", "m:slice_when", "m:take", "m:take_while", "m:to_a", "m:uniq",
+  "m:with_index", "m:with_object", "m:zip"
 };
 static const char *const sp_gen_boot_builtins_enumerator_produce_size[] = {
   "l:__sp_produce_size"
@@ -119,7 +119,12 @@ static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
   "c:Socket::Ifaddr", "m:getifaddrs"
 };
 static const char *const sp_gen_boot_builtins_socket_open[] = {
-  "l:__sp_socket_open"
+  "l:__sp_addrinfo_open", "l:__sp_socket_open", "l:__sp_sockets_open"
+};
+static const char *const sp_gen_boot_builtins_socket_server[] = {
+  "c:Socket::UDPSource", "l:__sp_udp_any_port", "l:__sp_udp_port", "m:accept_loop",
+  "m:tcp_server_loop", "m:udp_server_loop", "m:udp_server_loop_on", "m:udp_server_recv",
+  "m:udp_server_sockets", "m:unix_server_loop", "m:unix_server_socket"
 };
 static const char *const sp_gen_boot_builtins_system_spawn[] = {
   "l:__sp_system_spawn"
@@ -158,8 +163,8 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/did_you_mean", sp_gen_boot_builtins_did_you_mean, 1 },
   { "builtins/encoding_converter", sp_gen_boot_builtins_encoding_converter, 2 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 35 },
-  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 65 },
-  { "builtins/enumerator_lazy", sp_gen_boot_builtins_enumerator_lazy, 61 },
+  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 66 },
+  { "builtins/enumerator_lazy", sp_gen_boot_builtins_enumerator_lazy, 62 },
   { "builtins/enumerator_produce_size", sp_gen_boot_builtins_enumerator_produce_size, 1 },
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },
@@ -180,7 +185,8 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
   { "builtins/socket_ancillary_data", sp_gen_boot_builtins_socket_ancillary_data, 2 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
-  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 1 },
+  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 3 },
+  { "builtins/socket_server", sp_gen_boot_builtins_socket_server, 11 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_key_map", sp_gen_boot_builtins_weak_key_map, 1 },
@@ -197,8 +203,8 @@ static const char *const sp_gen_builtin_defs_enum[] = {
   "each_with_object", "tally", "cycle", "partition", "group_by", "min_by", "max_by", "minmax_by",
   "minmax", "filter_map", "flat_map", "count", "any?", "all?", "none?", "one?", "find", "rfind",
   "find_index", "each_with_index", "take_while", "drop_while", "__take_while_enum",
-  "__drop_while_enum", "inject", "reduce", "grep", "grep_v", "__nmin_by", "__min_by_enum",
-  "__max_by_enum", "__nmin_filter", "__nmin_sort", "__nmin_cmp_fail", "__no_false"
+  "__drop_while_enum", "inject", "reduce", "grep", "grep_v", "__nmin_by", "__cycle_enum",
+  "__nmin_by_enum", "__nmin_filter", "__nmin_sort", "__nmin_cmp_fail", "__no_false"
 };
 #define SP_GEN_BUILTIN_DEFS_ENUM_N 35
 static const char *const sp_gen_builtin_defs_integer[] = {

@@ -1400,6 +1400,17 @@ static inline int nt_pass_flag(const NodeTable *nt, int id, uint64_t flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;
 }
+/* Was the call, on a self an instance_eval block runs with, written as a bare name? Where that self answers none of the
+   name it is CRuby's NameError. (bare_miss: the mark of one that asks the classes as `self.name` does) */
+static inline int nt_bare_miss(const NodeTable *nt, int id) {
+  return nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) || nt_int(nt, id, "bare_miss", 0);
+}
+/* Is call id a `Hash[...]`: of one argument, written as its to_h until the argument's type is known (hash_brackets_desugar),
+   or read by the runtime (sp_hash_brackets_splat)? */
+static inline int nt_is_hash_brackets(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  return nm && (nt_name_is(nt, id, SYM_TO_H) ? nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) : strcmp(nm, "__hash_brackets_splat") == 0);
+}
 #ifndef SP_CODEGEN_TU
 void nt_const_id_set(NodeTable *nt, int id, int cid);
 void nt_const_id_clear(NodeTable *nt);
@@ -1532,6 +1543,19 @@ static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
 static inline const int *call_args(const NodeTable *nt, int id, int *argc) {
   return nt_call_args(nt, id, argc);
 }
+enum {
+  NT_CP_TARGET            = 1u << 0, /* accept NK_ConstantPathTargetNode */
+  NT_CP_WRITE             = 1u << 1, /* accept NK_ConstantWriteNode */
+  NT_CP_WRITTEN_NAME      = 1u << 2, /* prefer "written_name" over "name" when set */
+  NT_CP_STRIP_OBJECT      = 1u << 3, /* drop one leading "Object::" when n > 1 */
+  NT_CP_STRIP_ROOT_OBJECT = 1u << 4, /* drop repeated leading "Object::" when rooted */
+  NT_CP_PREFIX_ROOT       = 1u << 5, /* prepend "::" when rooted */
+  NT_CP_PARTIAL           = 1u << 6, /* stop at non-const prefix and truncate on overflow */
+};
+int nt_const_path_text(const NodeTable *nt, int id, char *out, size_t cap,
+                       unsigned flags, int *rooted);
+/* Same spelling in a caller-owned allocation, or NULL for an invalid path. */
+char *nt_const_path_dup(const NodeTable *nt, int id, unsigned flags, int *rooted);
 void const_path_written(const NodeTable *nt, int id, char *out, size_t cap);
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */
@@ -1710,6 +1734,21 @@ static inline int nt_argv_has_forwarding(const NodeTable *nt, const int *argv, i
    puts the keywords after the positionals, so it is the last element. */
 static inline int nt_argv_kwh(const NodeTable *nt, const int *argv, int argc) {
   return argv && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+}
+/* A socket's recv, recvfrom or recv_nonblock whose arguments the runtime
+   takes as a list, answering a boxed value: a splat among them, or more than
+   the calls emitted on their own take (a buffer, recv_nonblock's flags) */
+static inline int nt_socket_recv_list(const NodeTable *nt, const char *name, const int *argv, int argc) {
+  int nb = name && strcmp(name, "recv_nonblock") == 0;
+  if (!name || (!nb && strcmp(name, "recv") != 0 && strcmp(name, "recvfrom") != 0)) return 0;
+  return nt_argv_has_splat(nt, argv, argc) || argc - (nt_argv_kwh(nt, argv, argc) >= 0) > (nb ? 1 : 2);
+}
+/* Split trailing KeywordHashNode (if any) from positional arguments; writes
+   positional count to *pos_argc and returns the kwh node id or -1. */
+static inline int nt_argv_split_kwh(const NodeTable *nt, const int *argv, int argc, int *pos_argc) {
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (pos_argc) *pos_argc = kwh >= 0 ? argc - 1 : argc;
+  return kwh;
 }
 /* Value node for keyword `kname` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */

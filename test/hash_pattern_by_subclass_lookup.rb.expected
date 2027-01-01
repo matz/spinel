@@ -1,0 +1,39 @@
+key? no
+key? a
+"own a"
+key? b
+"own b"
+key? a
+false
+key? no
+false
+key? a
+key? b
+true
+Haa
+"1!"
+1
+{}
+"1!"
+2
+5
+"3!"
+"3!"
+true
+"n"
+3
+"n"
+false
+NoMatchingPatternKeyError
+[:z]
+false
+false
+1
+"44"
+""
+"11"
+[:x, 1]
+[:t, :y]
+[:x, 2]
+:none
+:none

@@ -145,10 +145,11 @@ static void emit_int_bit_recv(Compiler *c, int recv, TyKind rt, const char *conv
    with a box or nil takes this too. */
 void emit_value_identity(Compiler *c, int recv, int arg, Buf *b) {
   int operand[2] = { recv, arg }, t[2];
+  int arg_alloc = operand_may_allocate(c, arg) ||
+                  (repr_box_allocates(c, repr_of(c, arg)) && !repr_frozen_literal(c, arg));
   buf_puts(b, "({ ");
   for (int i = 0; i < 2; i++)
-    t[i] = hold_operand(c, operand[i], TY_POLY, 1, ++g_tmp,
-                        i == 0 && operand_may_allocate(c, arg), " ", b);
+    t[i] = hold_operand(c, operand[i], TY_POLY, 1, ++g_tmp, i == 0 && arg_alloc, " ", b);
   buf_printf(b, "sp_poly_equal(_t%d, _t%d); })", t[0], t[1]);
 }
 
@@ -1359,8 +1360,7 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     oint_lift_open(c, id, TY_INT, b);
     /* (the receiver held rooted across an operand that may allocate, as
        the ordered operators hold it) */
-    int a0 = nt_paren_single(c->nt, argv[0]);
-    if (a0 >= 0 && nt_kind(c->nt, a0) == NK_CallNode) {
+    if (operand_may_allocate(c, argv[0])) {
       int tr = ++g_tmp;
       buf_printf(b, "({ __auto_type _t%d = (", tr); emit_expr(c, recv, b);
       buf_printf(b, "); SP_GC_ROOT(_t%d); int _t%d = sp_str_cmp_bytes(_t%d, ", tr, tc, tr); emit_expr(c, argv[0], b);
@@ -1675,10 +1675,9 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       free(rb.p);
       return 1;
     }
-    /* A receiver that is a fresh String ahead of an allocating call operand:
+    /* A receiver that is a fresh String ahead of an allocating operand:
        root the receiver while the operand runs. */
-    int a0 = nt_paren_single(c->nt, argv[0]);
-    if (a0 >= 0 && nt_kind(c->nt, a0) == NK_CallNode) {
+    if (operand_may_allocate(c, argv[0])) {
       int tr = ++g_tmp;
       buf_printf(b, "({ __auto_type _t%d = (", tr); emit_expr(c, recv, b);
       buf_printf(b, "); SP_GC_ROOT(_t%d); (%s(_t%d, ", tr, nilchk ? "sp_str_rel_bytes" : "sp_str_cmp_bytes", tr);
@@ -2414,8 +2413,11 @@ static int emit_op_not_arm(Compiler *c, int id, const NodeTable *nt, int recv, T
 
 static int emit_op_cmp_arm(Compiler *c, int id, int recv, int arg0, TyKind rt, Buf *b) {
   int cid = ty_object_class(rt);
+  /* (a super that reaches Object's `<=>` is no overridden call: dispatched it
+     would run the method it is in again) */
   if (comp_ty_value_obj(c, rt) || cplan_has_method(c, id, cid, "<=>", 0) ||
-      cplan_overridden(c, cid, "<=>", 0) || comp_native_method_find(c, cid, "<=>", 1, 0) >= 0)
+      (!cplan_builtin_call(c, id) && cplan_overridden(c, cid, "<=>", 0)) ||
+      comp_native_method_find(c, cid, "<=>", 1, 0) >= 0)
     return 0;
   const ClassInfo *rci = &c->classes[cid];
   Repr a0r = repr_of(c, arg0);
@@ -2608,7 +2610,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     break;
   case OPK_EVEN_P:
   case OPK_ODD_P:
-    if (rt == TY_POLY && argc == 0 && repr_of(c, id).kind != RK_BOXED) {
+    if (rt == TY_POLY && argc == 0 && repr_of(c, id).kind != RK_BOXED && !cplan_recv_all_own(c, id, name)) {
       buf_puts(b, "sp_poly_parity_p("); emit_expr(c, recv, b);
       buf_printf(b, ", \"%s\", %d)", name, ok == OPK_ODD_P);
       return 1;

@@ -84,6 +84,12 @@ done;
 "$SPINEL" -I test/require_load_path test/require_load_path/main.rb -o "$tmp/lp" >"$tmp/lp.out" 2>&1 &&
   "$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected ||
   { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; };
+# a load of a name that a relative -I finds is that file, not one of the same path beside the program
+sp=$(cd "$(dirname "$SPINEL")" && pwd)/$(basename "$SPINEL")
+(mkdir -p "$tmp/relload/lib" "$tmp/relload/app/lib" && cd "$tmp/relload" && echo 'puts "root"' >lib/zz_rel.rb &&
+ echo 'puts "beside"' >app/lib/zz_rel.rb && echo 'load "zz_rel.rb"' >app/main.rb &&
+ "$sp" -Ilib app/main.rb -o "$tmp/relbin" >"$tmp/relload.out" 2>&1) && [ "$("$tmp/relbin")" = "root" ] ||
+  { echo "cli-opts-test: FAIL (a load through a relative -I ran another file)"; ok=0; }
 "$SPINEL" -I . test/include_guarded_hook_beside_gem.rb -o "$tmp/ownbi" >"$tmp/ownbi.out" 2>&1 &&
   "$tmp/ownbi" >"$tmp/ownbi.txt" && cmp -s "$tmp/ownbi.txt" test/include_guarded_hook_beside_gem.rb.expected ||
   { echo "cli-opts-test: FAIL (the compiler's builtins/ files, found through an -I of its own directory, were taken for the program's)"; ok=0; };
@@ -229,5 +235,19 @@ for f in "--emit-rbs --emit-types" "--emit-types --emit-symbol-map" "--emit-symb
   [ ! -e "$tmp/both.out" ] && grep -q 'cannot be combined' "$tmp/both.err" ||
     { echo "cli-opts-test: FAIL ($f wrote a file or refused without saying why)"; ok=0; };
 done;
+# an unoptimised build's fibers have room for frames many times -O2's
+cat > "$tmp/fiberstack.rb" <<'RUBY'
+def deep(n)
+  a = [n, n + 1, n + 2, n + 3]
+  return a.sum if n == 0
+  deep(n - 1) + a[1]
+end
+p Thread.new { deep(5000) }.value
+RUBY
+if [ "$(getconf LONG_BIT 2>/dev/null)" = 64 ]; then
+  "$SPINEL" -O 0 "$tmp/fiberstack.rb" -o "$tmp/fiberstack" >"$tmp/fs.out" 2>&1 &&
+    [ "$(env -u SPINEL_FIBER_STACK "$tmp/fiberstack" 2>"$tmp/fs.err")" = 12507506 ] ||
+    { echo "cli-opts-test: FAIL (a thread 5000 calls deep at -O 0)"; sed -n 1,3p "$tmp/fs.out" "$tmp/fs.err"; ok=0; };
+fi;
 rm -rf "$tmp";
 [ $ok = 1 ] && echo "cli-opts-test: pass" || exit 1

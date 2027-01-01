@@ -120,11 +120,22 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
   buf_puts(b, "));");
   return 1;
 }
+/* Is argument arg keywords that may be none at all, `**h`, which then pass no argument? */
+int arg_may_be_no_keywords(Compiler *c, int arg) {
+  return nt_kind(c->nt, arg) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, arg) && !kwh_never_empty(c->nt, arg);
+}
 /* argv[first..] gathered into a new rooted PolyArray _t<t>, a splat spread */
 void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b) {
   emit_root_new(b, "sp_PolyArray", t, " ");
   for (int k = first; k < argc; k++) {
     if (emit_poly_concat_splat(c, t, argv[k], b)) { buf_puts(b, " "); continue; }
+    if (arg_may_be_no_keywords(c, argv[k])) {
+      int h = ++g_tmp;
+      buf_printf(b, "{ sp_RbVal _t%d = ", h);
+      emit_boxed(c, argv[k], b);
+      buf_printf(b, "; if (sp_poly_length(_t%d)) sp_PolyArray_push(_t%d, _t%d); } ", h, t, h);
+      continue;
+    }
     buf_printf(b, "sp_PolyArray_push(_t%d, ", t);
     emit_boxed(c, argv[k], b);
     buf_puts(b, "); ");
@@ -986,6 +997,8 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
           nt_is_const_ref_kind(nt_kind(nt, recv)) &&
           nt_name_is(nt, recv, SYM_KERNEL)))
       return 0;
+    /* (a class of the program's named Kernel, in another class, has its own) */
+    if (recv >= 0 && !const_recv_builtin_name(c, recv)) return 0;
     /* a bare sleep, and sleep(nil), sleep until Thread#wakeup */
     if (argc == 0) { buf_puts(b, "(sp_sleep_forever(), (sp_int)0)"); return 1; }
     Repr sr = repr_of(c, argv[0]);
@@ -1243,7 +1256,14 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        own name, which no call site writes: the scope's) */
     if (mn && mn[0] && op == KINT_CALLEE) {
       const char *base = s->def_node >= 0 && !s->alias_of ? nt_str(c->nt, s->def_node, "cond_base") : NULL;
-      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base ? base : comp_scope_user_name(s)));
+      if (!base) base = comp_scope_user_name(s);
+      /* A spliced body has no function prologue. Its lexical call site
+         supplies the alias, even inside another method's yielded block. */
+      int mi = (int)(s - c->scopes), site = inline_splice_call_for(mi);
+      if (site >= 0) {
+        const char *alias = cplan_callee_name(c, mi, nt_str(nt, site, "name"));
+        buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, alias ? alias : base));
+      } else buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base));
     } else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
     else buf_puts(b, "sp_box_nil()");
     return 1;
@@ -2077,6 +2097,18 @@ int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* A definer whose value a class body reads, `id`, neither runs the program's method_added nor sees that its class is
+   frozen: NotImplementedError ahead of its value there. 0 outside a class body. (A method body's definer is refused
+   by the analysis.) */
+static int emit_value_definer_refusal(Compiler *c, int id, Buf *b) {
+  int cls = self_class_body(c, id);
+  if (cls < 0) return 0;
+  int hook = elab_names_method(c, "method_added") || elab_names_method(c, "singleton_method_added");
+  if (!hook) buf_printf(b, "if (sp_class_frozen_id(%d)) ", cls);
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: a method definition whose value is read is not supported %s\"); ",
+             hook ? "in a program that may define method_added" : "on a frozen class");
+  return 1;
+}
 int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
   if (cplan_kernel_row(c, id, name)) {
@@ -2101,47 +2133,105 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (vk) {
       vis_word_call(nt, id, &vskip);   /* (a sent word's names past the name it sends) */
       argv += vskip, argc -= vskip;
-      /* (one that names a method the class has none of raises NameError where it runs, as its statement does) */
-      Buf wb; memset(&wb, 0, sizeof wb);
-      if ((cw = emit_vis_word_absent(c, id, 0, &wb)) || (cw = emit_vis_cell_write(c, id, &wb))) buf_printf(b, "(%s, ", wb.p);
-      free(wb.p);
-    }
-    if (vk == VIS_DECL_NIL) buf_puts(b, "0");
-    else if (vk == VIS_DECL_SELF) {
-      Scope *sc = g_cg.self.class_body_id < 0 ? comp_scope_of(c, id) : NULL;
-      int rv = nt_ref(nt, id, "receiver");
-      if (sc && sc->is_cmethod && sc->class_id >= 0 && (sc->yields || cmethod_takes_self_cls(c, sc)) &&
-          (rv < 0 || nt_kind(nt, rv) == NK_SelfNode))
-        buf_puts(b, cmethod_self_cls(c, sc));
-      else
-        buf_printf(b, "((sp_Class){%d})", vis_decl_class(c, id));
-    }
-    else if (vk == VIS_DECL_STR) emit_expr(c, argv[0], b);
-    else if (vk == VIS_DECL_SYM) {
-      const char *vn = nt_kind(nt, argv[0]) == NK_DefNode ? nt_str(nt, argv[0], "name")
-                                                          : nt_str(nt, argv[0], "value");
-      buf_printf(b, "((sp_sym)%d)", comp_sym_intern(c, vn ? vn : ""));
-    }
-    else if (vk == VIS_DECL_ARRAY) {
-      int en = argc; const int *ev = argv;
-      if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode) ev = nt_arr(nt, argv[0], "elements", &en);
-      int ta = ++g_tmp;
-      buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
-      for (int i = 0; i < en; i++) {
-        const char *vn = nt_kind(nt, ev[i]) == NK_DefNode ? nt_str(nt, ev[i], "name")
-                                                          : nt_str(nt, ev[i], "value");
-        if (nt_kind(nt, ev[i]) == NK_StringNode) {
-          buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
-          emit_boxed(c, ev[i], b);
-          buf_puts(b, ");");
+      if (argc == 1 && attr_decl_call(c, argv[0])) {
+        Buf wb = {0}, no = {0};
+        int refuse = emit_value_definer_refusal(c, id, &no);
+        if (refuse) buf_printf(b, "({ %s", no.p);
+        free(no.p);
+        cw = emit_vis_word_absent(c, id, 0, &wb) || emit_vis_cell_write(c, id, &wb);
+        if (cw) {
+          int ta = ++g_tmp;
+          buf_printf(b, "({ sp_PolyArray *_t%d = ", ta);
+          emit_expr(c, argv[0], b);
+          buf_printf(b, "; (void)(%s); _t%d; })", wb.p, ta);
         }
-        else
-          buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", ta, comp_sym_intern(c, vn ? vn : ""));
+        else emit_expr(c, argv[0], b);
+        if (refuse) buf_puts(b, "; })");
+        free(wb.p);
+        return 1;
       }
-      buf_printf(b, " _t%d; })", ta);
+      Buf pre = {0};
+      for (int i = 0; i < argc; i++) {
+        if (!dm_decl_call(c, argv[i])) continue;
+        if (!pre.len) emit_value_definer_refusal(c, id, &pre);
+        emit_env_store(c, argv[i], &pre, 0);
+        Buf dw = {0};
+        if (emit_vis_cell_write(c, argv[i], &dw)) buf_printf(&pre, "%s; ", dw.p);
+        free(dw.p);
+      }
+      /* (one that names a method the class has none of raises NameError where it runs, as its statement does) */
+      Buf wb = {0};
+      cw = emit_vis_word_absent(c, id, 0, &wb) || emit_vis_cell_write(c, id, &wb);
+      if (pre.len) {
+        buf_printf(b, "({ %s", pre.p);
+        if (cw) buf_printf(b, "(void)(%s); ", wb.p);
+      }
+      else if (cw) buf_printf(b, "(%s, ", wb.p);
+      free(wb.p);
+      if (vk == VIS_DECL_NIL) buf_puts(b, "0");
+      else if (vk == VIS_DECL_SELF) {
+        Scope *sc = g_cg.self.class_body_id < 0 ? comp_scope_of(c, id) : NULL;
+        int rv = nt_ref(nt, id, "receiver");
+        if (sc && sc->is_cmethod && sc->class_id >= 0 && (sc->yields || cmethod_takes_self_cls(c, sc)) &&
+            (rv < 0 || nt_kind(nt, rv) == NK_SelfNode))
+          buf_puts(b, cmethod_self_cls(c, sc));
+        else
+          buf_printf(b, "((sp_Class){%d})", vis_decl_class(c, id));
+      }
+      else if (vk == VIS_DECL_STR) emit_expr(c, argv[0], b);
+      else if (vk == VIS_DECL_SYM) {
+        const char *dmn = dm_decl_call(c, argv[0]);
+        const char *vn = nt_kind(nt, argv[0]) == NK_DefNode ? nt_str(nt, argv[0], "name")
+                       : dmn ? dmn : nt_str(nt, argv[0], "value");
+        buf_printf(b, "((sp_sym)%d)", comp_sym_intern(c, vn ? vn : ""));
+      }
+      else if (vk == VIS_DECL_ARRAY) {
+        int en = argc; const int *ev = argv;
+        if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode) ev = nt_arr(nt, argv[0], "elements", &en);
+        int ta = ++g_tmp;
+        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
+        for (int i = 0; i < en; i++) {
+          const char *dmn = dm_decl_call(c, ev[i]);
+          const char *vn = nt_kind(nt, ev[i]) == NK_DefNode ? nt_str(nt, ev[i], "name")
+                         : dmn ? dmn : nt_str(nt, ev[i], "value");
+          if (nt_kind(nt, ev[i]) == NK_StringNode) {
+            buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
+            emit_boxed(c, ev[i], b);
+            buf_puts(b, ");");
+          }
+          else
+            buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", ta, comp_sym_intern(c, vn ? vn : ""));
+        }
+        buf_printf(b, " _t%d; })", ta);
+      }
+      if (pre.len) buf_puts(b, "; })");
+      else if (cw) buf_puts(b, ")");
+      free(pre.p);
+      return 1;
     }
-    if (cw) buf_puts(b, ")");
-    if (vk) return 1;
+  }
+
+  /* `r = define_method(:m) { ... }` or `c && define_method(:m) { ... }`:
+     the method scope was registered at analysis time; store any captured
+     environment, write any inline version or visibility cells, and return
+     the method name as a Symbol. */
+  {
+    const char *dmn = dm_decl_call(c, id);
+    if (dmn) {
+      Buf envb = {0}, wb = {0};
+      emit_value_definer_refusal(c, id, &envb);
+      emit_env_store(c, id, &envb, 0);
+      int cw = emit_vis_cell_write(c, id, &wb);
+      if (envb.len || cw) {
+        buf_puts(b, "({ ");
+        if (envb.len) buf_puts(b, envb.p);
+        if (cw) buf_printf(b, "%s; ", wb.p);
+        buf_printf(b, "((sp_sym)%d); })", comp_sym_intern(c, dmn));
+      }
+      else buf_printf(b, "((sp_sym)%d)", comp_sym_intern(c, dmn));
+      free(envb.p); free(wb.p);
+      return 1;
+    }
   }
 
   /* `r = attr_accessor :a` in a class body: the definitions were made at
@@ -2159,7 +2249,12 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     uint8_t ak = KERNEL_OP_FIND(k_attr_ops, name);
     if (!ak) ak = KATTR_READ;
     int ta = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
+    Buf wb = {0};
+    int cw = emit_vis_cell_write(c, id, &wb);
+    buf_printf(b, "({ ");
+    if (cw) buf_printf(b, "%s; ", wb.p);
+    free(wb.p);
+    buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
     for (int i = 0; i < argc; i++) {
       const char *an = nt_str(nt, argv[i], "value");
       if (!an) an = "";

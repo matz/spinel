@@ -1,3 +1,4 @@
+# spinel: not-cruby -- GC.stat[:full_runs] and [:old_bytes] are Spinel's own counters; CRuby has neither
 # The adaptive full-cycle interval bounds the TIME between full sweeps and
 # nothing bounded the SPACE. Once the cadence has ratcheted up, a phase that
 # promotes heavily piles garbage onto an old list nothing walks: full_runs
@@ -29,5 +30,5 @@ end
 # full=8 and old at 5.9 MB against a live set of about 1 MB.
 g = GC.stat
 puts "live set: " + retained.length.to_s
-puts "full sweeps kept running: " + (g["full_runs"] > 6 ? "yes" : "no")
-puts "old generation bounded: " + (g["old_bytes"] < 10_000_000 ? "yes" : "no")
+puts "full sweeps kept running: " + (g[:full_runs] > 6 ? "yes" : "no")
+puts "old generation bounded: " + (g[:old_bytes] < 10_000_000 ? "yes" : "no")

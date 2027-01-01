@@ -528,6 +528,9 @@ SHARE_TESTS = $(wildcard test/share/*.rb test/share_strings_*.rb) \
 ifneq ($(FFI_AVAILABLE),yes)
 SHARE_SKIP = test/share/share_strings_fiddle.rb packages/ffi/test/%.rb packages/fiddle/test/%.rb
 endif
+ifneq ($(OPENSSL_AVAILABLE),yes)
+SHARE_SKIP += packages/openssl/test/%.rb
+endif
 # The test/rbs-seed programs that have an .expected (their CRuby answer) run
 # under the flag too, with their signatures (--rbs test/rbs-seed/sig, added by
 # tools/share_strings_one.sh): a seed pins a slot's type, so the inferred
@@ -537,11 +540,17 @@ endif
 # answers wrongly or refuses today is listed in RBS_SEED_SHARE_SKIP, with a
 # comment naming the bug it waits on. The programs are only discovered when
 # vendor/rbs is fetched, as for rbs-seed-test.
+RBS_SEED_SQLITE = $(shell grep -l '^\# spinel: rbs-seed-check-sqlite3$$' test/rbs-seed/*.rb)
 RBS_SEED_SHARE_SKIP =
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
 RBS_SEED_SHARE_TESTS =
 else
 RBS_SEED_SHARE_NO = $(shell grep -l '^\# spinel: rbs-seed-no-share$$' test/rbs-seed/*.rb)
+ifneq ($(SQLITE3_AVAILABLE),yes)
+RBS_SEED_SHARE_NO += $(RBS_SEED_SQLITE)
+else
+share-strings-test: | packages/sqlite3/build/cext/complete
+endif
 RBS_SEED_SHARE_TESTS = $(foreach t,$(filter-out $(RBS_SEED_SHARE_SKIP) $(RBS_SEED_SHARE_NO),$(wildcard test/rbs-seed/*.rb)),$(if $(wildcard $(t:.rb=.expected)),$(t)))
 endif
 # Each program runs in tools/share_strings_one.sh, one per core: one after
@@ -1662,6 +1671,11 @@ rbs-seed-test:
 	+@$(MAKE) --no-print-directory rbs-seed-test
 else
 RBS_SEED_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-check$$' test/rbs-seed/*.rb)) contradicted_returns
+ifeq ($(SQLITE3_AVAILABLE),yes)
+RBS_SEED_SQLITE_CASES := $(patsubst test/rbs-seed/%.rb,%,$(RBS_SEED_SQLITE))
+RBS_SEED_CHECKS += $(RBS_SEED_SQLITE_CASES)
+$(addprefix build/rbs-seed-results/,$(addsuffix .res,$(RBS_SEED_SQLITE_CASES))): | packages/sqlite3/build/cext/complete
+endif
 RBS_SEED_RUN_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-run$$' test/rbs-seed/*.rb))
 RBS_SEED_RESULTS := $(patsubst %,build/rbs-seed-results/%.res,$(RBS_SEED_CHECKS)) \
                     $(patsubst %,build/rbs-seed-results/%.run,$(RBS_SEED_RUN_CHECKS))

@@ -57,8 +57,10 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   if (!fx_builtin_call_1(r, plain, argc, argv, NULL, &t)) t = fx_send(r, plain, argc, argv);
   SP_GC_ROOT_RBVAL(t);
   const char *ts = sp_poly_recv_s(t, name);
-  int changed = !sp_str_eq(s, ts);
-  if (changed) sp_poly_str_become(r, ts);
+  /* tr! can change the coderange or encoding without changing any bytes. */
+  int translate = FX_IS("tr!") || FX_IS("tr_s!");
+  int changed = translate ? sp_str_tr_hit : !sp_str_eq(s, ts);
+  if (changed) sp_poly_str_become_ex(r, ts, translate);
   /* succ!, next! and reverse! answer self in any case */
   int self = FX_IS("succ!") || FX_IS("next!") || FX_IS("reverse!");
   *out = changed || self ? r : sp_box_nil();
@@ -664,7 +666,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("getbyte")) { *out = sp_poly_getbyte(r, sp_poly_arg_int_chk(a)); return 1; }
     /* scrub(repl) and scrub!(repl): the invalid byte sequences replaced */
     if (FX_IS("scrub") || FX_IS("scrub!")) {
-      const char *rep = sp_str_scrub_repl(sp_poly_arg_str_chk(a));
+      const char *rep = sp_poly_arg_str_chk(a);
       SP_GC_ROOT_STR(rep);
       if (FX_IS("scrub")) { *out = sp_box_str_new(sp_str_scrub(sp_poly_recv_s(r, name), rep)); return 1; }
       const char *s = fx_str_mut(r, name);
@@ -762,9 +764,12 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     if (FX_IS("setbyte")) {
-      const char *s = fx_str_mut(r, name);
-      sp_int b8 = sp_poly_arg_int_chk(b);
-      sp_poly_str_become(r, sp_str_setbyte_cow(s, sp_poly_arg_int_chk(a), b8));
+      /* Either conversion can freeze or resize the receiver. Check it
+         and resolve negative offsets against the resulting String. */
+      sp_int index = sp_poly_arg_int_chk(a);
+      sp_int byte = sp_poly_arg_int_chk(b);
+      fx_str_mut(r, name);
+      sp_String_setbyte(sp_poly_recv_strbuf(r, name), index, byte);
       *out = b;
       return 1;
     }

@@ -378,16 +378,19 @@ typedef sp_int sp_sym;
 typedef struct{sp_int first;sp_int last;sp_int excl;sp_int step;sp_float fend;unsigned char fe;unsigned char unfrozen;unsigned char nobeg;unsigned char noend;}sp_Range;
 #define SP_RANGE_NO_BEGIN ((sp_int)INTPTR_MIN)
 #define SP_RANGE_NO_END   ((sp_int)INTPTR_MAX)
-/* A Float range (1.0..3.0): endpoints kept as sp_float so cover?/include?/begin/
-   end are exact (an int-backed sp_Range truncated them). Iteration is a TypeError
-   in Ruby (only #step traverses a Float range), so no step/iteration state here.
-   beginless/endless ends use -HUGE_VAL / +HUGE_VAL. */
+/* The Float projections serve #step. For an Integer side its word is
+   authoritative: a double cannot distinguish adjacent integers past 2^53. */
 /* `omitted` records which bound was WRITTEN as absent (`(..5.0)`, `(1.0..)`),
    as opposed to an explicit infinity (`1..Float::INFINITY`): both are +/-HUGE_VAL
    in the value, and only #inspect / #to_s tell them apart -- CRuby prints
    "1.0.." for the first and "1.0..Infinity" for the second (#3670).
    bit 1 = begin omitted, bit 2 = end omitted. */
-typedef struct{sp_float first;sp_float last;sp_int excl;unsigned char omitted;unsigned char unfrozen;}sp_FloatRange;
+typedef struct {
+  sp_float first, last;
+  sp_int int_first, int_last;
+  sp_int excl;
+  unsigned char omitted, unfrozen;
+} sp_FloatRange;
 #define SP_FRANGE_NO_BEGIN 1
 #define SP_FRANGE_NO_END   2
 /* A mixed literal (1.5..5) is a Float range whose END was written as an
@@ -674,6 +677,7 @@ typedef struct{void**data;sp_int len;sp_int cap;void(*scan_elem)(void*);int32_t 
 #define SP_PTR_ELEM_OBJ      1   /* user objects, elem_cls = the static class (-1: read each object's own) */
 #define SP_PTR_ELEM_INT_ROWS 2   /* sp_IntArray rows (Array[Array[Integer]]) */
 #define SP_PTR_ELEM_FLT_ROWS 3   /* sp_FloatArray rows (Array[Array[Float]]) */
+#define SP_PTR_ELEM_STR_ROWS 4   /* sp_StrArray rows (Array[Array[String]]) */
 /* the element of a String Array (and a String Hash's value): the handle
    (SP_SEB spells the bytes face) */
 /* the shared String handle (sp_string.h) */
@@ -685,6 +689,8 @@ struct sp_String_s {
   unsigned temporarily_locked : 1;
   unsigned copy_on_intern : 1; /* the frozen Symbol conversion keeps its own identity */
   unsigned ascii_name : 1; /* US-ASCII name in the frozen String table */
+  unsigned char coderange_unknown; /* packed or retagged bytes not yet scanned */
+  unsigned char valid_nonascii; /* valid coderange even when the bytes alone disagree */
 };
 /* A frozen literal is one static String object: a GC header and the handle,
    beside its static bytes ([sp_str_hdr][0xf1][bytes][NUL]), whose header
@@ -710,7 +716,7 @@ typedef struct sp_StringLiteral { sp_gc_hdr g; struct sp_String_s s; } sp_String
 /* The constant initializer of literal object `o` over its bytes `d`, `len`
    bytes long: a static's initializer cannot be a function's answer. */
 #define SP_STRING_LITERAL_INIT(o, d, len) \
-  { { .next = &(o).g, .frozen = 1, .pinned = 1, .old = 1 }, { (char *)(d), (len), (len) + 1, 0, 0, 0, 0 } }
+  { { .next = &(o).g, .frozen = 1, .pinned = 1, .old = 1 }, { (char *)(d), (len), (len) + 1, 0, 0, 0, 0, 0 } }
 typedef struct sp_String_s *sp_strelem;
 /* head: the slots a shift stepped past (SP_ARR_BUF, above) */
 typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head;sp_strelem inline_data[SP_STRARR_INLINE];}sp_StrArray;
@@ -850,18 +856,5 @@ void sp_sig_blocking_raise(void);
 #define SP_SIG_BLOCKING(expr) \
   __extension__ ({ sp_sig_async_ok++; if (sp_sig_default_pending[0] | sp_sig_default_pending[1]) sp_sig_blocking_raise(); \
                    __typeof__(expr) _sp_sb_r = (expr); sp_sig_async_ok--; _sp_sb_r; })
-/* SP_SIG_BLOCKING for a bare system call that SA_RESTART resumes and that
-   moves no bytes (open(2) of a FIFO, flock(2)), at a site whose collectable
-   values are all rooted: in a program with no trap thread a trap proc runs
-   from the handler while the call waits, as CRuby's runs on the EINTR its
-   handler gives the call, and the call goes on after it. A delivery
-   recorded before the call runs as it begins. Not for a C library call
-   that may allocate or hold a lock around the wait (fopen, stdio reads,
-   getaddrinfo): the proc would run inside it. (lib/sp_cold.c) */
-extern volatile int sp_sig_trap_inline;
-void sp_sig_trap_inline_begin(void);
-#define SP_SIG_TRAPWAIT(expr) \
-  __extension__ ({ sp_sig_trap_inline_begin(); \
-                   __typeof__(expr) _sp_tw_r = SP_SIG_BLOCKING(expr); sp_sig_trap_inline--; _sp_tw_r; })
 
 #endif

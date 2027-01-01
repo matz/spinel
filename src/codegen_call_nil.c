@@ -207,6 +207,13 @@ static void nil_operands_add(NilOperands *o, int v, TyKind t) {
   }
   o->node[o->n] = v; o->ty[o->n] = t; o->n++;
 }
+
+/* An argument can prevent the call without mutating anything: a scalar
+   operation can raise, or the argument can return, break or next. Use the
+   same test for operands held before dispatch and the remainder on nil. */
+static int nil_target_must_run(Compiler *c, int v) {
+  return subtree_has_side_effect(c, v) || operand_op_may_raise(c, v) || an_subtree_has_local_jump(c->nt, v);
+}
 static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands *o) {
   const NodeTable *nt = c->nt;
   /* a `*` or `**` operand is expanded where it stands, into a copy of what
@@ -218,7 +225,7 @@ static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands 
   if (v >= 0 && (nt_kind(nt, v) == NK_AssocSplatNode || nt_kind(nt, v) == NK_SplatNode)) return 0;
   int read = v >= 0 && nil_target_read_rebound(c, v, a);
   if (read && strbuf_slot_has(c, v)) return 0;
-  if (v < 0 || (!read && !subtree_has_side_effect(c, v))) return 1;
+  if (v < 0 || (!read && !nil_target_must_run(c, v))) return 1;
   NodeKind k = nt_kind(nt, v);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
     int en = 0;
@@ -267,7 +274,8 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
      would be stale) */
   if (rk == NK_LocalVariableReadNode &&
       (ty_is_object(rty) || ty_is_array(rty) || ty_is_obj_array(rty) || ty_is_hash(rty) ||
-       rty == TY_IO || rty == TY_STRING || cplan_nil_thread_kind(rty) || (rty == TY_POLY))) {
+       rty == TY_IO || rty == TY_STRING || cplan_nil_thread_kind(rty) ||
+       rty == TY_POLY || ty_is_int_or_float(rty))) {
     const char *ln = nt_str(nt, r, "name");
     int blk = nt_ref(nt, id, "block");
     for (int i = 0; ln && i < an && !rebound; i++) rebound = subtree_writes_var(c, av[i], ln, VW_LOCAL);
@@ -333,7 +341,7 @@ static void emit_nil_target_rest(Compiler *c, int v, const int *node, int n, Buf
       return;
     }
   }
-  if (v < 0 || !subtree_has_side_effect(c, v)) return;
+  if (v < 0 || !nil_target_must_run(c, v)) return;
   for (int i = 0; i < n; i++) if (node[i] == v) return;
   NodeKind k = nt_kind(nt, v);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
@@ -375,7 +383,7 @@ static int poly_target_call(Compiler *c, int id) {
   int r = nt_ref(nt, id, "receiver"), a = nt_ref(nt, id, "arguments");
   const char *nm = nt_str(nt, id, "name");
   if (r < 0 || a < 0 || !nm || sn_guard_pending(c, id) || comp_ntype_settled(c, r) != TY_POLY ||
-      repr_as_ty(c, r) != TY_POLY || !subtree_has_side_effect(c, a) ||
+      repr_as_ty(c, r) != TY_POLY || !nil_target_must_run(c, a) ||
       cplan_has_method(c, id, -1, nm, CT_TOP) || any_class_defines(c, nm) ||
       (nil_target_read_rebound(c, r, a) && nt_kind(nt, r) != NK_LocalVariableReadNode))
     return 0;
@@ -430,7 +438,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   for (int i = 0; i < la_an && !rest_runs; i++) {
     int held_whole = 0;
     for (int j = 0; j < n; j++) if (node[j] == la_av[i]) held_whole = 1;
-    rest_runs = !held_whole && subtree_has_side_effect(c, la_av[i]);
+    rest_runs = !held_whole && nil_target_must_run(c, la_av[i]);
   }
   *held = -1;
   int recv_route_th = -1;
@@ -478,7 +486,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        the test, or of a boxed receiver's dispatch: the method converts it,
        a TypeError for nil, where CRuby has found the receiver has no such
        method first */
-    int ko = oint_kind(ty[i]) && (poly_index_key_oint(c, id, node[i]) || ((test || boxed) && node[i] != r && repr_opt_producer(c, node[i])));
+    int ko = oint_kind(ty[i]) && (poly_index_key_oint(c, id, node[i]) || ((test || (boxed && node[i] != r)) && repr_opt_producer(c, node[i])));
     int want_hstr = !ko && ty[i] == TY_STRING &&
                     (rest_runs || later_operand_runs(c, node, n, -1, i) ||
                      nt_kind(c->nt, node[i]) == NK_CallNode);
@@ -568,10 +576,11 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
      value form makes */
   Buf sref; memset(&sref, 0, sizeof sref);
   if (rtext[0]) buf_puts(b, rtext);
+  else if (ty_is_int_or_float(rt)) emit_oint_expr(c, r, rt, b);
   else if (strbuf_slot_text(c, r, &sref)) buf_puts(b, sref.p);
   else emit_expr(c, r, b);
   free(sref.p);
-  buf_puts(b, ") == NULL)) ");
+  buf_puts(b, ty_is_int_or_float(rt) ? ").nil)) " : ") == NULL)) ");
   Buf rb; memset(&rb, 0, sizeof rb);
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -951,6 +960,9 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);
   buf_printf(&vb, "(%s) == NULL ? ", rb.p ? rb.p : "0");
   if (rp.kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED) emit_boxed_text(c, repr_as_ty(c, id), ans ? ans : "0", &vb);
+  /* (the method's own Integer or Float can be nil: its nil arm takes the same C type) */
+  else if (rp.kind == RK_OPT && (rp.as_ty == TY_INT || rp.as_ty == TY_FLOAT))
+    buf_printf(&vb, "%s(%s)", rp.as_ty == TY_INT ? "sp_oint_of" : "sp_ofloat_of", ans ? ans : "0");
   else buf_puts(&vb, ans ? ans : "0");
   buf_printf(&vb, " : %s", cb.p ? cb.p : "");
   if (g_pre && g_pre->len > pre0) {

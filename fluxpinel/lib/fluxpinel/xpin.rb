@@ -19,6 +19,7 @@ require_relative "xpin/gems"
 require_relative "xpin/native_part"
 require_relative "xpin/select"
 require_relative "xpin/irb_libs"
+require_relative "xpin/bundle"
 require_relative "xpin/build"
 require_relative "xpin/compile"
 require_relative "xpin/run"
@@ -36,6 +37,7 @@ module Fluxpinel
     def self.main(argv)
       prog, kit_conf, name, *args = argv
       case name
+      when "bundle" then return Bundle.new.run(args)
       when "build" then Build.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "compile" then return Compile.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "run" then Run.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)

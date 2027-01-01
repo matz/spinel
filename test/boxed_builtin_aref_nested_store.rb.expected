@@ -1,0 +1,25 @@
+"abc"
+"abc"
+"abc"
+[8, 2]
+[8, "w8"]
+undefined method '[]=' for nil
+"a"
+[[1, 9]]
+{1 => [5, 9]}
+undefined method '[]' for nil
+undefined method '[]' for an instance of Float
+undefined method '[]' for an instance of Range
+[1, 0]
+1
+[1, "2"]
+2
+[3, "2"]
+3
+[3, 7]
+4
+{}
+5
+{5 => [0, 6]}
+6
+[["Jbc", "Jf"]]

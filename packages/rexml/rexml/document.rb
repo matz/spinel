@@ -238,7 +238,6 @@ module REXML
     def parent=(other)
       super(other)
       Entities.check(@string) if @raw && !@parent.nil?
-      other
     end
 
     def node_type = :text
@@ -457,6 +456,7 @@ module REXML
 
     def normalized=(new_normalized)
       @normalized = new_normalized
+      nil
     end
 
     def to_string
@@ -609,7 +609,11 @@ module REXML
       out
     end
 
-    def length = to_a.length
+    def length
+      count = 0
+      @groups.each { |group| count += group.length }
+      count
+    end
     alias size length
 
     def empty? = @keys.empty?
@@ -859,7 +863,7 @@ module REXML
       else
         old.replace_with(t)
       end
-      text
+      self
     end
 
     def add_text(text)
@@ -951,7 +955,12 @@ module REXML
         end
         return nil
       end
-      match(index.to_s).first
+      path = index.to_s
+      if path == "*"
+        @element.children.each { |child| return child if child.is_a?(Element) }
+        return nil
+      end
+      match(path).first
     end
 
     def []=(index, element)

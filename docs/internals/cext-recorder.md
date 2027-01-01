@@ -27,8 +27,12 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    literal `rb_funcall` argument counts form the future send-table inputs.
    `SYM2ID` of a Symbol the program made is a computed ID: a call through it is
    sent as Ruby sends a computed name (`recv.__send__(name, ...)`, over the
-   methods the program defines), after the literal names.
-   Computed `rb_intern` arguments/argument counts and taking these API function
+   methods the program defines), after the literal names. So is `rb_intern` of a
+   name that is no literal, and `rb_intern2` of such a name or length.
+   Beside one, `rb_ivar_get`, `rb_ivar_set` and `rb_const_get` take a literal
+   ID, or in C a variable (no struct member) only literal IDs are assigned to:
+   an ivar or a constant has a stub by its name alone.
+   `rb_to_id`, `rb_check_id` and taking these API function
    addresses refuse. This collects dispatch inputs; full ID-flow checking is
    part of the later send-table bridge.
 2. Compile every extension translation unit once. Check its external imports
@@ -37,6 +41,13 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    clocks, dynamic loading, unknown Ruby/native APIs and inline assembly refuse.
    This conservative check also applies to unexecuted method bodies. Additional
    APIs/native dependencies must be deliberately integrated in later steps.
+   With the libraries of the extension given, a function of theirs is replaced
+   by one that refuses during `Init_*`, and data (`extern const options_T
+   defaults`) is read where a linked archive or object defines it. Data of a
+   shared library refuses, and so does data whose pointers lead to a function
+   (`import-scan.c` follows them) that `init_imports` does not list, `Init_*`
+   could call it with no stand-in to refuse, or to memory or code the scan
+   cannot name.
 3. Link those objects with `libspinel_cext_rec.a` and a generated `Init_*`
    launcher. Run it in a child process, with a ten-second limit. Ruby execution
    (`rb_funcall`, `rb_const_get`, `rb_eval_string`, protection/exception APIs,

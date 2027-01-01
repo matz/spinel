@@ -84,8 +84,15 @@ int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s)
  * connect_timeout gave up on the deadline, else 0. Reading it clears it.
  * connect_timeout_ip then names the address that connect was waiting on,
  * as sock_ip names a socket's: its IP as text into ipbuf, and the port
- * returned (-1 when there is none). */
+ * returned (-1 when there is none).
+ * connect_from is connect_timeout from a local address: a local_port that
+ * is not NULL binds the socket to local_host
+ * (NULL for the loopback) and that port first; take_local_failed tells a
+ * failure to look that address up or to bind it, 1 once, from one of the
+ * connect. */
 int sp_net_connect_timeout(const char *host, int port, double timeout_s);
+int sp_net_connect_from(const char *host, int port, const char *local_host, const int *local_port, double timeout_s);
+int sp_net_take_local_failed(void);
 int sp_net_take_connect_timeout(void);
 int sp_net_connect_timeout_ip(char *ipbuf, int cap);
 
@@ -96,7 +103,7 @@ int sp_net_connect_timeout_ip(char *ipbuf, int cap);
  * recv_from reads one datagram and reports the sender. */
 int sp_net_udp_open(int family);
 int sp_net_fd_family(int fd);
-int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap);
+int sp_net_udp_addr(int family, const char *host, int port, void *to, int cap);
 int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int *port_out);
 int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
 int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
@@ -133,11 +140,15 @@ typedef struct {
     char canon[256];   /* ai_canonname, "" for none (sp_net_getaddrinfo_hints) */
 } sp_net_addr_row;
 
+const char *sp_net_host_name(const char *host);
 int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
                            sp_net_addr_row *rows, int cap);
 /* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap);
+/* The same of a service as text: a name, digits, or NULL for none */
+int sp_net_getaddrinfo_service(const char *host, const char *service, int family, int socktype, int protocol,
+                               int flags, sp_net_addr_row *rows, int cap);
 /* What gethostbyname(3) and gethostbyaddr(3) say of a host. `names` is
    malloc'd: the name and each alias, NUL-terminated, and an empty string at
    the end; `addrs` is malloc'd: naddrs addresses of addrlen bytes. */

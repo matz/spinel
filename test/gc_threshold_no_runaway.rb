@@ -1,3 +1,4 @@
+# spinel: not-cruby -- GC.stat[:threshold] and [:bytes] are Spinel's own counters; CRuby has neither
 # The collector recomputes its live-byte counter from the live set and THEN
 # sweeps, so a dead object's finalizer subtracted buffer bytes the fresh total
 # had never counted. Churning large arrays walked the counter below zero; the
@@ -29,6 +30,6 @@ end
 
 g = GC.stat
 puts "retained: " + live.length.to_s
-puts "threshold positive: " + (g["threshold"] > 0 ? "yes" : "no")
-puts "collector still running: " + (g["cycle"] > 8 ? "yes" : "no")
-puts "heap bounded: " + (g["bytes"] < 400_000_000 ? "yes" : "no")
+puts "threshold positive: " + (g[:threshold] > 0 ? "yes" : "no")
+puts "collector still running: " + (g[:cycle] > 8 ? "yes" : "no")
+puts "heap bounded: " + (g[:bytes] < 400_000_000 ? "yes" : "no")

@@ -77,6 +77,7 @@ SP_INSP_KIND(sp_insp_strs);
 SP_INSP_KIND(sp_insp_polys);
 SP_INSP_KIND(sp_insp_int_rows);
 SP_INSP_KIND(sp_insp_float_rows);
+SP_INSP_KIND(sp_insp_str_rows);
 SP_INSP_KIND(sp_insp_str_int);
 SP_INSP_KIND(sp_insp_str_str);
 SP_INSP_KIND(sp_insp_int_int);
@@ -240,8 +241,9 @@ static inline void sp_poly_recur_drop_kind(int kind) {
 /* Comparable#== on a pair (sp_poly_cmp_eq): CRuby's cmp_equal runs `<=>`
    under rb_exec_recursive_paired_outer, so a `<=>` that asks `==` of the
    same pair again unwinds to the outermost one, which answers false. The
-   frame's hash_next holds that call's catch tag. */
-#define SP_POLY_RECUR_CMP_EQ      16
+   frame's hash_next holds that call's catch tag. The outermost is found by
+   its kind, so no other walk has this number (SP_POLY_RECUR_BCMP_PAIR had). */
+#define SP_POLY_RECUR_CMP_EQ      22
 #define SP_POLY_RECUR_SET_INSPECT 7
 #define SP_POLY_RECUR_SET_EQ      8
 #define SP_POLY_RECUR_SET_FLATTEN 9

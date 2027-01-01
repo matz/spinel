@@ -46,7 +46,8 @@ typedef enum {
   CT_VALUE = 0,  /* mv */
   CT_CONST,      /* the constant the node `node` reads (ConstantRead / ConstantPath) */
   CT_CLASS,      /* the class `cls` the evaluation made (CtEnv.cls) */
-  CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE) */
+  CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE); node: the read of a constant
+                    that stays (CtEnv.self_const_stays) whose value it is, or -1 */
   CT_PLACE,      /* `caller_locations(1, 1).first` in the frame call `node` runs, read only for a text's file and line */
   CT_METHOD,     /* an object the write that keeps it makes: `instance_method(name)` of self, name one the run knows, which the
                     write names (CtFx.foldv), or a lambda or a proc written there */
@@ -70,6 +71,9 @@ typedef struct { CtKind k; Mv mv; int node; int cls; int stale, shared, inner; i
    is NULL until a const_set names it */
 typedef struct { int parent; char *name; } CtClass;
 
+/* a class or module a constant names, as the host knows it: cls the program's, or -1 and a builtin's name; mod: a module */
+typedef struct { int cls; const char *name; int mod; } CtNamed;
+
 typedef enum {
   CT_FX_CLASS_NEW,   /* cls: a class made, with its parent */
   CT_FX_CONST_SET,   /* name = val in the module whose body runs; names: val is the class it names */
@@ -79,7 +83,8 @@ typedef enum {
   CT_FX_DEFINE_METHOD,  /* self's method name (sg: its singleton method), its body block (the call at site's) */
   CT_FX_ATTR,        /* the attr_* method name, of self (sg: of its singleton class), for attrs[0..nattrs);
                         or the visibility word name, for the methods attrs name;
-                        or self's alias_method, attrs its new name and its old one */
+                        or self's alias_method, attrs its new name and its old one;
+                        or self's remove_method of attrs */
   CT_FX_LOCAL,       /* site wrote the frame's local name = val */
   CT_FX_RESIDUAL,    /* statement site, not followed: it runs as written */
   CT_FX_EVAL,        /* site, a class_eval / module_eval on self, runs text name as self's body's code (block: the call whose file and line it takes, or -1) */
@@ -115,8 +120,11 @@ typedef struct {
   /* a define_method, or a statement left as written, in the blocks of `loops` loops: the locals there */
   CtRound *round; int nround, loops;
   int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
+  int runs;             /* CT_FX_LOCAL: its value is made where the call stands, read or not (`item = new(name)`) */
   int in_def;           /* CT_FX_CODE: a parameter's default, code of the frame's def */
-  int passed;           /* a define_method whose block is the caller's, handed on by a super: it reads no local of the frame */
+  int passed;           /* a define_method the class's own one hands on by a super: 1, its block the class body's, which reads no local
+                           of a frame; 2, one of the frame (whose call of the class's own is site) */
+  char *on;             /* a define_method on another class (sg 2), `Gen.define_method(name) { }`: its name in full, or NULL */
   int under;            /* CT_FX_ATTR: the condition's node + 1 it is made under, negated for an unless; 0 for none */
 } CtFx;
 
@@ -129,7 +137,8 @@ typedef struct { char *name; int after; } CtRelied;
 enum { CT_SUPER_CORE = -2 };   /* (CtEnv.self_super) */
 /* a macro frame: the def whose body ran for call `call` of frame parent's
    (-1: the first), its locals as the body left them */
-typedef struct { int def, call, parent; CtLocal *loc; int nloc; int blk; } CtFrame;   /* blk: the block literal the call passes, or -1 */
+typedef struct { int def, call, parent; CtLocal *loc; int nloc; int blk, blk_call; } CtFrame;   /* blk: the block literal the call passes, or -1; blk_call: that call in its frame, the parent, where the block is
+                                               the parent's own code, else -1 */
 
 typedef struct {
   CtLocal loc[64]; int nloc;
@@ -147,13 +156,23 @@ typedef struct {
   /* does self answer respond_to?(meth) before the call: 1, 0, or -1 where that is not known */
   int (*self_responds)(void *host, const char *meth);
   /* ...and method_defined?(meth), of its instances, in the same way */
-  int (*self_method_defined)(void *host, const char *meth);
+  int (*self_method_defined)(void *host, const char *meth, int inherit);
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);
+  int (*self_reader)(void *host, const char *meth);   /* is meth, called on self, a reader attr_reader made? */
+  char store_iv[128];   /* the variable such a reader answers (ct_store_only) */
   /* what a super in macro `def`, a method of self's, reaches: a def of the program's, Module's own method of the
      name (CT_SUPER_CORE), or -1 where that is not known */
   int (*self_super)(void *host, int def);
+  /* the class or module constant read `node` names at the call, which nothing changes before it: 0 for another */
+  int (*self_class)(void *host, int node, CtNamed *out);
+  /* is a class b or below it: 1, 0, or -1 where that is not known */
+  int (*self_class_below)(void *host, const CtNamed *a, const CtNamed *b);
+  /* does class or module a answer meth by Module's own method, no singleton method of the program's? */
+  int (*self_class_plain)(void *host, const CtNamed *a, const char *meth);
+  /* a node that reads the class self is, or -1 */
+  int (*self_read)(void *host);
   /* macro mode: the value of constant read `node` (a read in the macro's
      def, or in a constant's value this resolves in turn), when the host
      knows it as one object nothing changes before the call: its one final
@@ -164,6 +183,10 @@ typedef struct {
   /* macro mode: is constant read `node` the core class or module of its name (`Symbol`), and no constant of the
      program's? eqq: and has it the core Module#===, no singleton method of its own? */
   int (*self_core_class)(void *host, int node, int eqq);
+  /* ...and whether constant read `node`, left a name, reads the same object
+     where the call stands, whenever the code there runs (`opt :a, String`):
+     a kept block may then read it for the parameter that holds it */
+  int (*self_const_stays)(void *host, int node);
   /* macro mode: may statement or code `stmt`, run as written, reach a send
      of a computed name, which may run any method of the program's: one that
      changes any object the run holds (ct_residual_opaque) */
@@ -190,6 +213,7 @@ typedef struct {
      set when more than CT_IVAR_LOST_MAX were) */
   CtVal *lost; int nlost, clost, ivar_lost;
   /* a `return` ran in the frame running (returning), with this value */
+  int give_blk;   /* the block literal + 1 the macro run next takes, a macro's own code; 0 for the one its call passes */
   CtVal ret; int returning;
   /* macro mode: the `raise` statement the run reached (its node + 1; 0:
      none). It is left as written, the last thing the call runs in any frame.

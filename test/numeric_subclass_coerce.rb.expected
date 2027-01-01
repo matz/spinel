@@ -1,0 +1,55 @@
+[2.0, 3.0]
+[2.5, 3.0]
+[1.0, 3.0]
+[1.5, 3.0]
+[Meters(4), Meters(3)]
+TypeError: can't convert nil into Float
+TypeError: can't convert Bare into Float
+TypeError: can't convert Bare into Float
+[1.0, 3.0]
+[1.0, 3.0]
+[true, true]
+[6.0, 0.0, 4.5, 2.0, 4.0, 3.541774862152234e+21]
+[true, 1, true]
+2.3333333333333335
+8.5
+TypeError: can't convert Bare into Float
+TypeError: coerce must return [x, y]
+-3.0
+Pairs(-3)
+TypeError: can't convert Bare into Float
+TypeError: coerce must return [x, y]
+[-3.0, Pairs(-4)]
+NoMethodError: undefined method '-' for an instance of Symbol
+[:outer, [1.0, 2.0]]
+[2, 1]
+[2.5, 1.0]
+-1
+[2.0, -1.5]
+[2.5, -1.5]
+1.5
+[(2/1), (1/1)]
+[2.5, 1.0]
+(-1/1)
+[2, 1180591620717411303424]
+[2.5, 1.1805916207174113e+21]
+-1180591620717411303424
+[(2+0i), (0+2i)]
+[(2.5+0i), (0+2i)]
+(0-2i)
+[2.0, 3.0]
+[2.5, 3.0]
+-3.0
+NoMethodError: undefined method 'coerce' for nil
+NoMethodError: undefined method 'coerce' for nil
+NoMethodError: undefined method '-@' for nil
+NoMethodError: undefined method 'coerce' for an instance of String
+NoMethodError: undefined method 'coerce' for an instance of String
+"s"
+true
+true
+true
+ArgumentError: can't unfreeze Meters
+ArgumentError: unexpected value for freeze: Integer
+true
+[true, false, false]

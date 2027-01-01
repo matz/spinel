@@ -793,6 +793,15 @@ class FxAsks
   end
 end
 
+# `dup` of a value that an instance variable holds under its own type
+class FxKept
+  def initialize(list, pairs, text) = (@list = list; @pairs = pairs; @text = text)
+  def list = @list.dup
+  def pairs = @pairs.dup
+  def text = @text.dup
+end
+FxKept.new([1, "a", nil], { "a" => 1, :b => "x" }, String.new("a") << "b").then { |k| [k.list, k.pairs, k.text].size }
+
 # Methods that ask a boxed argument for its class where a test has told it
 class FxHeld
   def initialize(v) = @v = v
@@ -908,5 +917,68 @@ class FxKeywords
     [{ a: 1, "b" => 2 }, { a: 1 }].map { |h|
       [passed(h), passed_read(h), passed_class(h), passed_named(h), passed_only({ a: 1 }), passed_last(h), passed_pos(h),
        passed_more(h), passed_sent(h), passed_anon(h), passed_block(h), written(h)].size }
+  end
+end
+
+# Methods whose calls in the kernel pass arguments of one kind each, for a
+# script that passes others (test/host/argument_kinds.rb): a method with a
+# super, a default, a keyword or a yield is called through a forwarder.
+class FxKinds
+  class ByName < Hash
+    def [](key) = super(key.is_a?(Symbol) ? key.to_s : key)
+    def []=(key, v)
+      super(key.is_a?(Symbol) ? key.to_s : key, v)
+    end
+    def store(key, v) = super(key.is_a?(Symbol) ? key.to_s : key, v)
+    def fetch(key, *d) = super(key.is_a?(Symbol) ? key.to_s : key, *d)
+    def key?(key) = super(key.is_a?(Symbol) ? key.to_s : key)
+  end
+
+  # the same, with only String keys in the kernel
+  class ByText < Hash
+    def [](key) = super(key.is_a?(Symbol) ? key.to_s : key)
+    def key?(key) = super(key.is_a?(Symbol) ? key.to_s : key)
+  end
+
+  # ...and a class, from a read of another Hash by the same name
+  class ByClass < Hash
+    @@seen = { self => {} }
+    def [](key) = super(key.is_a?(Symbol) ? key.to_s : key)
+    def seen = @@seen[self.class][String]
+  end
+
+  class Row < Array
+    def [](i) = super(i.is_a?(String) ? i.size : i)
+    def include?(x) = super(x.is_a?(Symbol) ? x.to_s : x)
+  end
+
+  class Text < String
+    def [](x) = super(x.is_a?(Symbol) ? x.to_s : x)
+  end
+
+  def sym(x, o = 1) = [x, o]
+  def cls(x, o = 1) = [x, o]
+  def range(x, o = 1) = [x, o]
+  def regexp(x, o = 1) = [x, o]
+  def flag(x, o = 1) = [x, o]
+  def plain_flag(x) = [x]
+  def key(x:) = [x]
+  def key_default(x: :a) = [x]
+  def block(x) = yield([x])
+  def self.sym(x, o = 1) = [x, o]
+
+  def self.by_name = ByName.new.tap { |h| h[:id] = "7" }
+  def self.by_text = ByText.new.tap { |h| h["id"] = "7" }
+  def self.by_class = ByClass.new.tap { |h| h["id"] = "7" }
+  def self.row = Row.new.push("id", "b")
+  def self.text = Text.new("xid3")
+  def self.warm
+    n = by_name
+    n.store(:id, "7")
+    t = by_text
+    k = new
+    [n[:id], n.fetch(:id), n.key?(:id), t["id"], t.key?("id"), by_class.seen, row[0], row.include?("id"), text["id"],
+     k.sym(:a), k.cls(String), k.range(1..2), k.regexp(/a/), k.flag(true), k.plain_flag(true), k.key(x: :a),
+     k.key_default(x: :b), k.block(:a) { |v| v }, sym(:a)].size
   end
 end

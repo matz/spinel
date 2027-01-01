@@ -4472,6 +4472,42 @@ spinel: 1 refusal, nothing written
 == test/reject/load_path_null_byte_expand.rb [promote] rc=1
 spinel: test/reject/load_path_null_byte_expand.rb:3: a path with a null byte is not compiled
 spinel: 1 refusal, nothing written
+== test/reject/load_path_own_file_join.rb [default] rc=1
+spinel: test/reject/load_path_own_file_join.rb:7: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_file_join.rb [promote] rc=1
+spinel: test/reject/load_path_own_file_join.rb:7: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_method.rb [default] rc=1
+spinel: test/reject/load_path_own_string_method.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_method.rb [promote] rc=1
+spinel: test/reject/load_path_own_string_method.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_method_twice.rb [default] rc=1
+spinel: test/reject/load_path_own_string_method_twice.rb:6: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_method_twice.rb [promote] rc=1
+spinel: test/reject/load_path_own_string_method_twice.rb:6: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_nil.rb [default] rc=1
+spinel: test/reject/load_path_own_string_nil.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_nil.rb [promote] rc=1
+spinel: test/reject/load_path_own_string_nil.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_nil_call.rb [default] rc=1
+spinel: test/reject/load_path_own_string_nil_call.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_nil_call.rb [promote] rc=1
+spinel: test/reject/load_path_own_string_nil_call.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_part.rb [default] rc=1
+spinel: test/reject/load_path_own_string_part.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
+== test/reject/load_path_own_string_part.rb [promote] rc=1
+spinel: test/reject/load_path_own_string_part.rb:5: the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__
+spinel: 1 refusal, nothing written
 == test/reject/load_path_relative_directory.rb [default] rc=1
 spinel: test/reject/load_path_relative_directory.rb:4: the program changes $LOAD_PATH where the compiler does not follow it: after the load, under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs
 spinel: 1 refusal, nothing written

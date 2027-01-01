@@ -12252,6 +12252,17 @@ int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own
   if (framed) elab_plan_leave(c);
   return res;
 }
+/* Is version d of a name on class ci's side a method, no accessor: a def,
+   or an alias (`alias j k`) of a name a def had already taken from the
+   accessor where the alias ran? An alias the record cannot follow is taken
+   as the accessor's. */
+static int sg_version_is_method(Compiler *c, int ci, const LrDef *d) {
+  for (int hops = 0; d && d->kind == LR_ALIAS && hops < 32; hops++) {
+    LoadPoint p = elab_point_of(c, d->node);
+    if (!d->target || d->may || p.region < 0 || elab_method_at(c, ci, d->target, 1, p, &d) != ELAB_YES) return 0;
+  }
+  return d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS;
+}
 /* See call_plan.h. */
 int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
   if (ci < 0 || ci >= c->nclasses || !name) return 0;
@@ -12263,7 +12274,7 @@ int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
   if (id < 0) {
     const LrDef *d = NULL;
     int o = elab_method_at(c, ci, name, 1, (LoadPoint){ -1, -1, -1 }, &d);
-    if (o == ELAB_NO || (o == ELAB_YES && d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS))
+    if (o == ELAB_NO || (o == ELAB_YES && sg_version_is_method(c, ci, d)))
       gone = 1;
   } else {
     const LrDef *ds[2];
@@ -12272,11 +12283,11 @@ int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
     if (m.at == ELAB_NO)
       gone = 1;
     else if (m.at == ELAB_YES)
-      gone = m.d && m.d->kind != LR_READER && m.d->kind != LR_WRITER && m.d->kind != LR_ALIAS;
+      gone = sg_version_is_method(c, ci, m.d);
     else if (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && !m.w.never) {
       if (m.n == 0 || (m.n == 1 && !ds[0])) gone = 1;
       else if (m.n == 1 && ds[0])
-        gone = ds[0]->kind != LR_READER && ds[0]->kind != LR_WRITER && ds[0]->kind != LR_ALIAS;
+        gone = sg_version_is_method(c, ci, ds[0]);
     }
   }
   if (framed) elab_plan_leave(c);
@@ -23936,7 +23947,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) { return bare_arm_
    are settled) */
 typedef struct BareMemo { int id, self; BareArm arm; } BareMemo;
 #define BARE_TREE_MEMO 4096
-struct BareTreeMemo { int id, self; unsigned gen; BareArm arm; };
+struct BareTreeMemo { int id, self; unsigned gen; BareArm arm; int ndep, dep[IMEMO_DEPS_MAX]; };
 /* See call_plan.h. */
 BareArm cplan_bare_arm(Compiler *c, int id, int self) {
   BareArm a = cplan_bare_lookup(c, id, self);
@@ -23971,8 +23982,17 @@ BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
     if (!c->bare_tree_memo && !(c->bare_tree_memo = sp_xcalloc(BARE_TREE_MEMO, sizeof *c->bare_tree_memo)))
       return bare_arm_lookup(c, id, self);
     struct BareTreeMemo *t = &c->bare_tree_memo[(((unsigned)id * 2654435761u) ^ ((unsigned)self * 40503u)) & (BARE_TREE_MEMO - 1)];
-    if (t->gen != gen || t->id != id || t->self != self) *t = (struct BareTreeMemo){ id, self, gen, bare_arm_lookup(c, id, self) };
-    return t->arm;
+    if (t->gen == gen && t->id == id && t->self == self) {
+      if (imemo_dep_on) imemo_deps_join(t->dep, t->ndep);
+      return t->arm;
+    }
+    /* (put together beside the slot: the lookup may ask another that takes it) */
+    struct BareTreeMemo n = { .id = id, .self = self, .gen = gen };
+    int rec = imemo_sub_open();
+    n.arm = bare_arm_lookup(c, id, self);
+    n.ndep = imemo_sub_close(rec, n.dep);
+    *t = n;
+    return n.arm;
   }
   BareMemo *m = c->bare_memo;
   unsigned cap = c->bare_memo_cap;
@@ -46158,11 +46178,12 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     if (nr == 0 || nr == 1) yes = nr;
     else if (nr == 2) return rto;
   }
-  /* (a nullable pointer receiver — object, Exception, Time subclass, or nil-fact-tracked
-     pointer — may hold nil, whatever branch resolved the non-nil answer) */
+  /* (a nullable pointer receiver — object, Exception, Time subclass, a Proc (`&blk` of a
+     call with no block), or nil-fact-tracked pointer — may hold nil, whatever branch
+     resolved the non-nil answer) */
   if (resolved && recv >= 0 &&
       ((ty_is_object(rt) && !comp_ty_value_obj(c, rt)) || rt == TY_EXCEPTION ||
-       comp_ty_is_timesub(c, rt) ||
+       comp_ty_is_timesub(c, rt) || (rt == TY_PROC && node_may_be_null_nil(c, recv)) ||
        (rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv))))
     rto.nil_obj = 1;
   if (resolved) rto.ans = yes;

@@ -1,7 +1,7 @@
 # A conflict block written at a merge! into a general Hash, its source boxed,
-# has its pairs bound to its required parameters and a rest. Any other
-# parameter would read nil, so a default, a keyword, a `**` and a parameter
-# after a splat are each refused.
+# has its pairs bound to its parameters as any block's are: a default is taken
+# where no value is left, a keyword and a `**` get none, and a parameter after
+# a splat takes the last.
 def opt(obj, s) = obj.merge!(s) { |k, a, b = 9| [k, a, b] }
 p opt({ "a" => 1 }, { "a" => 2 })
 p opt({ "c" => "x" }, { "c" => "y" })

@@ -2940,8 +2940,12 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   int smi = call_target(c, id, pcid, nm, 0, &sml);
   int own = (smi >= 0 && !scope_is_struct_synth(c, smi)) || sml.kind == ML_ATTR ||
             struct_has_member(&c->classes[pcid], nm);
-  int hop = own ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
+  /* (`private :each_pair` refuses the call as it was written) */
+  CplanVisRefusal vr;
+  if (!own) cplan_call_vis(c, id, 0, &vr);
+  int hop = own || vr.kind != CVR_NONE ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
   if (hop >= 0) {
+    nt_set_ignore_visibility(nt, hop, 1);   /* (...and a private to_h or to_a is not what the program calls) */
     nt_mark_builtin_call(nt, hop);   /* (the members, whatever a to_h or to_a of the program's answers) */
     nt_node_set_int(nt, id, "struct_own_each", 1);
     nt_node_set_str(nt, id, "enum_label", wix ? "each_with_index" : "each_pair");
@@ -3929,6 +3933,10 @@ static int demr_rewrite_member_p(Compiler *c, NodeTable *nt, int id, const char 
                                  DemrRecvTy *rty, int *changed) {
   int mrc = rty->recv;
   if (nt_ref(nt, id, "block") >= 0 || demr_call_argc(nt, id) != 1 || mrc < 0) return 0;
+  /* (a splat's count is the run's, and the receiver's type may widen yet: a forwarder's `member?(*args)` keeps its
+     name, and with it the methods that take what its callers pass) */
+  { int mac; const int *mav = nt_call_args(nt, id, &mac);
+    if (nt_argv_has_splat(nt, mav, mac)) return 0; }
   TyKind mrt = demr_recv_ty(c, rty);
   /* a not-yet-narrowed local holding an empty [] literal is still an
      array; restrict the UNKNOWN case to plain variable/literal receivers

@@ -1,0 +1,15 @@
+"/a/c"
+"/a/c"
+file
+empty
+base
+"/dir/x"
+"/b"
+"/tmp/a"
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+"/base/q"
+"/base"
+ArgumentError
+ArgumentError
+TypeError

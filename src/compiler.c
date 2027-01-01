@@ -7952,7 +7952,11 @@ static unsigned lvw_bucket(Compiler *c, int w, const char *wn, int by_scope, int
 /* The by-scope index lists each write with the scope it was bucketed under:
    a write may be stamped with another scope after it was listed (a hoist
    appends its write, asks, then stamps the nodes it made), and a lookup by
-   the new one would miss it. */
+   the new one would miss it. The stamp comes within the step that made the
+   write, before many more are made: an ask compares the scopes of the
+   writes listed last, this many, and a lookup stays a bucket's chain where
+   a compare of every write would have grown with the program. */
+#define LVWS_WATCH 2048
 static void lvws_note(Compiler *c, int w) {
   if (c->lvws.nws + 1 > c->lvws.ws_cap) {
     c->lvws.ws_cap = c->lvws.ws_cap ? c->lvws.ws_cap * 2 : 1024;
@@ -8088,13 +8092,13 @@ int comp_lvw_next(const Compiler *c, int w) {
    actually after. Chains still carry hash collisions: callers keep their
    name/scope filters. */
 static void lvws_build(Compiler *c) { lvw_build_common(c, 1); }
-/* A listed write whose scope is not the one it was bucketed under: moved to
-   its scope's chain, at its place in the descending ids, as a rebuild lists
-   it. One not found where it was listed: the index is rebuilt. A scan of the
-   listed writes per ask, a compare each, against the rebuild it replaces. */
+/* A write listed last (LVWS_WATCH) whose scope is not the one it was
+   bucketed under: moved to its scope's chain, at its place in the descending
+   ids, as a rebuild lists it. One not found where it was listed: the index is
+   rebuilt. */
 static void lvws_resettle(Compiler *c) {
   int nb = c->lvws.nbuckets, *head = c->lvws.head, *next = c->lvws.next;
-  for (int i = 0; i < c->lvws.nws; i++) {
+  for (int i = c->lvws.nws > LVWS_WATCH ? c->lvws.nws - LVWS_WATCH : 0; i < c->lvws.nws; i++) {
     int w = c->lvws.ws[i], sc = scope_index_of_node(c, w);
     if (sc == c->lvws.ws_sc[i]) continue;
     const char *wn = nt_str(c->nt, w, "name");

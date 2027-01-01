@@ -23856,8 +23856,13 @@ sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text) {
 }
 
 /* Dir[] accepts base: and sort: only. Bind them after ** expansion. */
-sp_StrArray *sp_dir_aref_keywords(sp_RbVal patterns, sp_RbVal opts) {
-  SP_GC_ROOT_RBVAL(patterns); SP_GC_ROOT_RBVAL(opts);
+sp_StrArray *sp_dir_aref(sp_PolyArray *patterns, sp_RbVal opts) {
+  SP_GC_ROOT(patterns); SP_GC_ROOT_RBVAL(opts);
+  /* A lone String gets CRuby's distinct NUL diagnostic, even after a splat. */
+  sp_RbVal pattern = patterns->len == 1 && sp_rbval_is_string(patterns->data[0])
+    ? patterns->data[0] : sp_box_poly_array(patterns);
+  if (opts.tag == SP_TAG_NIL)
+    return sp_dir_glob_keywords(pattern, sp_box_nil(), sp_box_nil(), 0, sp_box_nil(), 0);
   static const char *const keys[] = { "base", "sort", NULL };
   static const char *const none[] = { NULL };
   sp_kwargs_verify(opts, keys, none, none, 1);
@@ -23865,7 +23870,7 @@ sp_StrArray *sp_dir_aref_keywords(sp_RbVal patterns, sp_RbVal opts) {
   sp_RbVal base = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("base")), &has_base);
   SP_GC_ROOT_RBVAL(base);
   sp_RbVal sort = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("sort")), &has_sort);
-  return sp_dir_glob_keywords(patterns, has_base ? base : sp_box_nil(), sp_box_nil(), 0, sort, has_sort);
+  return sp_dir_glob_keywords(pattern, has_base ? base : sp_box_nil(), sp_box_nil(), 0, sort, has_sort);
 }
 
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
@@ -23889,7 +23894,10 @@ sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flag
     return out;
   }
   const char *p = sp_poly_arg_path(pattern); SP_GC_ROOT_STR(p);
-  sp_file_path_check(p);
+  if (sp_rbval_is_string(pattern)) {
+    if (memchr(p, '\0', sp_str_byte_len(p)))
+      sp_raise_cls("ArgumentError", "nul-separated glob pattern is deprecated");
+  } else sp_file_path_check(p);
   return sp_dir_glob_flags(p, bp, f, sv);
 }
 

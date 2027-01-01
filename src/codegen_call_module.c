@@ -1150,7 +1150,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* Dir[*pats] / Dir.glob(*pats), and Dir[a, b]: every pattern a splat
            holds or an argument names, gathered into one list for the union.
            Dir[a, b, base:, sort:] (NT_PF_DIR_AREF) hands the list and its
-           keywords to sp_dir_aref_keywords, the keyword values evaluated after
+           keywords to sp_dir_aref, the keyword values evaluated after
            the patterns, in source order. With only keywords, pass an empty
            pattern list so the options are still evaluated and checked. */
         int kwh = dir_aref ? nt_argv_kwh(nt, argv, argc) : -1;
@@ -1180,10 +1180,9 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             if (kwh >= 0) {
               int opts = ++g_tmp;
               buf_puts(b, " "); emit_root_boxed_node(c, kwh, opts, "", b);
-              buf_printf(b, " sp_dir_aref_keywords(sp_box_poly_array(_t%d), _t%d); })", tl, opts);
-              return 1;
-            }
-            buf_printf(b, " sp_dir_glob_multi(sp_box_poly_array(_t%d)); })", tl);
+              buf_printf(b, " sp_dir_aref(_t%d, _t%d); })", tl, opts);
+            } else if (dir_aref) buf_printf(b, " sp_dir_aref(_t%d, sp_box_nil()); })", tl);
+            else buf_printf(b, " sp_dir_glob_multi(sp_box_poly_array(_t%d)); })", tl);
             return 1;
           }
         }

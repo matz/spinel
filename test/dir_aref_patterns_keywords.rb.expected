@@ -22,6 +22,7 @@ true
 ["visible", "b.txt", "visible"]
 ["b.txt", "a", "visible", "a"]
 ["visible", "a", "b.txt"]
+"nul-separated glob pattern is deprecated"
 "path name contains null byte"
 "path name contains null byte"
 ["a", "visible"]

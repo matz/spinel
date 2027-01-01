@@ -72,6 +72,11 @@ begin
     p Dir["b*", "a", "v*", "a"]
     p Dir["v*", "a", GlobPattern.new]
     begin
+      p Dir["a\0"]
+    rescue ArgumentError => e
+      p e.message
+    end
+    begin
       p Dir["a", BadGlobPattern.new, "v*"]
     rescue ArgumentError => e
       p e.message

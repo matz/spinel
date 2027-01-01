@@ -8,6 +8,7 @@ sp_RbVal sp_cext_backtrace(void);
 sp_RbVal sp_cext_object_class(sp_RbVal);
 VALUE sp_cext_range_field(sp_RbVal, int);
 int sp_cext_frozen(sp_RbVal);
+int sp_cext_super_error(VALUE);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
@@ -138,6 +139,7 @@ int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *ty
 void sp_cext_exceptions_init(void);
 /* Installed by the future compiler bridge for exception classes carrying
  * Ruby ivars. It must allocate the complete generated struct and scan it. */
+extern void (*sp_cext_warn_fn)(const char *);
 extern sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *);
 
 

@@ -3514,6 +3514,11 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     /* (a dup has none of the original's own accessors) */
     uint32_t *on = !clone && sp_obj_sg_bits_fn ? sp_obj_sg_bits_fn(n, v.cls_id) : NULL;
     if (on) *on = 0;
+    /* (nor its singleton methods, which ask the id in the object: the box keeps the layout's) */
+    if (!clone && !on && sp_cls_visible_fn && v.cls_id >= 0) {
+      int k = sp_cls_visible_fn(v.cls_id);
+      if (k >= 0 && k != v.cls_id) *(sp_int *)n = k;
+    }
     /* a bare Object's ivars are its own table: the copy takes a copy */
     if (v.cls_id == SP_BUILTIN_OBJECT && ((sp_Object *)n)->ivars) {
       SP_GC_ROOT(n);
@@ -15551,6 +15556,15 @@ sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av)
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
     for (sp_int i = 0; i < argc; i++) sp_PolyArray_push(r, av[i]);
     return sp_box_poly_array(r);
+  }
+  if (kind == 'D') {
+    sp_StrArray *r = sp_StrArray_new(); SP_GC_ROOT(r);
+    for (sp_int i = 0; i < argc; i++) {
+      const char *pat = sp_poly_arg_path(av[i]); SP_GC_ROOT_STR(pat);
+      sp_StrArray *one = sp_dir_glob(pat); SP_GC_ROOT(one);
+      for (sp_int j = 0; j < one->len; j++) sp_StrArray_push_e(r, sp_StrArray_get_e(one, j));
+    }
+    return sp_box_obj(r, SP_BUILTIN_STR_ARRAY);
   }
   sp_PolyPolyHash *h;
   int one_hash = argc == 1 && av[0].tag == SP_TAG_OBJ && sp_poly_is_hash_kind(av[0].cls_id);
@@ -29986,8 +30000,8 @@ sp_RbVal sp_poly_binop_apply_m(const char *op, sp_RbVal a, sp_RbVal b, const sp_
       case '*': return ops->mul(a, b);
       case '/': return ops->div(a, b);
       case '%': return ops->mod(a, b);
-      case '<': return sp_box_bool(sp_poly_lt(a, b));
-      case '>': return sp_box_bool(sp_poly_gt(a, b));
+      case '<': return sp_poly_relop_v(op, a, b);
+      case '>': return sp_poly_relop_v(op, a, b);
       case '&': return sp_poly_bitop(a, b, 0);
       case '|': return sp_poly_bitop(a, b, 1);
       case '^': return sp_poly_bitop(a, b, 2);
@@ -29995,8 +30009,8 @@ sp_RbVal sp_poly_binop_apply_m(const char *op, sp_RbVal a, sp_RbVal b, const sp_
     }
   }
   if (strcmp(op, "**") == 0) return sp_poly_pow_m(a, b, ops->ov_mode);
-  if (strcmp(op, "<=") == 0) return sp_box_bool(sp_poly_le(a, b));
-  if (strcmp(op, ">=") == 0) return sp_box_bool(sp_poly_ge(a, b));
+  if (strcmp(op, "<=") == 0) return sp_poly_relop_v(op, a, b);
+  if (strcmp(op, ">=") == 0) return sp_poly_relop_v(op, a, b);
   if (strcmp(op, "<=>") == 0) return sp_poly_spaceship_v(a, b);
   if (strcmp(op, "div") == 0) return sp_poly_div_m_ops(a, b, ops->ov_mode);
   if (strcmp(op, "modulo") == 0) return ops->mod(a, b);

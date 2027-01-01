@@ -6630,7 +6630,7 @@ const char *call_node_own_name(const NodeTable *nt, int id) {
     if (thread) return thread;
     if (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0)) return "[]";
   }
-  return nt_str(nt, id, "name");
+  return cls_side_plain(nt_str(nt, id, "name"));
 }
 int call_node_names(Compiler *c, int id, const char *out[CALL_NAMES_MAX]) {
   const NodeTable *nt = c->nt;
@@ -16436,6 +16436,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   int dc0 = ml->def_class, mi = -1, pin, r;
   MtOrigin unasked_from = MTO_AT;   /* (where an unasked answer comes from, --method-table-check) */
   char setter[300], *long_setter = NULL;
+  if (flags & CT_CMETHOD) name = cls_side_plain(name);
   /* (a writer's name is its attribute's base: the call is the setter) */
   if (flags & CT_WRITER) {
     /* (spelled by hand: snprintf here was a measurable share of the inference passes, asked at every attribute read) */
@@ -19366,12 +19367,47 @@ if (st && elab_in_unplaced_block(c, id)) {
   if (framed) elab_plan_leave(c);
   return st;
 }
+/* Does an undef of class ci's class side stop call id of name: at the call's own point, or, for a call that runs
+   later (a class method's body), wherever it runs? A call on self in a class method answers for the classes below ci
+   too, so not where one of them has the name. */
+static int cmethod_undef_stops(Compiler *c, int id, int ci, const char *name, int self_call) {
+  if (cplan_cmethod_undef_at(c, id, ci, name)) return 1;
+  if (id < 0 || ci < 0 || ci >= c->nclasses || !elab_name_has_undef(c, name) ||
+      cplan_sg_cm_absent_at(c, id, ci, name, 0) != 2)
+    return 0;
+  for (int k = 0; self_call && k < c->nclasses; k++)
+    if (k != ci && is_descendant(c, k, ci) && call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
+  return 1;
+}
+/* The class whose own `def self.m` a call on self at id is written in, where the record does not tell self (a class
+   below may be the receiver): -1 for another scope, a method a module hands on, or a block that changes self */
+static int cmethod_body_class(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || !s->is_cmethod || s->def_node < 0 || s->is_extend_copy || s->is_transplanted_source || self_rebound_at(c, id))
+    return -1;
+  return s->class_id >= 0 && !comp_class_is_module(c, &c->classes[s->class_id]) ? s->class_id : -1;
+}
+/* Does no method_missing, class ci's or one of Object's, take a call id on ci that finds no method? */
+static int cmethod_hookless(Compiler *c, int id, int ci) {
+  return cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
+         !(!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"));
+}
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   int cr = nt_is_const_ref_kind(rk);
+  /* (`self.class.new` in a class nothing inherits: the class is that one, but in a class method, where it is Class
+     outside a block an object runs, `new.instance_eval { self.class.new }`) */
+  const Scope *rs = rk == NK_CallNode && elab_name_has_undef(c, name) ? comp_scope_of(c, recv) : NULL;
+  int rself = rs && rs->is_cmethod ? nt_ref(nt, recv, "receiver") : -1;
+  int sk = rs && (!rs->is_cmethod || (rself >= 0 && ie_class_of(c, rself) >= 0)) ? self_class_static_ci(c, recv) : -1;
+  if (sk >= 0 && !cplan_builtin_call(c, id) && cmethod_undef_stops(c, id, sk, name, 0) &&
+      cmethod_hookless(c, id, sk)) {
+    if (anon) *anon = cm_self_name(c, sk, self_text, cap) ? -1 : sk;
+    return CM_NOMETHOD;
+  }
   if (!name || (recv >= 0 && !cr && rk != NK_SelfNode)) return CM_NONE;
   /* (self rebound by an instance_eval or instance_exec block is its
      receiver, not the self of the scope the block is written in: main's
@@ -19396,11 +19432,16 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
     }
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
-  int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
+  int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id), own = -1;
+  if (!cr && ci < -1 && elab_name_has_undef(c, name) && (own = cmethod_body_class(c, id)) >= 0 &&
+      cmethod_undef_stops(c, id, own, name, 1) && cmethod_hookless(c, id, own) && !cplan_builtin_call(c, id)) {
+    /* (the class it runs on, one below own too, is named at run time) */
+    if (anon) *anon = -1;
+    if (cap) self_text[0] = '\0';
+    return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD_SELF;
+  }
   if (ci >= 0 && ci < c->nclasses && !cplan_builtin_call(c, id) &&
-      cplan_cmethod_undef_at(c, id, ci, name) &&
-      cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
-      !(!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"))) {
+      cmethod_undef_stops(c, id, ci, name, !cr) && cmethod_hookless(c, id, ci)) {
     if (anon) *anon = cm_self_name(c, ci, self_text, cap) ? -1 : ci;
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
@@ -46451,7 +46492,8 @@ int cplan_core_aref_class_valued(Compiler *c) {
   for (int n = 0; n < nt->count; n++) {
     if (nt_kind(nt, n) != NK_ConstantReadNode) continue;
     const char *cn = nt_str(nt, n, "name");
-    if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash"))) continue;
+    int bit = !cn ? 0 : sp_streq(cn, "Array") || sp_streq(cn, "Hash") ? 1 : sp_streq(cn, "Dir") ? 2 : 0;
+    if (!bit || (r & bit)) continue;
     int p = par ? par[n] : -1;
     NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
     if (pk == NK_ConstantPathNode || pk == NK_ClassNode || pk == NK_WhenNode || pk == NK_InNode ||
@@ -46460,9 +46502,11 @@ int cplan_core_aref_class_valued(Compiler *c) {
     if (pk == NK_ArgumentsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
       const char *pn = nt_str(nt, par[p], "name");
       if (is_kind_query(pn) || is_case_eq(pn)) continue;
+      /* (nor do these hand Dir to the program: the test an index on a value takes ahead of Dir.glob is one) */
+      if (bit == 2 && (is_eq_or_ne(pn) || sp_streq(pn, "equal?"))) continue;
     }
-    r = 1;
-    break;
+    r |= bit;
+    if (r == 3) break;
   }
   if (!probe) {
     cm->core_aref.nt = nt; cm->core_aref.ver = nt->version;
@@ -46984,6 +47028,8 @@ static int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
   if (!name || recv < 0 || block < 0) return 0;
   if (nt_kind(nt, block) != NK_BlockNode) return 0;
   if (repr_of(c, recv).kind != RK_BOXED) return 0;
+  /* The Bignum copy shares the dispatch's block proc. */
+  if (nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
   {
     NodeKind rvk = nt_kind(nt, recv);
     if (rvk == NK_NONE) return 0;

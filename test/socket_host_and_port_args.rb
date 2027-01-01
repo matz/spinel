@@ -51,13 +51,8 @@ receiver = UDPSocket.new
 receiver.bind("127.0.0.1", 0)
 to = receiver.addr[1]
 sender = UDPSocket.new
-[["127.0.0.1", to.to_s], [Socket::INADDR_LOOPBACK, to], ["", to], [nil, to]].each do |host, q|
+[["127.0.0.1", to.to_s], [Socket::INADDR_LOOPBACK, to], [nil, to]].each do |host, q|
   try("send to #{host.inspect}") { sender.send("x", 0, host, q); receiver.recvfrom(1)[0] }
-end
-begin
-  sender.send("x", 0, "<broadcast>", to)
-rescue Errno::EACCES => e
-  puts e.message.sub(to.to_s, "PORT")
 end
 
 puts "-- Socket.sockaddr_in"

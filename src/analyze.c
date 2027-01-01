@@ -11615,6 +11615,17 @@ static int splat_blk_other_local(Compiler *c, int id, int blk) {
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
          (!an_call_blk_is_own_param(c, id) || an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name")));
 }
+/* A builtin that takes a written block at each count of arguments it takes: each count's call has a copy of the block.
+   (Not a predicate's with a `*rest`, whose lowering refuses the shape in a copy.) */
+static int splat_pattern_or_block_name(const char *name) {
+  return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
+}
+static int splat_block_each_count(const NodeTable *nt, const char *name, int blk) {
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  if (is_sum_name(name)) return 1;
+  int bp = nt_ref(nt, blk, "parameters"), ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
+  return splat_pattern_or_block_name(name) && (ps < 0 || nt_ref(nt, ps, "rest") < 0);
+}
 /* `step(*args, &b)`, `upto(*args, &b)`, `downto(*args, &b)`: a walk by the numbers given, b a local? */
 static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
   int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
@@ -28081,7 +28092,7 @@ typedef struct {
   const char *cnm, *anm;
   long long adepth;
   int aview, ex_local, lo, hi, blo, bhi, mhi, variadic;
-  int odyn, spec, has_range, ctor, vob, vob_test, bxl, fwd_blk, del_blk, dyn_blk, own_blk;
+  int odyn, spec, has_range, ctor, vob, vob_test, bxl, fwd_blk, del_blk, pat_blk, dyn_blk, own_blk;
   int kfn_own, const_own, str_any, nuser, npass, ukw, urest, idx, is_bcall, ctor_convert, beside;
   int krow, orow, trow, arity_marks, given_n, raise_arm;
   char snm[64], knm[64];
@@ -28221,7 +28232,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
        (splat_bam_block), which each arm takes (fwd_blk below); another block
        keeps the call whole, for forwards that split it by the block. */
     else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk) &&
-              !splat_counts_block(nt, cnm, blk) && !splat_class_block(c, id, blk) &&
+              !splat_block_each_count(nt, cnm, blk) && !splat_counts_block(nt, cnm, blk) && !splat_class_block(c, id, blk) &&
               (!string_edit_ignores_block(nt, id, cnm) || splat_blk_other_local(c, id, blk))) ||
              !splat_builtin_spec_range(c, id, cnm, &P->lo, &P->hi)) return 0;
     else {
@@ -28245,6 +28256,8 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   int subst = sp_streq(cnm, "sub") || sp_streq(cnm, "sub!") || sp_streq(cnm, "gsub") || sp_streq(cnm, "gsub!");
   int none = !P->odyn && !P->spec && P->ctor < 0 && P->hi == 0;
   P->del_blk = sp_streq(cnm, "delete");
+  /* (a pattern leaves a written block unused) */
+  P->pat_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && splat_pattern_or_block_name(cnm);
   if (blk >= 0) {
     NodeKind bk = nt_kind(nt, blk);
     int bx = bk == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
@@ -28265,7 +28278,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
       const char *bn = nt_str(nt, bx, "name");
       if (bn && sp_streq(bn, "__bam_b")) P->fwd_blk = 1;
     }
-    if (splat_counts_block(nt, cnm, blk) || (P->spec && splat_class_block(c, id, blk))) P->fwd_blk = 1;
+    if (splat_block_each_count(nt, cnm, blk) || splat_counts_block(nt, cnm, blk) || (P->spec && splat_class_block(c, id, blk))) P->fwd_blk = 1;
     if (!subst && !P->vob && !is_binary_operator(cnm) && !P->odyn && !P->fwd_blk && P->ctor < 0) {
       int nfix = argc - 1;
       for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nfix--;
@@ -28612,8 +28625,9 @@ static int splat_disp_new_call(Compiler *c, const SplatDispPlan *P, int copy_loc
   return cl;
 }
 
-/* The else arm of a call that passed a method of the name over (npass): `raise_arm` for a builtin value that has the
-   method, and the call as written for any other, whose NoMethodError, method_missing or own arity answers */
+/* The else arm of a call that passed a method of the name over (npass), or that has a block at each count: `raise_arm`
+   for a builtin value that has the method, and the call as written for any other, whose NoMethodError, method_missing or
+   own arity answers */
 static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *fargs, int raise_arm) {
   static const char *const vals[] = { "Integer", "Float", "String", "Symbol", "Array", "Hash", "Range", "Enumerator", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
@@ -28647,7 +28661,7 @@ static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *
 }
 /* Is that call made, so that only a builtin value reaches the raise: for a receiver that may be a program object? */
 static int splat_disp_raise_builtin_only(Compiler *c, const SplatDispPlan *P) {
-  if (!P->npass || P->recv < 0 || P->ctor >= 0 || P->variadic == 2) return 0;
+  if ((!P->npass && !splat_block_each_count(c->nt, P->cnm, P->blk)) || P->recv < 0 || P->ctor >= 0 || P->variadic == 2) return 0;
   TyKind rt = infer_type(c, P->frecv);
   return rt == TY_POLY || rt == TY_UNKNOWN || ty_is_object(rt);
 }
@@ -28693,7 +28707,7 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
                                  P->hi - P->fixed, P->cnm);
   else if (mlo == mhi) snprintf(msg, sizeof msg, ", expected %d)", mlo);
   else snprintf(msg, sizeof msg, ", expected %d..%d)", mlo, mhi);
-  int ecn = ast_const_read(nt, P->variadic && !vlow ? "NotImplementedError" : "ArgumentError");
+  int ecn = od_top_const(nt, P->variadic && !vlow ? "NotImplementedError" : "ArgumentError");
   int emn = nt_new_str_like(nt, -1, msg);
   if (!P->variadic || vlow) nt_str_freeze(nt, emn);
   if (P->idx) {
@@ -28775,6 +28789,7 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
   }
   int cl = splat_disp_new_call(c, P, 1, 1);
   nt_node_set_ref(nt, cl, "block",
+                  P->pat_blk && P->fwd_blk && m == 1 && !P->nuser ? -1 :
                   P->fwd_blk && !(P->del_blk && m != 1 && !P->nuser) ? nt_clone_subtree(nt, P->blk) :
                   P->vob ? (m == 0 ? splat_disp_arm_block(nt, P, 0) : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
                   /* (a method of the program's takes the block with any count) */
@@ -28787,7 +28802,8 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
       lower_transform_keys_mapping(c, cl, 2) && sp_streq(P->cnm, "transform_keys!"))
     transform_bang_splice(c, cl, 1);
   /* (and so does the one arm of a name of one count, minmax's) */
-  if ((((P->vob || P->beside) && m == 0) || (P->spec && P->lo == P->hi)) && nt_int(nt, id, "enum_copy", -1) >= 0) {
+  if ((((P->vob || P->beside || splat_block_each_count(nt, P->cnm, P->blk)) && m == 0) || (P->spec && P->lo == P->hi)) &&
+      nt_int(nt, id, "enum_copy", -1) >= 0) {
     int cp = (int)nt_int(nt, id, "enum_copy", -1);
     nt_node_set_int(nt, cl, "enum_copy", cp);
     if (nt_int(nt, cp, "enum_site", -1) == id) nt_node_set_int(nt, cp, "enum_site", cl);
@@ -28992,6 +29008,20 @@ static int splat_has_aref_classes(Compiler *c) {
   return present;
 }
 
+/* Each count's copy of a block has the splats the block was written with (`a.sum(*i) { |r| r.sum(*i) }`): split those in
+   the blocks of the calls of name made since base. (Not every call made: the one kept as written has the splat itself.) */
+static void splat_expand_in_copies(Compiler *c, int base, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int k = base, n0 = nt->count; k < n0; k++) {
+    const char *kn = nt_kind(nt, k) == NK_CallNode ? nt_str(nt, k, "name") : NULL;
+    int blk = kn && sp_streq(kn, name) ? nt_ref(nt, k, "block") : -1, n = 0;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int *ids = nt_subtree_ids(nt, &blk, 1, &n);
+    for (int i = 0; ids && i < n; i++) expand_static_splat_args(c, ids[i], ids[i] + 1);
+    free(ids);
+  }
+}
+
 int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                              int sp_at, int ex, const int *range) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -29090,6 +29120,7 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
   nt_node_set_ref(nt, id, "block", -1);
   nt_node_set_ref(nt, id, "arguments", -1);
   comp_stamp_nodes_from(c, base, id);
+  if (P.fwd_blk && nt_kind(nt, P.blk) == NK_BlockNode) splat_expand_in_copies(c, base, P.cnm);
   return 1;
 }
 /* Is the call `recv.m(*rest, &block)` (or with no block), rest the

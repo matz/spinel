@@ -12,7 +12,7 @@
 typedef struct Node {
     char *name, *bytes;
     size_t length;
-    int module, frozen, exported, opaque, structure;
+    int module, frozen, exported, exposed, opaque, structure;
     char *superclass;
     unsigned index;
     struct Node *next;
@@ -258,9 +258,9 @@ static const char *required_id_name(ID id) {
     return name;
 }
 VALUE rb_str_new(const char *s, long len) {
-    if (len < 0 || (!s && len)) refuse("rb_str_new","invalid string");
+    if (len < 0) refuse("rb_str_new","invalid string");
     Node *n=new_node(); n->length=(size_t)len; n->bytes=alloc((size_t)len+1);
-    if (len) memcpy(n->bytes,s,(size_t)len); return (VALUE)n;
+    if (s && len) memcpy(n->bytes,s,(size_t)len); return (VALUE)n;
 }
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 /* Not refused as runtime state: the bridge's own Init makes the value (UTF-8 there); this records the bytes. */
@@ -281,6 +281,7 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
     else if (SYMBOL_P(v)) { quoted(events,"symbol"); field("value",required_id_name(SYM2ID(v))); }
     else {
         Node *x=node(v,"rb_define_const"); x->exported=1;
+        if (x->exposed) refuse("rb_define_const","cannot record exposed string bytes");
         if (x->opaque==T_OBJECT) refuse("rb_define_const","opaque Object constants are outside the recorder subset");
         if (x->opaque) quoted(events,"object");
         else if (x->name) { quoted(events,"reference"); field("value",x->name); }
@@ -318,6 +319,7 @@ VALUE rb_struct_define(const char *name, ...) {
     fputc(']', events); end();
     return v;
 }
+VALUE rb_struct_alloc(VALUE klass,VALUE values) { (void)klass;(void)values;DENIED("rb_struct_alloc"); }
 VALUE rb_struct_new(VALUE klass, ...) { (void)klass;DENIED("rb_struct_new"); }
 VALUE sp_cext_struct_get(VALUE v, int i) { (void)v;(void)i;DENIED("RSTRUCT_GET"); }
 VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
@@ -446,8 +448,18 @@ void *rb_check_typeddata(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENI
 void **sp_cext_data_slot(VALUE v) { (void)v;DENIED("DATA_PTR"); }
 void *sp_cext_data_ptr(VALUE v) { (void)v;DENIED("DATA_PTR"); }
 const rb_data_type_t *sp_cext_data_type(VALUE v) { (void)v;DENIED("RTYPEDDATA_TYPE"); }
-char *sp_cext_string_ptr(VALUE v) { (void)v;DENIED("RSTRING_PTR"); }
-long sp_cext_string_len(VALUE v) { (void)v;DENIED("RSTRING_LEN"); }
+static Node *string_node(VALUE v,const char *api) {
+    Node *n=node(v,api);
+    if (!n->bytes || n->name || n->opaque) refuse(api,"expected string");
+    return n;
+}
+char *sp_cext_string_ptr(VALUE v) {
+    Node *n=string_node(v,"RSTRING_PTR");
+    if (n->exported) DENIED("RSTRING_PTR");
+    n->exposed=1;
+    return n->bytes;
+}
+long sp_cext_string_len(VALUE v) { return (long)string_node(v,"RSTRING_LEN")->length; }
 VALUE rb_str_cat(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_str_cat"); }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_str_cat_cstr"); }
 VALUE rb_str_concat(VALUE v,VALUE other) { (void)v;(void)other;DENIED("rb_str_concat"); }
@@ -484,6 +496,15 @@ VALUE rb_str_new_shared(VALUE v) { (void)v;DENIED("rb_str_new_shared"); }
 VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
 VALUE rb_str_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_subseq"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
+VALUE rb_external_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_external_str_new"); }
+VALUE rb_external_str_new_cstr(const char *s) { (void)s;DENIED("rb_external_str_new_cstr"); }
+VALUE rb_locale_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_locale_str_new"); }
+VALUE rb_locale_str_new_cstr(const char *s) { (void)s;DENIED("rb_locale_str_new_cstr"); }
+VALUE rb_filesystem_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_filesystem_str_new"); }
+VALUE rb_filesystem_str_new_cstr(const char *s) { (void)s;DENIED("rb_filesystem_str_new_cstr"); }
+VALUE rb_external_str_new_with_enc(const char *s,long n,rb_encoding *e) {
+    (void)s;(void)n;(void)e;DENIED("rb_external_str_new_with_enc");
+}
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
 VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;(void)s;(void)n;(void)e;DENIED("rb_enc_str_buf_cat"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
@@ -561,6 +582,9 @@ VALUE rb_ary_pop(VALUE v) { (void)v;DENIED("rb_ary_pop"); }
 VALUE rb_ary_shift(VALUE ary) { (void)ary; DENIED("rb_ary_shift"); }
 VALUE rb_ary_unshift(VALUE ary, VALUE item) { (void)ary; (void)item; DENIED("rb_ary_unshift"); }
 VALUE rb_ary_clear(VALUE ary) { (void)ary; DENIED("rb_ary_clear"); }
+VALUE rb_ary_reverse(VALUE v) { (void)v; DENIED("rb_ary_reverse"); }
+VALUE rb_ary_sort(VALUE v) { (void)v; DENIED("rb_ary_sort"); }
+VALUE rb_ary_sort_bang(VALUE v) { (void)v; DENIED("rb_ary_sort_bang"); }
 void rb_ary_store(VALUE v,long i,VALUE item) { (void)v;(void)i;(void)item;DENIED("rb_ary_store"); }
 VALUE rb_ary_resize(VALUE ary, long size) { (void)ary; (void)size; DENIED("rb_ary_resize"); }
 VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("rb_ary_delete_at"); }
@@ -685,6 +709,8 @@ VALUE rb_integer_unpack(const void *words,size_t n,size_t size,size_t nails,int 
     (void)words;(void)n;(void)size;(void)nails;(void)flags;DENIED("rb_integer_unpack");
 }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
+VALUE rb_obj_dup(VALUE v) { (void)v;DENIED("rb_obj_dup"); }
+VALUE rb_obj_clone(VALUE v) { (void)v;DENIED("rb_obj_clone"); }
 VALUE rb_obj_freeze(VALUE v) { (void)v;DENIED("rb_obj_freeze"); }
 VALUE rb_path2class(const char *path) {
     VALUE v=rb_cObject;
@@ -762,6 +788,10 @@ int rb_ascii8bit_encindex(void) { return 0; }
 void *rb_thread_call_with_gvl(void *(*fn)(void *), void *data) {
     (void)fn; (void)data;
     DENIED("rb_thread_call_with_gvl");
+}
+void *rb_nogvl(void *(*fn)(void *), void *data, void (*ubf)(void *), void *ubf_data, int flags) {
+    (void)fn; (void)data; (void)ubf; (void)ubf_data; (void)flags;
+    DENIED("rb_nogvl");
 }
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {

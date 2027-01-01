@@ -103,6 +103,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
+               rb_obj_dup rb_obj_clone
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_str_to_str rb_String
                rb_to_symbol
@@ -140,6 +141,7 @@ module CextRecord
     rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ary_plus rb_ary_concat rb_ary_replace
     rb_ary_each rb_ary_includes
+    rb_ary_reverse rb_ary_sort rb_ary_sort_bang
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
@@ -162,6 +164,8 @@ module CextRecord
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
     rb_during_gc
     rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
+    rb_external_str_new rb_external_str_new_cstr rb_external_str_new_with_enc rb_filesystem_str_new rb_filesystem_str_new_cstr
+    rb_locale_str_new rb_locale_str_new_cstr
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
@@ -186,8 +190,10 @@ module CextRecord
     rb_long2int
     rb_make_backtrace
     rb_name_error
+    rb_nogvl
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
+    rb_obj_dup rb_obj_clone
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
     rb_check_frozen rb_error_frozen_object rb_error_frozen rb_io_taint_check
     rb_obj_is_instance_of rb_obj_is_proc
@@ -205,6 +211,7 @@ module CextRecord
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
+    rb_struct_alloc
     rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
@@ -339,6 +346,10 @@ module CextRecord
       when "rb_Float"
         names.concat(%w[respond_to? to_f])
         arities.concat([0, 2])
+      when "rb_obj_dup", "rb_obj_clone"
+        # The compiler retains initialize_dup and initialize_clone for these sends.
+        names << (t == "rb_obj_dup" ? "dup" : "clone")
+        arities << 0
       when "rb_apply"
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
@@ -863,6 +874,7 @@ module CextRecord
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["link_flags"] = weak_flags unless weak_flags.empty?
+      manifest["struct_alloc"] = true if undefined.include?("rb_struct_alloc")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -991,6 +1003,7 @@ module CextRecord
       lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
       lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
     end
+    lines << '__cext_stub(11, "new", 1)' if manifest["struct_alloc"]
     if manifest["spread_sends"]
       manifest["literal_ids"].each do |name|
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)

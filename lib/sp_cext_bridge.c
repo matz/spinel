@@ -902,6 +902,33 @@ VALUE rb_class_inherited_p(VALUE a,VALUE b) {
 void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
     for(;start<end;start++)rb_gc_mark(*start);
 }
+extern sp_RbVal sp_poly_copy_as(sp_RbVal,int,int,int);
+/* The program's copy hooks run with the extension lock released, as its other methods do. */
+static VALUE copy_unlocked(VALUE v,int clone) {
+    sp_RbVal from=sp_cext_rbval(v);
+    unsigned depth=sp_cext_lock_suspend();
+    const int roots=sp_gc_nroots;
+    jmp_buf frame;
+    if(setjmp(frame)!=0){
+        CextExit left=cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots=roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    SP_GC_ROOT_RBVAL(from);
+    /* dup drops the singleton methods: its copy is of the class Ruby sees. */
+    int seen=!clone && sp_cls_visible_fn && from.tag==SP_TAG_OBJ && from.cls_id>=0 ? sp_cls_visible_fn(from.cls_id) : -1;
+    sp_RbVal copy=sp_poly_copy_as(from,clone,clone,seen);
+    SP_GC_ROOT_RBVAL(copy);
+    if(copy.tag==SP_TAG_OBJ && copy.v.p && copy.cls_id>=0 && sp_obj_is_data_fn && sp_obj_is_data_fn(copy.cls_id))
+        (void)sp_cext_freeze(copy);
+    sp_exc_disarm();
+    sp_cext_lock_resume(depth);
+    return sp_cext_value(copy);
+}
+VALUE rb_obj_dup(VALUE v) { return copy_unlocked(v,0); }
+VALUE rb_obj_clone(VALUE v) { return copy_unlocked(v,1); }
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
 VALUE rb_path2class(const char *path) {
@@ -1402,7 +1429,10 @@ rb_encoding *rb_enc_check(VALUE a,VALUE b) {
     const char *second=right==&ascii8bit ? "BINARY (ASCII-8BIT)" : right->name;
     sp_raise_cls("Encoding::CompatibilityError",sp_sprintf("incompatible character encodings: %s and %s",first,second));
 }
-rb_encoding *rb_enc_get(VALUE value) { return string_binary(value) ? &ascii8bit : &utf8; }
+rb_encoding *rb_enc_get(VALUE value) {
+    if(string_binary(value))return &ascii8bit;
+    return sp_str_encoding_mode_of(RSTRING_PTR(value))==SP_STR_US_ASCII ? &usascii : &utf8;
+}
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
 VALUE rb_obj_encoding(VALUE value) {
     sp_RbVal v=sp_cext_rbval(value);
@@ -1515,6 +1545,37 @@ VALUE rb_big2str(VALUE v,int base) {
     sp_String_force_encoding(string(str),SP_STR_US_ASCII);
     return str;
 }
+static rb_encoding *external_encoding(const char *name) {
+    rb_encoding *enc = rb_enc_from_index(rb_enc_find_index(name));
+    if (enc != &utf8 && enc != &ascii8bit && enc != &usascii)
+        rb_raise(rb_eNotImpError, "unsupported external string encoding: %s", name);
+    return enc;
+}
+VALUE rb_external_str_new_with_enc(const char *s, long len, rb_encoding *enc) {
+    if (len < 0) rb_raise(rb_eArgError, "negative string size");
+    if (!enc || enc == &ascii8bit) return rb_str_new(s, len);
+    if (enc != &utf8 && enc != &usascii) rb_raise(rb_eNotImpError, "unsupported external string encoding");
+    /* A failed conversion leaves the bytes in their source encoding. */
+    sp_RbVal target = sp_encoding_default_internal();
+    rb_encoding *to = target.tag == SP_TAG_NIL ? enc : external_encoding(target.v.s);
+    if (s && (enc == &usascii || enc != to)) {
+        for (long i = 0; i < len; i++)
+            if ((unsigned char)s[i] >= 128) return cext_str_new(s, len, enc == &usascii);
+    }
+    VALUE result = cext_str_new(s, len, to == &ascii8bit);
+    if (to == &usascii) sp_String_force_encoding(string(result), SP_STR_US_ASCII);
+    return result;
+}
+VALUE rb_external_str_new(const char *s, long len) {
+    return rb_external_str_new_with_enc(s, len, external_encoding(sp_encoding_default_external().v.s));
+}
+VALUE rb_locale_str_new(const char *s, long len) {
+    return rb_external_str_new_with_enc(s, len, &utf8);
+}
+VALUE rb_filesystem_str_new(const char *s, long len) { return rb_external_str_new(s, len); }
+VALUE rb_external_str_new_cstr(const char *s) { return rb_external_str_new(s, (long)strlen(s)); }
+VALUE rb_locale_str_new_cstr(const char *s) { return rb_locale_str_new(s, (long)strlen(s)); }
+VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_filesystem_str_new(s, (long)strlen(s)); }
 VALUE rb_enc_associate(VALUE value,rb_encoding *encoding) {
     if(encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)rb_raise(rb_eArgError,"unsupported C extension encoding");
     sp_String_force_encoding(string(value),encoding==&ascii8bit);
@@ -1937,6 +1998,17 @@ VALUE rb_ary_clear(VALUE ary) {
     a->len=0;
     return ary;
 }
+VALUE rb_ary_reverse(VALUE v) {
+    sp_cext_ary_reverse(sp_cext_rbval(v));
+    return v;
+}
+VALUE rb_ary_sort(VALUE v) {
+    return sp_cext_value(sp_cext_ary_sort(sp_cext_rbval(v),rb_block_given_p(),0));
+}
+VALUE rb_ary_sort_bang(VALUE v) {
+    sp_cext_ary_sort(sp_cext_rbval(v),rb_block_given_p(),1);
+    return v;
+}
 void rb_ary_store(VALUE v,long index,VALUE item) {
     sp_cext_ary_store(sp_cext_rbval(v),index,sp_cext_rbval(item));
 }
@@ -2183,6 +2255,11 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
 VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NULL); }
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
+VALUE rb_struct_alloc(VALUE klass, VALUE values) {
+    values = sp_cext_value(sp_cext_widen_array(sp_cext_rbval(values)));
+    (void)array(values);
+    return dispatch(11, "new", klass, 1, &values, current_block);
+}
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
     const char *name = dispatch_name(id, "NoMethodError");
     sp_RbVal args = sp_cext_rbval(list);

@@ -38174,13 +38174,17 @@ static void ivr_cmethod_computed(Compiler *c, int id, int set, int has, int name
   Scope *sc = comp_scope_of(c, id);
   const char **names = NULL;
   int n = ivr_class_side_names(c, sc->class_id, &names), base = nt->count;
-  char tn[40], tv[40];
+  char tn[40], tv[40], tt[40];
   snprintf(tn, sizeof tn, "__ivn_%d", id);
+  snprintf(tt, sizeof tt, "__ivt_%d", id);
   snprintf(tv, sizeof tv, "__ivv_%d", id);
   Buf src = {0};
-  /* (an object that to_str makes a name) */
-  if (prog_defines_method_named(nt, "to_str"))
-    buf_puts(&src, "__n = __n.to_str if !(::Symbol === __n || ::String === __n) && __n.respond_to?(:to_str)\n");
+  /* (an object that to_str makes a name: a String, or nil where it is none after all) */
+  int conv = prog_defines_method_named(nt, "to_str");
+  if (conv)
+    buf_puts(&src, "if !(::Symbol === __n || ::String === __n) && __n.respond_to?(:to_str) && !(__t = __n.to_str).nil?\n"
+                   "raise ::TypeError, \"can't convert #{__n.class} to String (#{__n.class}#to_str gives #{__t.class})\" unless ::String === __t\n"
+                   "__n = __t\nend\n");
   if (n) buf_puts(&src, "case __n\n");
   for (int i = 0; i < n; i++) {
     comp_ivar_intern(&c->classes[sc->class_id], names[i], IVS_CLASS);   /* (the class side's variables have been listed) */
@@ -38204,7 +38208,10 @@ static void ivr_cmethod_computed(Compiler *c, int id, int set, int has, int name
   if (!nc || cs[nc - 1] < 0) return;
   /* (the two names stand as calls of no receiver in the text, and a write of one as a local's) */
   for (int k = base, end = nt->count; k < end; k++) {
-    if (nt_kind(nt, k) == NK_LocalVariableWriteNode || nt_kind(nt, k) == NK_LocalVariableReadNode) { nt_node_set_str(nt, k, "name", tn); continue; }
+    if (nt_kind(nt, k) == NK_LocalVariableWriteNode || nt_kind(nt, k) == NK_LocalVariableReadNode) {
+      nt_node_set_str(nt, k, "name", sp_streq(nt_str(nt, k, "name"), "__t") ? tt : tn);
+      continue;
+    }
     const char *cn = nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") < 0 ? nt_str(nt, k, "name") : NULL;
     int val = cn && sp_streq(cn, "__v");
     if (!cn || !(val || sp_streq(cn, "__n"))) continue;
@@ -38212,8 +38219,9 @@ static void ivr_cmethod_computed(Compiler *c, int id, int set, int has, int name
     nt_node_set_str(nt, k, "name", val ? tv : tn);
     nt_node_set_int(nt, k, "depth", 0);
   }
-  int seq[4], ns = 0;
+  int seq[5], ns = 0;
   seq[ns++] = an_temp_node(nt, sc, tn, name);
+  if (conv) seq[ns++] = an_temp_node(nt, sc, tt, nt_new_node(nt, "NilNode"));
   if (set) seq[ns++] = an_temp_node(nt, sc, tv, v);
   for (int i = 0; i < nc; i++) seq[ns++] = cs[i];
   int st = nt_new_node(nt, "StatementsNode");

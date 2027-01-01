@@ -30,3 +30,6 @@ nil
 "nil is not a symbol nor a string"
 1
 true
+1
+can't convert BadName to String (BadName#to_str gives Symbol)
+can't convert BadName to String (BadName#to_str gives Integer)

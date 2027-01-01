@@ -83,3 +83,15 @@ class VarName
   def to_str = "@a"
 end
 p Base.read(VarName.new), Base.has?(VarName.new)
+
+# One whose to_str gives no String
+class BadName
+  def initialize(value) = @value = value
+  def to_str = @value
+end
+p Base.read(BadName.new("@a"))
+[:@a, 5].each do |value|
+  Base.read(BadName.new(value))
+rescue TypeError => e
+  puts e.message
+end

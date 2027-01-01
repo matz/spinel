@@ -8974,10 +8974,18 @@ sp_int sp_file_do_link(const char *oldp, const char *newp) {SP_GC_ROOT_STR(newp)
   if (link(oldp, newp) != 0) sp_file_raise_errno2("rb_file_s_link", oldp, newp);
   return 0;
 }
+/* umask(2) reads the mask only by setting one, so a read sets the mask twice;
+   one lock keeps another thread's read or change out of the middle. */
 sp_int sp_file_umask(sp_int mask, int have_arg) {
-  if (have_arg) return (sp_int)umask((mode_t)mask);
-  mode_t cur = umask(0);   /* read is destructive; restore immediately */
-  umask(cur);
+#ifdef SP_THREADS
+  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  sp_mutex_rt_lock(&mu);
+#endif
+  mode_t cur = umask(have_arg ? (mode_t)mask : 0);
+  if (!have_arg) umask(cur);
+#ifdef SP_THREADS
+  sp_mutex_rt_unlock(&mu);
+#endif
   return (sp_int)cur;
 }
 sp_int sp_file_mkfifo(const char *path, sp_int mode) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);

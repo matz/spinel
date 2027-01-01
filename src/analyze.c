@@ -40004,6 +40004,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_INF(propagate_prep_params, ANPF_NONE),
   FP_INF(infer_string_params, ANPF_NONE),
   FP_INF(infer_default_param_types, ANPF_NONE),
+  FP_MUT(desugar_class_value_iters, ANPF_NONE),  /* t.map { } where t may be Q with a self.map -> t.equal?(Q) ? Q.map { } : t.map { } */
   FP_MUT(expand_literal_splat_args, ANPF_NONE),  /* builtin/proc m(*[a,b]) -> m(a, b) */
   FP_TREE(desugar_tail_return),
   FP_MUT(desugar_hash_new_capacity, ANPF_NONE),  /* Hash.new(capacity: n) -> Hash.new */

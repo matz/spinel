@@ -2344,7 +2344,7 @@ static int dmu_blocked(const NodeTable *nt, int node, const char *const *names, 
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (dmu_blocked(nt, _ch, names, nn, d)) return 1; }
   return 0;
 }
-/* How many define_methods node calls (outside a method of the body), each
+/* How many define_methods and define_singleton_methods node calls (outside a method of the body), each
    a name and a block literal, the form a literal name makes a method of,
    and const_sets of a name and a value, the form a literal name sets a
    constant through; -1 where a define_method is another (a Proc or a Method
@@ -2374,6 +2374,12 @@ static int dmu_defines(const NodeTable *nt, int node, int want) {
       if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
       if (an != 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
       if (want & DMU_DEFINES) n = 1;
+    }
+    else if (nm && sp_streq(nm, "define_singleton_method") && (want & DMU_DEFINES)) {
+      /* (the frame's own class method: `define_singleton_method("from_#{u}") { }`) */
+      int an = 0, recv = nt_ref(nt, node, "receiver"), blk = nt_ref(nt, node, "block");
+      (void)nt_call_args(nt, node, &an);
+      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) n = 1;
     }
     else if (nm && sp_streq(nm, "alias_method") && (want & DMU_DEFINES)) {
       /* (the frame's own: `alias_method("convert_#{i}".to_sym, :convert_em)`) */
@@ -2547,14 +2553,16 @@ static void dmu_inline_kwsplats(NodeTable *nt, int node) {
    loops times the program. The one name a run can add is a copy's folded one, dmu_fold_names) */
 static int dmu_runs_code = -1;
 static int dmu_hook_name(const char *n) { return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added")); }
-/* A define_method or const_set in an unrolled copy whose name is now a
+/* A define_method, define_singleton_method or const_set in an unrolled copy whose name is now a
    literal written in pieces (`"on_#{:red}"`, `"#{"Load"}Error"`): the name as
    one Symbol, as a literal name is */
 static void dmu_fold_names(Compiler *c, int node) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (node < 0 || nt_kind(nt, node) == NK_DefNode) return;
   const char *fn = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
-  if (fn && ((sp_streq(fn, "define_method") && nt_ref(nt, node, "receiver") < 0) || sp_streq(fn, "const_set"))) {
+  int fr = fn ? nt_ref(nt, node, "receiver") : -1;
+  if (fn && ((sp_streq(fn, "define_method") && fr < 0) || sp_streq(fn, "const_set") ||
+             (sp_streq(fn, "define_singleton_method") && (fr < 0 || nt_kind(nt, fr) == NK_SelfNode)))) {
     int args = nt_ref(nt, node, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     NodeKind k = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;

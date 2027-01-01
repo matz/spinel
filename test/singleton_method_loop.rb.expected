@@ -1,0 +1,22 @@
+298
+-268
+274
+"0 debug x"
+"1 info y"
+false
+true
+0
+1
+0
+11
+1
+[:a, :b]
+true
+false
+true
+[:x, [1], 2, 3]
+[:y, [], 1, nil]
+5
+8
+2
+2

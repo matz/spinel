@@ -220,7 +220,8 @@ accepts any certificate silently. `Net::HTTP` and `Net::SMTP` call
 `alpn_protocols`, `servername_cb`, `verify_depth` and `verify_callback` to their
 writers, and reads no other key.
 
-`SSLContext.dtls` and `DTLSSocket` use a connected UDP socket and require
+`SSLContext.dtls` and `DTLSSocket` use a connected UDP socket or an IO-like
+transport for one peer. They require
 OpenSSL 3.2 or later with DTLS enabled. A fresh DTLS context follows the
 same peer verification rule as TLS here. Blocking calls service the
 retransmission timer within the operation's timeout. Nonblocking callers
@@ -232,6 +233,13 @@ headers defining `DTLS1_3_VERSION`. With SRTP enabled in OpenSSL,
 returns the negotiated name or `nil` if the peers chose none.
 To bound handshake datagrams with `DTLSSocket#mtu=`, also set
 `OpenSSL::SSL::OP_NO_QUERY_MTU` in the context's `options`.
+
+`SSLSocket.new` and `DTLSSocket.new` also accept a transport without a
+file descriptor. It provides `read_nonblock(size, buffer, exception: false)`,
+`write_nonblock(bytes, exception: false)`, `wait_readable(timeout)`,
+`wait_writable(timeout)`, `close` and `closed?`. For DTLS it must preserve
+datagram boundaries. The application can read a shared UDP socket and
+pass only the DTLS datagrams through this object.
 
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
 with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")` or of another Digest,

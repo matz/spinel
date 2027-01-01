@@ -156,6 +156,73 @@ def check_dtls
   end
 end
 
+# The application owns the transport. It need not offer fileno or to_io.
+class PacketTransport
+  attr_reader :sent, :reads
+
+  def initialize(socket)
+    @socket = socket
+    @sent = 0
+    @reads = 0
+  end
+
+  def write_nonblock(bytes, exception: true)
+    raise "blocking write" if exception
+    @sent += 1
+    @socket.write_nonblock(bytes, exception: false)
+  end
+
+  def read_nonblock(size, buffer, exception: true)
+    raise "blocking read" if exception
+    @reads += 1
+    @socket.read_nonblock(size, buffer, exception: false)
+  end
+
+  def wait_readable(seconds)
+    IO.select([@socket], nil, nil, seconds)
+  end
+
+  def wait_writable(seconds)
+    IO.select(nil, [@socket], nil, seconds)
+  end
+
+  def close = @socket.close
+  def closed? = @socket.closed?
+end
+
+def check_io
+  socket_pair do |a, b|
+    left = PacketTransport.new(a)
+    right = PacketTransport.new(b)
+    ctx = OpenSSL::SSL::SSLContext.dtls
+    ctx.max_version = :DTLS1_2
+    ctx.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
+    cctx = OpenSSL::SSL::SSLContext.dtls
+    cctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+    cctx.max_version = :DTLS1_2
+    client = OpenSSL::SSL::DTLSSocket.new(left, cctx, sync_close: true)
+    server = OpenSSL::SSL::DTLSSocket.new(right, ctx)
+    raise "wrong transport" unless client.to_io.equal?(left)
+    raise "timeout" unless client.timeout.nil?
+    t = Thread.new { server.accept(timeout: 5) }
+    client.connect(timeout: 5)
+    t.value
+    raise "callback" if left.sent == 0 || right.reads == 0
+    raise "nonblock" unless server.read_nonblock(100, exception: false) == :wait_readable
+    client.syswrite("a\0b")
+    client.syswrite("def")
+    raise "datagram 1" unless server.sysread(100) == "a\0b"
+    raise "datagram 2" unless server.sysread(100) == "def"
+    server.syswrite("reply")
+    raise "reply" unless client.sysread(100) == "reply"
+    client.close
+    raise "sync_close" unless left.closed?
+    raise "EOF" unless server.eof?
+    server.close
+    raise "ownership" if right.closed?
+  end
+end
+
 # Inspect the server flight at the receiving UDP socket. The two
 # connections share a context but have different per-socket limits.
 def check_mtu
@@ -239,11 +306,13 @@ if defined?(OpenSSL::NativeTLS)
   if OpenSSL::NativeTLS.dtls_version != 0
     check_dtls
     check_mtu
+    check_io
   end
   check_srtp if OpenSSL::NativeTLS.srtp_supported != 0
 elsif defined?(OpenSSL::SSL::DTLSSocket)
   check_dtls
   check_mtu
+  check_io
   check_srtp if OpenSSL::SSL::SSLContext.method_defined?(:srtp_profiles=)
 end
 puts "ok"

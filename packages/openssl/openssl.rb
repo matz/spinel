@@ -239,6 +239,9 @@ module OpenSSL
     native_func :srtp_check, [:string], :int, "sp_ssl_srtp_check"
     native_func :srtp_profile, [:int], :string, "sp_ssl_srtp_profile"
     native_func :set_mtu, [:int, :int], :int, "sp_ssl_set_mtu"
+    native_func :io_size, [:int], :int, "sp_ssl_io_size"
+    native_func :io_bytes, [:int], :cbinstr, "sp_ssl_io_bytes"
+    native_func :io_result, [:int, :int, :string], :void, "sp_ssl_io_result"
     native_func :event_timeout, [:int], :float, "sp_ssl_event_timeout"
     native_func :handle_events, [:int], :int, "sp_ssl_handle_events"
     native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :int, :string], :int,
@@ -267,14 +270,16 @@ module OpenSSL
       void sp_ssl_set_alpn_dispatcher(void (*)(int64_t, int64_t));
       void sp_ssl_set_sni_dispatcher(void (*)(int64_t, int64_t));
       void sp_ssl_set_verify_dispatcher(void (*)(int64_t, int64_t));
+      void sp_ssl_set_io_dispatcher(void (*)(int64_t, int64_t));
     C
-    # The type of the ALPN, SNI and verify_callback dispatchers. C calls them
-    # back only inside this package's own handshake calls, none of them
+    # The type of the ALPN, SNI, verification and IO dispatchers. C calls them
+    # back only inside this package's own libssl calls, none of them
     # offloaded: a program's own `offload: true` stays allowed.
     ffi_callback :alpn_dispatch_fn, [:int64, :int64], :void, package_only: true
     ffi_func :sp_ssl_set_alpn_dispatcher, [:alpn_dispatch_fn], :void
     ffi_func :sp_ssl_set_sni_dispatcher, [:alpn_dispatch_fn], :void
     ffi_func :sp_ssl_set_verify_dispatcher, [:alpn_dispatch_fn], :void
+    ffi_func :sp_ssl_set_io_dispatcher, [:alpn_dispatch_fn], :void
   end
 
   # CRuby's: the version of the headers the package was compiled with.
@@ -934,6 +939,14 @@ module OpenSSL
       nil
     end
 
+    # The same registry keeps an IO-like transport reachable for the
+    # lifetime of its BIO. Never hold the registry lock across user code.
+    def self.io_dispatch(token, slot)
+      sock = ALPN_LOCK.synchronize { ALPN_SOCKETS[token] }
+      sock.__io_transfer(slot) if sock
+      nil
+    end
+
     class SSLSocket
       # Not an IO: an ordinary object with the buffered surface mixed in and
       # the handle behind #to_io, exactly as CRuby has it.
@@ -947,10 +960,14 @@ module OpenSSL
       attr_accessor :sync_close
 
       # An omitted context is a new one; an explicit nil is a TypeError, as CRuby's.
-      def initialize(io, *contexts)
+      def initialize(io, *contexts, sync_close: false)
         super()
         raise ArgumentError, "wrong number of arguments (given #{contexts.size + 1}, expected 1..2)" if contexts.size > 1
         @io = io
+        @custom_io = !io.is_a?(IO)
+        if @custom_io
+          AlpnCallback.sp_ssl_set_io_dispatcher(SSL.method(:io_dispatch))
+        end
         context = contexts.empty? ? SSLContext.new : contexts[0]
         unless context.is_a?(SSLContext)
           name = context.nil? ? "nil" : context.class
@@ -962,7 +979,7 @@ module OpenSSL
         @handle = -1
         @hostname = nil
         @hostname_bytes = ""
-        @sync_close = false
+        @sync_close = sync_close
         @mtu = 0
         @alpn_token = 0
         @alpn_error = nil
@@ -1003,9 +1020,14 @@ module OpenSSL
         @io.closed?
       end
 
-      def timeout = @io.timeout
+      def timeout
+        @io.timeout if !@custom_io || @io.respond_to?(:timeout)
+      end
 
       def timeout=(value)
+        if @custom_io && !@io.respond_to?(:timeout=)
+          raise NotImplementedError, "IO#timeout= is not available on this Ruby version"
+        end
         @io.timeout = value
       end
 
@@ -1044,20 +1066,11 @@ module OpenSSL
         if @handle < 0
           start_accept
         else
-          cont_ok = false
-          begin
-            NativeTLS.handshake_cont(@handle)
-            cont_ok = true
-          ensure
-            unless cont_ok
-              clear_alpn_token
-              @handle = -1
-            end
-          end
+          continue_handshake
         end
         case Native.want
         when 0
-          clear_alpn_token
+          clear_alpn_token unless @custom_io
           self
         when 1
           return :wait_readable unless exception
@@ -1101,11 +1114,11 @@ module OpenSSL
         if @handle < 0
           start_connect
         else
-          NativeTLS.handshake_cont(@handle)
+          continue_handshake
         end
         case Native.want
         when 0
-          clear_alpn_token
+          clear_alpn_token unless @custom_io
           self
         when 1
           return :wait_readable unless exception
@@ -1142,7 +1155,7 @@ module OpenSSL
         loop do
           s = read_nb_guarded(maxlen)
           unless s.empty?
-            clear_alpn_token
+            clear_alpn_token unless @custom_io
             return s
           end
           want = Native.want
@@ -1166,7 +1179,7 @@ module OpenSSL
         loop do
           n = write_nb_guarded(data, data.bytesize)
           if n > 0
-            clear_alpn_token
+            clear_alpn_token unless @custom_io
             return n
           end
           want = Native.want
@@ -1191,7 +1204,7 @@ module OpenSSL
         return "" if maxlen == 0
         s = read_nb_guarded(maxlen)
         unless s.empty?
-          clear_alpn_token
+          clear_alpn_token unless @custom_io
           return s
         end
         case Native.want
@@ -1222,7 +1235,7 @@ module OpenSSL
         return 0 if s.empty?
         n = write_nb_guarded(s, s.bytesize)
         if n > 0
-          clear_alpn_token
+          clear_alpn_token unless @custom_io
           return n
         end
         case Native.want
@@ -1255,12 +1268,15 @@ module OpenSSL
       # ever finished, as in CRuby: SSLServer#accept closes a failed one
       # through this.
       def sysclose
-        clear_alpn_token
         h = @handle >= 0 ? @handle : @alpn_slot
         @handle = -1
         @alpn_slot = -1
-        NativeTLS.close(h) if h >= 0
-        @io.close if @sync_close && @io && !@io.closed?
+        begin
+          NativeTLS.close(h) if h >= 0
+        ensure
+          clear_alpn_token
+          @io.close if @sync_close && @io && !@io.closed?
+        end
         nil
       end
 
@@ -1326,6 +1342,47 @@ module OpenSSL
         return nil if @handle < 0
         s = NativeTLS.alpn_protocol(@handle)
         s.empty? ? nil : s
+      end
+
+      # Called from a guarded BIO frame. A transport can ask to wait in
+      # either direction, even in the middle of a single SSL_read or write.
+      def __io_transfer(slot)
+        @alpn_slot = slot
+        begin
+          size = NativeTLS.io_size(slot)
+          if size > 0
+            result = @io.read_nonblock(size, "".b, exception: false)
+            if result.is_a?(String)
+              raise TypeError, "read_nonblock returned too much data" if result.bytesize > size
+              NativeTLS.io_result(slot, result.bytesize, result)
+            elsif result.nil?
+              NativeTLS.io_result(slot, 0, "")
+            elsif result == :wait_readable
+              NativeTLS.io_result(slot, -1, "")
+            elsif result == :wait_writable
+              NativeTLS.io_result(slot, -2, "")
+            else
+              raise TypeError, "read_nonblock must return a String, nil, :wait_readable, or :wait_writable"
+            end
+          elsif size < 0
+            written = @io.write_nonblock(NativeTLS.io_bytes(slot), exception: false)
+            if written.is_a?(Integer)
+              if written < 0 || written > -size
+                raise TypeError, "write_nonblock wrote too much data"
+              end
+              NativeTLS.io_result(slot, written, "")
+            elsif written == :wait_readable
+              NativeTLS.io_result(slot, -1, "")
+            elsif written == :wait_writable
+              NativeTLS.io_result(slot, -2, "")
+            else
+              raise TypeError, "write_nonblock must return an Integer, :wait_readable, or :wait_writable"
+            end
+          end
+        ensure
+          @alpn_slot = -1
+        end
+        nil
       end
 
       def __alpn_record_error(err)
@@ -1427,7 +1484,14 @@ module OpenSSL
           left = 0.0 if left < 0.0
           wait = left if wait < 0.0 || left < wait
         end
-        if want == 1
+        if @custom_io
+          seconds = wait < 0.0 ? nil : wait
+          ready = want == 1 ? @io.wait_readable(seconds) : @io.wait_writable(seconds)
+          if !ready && !dtls
+            direction = want == 1 ? "readable" : "writable"
+            raise IO::TimeoutError, "Timed out while waiting to become #{direction}!"
+          end
+        elsif want == 1
           wait < 0.0 ? IO.select([@io]) : IO.select([@io], nil, nil, wait)
         else
           wait < 0.0 ? IO.select(nil, [@io]) : IO.select(nil, [@io], nil, wait)
@@ -1436,15 +1500,36 @@ module OpenSSL
           direction = want == 1 ? "readable" : "writable"
           raise IO::TimeoutError, "Timed out while waiting to become #{direction}!"
         end
-        if dtls && NativeTLS.handle_events(@handle) == 0
-          raise SSLError, Native.last_error
-        end
+        drive_events if dtls
         nil
+      end
+
+      # Retransmission can call the transport's writer. A Ruby exception
+      # replayed after the guarded SSL call has already released the slot.
+      def drive_events
+        return if @handle < 0
+        completed = false
+        begin
+          ok = NativeTLS.handle_events(@handle)
+          completed = true
+        ensure
+          unless completed
+            clear_alpn_token
+            @handle = -1
+          end
+        end
+        raise SSLError, Native.last_error if ok == 0
+      end
+
+      # Keep a custom transport registered through the close_notify write.
+      def transport_fd
+        @custom_io ? -@alpn_token : @io.fileno
       end
 
       # The client's certificate and key go with every connect, and OpenSSL
       # sends them only to a server that asks.
       def start_connect
+        raise SSLError, "re-entrant TLS handshake" if @alpn_slot >= 0
         key = own_key
         verify = @context.checked_verify_mode == VERIFY_NONE ? 0 : 1
         verify_hostname = @context.verify_hostname ? 1 : 0
@@ -1466,10 +1551,10 @@ module OpenSSL
         base_tuning = @context.tuning
         h = -1
         begin
-          @alpn_token = @context.verify_callback.nil? ? 0 : SSL.alpn_register(self)
+          @alpn_token = (@custom_io || !@context.verify_callback.nil?) ? SSL.alpn_register(self) : 0
           tuning = base_tuning
-          tuning += "v:#{@alpn_token}\n" if @alpn_token != 0
-          h = NativeTLS.connect_nb(@io.fileno, @hostname_bytes, verify_host,
+          tuning += "v:#{@alpn_token}\n" unless @context.verify_callback.nil?
+          h = NativeTLS.connect_nb(transport_fd, @hostname_bytes, verify_host,
                                 verify, verify_hostname,
                                 @context.cert_store, @context.own_chain,
                                 key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
@@ -1489,7 +1574,6 @@ module OpenSSL
       def start_accept
         raise SSLError, "re-entrant TLS handshake" if @alpn_slot >= 0
         key = own_key
-        fd = @io.fileno
         chain = @context.own_chain
         curve = key ? SSLContext.key_curve(key) : ""
         key_bytes = key ? SSLContext.key_bytes(key) : ""
@@ -1501,13 +1585,13 @@ module OpenSSL
         base_tuning = @context.tuning
         h = -1
         begin
-          @alpn_token = (need_alpn || need_sni || need_verify) ? SSL.alpn_register(self) : 0
+          @alpn_token = (@custom_io || need_alpn || need_sni || need_verify) ? SSL.alpn_register(self) : 0
           alpn_tok = need_alpn ? @alpn_token : 0
           sni_tok = need_sni ? @alpn_token : 0
           tuning = base_tuning
           tuning += "v:#{@alpn_token}\n" unless @context.verify_callback.nil?
           begin
-            h = NativeTLS.accept_nb(fd, chain, curve, key_bytes,
+            h = NativeTLS.accept_nb(transport_fd, chain, curve, key_bytes,
                                  @context.accept_verify_mode, @context.cert_store,
                                  @context.proto_min, @context.proto_max, alpn_tok, sni_tok,
                                  @mtu, tuning)
@@ -1533,6 +1617,20 @@ module OpenSSL
           tok = @alpn_token
           @alpn_token = 0
           SSL.alpn_unregister(tok)
+        end
+      end
+
+      def continue_handshake
+        raise SSLError, "re-entrant TLS handshake" if @alpn_slot >= 0
+        completed = false
+        begin
+          NativeTLS.handshake_cont(@handle)
+          completed = true
+        ensure
+          unless completed
+            clear_alpn_token
+            @handle = -1
+          end
         end
       end
 
@@ -1569,7 +1667,7 @@ module OpenSSL
       def finish_alpn_error
         err = @alpn_error
         @alpn_error = nil
-        clear_alpn_token
+        clear_alpn_token if err || !@custom_io
         if err
           if @handle >= 0
             NativeTLS.discard(@handle)
@@ -1613,16 +1711,7 @@ module OpenSSL
               raise err, cause: err.cause if err
               raise SSLError, "#{what} returned an error: #{reason}"
             end
-            cont_ok = false
-            begin
-              NativeTLS.handshake_cont(@handle)
-              cont_ok = true
-            ensure
-              unless cont_ok
-                clear_alpn_token
-                @handle = -1
-              end
-            end
+            continue_handshake
             want = Native.want
           end
         rescue Exception
@@ -1633,7 +1722,7 @@ module OpenSSL
           end
           raise
         end
-        clear_alpn_token
+        clear_alpn_token unless @custom_io
         self
       end
     end
@@ -1642,8 +1731,7 @@ module OpenSSL
     # native connection and hence no pending timer.
     class DTLSSocket < SSLSocket
       def initialize(io, context = SSLContext.dtls, sync_close: false)
-        super(io, context)
-        self.sync_close = sync_close
+        super(io, context, sync_close: sync_close)
       end
 
       # SSL_set_mtu belongs to the connection. The application controls
@@ -1668,7 +1756,7 @@ module OpenSSL
       end
 
       def handle_events
-        raise SSLError, Native.last_error if @handle >= 0 && NativeTLS.handle_events(@handle) == 0
+        drive_events
         nil
       end
     end

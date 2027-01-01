@@ -1956,6 +1956,8 @@ typedef struct {
     int nwrites;        /* the writes in the chains */
     NtStamp stamp;
     unsigned rewrites;  /* (nscope_rewrites when it was built) */
+    int *ext, *ext_sc;  /* the writes added since the build, each with the scope it was bucketed under (lvws_resettle) */
+    int next_ext, ext_cap;
     int built;
   } lvws;
 

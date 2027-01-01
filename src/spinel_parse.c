@@ -3230,6 +3230,20 @@ static int flatten_literal_node(pm_node_type_t t, const pm_node_t *node, int id,
     I("flags", n->base.flags);
     break;
   }
+  case PM_FLIP_FLOP_NODE: {
+    pm_flip_flop_node_t *n = (pm_flip_flop_node_t *)node;
+    /* (an Integer literal as an end is compared with $., which no read sets here) */
+    if ((n->left && PM_NODE_TYPE_P(n->left, PM_INTEGER_NODE)) || (n->right && PM_NODE_TYPE_P(n->right, PM_INTEGER_NODE))) {
+      N(UnsupportedNode);
+      S("kind", "FlipFlopNode");
+      break;
+    }
+    N(FlipFlopNode);
+    R("left", n->left);
+    R("right", n->right);
+    I("flags", n->base.flags);
+    break;
+  }
   case PM_X_STRING_NODE:
     N(XStringNode);
     emit_pm_string(id, "content", &((pm_x_string_node_t *)node)->unescaped);

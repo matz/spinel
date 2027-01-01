@@ -297,3 +297,137 @@ module Both
   $item_both = Item.new
   $item_both.go
 end
+
+# an assignment in the receiver of another one has a value of its own
+module Nested
+  class A
+    def self.in_n=(v)
+      99
+    end
+
+    def self.out_n=(v)
+      v
+    end
+
+    def self.é_n=(v)
+      nil
+    end
+  end
+
+  def self.pick(n)
+    p n
+    A
+  end
+
+  p(pick(A.in_n = 1).out_n = 2)
+  p(pick(A.in_n = 3).é_n = 4)
+  (A.é_n = []).tap { |v| p v }
+  (A.é_n = 5).tap { |v| p v }
+end
+
+# a receiver that is a path of constants from a call runs once
+module Outer
+  class Inner
+    def self.w_path=(v)
+      v
+    end
+  end
+
+  def self.pick
+    puts "pick"
+    @n = 2
+    Outer
+  end
+
+  def self.go
+    @n = 1
+    p(pick()::Inner.w_path = @n)
+  end
+  go
+end
+
+# what stands beside the assignment keeps its order
+module Beside
+  class A
+    class In
+      def self.w_in=(v)
+        77
+      end
+    end
+
+    def self.me
+      puts "me"
+      @n = 3
+      self
+    end
+
+    def self.w_be=(v)
+      $be_g = 9
+      78
+    end
+
+    def self.go
+      p [o(1), (me::In.w_in = 2)].max
+      printf("%d %d\n", o(4), (me::In.w_in = 5))
+      @n = 0
+      printf("%d %d\n", o(6), (me.w_be = @n))
+    end
+
+    def self.o(n)
+      puts "o#{n}"
+      n
+    end
+  end
+  A.go
+
+  # a global the receiver sets
+  def self.first
+    $be_g = 2
+    A
+  end
+  $be_g = 1
+  p(first.w_be = $be_g)
+  p $be_g
+end
+
+# the object of `obj.class` is made once, one held by value too
+module Once
+  class Vo
+    attr_reader :a
+
+    def initialize(a)
+      @a = a
+    end
+
+    def self.w_vo=(v)
+      3
+    end
+  end
+
+  class Us
+    def self.w_us=(v)
+      4
+    end
+
+    def me
+      puts "us"
+      @n += 1
+      self
+    end
+
+    def mk
+      puts "mk"
+      @n += 1
+      Vo.new(@n)
+    end
+
+    def go
+      @n = 1
+      p(me.class.w_us = @n)
+      p mk.a
+      p(mk.class.w_vo = @n)
+      p @n
+    end
+  end
+  Us.new.go
+end

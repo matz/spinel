@@ -275,10 +275,12 @@ Limits that this step shows:
   keys and String values. A block of the loaded app stores a pair of
   Strings with `headers["x-posts"] = "3"`. A value of another kind
   raises `TypeError`, where CRuby stores it.
-- A block of the loaded app does not call `read` of a StringIO that
-  the compiled part made. The call raises `NoMethodError`
-  (2027-01-01, 61e43d4c39). So `request.body` of the
-  framework is an object of a class in Ruby, with `read` and `rewind`.
+- A loaded app with no `require "stringio"` of its own does not call
+  `read` of a StringIO that the compiled part made. The call raises
+  `NoMethodError` (2027-01-01, 3af8763cb6). With the `require`, the
+  call works ([app_guide.md](app_guide.md), section 3.16). The
+  `request.body` of the framework is an object of a class in Ruby,
+  with `read` and `rewind`, so the app needs no `require`.
 - The compiled part does not read a setting. See the side that calls,
   below.
 - The compiled part does not see a method of `helpers`. A call there of

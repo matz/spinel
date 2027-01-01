@@ -7,6 +7,8 @@
 #include "types.h"
 #include "builtin_names.h"
 
+int is_builtin_class_name(const char *n);   /* analyze_util.c */
+
 int sp_re_literal_match(const char *src, int len, int flags, const char *str, int slen);   /* re_lit_check.c */
 
 static void *ct_grow(void *p, int *cap, int need, size_t elem) {
@@ -673,29 +675,173 @@ static const char *ct_empty_or_write(const NodeTable *nt, int id) {
   nt_arr(nt, v, "elements", &en);
   return en ? NULL : nt_str(nt, id, "name");
 }
+/* a Symbol or String node's text, NULL for any other */
+static const char *ct_word_text(const NodeTable *nt, int id) {
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NilNode;
+  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+/* Is node id a constant's read, where every write of a constant of its name in the program gives it an Array or a Hash
+   written there (`LIST = []`, `TABLE = Hash.new { ... }`)? */
+static int ct_const_container(const NodeTable *nt, int id) {
+  const char *nm = nt_kind(nt, id) == NK_ConstantReadNode ? nt_str(nt, id, "name") : NULL;
+  static const NodeKind others[] = { NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode, NK_ConstantTargetNode,
+                                     NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                     NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode };
+  int found = 0;
+  if (!nm) return 0;
+  /* (a constant of the name written in any other way, or by a const_set, may be the one read) */
+  for (size_t q = 0; q < sizeof others / sizeof *others; q++)
+    NT_FOREACH_KIND(nt, others[q], w) {
+      int t = nt_ref(nt, w, "target");
+      const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
+      if (!wn || !strcmp(wn, nm)) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    int n = 0;
+    const char *mk = nt_str(nt, k, "name");
+    const int *av = mk && !strcmp(mk, "const_set") ? nt_call_args(nt, k, &n) : NULL;
+    const char *wn = n > 0 ? ct_word_text(nt, av[0]) : NULL;
+    if (n > 0 && wn && !strcmp(wn, nm)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || strcmp(wn, nm)) continue;
+    int v = nt_ref(nt, w, "value"), rv = nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+    const char *cn = nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, *mn = cn ? nt_str(nt, v, "name") : NULL;
+    if (nt_kind(nt, v) != NK_ArrayNode && nt_kind(nt, v) != NK_HashNode &&
+        !(mn && !strcmp(mn, "new") && (!strcmp(cn, "Array") || !strcmp(cn, "Hash")))) return 0;
+    found = 1;
+  }
+  return found;
+}
+/* Is holder nm (CtEnv.esc) a constant, not an instance variable or a local? */
+static int ct_const_word(const char *nm) { return nm[0] != '@' && nm[0] != '_' && !(nm[0] >= 'a' && nm[0] <= 'z'); }
+/* The stores ct_store_only takes: they change their receiver alone, and define nothing whatever it is */
+static int ct_plain_store(const char *nm) {
+  static const char *const S[] = { "<<", "[]=", "push", "append", "unshift", "concat", "store", "merge!", "update", NULL };
+  for (int i = 0; nm && S[i]; i++) if (strcmp(S[i], nm) == 0) return 1;
+  return 0;
+}
+/* Is def d a statement of the body of a class the program names itself, no builtin one's? */
+static int ct_def_of_own_class(const NodeTable *nt, int d) {
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int n = 0, body = nt_ref(nt, k, "body"), cp = nt_ref(nt, k, "constant_path");
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (b[i] == d) return nt_kind(nt, cp) == NK_ConstantReadNode && !is_builtin_class_name(nt_str(nt, cp, "name"));
+  }
+  return 0;
+}
+/* May the program have a method nm of its own: is it a def's name, an alias's, or one a call that makes methods names?
+   With `core`, one that an object of a builtin class may have. */
+static int ct_program_names_method(const NodeTable *nt, const char *nm, int core) {
+  static const char *const makers[] = { "alias_method", "define_method", "define_singleton_method", "attr_reader", "attr_accessor",
+                                        "attr", "def_delegator", "def_delegators", "def_instance_delegator", "def_instance_delegators", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && !strcmp(dn, nm) && !(core && ct_def_of_own_class(nt, d))) return 1; }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *an = ct_word_text(nt, nt_ref(nt, a, "new_name"));
+    if (!an || !strcmp(an, nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *mk = nt_str(nt, k, "name");
+    if (!mk || !str_in(mk, makers)) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, k, &n);
+    for (int i = 0; i < n; i++) { const char *an = ct_word_text(nt, av[i]); if (an && !strcmp(an, nm)) return 1; }
+  }
+  return 0;
+}
+/* May store nm run a method of the program's own on an argument, which may do anything: one that gives the Array, Hash
+   or String it adds (`list.concat(x)`, `table.update(x)`, `text << x`), or a key's hash or eql? (`table[x] = 1`)? With
+   `core`, an argument of a builtin class. */
+static int ct_store_converts(const NodeTable *nt, const char *nm, int core) {
+  int text = !strcmp(nm, "concat") || !strcmp(nm, "<<"), hash = !strcmp(nm, "merge!") || !strcmp(nm, "update");
+  if ((hash || !strcmp(nm, "[]=") || !strcmp(nm, "store")) &&
+      (ct_program_names_method(nt, "hash", core) || ct_program_names_method(nt, "eql?", core))) return 1;
+  int at = !strcmp(nm, "[]=");   /* (`list[x] = 1` asks x for to_int, `list[0, 1] = x` for to_ary) */
+  if (!text && !hash && !at) return 0;
+  return ct_program_names_method(nt, "method_missing", core) || ct_program_names_method(nt, "respond_to_missing?", core) ||
+         ct_program_names_method(nt, hash ? "to_hash" : at ? "to_int" : "to_str", core) ||
+         ((at || !strcmp(nm, "concat")) && ct_program_names_method(nt, "to_ary", core));
+}
+/* ...and may Kernel's Array(x), which asks x for to_ary and to_a, Enumerable's of its each? */
+static int ct_array_converts(const NodeTable *nt, int core) {
+  static const char *const asked[] = { "to_ary", "to_a", "each", "method_missing", "respond_to_missing?", NULL };
+  for (int i = 0; asked[i]; i++) if (ct_program_names_method(nt, asked[i], core)) return 1;
+  return 0;
+}
+/* Is node v a literal of a class that has store nm: an Array for push, a Hash for update, either for []=? */
+static int ct_literal_stores(const NodeTable *nt, int v, const char *nm) {
+  static const char *const hash[] = { "store", "merge!", "update", NULL };
+  NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
+  return !strcmp(nm, "[]=") ? k == NK_ArrayNode || k == NK_HashNode : k == (str_in(nm, hash) ? NK_HashNode : NK_ArrayNode);
+}
+/* Does holder iv, an instance variable or a constant, hold an object of a class that has store nm whatever wrote it: is
+   each write of the name in the program one of such a literal, and may no writer method or instance_variable_set write
+   it? (ct_const_container has asked a constant's other writes.) */
+static int ct_holder_stores(const NodeTable *nt, const char *iv, const char *nm) {
+  static const char *const writers[] = { "attr_accessor", "attr_writer", "attr", NULL };
+  static const NodeKind writes[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode, NK_ConstantWriteNode,
+                                     NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode };
+  int found = 0;
+  for (size_t q = 0; q < sizeof writes / sizeof *writes; q++)
+    NT_FOREACH_KIND(nt, writes[q], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || strcmp(wn, iv)) continue;
+      if (q > 2 || !ct_literal_stores(nt, nt_ref(nt, w, "value"), nm)) return 0;
+      found = 1;
+    }
+  if (iv[0] != '@') return found;
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *mk = nt_str(nt, k, "name");
+    if (mk && !strcmp(mk, "instance_variable_set")) return 0;
+    if (!mk || !str_in(mk, writers)) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, k, &n);
+    for (int i = 0; i < n; i++) { const char *an = ct_word_text(nt, av[i]); if (!an || !strcmp(an, iv + 1)) return 0; }
+  }
+  return found;
+}
 /* Is statement stmt a store into an object self holds and nothing more (`@seen << name`, `(@seen ||= []) << name`,
    `table[name] = Array(to)`)? The holder's name: the instance variable written there, or the one a macro's method
-   answers that does nothing else (`def self.table = (@table ||= {})`), where the program writes no method of the
-   store's name. NULL for any other. */
-static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
+   answers that does nothing else (`def self.table = (@table ||= {})`, an attr_reader's), or a constant
+   (`LIST << names`), where the program writes no method of the store's name. NULL for any other. */
+static const char *ct_store_holder(const NodeTable *nt, CtEnv *e, int stmt) {
   if (nt_kind(nt, stmt) != NK_CallNode || nt_ref(nt, stmt, "block") >= 0) return NULL;
   const char *nm = nt_str(nt, stmt, "name"), *rn;
   int rv = nt_ref(nt, stmt, "receiver"), n = 0, def;
-  if (!nm || (strcmp(nm, "<<") && strcmp(nm, "[]=") && strcmp(nm, "push")) || rv < 0) return NULL;
-  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && !strcmp(dn, nm)) return NULL; }
+  if (!ct_plain_store(nm) || rv < 0) return NULL;
+  if (ct_program_names_method(nt, nm, 0) || ct_store_converts(nt, nm, 1)) return NULL;
   const int *av = nt_call_args(nt, stmt, &n);
-  for (int i = 0; i < n; i++) if (!ct_only_reads(nt, ct_store_arg(nt, e, av[i]))) return NULL;
-  if (nt_kind(nt, rv) == NK_InstanceVariableReadNode) return nt_str(nt, rv, "name");
+  int asks = ct_store_converts(nt, nm, 0);
+  for (int i = 0; i < n; i++) {
+    Mv g;
+    int a = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i], in = ct_store_arg(nt, e, a);
+    if (in != a && ct_array_converts(nt, 1)) return NULL;
+    /* (an object the run holds without knowing it may be one of that class) */
+    if ((asks || (in != a && ct_array_converts(nt, 0))) && (!ct_value(nt, e, in, &g) || mv_holds_ref(g))) return NULL;
+    Mv m;
+    /* (`all.push(*names)`, of an Array the run knows) */
+    if (a != av[i] ? !ct_value(nt, e, a, &m) || m.k != MV_ARR || !ct_only_reads(nt, a) : !ct_only_reads(nt, in)) return NULL;
+  }
+  if (nt_kind(nt, rv) == NK_InstanceVariableReadNode || ct_const_container(nt, rv)) return nt_str(nt, rv, "name");
   int in = rv;
   while (in >= 0 && nt_kind(nt, in) == NK_ParenthesesNode) in = ct_single(nt, nt_ref(nt, in, "body"));
   if (ct_empty_or_write(nt, in)) return ct_empty_or_write(nt, in);
   rn = nt_kind(nt, rv) == NK_CallNode && e->self_macro ? nt_str(nt, rv, "name") : NULL;
-  if (!rn || nt_ref(nt, rv, "receiver") >= 0 || nt_ref(nt, rv, "arguments") >= 0 || nt_ref(nt, rv, "block") >= 0 ||
-      (def = e->self_macro(e->host, rn)) < 0) return NULL;
+  if (!rn || nt_ref(nt, rv, "receiver") >= 0 || nt_ref(nt, rv, "arguments") >= 0 || nt_ref(nt, rv, "block") >= 0) return NULL;
+  if ((def = e->self_macro(e->host, rn)) < 0)
+    return e->self_reader && e->self_reader(e->host, rn) &&
+           snprintf(e->store_iv, sizeof e->store_iv, "@%s", rn) < (int)sizeof e->store_iv ? e->store_iv : NULL;
   int one = ct_single(nt, nt_ref(nt, def, "body"));
   while (one >= 0 && nt_kind(nt, one) == NK_ParenthesesNode) one = ct_single(nt, nt_ref(nt, one, "body"));
   if (one >= 0 && nt_kind(nt, one) == NK_InstanceVariableOrWriteNode) return ct_empty_or_write(nt, one);
   return one >= 0 && nt_kind(nt, one) == NK_InstanceVariableReadNode ? nt_str(nt, one, "name") : NULL;
+}
+/* ...and one whose holder answers the store itself, not by a method_missing of the program's */
+static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
+  const char *held = ct_store_holder(nt, e, stmt);
+  return held && ct_program_names_method(nt, "method_missing", 0) && !ct_holder_stores(nt, held, nt_str(nt, stmt, "name")) ? NULL : held;
 }
 /* Is node id a value read, or a String of values read (`"#{name} #{type}"`)? */
 static int ct_only_prints(const NodeTable *nt, int id) {
@@ -3027,7 +3173,8 @@ static void ct_residual_mutates(const NodeTable *nt, CtEnv *e, int id) {
     }
     else if (h)
       for (int i = 0; i < e->nesc; i++)
-        if (strcmp(e->esc[i].into, h) == 0 && (!store || e->esc[i].direct)) ct_stale_obj(e, e->esc[i].obj);
+        /* (what a constant holds, a variable may: `t = LIST`) */
+        if (ct_const_word(e->esc[i].into) || (strcmp(e->esc[i].into, h) == 0 && (!store || e->esc[i].direct))) ct_stale_obj(e, e->esc[i].obj);
     /* (a receiver that is a call on a holder the objects escaped into: `@params[n][1]`) */
     if (rv >= 0 && !h && !ct_literal_kind(nt_kind(nt, rv)))
       for (int i = 0; i < e->nesc; i++) if (ct_names_holder(nt, rv, e->esc[i].into)) ct_stale_obj(e, e->esc[i].obj);
@@ -3278,16 +3425,29 @@ static void ct_residual_forgets(const NodeTable *nt, CtEnv *e, int stmt, int pla
   ct_residual_takes(nt, e, nt_ref(nt, stmt, "value"), in);
 }
 
-/* ...for a store into the object self's instance variable iv holds (ct_store_only): that object alone changes, and what
-   is stored may be reached through the variable from now on */
+/* ...for a store into the object self's instance variable, or the constant, iv holds (ct_store_only): that object alone
+   changes, and what is stored may be reached through it from now on */
 static void ct_store_forgets(const NodeTable *nt, CtEnv *e, int stmt, const char *iv) {
   int n = 0;
   const int *av = nt_call_args(nt, stmt, &n);
   const CtLocal *l = ct_ivar(e, iv);
   if (l && l->v.k == CT_VALUE && (l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH)) ct_stale_obj(e, l->v.mv);
-  for (int i = 0; i < e->nesc; i++) if (strcmp(e->esc[i].into, iv) == 0 && e->esc[i].direct) ct_stale_obj(e, e->esc[i].obj);
-  for (int i = 0; i < n; i++) ct_residual_takes(nt, e, ct_store_arg(nt, e, av[i]), (CtResCtx){ iv, 1, 0, 0, 0 });
-  ct_ivar_forget(e, iv);
+  /* (the variable may hold what a constant does, `@last = LISTS.last`; a constant's own value, written where it is
+     (ct_const_container), is nothing that was stored) */
+  int into_const = ct_const_word(iv);
+  for (int i = 0; i < e->nesc && !into_const; i++)
+    if (ct_const_word(e->esc[i].into) || (strcmp(e->esc[i].into, iv) == 0 && e->esc[i].direct)) ct_stale_obj(e, e->esc[i].obj);
+  int copies = ct_copy_call(nt_str(nt, stmt, "name"));
+  for (int i = 0; i < n; i++) {
+    int a = ct_store_arg(nt, e, av[i]);
+    Mv m;
+    if (copies && ct_value(nt, e, a, &m) && (m.k == MV_ARR || m.k == MV_HASH) && !mv_holds_container(m)) {
+      int budget = 4096;   /* (its elements are stored, not the Array or Hash itself) */
+      ct_rstr_add(e, m, 0, &budget);
+    }
+    else ct_residual_takes(nt, e, a, (CtResCtx){ iv, 1, 0, 0, 0 });
+  }
+  if (!into_const) ct_ivar_forget(e, iv);
 }
 
 /* Is statement n Kernel#raise on self (`raise ArgumentError, "..."`)? What

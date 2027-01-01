@@ -724,8 +724,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     the binding that spinel would pick at compile time: of the bindings
     of its arity, the first that takes each argument as is, else the
     first of the arity, else one with a `:rest`.
-  - A subclass of a native class (`native_subclass`) is a gap at its
-    first call. `native_share` has no effect: a StringIO does not write
+  - A subclass of StringIO works: `Sub.new("abc").read` answers
+    `"abc"`. `native_share` has no effect: a StringIO does not write
     into the String that it was made on, as it does under
     `--share-strings`.
 - **Callbacks.** `ffi_callback` declares a type for the arguments of the

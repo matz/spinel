@@ -33184,19 +33184,32 @@ int psb_may_be_symbol(Compiler *c, int node) {
    only puts off what it would do: from its second time on a no is kept, and asked afresh where the loop ends
    (cmr_opt_exit), which goes on with none kept where a Symbol may come by then. (Not for an asker that acts on a no, as
    psb_writer_never_symbol's does: that is not undone.) */
-static struct { const Compiler *c; int *id; int *times; int n, cap; } psb_no;
-void psb_no_drop(void) { psb_no.n = 0; psb_no.c = NULL; }
+static struct { const Compiler *c; int *id; int *times; int n, cap, carried; } psb_no;   /* (times past 2: answered from here in this loop) */
+void psb_no_drop(void) { psb_no.n = psb_no.carried = 0; psb_no.c = NULL; }
 int psb_no_hold(Compiler *c) {
   for (int i = 0; psb_no.c == c && i < psb_no.n; i++)
-    if (psb_no.times[i] > 1 && psb_may_be_symbol(c, psb_no.id[i])) return 0;
+    if (psb_no.times[i] > 2 && psb_may_be_symbol(c, psb_no.id[i])) return 0;
   return 1;
+}
+/* (the loop that ended has just asked again each it answered from here, and the next asks again each it does: to forget
+   them had every loop walk for the same no three times) */
+void psb_no_carry(void) {
+  int n = 0;
+  for (int i = 0; i < psb_no.n; i++)
+    if (psb_no.times[i] > 2) { psb_no.id[n] = psb_no.id[i]; psb_no.times[n++] = 2; }
+  psb_no.n = n;
+  psb_no.carried = 1;
+}
+void psb_no_begin(void) {
+  if (!psb_no.carried) psb_no_drop();
+  psb_no.carried = 0;
 }
 static int psb_may_be_symbol_kept(Compiler *c, int node) {
   if (!g_cmr_opt) return psb_may_be_symbol(c, node);
   if (psb_no.c != c) { psb_no_drop(); psb_no.c = c; }
   int at = 0;
   while (at < psb_no.n && psb_no.id[at] != node) at++;
-  if (at < psb_no.n && psb_no.times[at] > 1) return 0;
+  if (at < psb_no.n && psb_no.times[at] > 1) { psb_no.times[at] = 3; return 0; }
   int r = psb_may_be_symbol(c, node);
   if (r) { if (at < psb_no.n) psb_no.times[at] = 0; return r; }
   if (at == psb_no.n) {

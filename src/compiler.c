@@ -839,6 +839,7 @@ void comp_free(Compiler *c) {
   mtab_report(c);   /* (--method-table-check: the end of the program) */
   mtab_free(c->mtab);
   comp_static_caches_free(c);
+  psb_no_drop();   /* (a later Compiler may be at this one's address) */
   free(c->exc_classes.flags);
   free(c->exc_classes.reopen);
   free(c->cvar_unset.names);

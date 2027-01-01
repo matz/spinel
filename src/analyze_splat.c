@@ -3297,6 +3297,12 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     /* (a Proc's or a Method's `[]` is its call, which spreads a splat of
        any length as `call(*a)` does: an Array's index counts are not its) */
     if (sp_streq(cnm, "[]") && splat_recv_proc_local(c, nt_ref(nt, id, "receiver"))) continue;
+    /* (`self.class[*a]` in an Array or Hash subclass builds one, of a list of any length: rewrite_array_subclasses,
+       which spreads any other here) */
+    if (from == 0 && sp_streq(cnm, "[]") && nt_recv_self_class(nt, nt_ref(nt, id, "receiver"))) {
+      nt_node_set_int(nt, id, "spl_self_class", 1);
+      continue;
+    }
     int listed = splat_builtin_arity(cnm) >= 0 || sp_streq(cnm, "slice") || sp_streq(cnm, "fill");
     /* (a splat of a length known here, `a = [x]; r.find(*a) { }`, is the
        one call it spreads into, the block on it as written: only a length

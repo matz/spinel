@@ -19697,6 +19697,12 @@ static int emit_cls_accessor_only(Compiler *c, int id, int recv, const char *nm,
 static void cls_dispatch_miss(Compiler *c, int id, int tv, const char *nm, int argc, const int *argv, Buf *out) {
   if (cplan_asks_respond_to_missing(c, id)) { buf_puts(out, "sp_box_bool(0)"); return; }   /* (Kernel's answer) */
   const char *written = cls_value_raise_name(c->nt, id, nm);
+  /* (a name written bare in an instance_eval block: the NameError emit_missing_value raises) */
+  if (written == nm && argc == 0 && nt_bare_miss(c->nt, id) && nt_ref(c->nt, id, "block") < 0) {
+    buf_printf(out, "sp_raise_nomethod(({ sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or "
+                    "method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); (const char *)0; }))", c_lit_text(nm), tv, tv);
+    return;
+  }
   /* A call rewritten to method_missing has the written arguments
      after the name. Read the already hoisted values. */
   int from = cls_value_raise_mm(c->nt, id, nm);
@@ -20211,7 +20217,7 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   else nm = cls_side_plain(name);
   /* (a variable-like call on the self a rebinding gave a literal, ie_rself_give_self: CRuby's NameError, naming
      that self, as emit_poly_last_default's arm has it) */
-  if (nm == name && argc == 0 && recv >= 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) &&
+  if (nm == name && argc == 0 && recv >= 0 && nt_bare_miss(nt, id) &&
       nt_ref(nt, id, "block") < 0) {
     int t = ++g_tmp;
     /* (a boxed answer leads with the sp_raise_nomethod token the coercions know: its argument raises first) */
@@ -20402,7 +20408,7 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
     self_named = nd > 0;
   }
   /* (a name written bare in an instance_eval block is the NameError emit_missing_value raises) */
-  int bare = argc == 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) && nt_ref(nt, id, "block") < 0;
+  int bare = argc == 0 && nt_bare_miss(nt, id) && nt_ref(nt, id, "block") < 0;
   if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named || bare) {
     emit_missing_value(c, id, recv, grt, name, dflt, b);
     return;

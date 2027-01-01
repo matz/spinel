@@ -1782,6 +1782,7 @@ static int cve_rewrite(Compiler *c, int n, int depth) {
           c->nscope[sn] = c->nscope[n];
           c->node_cbody[sn] = c->node_cbody[n];
           nt_set_self_receiver(nt, n, sn);
+          if (nt_vcall(nt, n)) nt_node_set_int(nt, n, "bare_miss", 1);   /* (nt_bare_miss) */
           nt_set_vcall(nt, n, 0);
           changed = 1;
         }
@@ -68765,6 +68766,54 @@ int desugar_self_class_eval_blocks(Compiler *c) {
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* Does id hold, outside a nested class body, a receiverless call of Module that defines, hides or removes something
+   (attr_accessor, define_method, private), a send of one, or an instance variable? */
+static int bcb_declares(const NodeTable *nt, int id) {
+  static const char *const words[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method", "alias_method",
+    "include", "prepend", "extend", "private", "public", "protected", "module_function", "private_class_method",
+    "public_class_method", "private_constant", "remove_method", "undef_method", "refine", "using", "send", "__send__",
+    "public_send", NULL };
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k == NK_CallNode && nt_str(nt, id, "name") && str_in(nt_str(nt, id, "name"), words)) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) return 1;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) if (bcb_declares(nt, ch)) return 1; }
+  return 0;
+}
+static int bce_target(const NodeTable *nt, int recv, int *is_mod);
+/* `String.class_eval { p name }`, its block defining nothing, on a builtin class or module: the block runs with the
+   class as self, as instance_eval's does, which gives its receiverless calls that self. One that defines is a
+   reopening by now (desugar_builtin_class_eval). */
+int desugar_builtin_class_eval_body(Compiler *c) {
+  EvalDefs own_eval = {{0}};
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  int *calls, ncalls = an_calls_named_if(c, is_class_eval_family, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], is_mod = 0, an = 0;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (!bce_target(nt, nt_ref(nt, id, "receiver"), &is_mod)) continue;
+    int exec = is_class_exec_name(nm);
+    (void)nt_call_args(nt, id, &an);
+    if (!exec && an) continue;
+    int body = nt_ref(nt, blk, "body"), prms = nt_ref(nt, blk, "parameters");
+    if (body < 0 || sce_defines(nt, body) || bcb_declares(nt, body) || an_subtree_has_ivar(nt, body, 0) ||
+        (prms >= 0 && (sce_defines(nt, prms) || bcb_declares(nt, prms))) || an_subtree_has_ivar(nt, prms, 0)) continue;
+    const char *to = exec ? "instance_exec" : "instance_eval";
+    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
+    nt_node_set_str(nt, id, "name", to);
+    changed = 1;
+  }
+  free(calls);
   return changed;
 }
 

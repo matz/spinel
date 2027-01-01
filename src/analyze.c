@@ -38957,7 +38957,7 @@ static int an_reach_any_name_missing(Compiler *c) {
    name only the run knows may be sent; any_name: one may be handed to a method_missing (an_reach_any_name_missing) */
 static const char *an_reach_sent(Compiler *c, int id, int any_name, int *computed) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = call_node_own_name(nt, id);
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
   int sends = nm && ac > 0 && is_send_family(nm), makes = nm && ac > 0 && is_method_object_maker(nm);

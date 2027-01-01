@@ -420,7 +420,9 @@ the local; the arguments are constants, Symbols, Integers, `true`, `false` or
 `nil`; and the header stands in class and module bodies or at the top level.
 Each call of a method that builds the class with `Class.new` makes a class of
 its own, as in CRuby; a method that returns a constant or a parameter gives
-that class itself. The call is refused where the program may have redefined or
+that class itself. So does one whose body is `self`, called on a constant that
+names a class (`class S < Base[7.1]` after `def self.[](_version) = self`),
+where the arguments may be Floats and plain Strings too. The call is refused where the program may have redefined or
 removed the method ahead of it, where the method is private to it, where a
 constant that the call or its block reads is not defined yet, where the
 method's module may find a constant of the block through its superclass or a

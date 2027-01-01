@@ -1264,6 +1264,11 @@ int elab_node_in_unentered_deferred_file(Compiler *c, int node);
    visibility in a class method before node, or -1. */
 int elab_inherited_word_vis(Compiler *c, int cls, const char *name, int node);
 int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p);
+/* Does every visibility word and undef the program gives `name` on cls surely run where it stands (none under a
+   condition, in a block or a method body, or past a throw)? 1 where there is none. */
+int elab_body_words_sure(Compiler *c, int cls, const char *name);
+/* Do all the visibility words the program gives `name` on cls (`private :m`), one at least, run after point p for sure? */
+int elab_vis_words_all_after(Compiler *c, int cls, const char *name, LoadPoint p);
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_with_object_index(Compiler *c);

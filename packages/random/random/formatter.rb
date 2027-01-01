@@ -259,7 +259,7 @@ module Random::Formatter
     when 12 # max timestamp precision
       ms, ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
         .divmod(1_000_000)
-      extra_bits = ns * 4096 / 1_000_000
+      extra_bits = ns * 64 / 15_625 # ns * 4096 / 1_000_000, which does not fit in a 32-bit Integer
       rand = random_bytes(8)
       rand.setbyte(0, rand.getbyte(0) & 0x3f | 0x80) # variant
       "%08x-%04x-7%03x-%s" % [

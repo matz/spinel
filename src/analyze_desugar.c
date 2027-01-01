@@ -14392,13 +14392,17 @@ int socket_send_boxed(Compiler *c, const NodeTable *nt, int id, TyKind recv_ty) 
    private/protected target. send/__send__ keep the visibility-blind textual
    rewrite in spinel_parse.c (CRuby's send ignores visibility). Mirrors
    desugar_implicit_send's node-retarget model. */
+/* A builtin's method nm on obj, with arg (-1 for none), whatever the program defines */
+static int fwd_builtin_call(NodeTable *nt, int obj, const char *nm, int arg) {
+  int k = fwd_new_call(nt, obj, nm, arg);
+  nt_mark_builtin_call(nt, k);
+  return k;
+}
 /* `recv.nil?`, the compiler's own nil test of a value a lowering holds (a
    `&.` receiver, a slot that may be nil): bound to the builtin
    (nt_mark_builtin_call), so a program's nil? does not answer it */
 static int fwd_nil_test(NodeTable *nt, int recv) {
-  int q = fwd_new_call(nt, recv, "nil?", -1);
-  nt_mark_builtin_call(nt, q);
-  return q;
+  return fwd_builtin_call(nt, recv, "nil?", -1);
 }
 
 /* Call id becomes `(tname = recv; ifn)`, and the nodes made since `base` stand
@@ -35457,6 +35461,11 @@ int disp_string_reader_def(NodeTable *nt, int like, const char *name, int arity,
   nt_node_set_int(nt, def, "bam_native", 1);
   return def;
 }
+/* `<l> == <r>` on Integers the dispatch computes for its own use: the builtin's ==, not a program's Integer#==,
+   which may be the very method the dispatch selects a version of (a conditional reopen of Integer defining ==) */
+static int disp_builtin_eq(NodeTable *nt, int l, int r) {
+  return fwd_builtin_call(nt, l, "==", r);
+}
 /* A dispatcher accepting *args and **keywords calls a builtin at its
    fixed positional arity. Builtins without keyword parameters see
    a nonempty keyword Hash as a positional argument. */
@@ -35466,32 +35475,32 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
       ? an_builtin_keyword_hash(nt, nt_str(nt, call, "name"),
                                 cdef_local(nt, "LocalVariableReadNode", "__condk")) : -1;
   int iff = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode"), both = nt_new_node(nt, "AndNode");
-  nt_node_set_ref(nt, both, "left", fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "empty?", -1));
-  nt_node_set_ref(nt, both, "right", fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
+  nt_node_set_ref(nt, both, "left", fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "empty?", -1));
+  nt_node_set_ref(nt, both, "right", fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
   int kw = nt_new_node(nt, "IfNode"), kel = nt_new_node(nt, "ElseNode"), zero = nt_new_node(nt, "IntegerNode"), one = nt_new_node(nt, "IntegerNode");
   nt_node_set_int(nt, zero, "value", 0);
   nt_node_set_int(nt, one, "value", 1);
-  nt_node_set_ref(nt, kw, "predicate", fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
+  nt_node_set_ref(nt, kw, "predicate", fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
   nt_node_set_ref(nt, kw, "statements", cdef_stmts(nt, zero));
   nt_node_set_ref(nt, kel, "statements", cdef_stmts(nt, one));
   nt_node_set_ref(nt, kw, "subsequent", kel);
-  int given = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "size", -1);
-  if (keywords < 0) given = fwd_new_call(nt, given, "+", kw);
+  int given = fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "size", -1);
+  if (keywords < 0) given = fwd_builtin_call(nt, given, "+", kw);
   int condition = both;
   if (arity > 0) {
     int values[arity + 1], count = arity;
     for (int i = 0; i < arity; i++) {
-      int nth_arg = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"),
-                                 "[]", nt_new_int(nt, i));
+      int nth_arg = fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"),
+                                     "[]", nt_new_int(nt, i));
       if (keywords >= 0) {
         values[i] = nth_arg;
         continue;
       }
       int rest = cdef_local(nt, "LocalVariableReadNode", "__condr");
-      int size = fwd_new_call(nt, rest, "size", -1);
+      int size = fwd_builtin_call(nt, rest, "size", -1);
       int index = nt_new_int(nt, i);
       int hash_only = nt_new_node(nt, "IfNode"), nth = nt_new_node(nt, "ElseNode");
-      nt_node_set_ref(nt, hash_only, "predicate", fwd_new_call(nt, size, "==", index));
+      nt_node_set_ref(nt, hash_only, "predicate", disp_builtin_eq(nt, size, index));
       nt_node_set_ref(nt, hash_only, "statements",
                       cdef_stmts(nt, cdef_local(nt, "LocalVariableReadNode", "__condk")));
       nt_node_set_ref(nt, nth, "statements", cdef_stmts(nt, nth_arg));
@@ -35500,7 +35509,7 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
     }
     if (keywords >= 0) values[count++] = keywords;
     nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", values, count);
-    condition = fwd_new_call(nt, nt_clone_subtree(nt, given), "==", nt_new_int(nt, arity));
+    condition = disp_builtin_eq(nt, nt_clone_subtree(nt, given), nt_new_int(nt, arity));
   }
   nt_node_set_ref(nt, iff, "predicate", condition);
   nt_node_set_ref(nt, iff, "statements", cdef_stmts(nt, call));
@@ -35537,13 +35546,6 @@ int disp_raise_arity_text(Compiler *c, int given, const char *count) {
   nt_node_set_int(nt, raise, "kernel_recv", 1);
   nt_mark_builtin_call(nt, raise);
   return raise;
-}
-/* `<l> == <r>` on Integers the dispatch computes for its own use: the builtin's ==, not a program's Integer#==,
-   which may be the very method the dispatch selects a version of (a conditional reopen of Integer defining ==) */
-static int disp_builtin_eq(NodeTable *nt, int l, int r) {
-  int t = fwd_new_call(nt, l, "==", r);
-  nt_mark_builtin_call(nt, t);
-  return t;
 }
 static int disp_cell_match(NodeTable *nt, const char *sel, int val) {
   return disp_builtin_eq(nt, cdef_local(nt, "GlobalVariableReadNode", sel), nt_new_int(nt, val));
@@ -37162,6 +37164,9 @@ static int cdef_cond_in_body(Compiler *c, const NodeTable *nt, int d) {
   }
   return 0;
 }
+static int cdef_untracked_method_list(const char *nm) {
+  return nm && (sp_streq(nm, "private_methods") || sp_streq(nm, "protected_methods"));
+}
 /* The presence readers of the program, read once for the defs cdef_form_groups forms: every name is asked (a method
    list, or respond_to?, method_defined? and its kin naming a name only the run knows), or only the literal names
    kept. A lone def of an asked name under a run-time condition is left to the load record, whose version cell the
@@ -37174,7 +37179,7 @@ static int cdef_reader_asks(const NodeTable *nt, CdefReaders *rd, const char *ba
     rd->state = 2;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       const char *nm = nt_str(nt, id, "name");
-      if (nm && (sp_streq(nm, "private_methods") || sp_streq(nm, "protected_methods"))) { rd->state = 0; break; }
+      if (cdef_untracked_method_list(nm)) { rd->state = 0; break; }
       int pq = nm ? is_method_presence_query(nm) : 0;
       if (rd->state == 1 || pq == 0) continue;
       if (pq >= 2) { rd->state = 1; continue; }
@@ -37592,10 +37597,8 @@ static int cdef_alias_edit(CdefAliasVis *vis, int node, const char *name, const 
 static int vwa_taken(const NodeTable *nt, const char *w, int *taken);
 /* Search backwards, stopping at the actual source definition. An
    intervening conditional edit keeps the original visibility wrapper. */
-static const char *cdef_alias_copy_vis(CdefAliasVis *vis, const CondDef *src, const CondDef *v, int n, int i,
-                                       const char *name, const char *dest) {
+static const char *cdef_alias_copy_vis(CdefAliasVis *vis, const CondDef *src, const CondDef *a, const char *name) {
   NodeTable *nt = (NodeTable *)vis->c->nt;
-  const CondDef *a = &v[i];
   if (a->cls < 0 || a->cls != src->cls || a->cm) return src->vis;
   const int *parents = nt_parents(nt);
   /* A plain begin may survive normalization around the source.
@@ -37615,14 +37618,6 @@ static const char *cdef_alias_copy_vis(CdefAliasVis *vis, const CondDef *src, co
         k != NK_ParenthesesNode && !nt_is_cond_kind(k)) return src->vis;
   }
   if (at != outer) return src->vis;
-  /* A later alias can snapshot this arm. Earlier snapshots cannot
-     observe it and must not suppress a new visibility edit. */
-  for (int j = i + 1; j < n; j++) {
-    if (v[j].al < 0 || v[j].cm != a->cm || strcmp(v[j].path, a->path)) continue;
-    int nw, od = cdef_alias(nt, v[j].al, &nw);
-    if (od >= 0 && sp_streq(cdef_lit(nt, od), dest) &&
-        !engine_exclusive_arms(nt, a->al, v[j].al)) return src->vis;
-  }
   int edit = 0;
   for (int child = a->al; child >= 0 && !edit; child = parents[child]) {
     int st = parents[child];
@@ -37644,9 +37639,96 @@ static const char *cdef_alias_copy_vis(CdefAliasVis *vis, const CondDef *src, co
      A wrapper for a user-defined word could call it a second time. */
   return vwa_taken(nt, word, &vis->taken) ? src->vis : word;
 }
+/* A local Symbol passed with & becomes a send later. Its target is
+   invisible here, both in the predicate and in a method it calls. */
+static int cdef_predicate_block_arg(const NodeTable *nt, int call) {
+  int b = nt_call_block_arg(nt, call);
+  return b >= 0 && nt_kind(nt, nt_ref(nt, b, "expression")) != NK_NilNode;
+}
+/* A predicate runs before the alias takes its snapshot. The load
+   record is not built yet, so only follow a single, unambiguous def
+   that cannot hand control to another method of the program. */
+static NtWalkAction cdef_predicate_indirect(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return NT_WALK_STOP;
+  if (k != NK_CallNode) return NT_WALK_CONTINUE;
+  if (cdef_predicate_block_arg(nt, id)) return NT_WALK_STOP;
+  const char *nm = nt_str(nt, id, "name");
+  return is_method_name_reflection(nm) || is_proc_invoke(nm) || is_code_eval_name(nm) ||
+         is_eval_exec_family(nm) || an_user_method_kinds(ud, nm) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int cdef_alias_predicate_leaf(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), name)) continue;
+    int body = nt_ref(nt, d, "body");
+    return !def_shape(nt, d) && cdef_lone_alone(nt, name, d) && !cdef_changes_methods(nt, body) &&
+           !nt_walk_preorder(nt, body, cdef_predicate_indirect, c);
+  }
+  return 0;
+}
+enum { CDEF_ALIAS_MAY_REBIND = -3 };
+/* A plain alias immediately after its source snapshots that def.
+   A conditional alias in the next statement sees the same body.
+   Leave the first alias and any later redefinitions in place. */
+static int cdef_alias_chain_source(Compiler *c, const NodeTable *nt, const CondDef *v, int j, int old, const CondDef *a, const char *dest, int *hooks) {
+  const char *name = cdef_lit(nt, old);
+  if (!name || !j || v[j].cm || v[j].cls < 0 || v[j].cond || nt_kind(nt, v[j].al) != NK_AliasMethodNode ||
+      is_implicitly_private_name(name) || !cdef_aliases_plain(nt)) return -2;
+  const CondDef *src = &v[j - 1];
+  if (src->def < 0 || src->cm || src->cond || src->st != v[j].st || src->st != a->tst ||
+      !sp_streq(nt_str(nt, src->def, "name"), name) || def_shape(nt, src->def)) return -2;
+  /* A clone has its own regexp cache and flip-flop state. */
+  static const NodeKind stateful[] = { NK_RegularExpressionNode, NK_InterpolatedRegularExpressionNode, NK_FlipFlopNode };
+  if (nt_subtree_has_any_kind(nt, src->def, stateful, 3)) return -2;
+  int n = 0;
+  int pred = nt_ref(nt, a->top, "predicate");
+  nt_arr(nt, a->st, "body", &n);
+  if (n != 1 || nt_ref(nt, a->top, "statements") != a->st || !cdef_modifier_branch(nt, a->st) ||
+      cdef_changes_methods(nt, pred)) return -2;
+  /* A send alias is still an ordinary call here. Its later forwarding
+     can pass arguments to a skipped alias or observe the cloned body. */
+  if (an_aliases_name(c, "send", "__send__") || an_aliases_name(c, "public_send", NULL)) return -2;
+  const int *stmts = nt_arr(nt, src->st, "body", &n);
+  for (int i = 1; i + 1 < n; i++) {
+    if (stmts[i] != v[j].al || stmts[i - 1] != src->def || stmts[i + 1] != a->top) continue;
+    /* A skipped dispatcher must not suppress a custom missing hook.
+       An indirect send in the clone can read the original method name. */
+    if (*hooks < 0) {
+      *hooks = 0;
+      for (int r = 0; r < nt_nroots(nt) && !*hooks; r++)
+        *hooks = cdef_may_bind(nt, nt_root(nt, r), "method_missing", 1, 1) ||
+                 cdef_may_bind(nt, nt_root(nt, r), "respond_to_missing?", 1, 1);
+    }
+    if (*hooks) return -2;
+    NT_FOREACH_KIND(nt, NK_CallNode, q) {
+      const char *nm = nt_str(nt, q, "name");
+      int send = is_send_family(nm);
+      int indirect = send || cdef_predicate_block_arg(nt, q);
+      if ((indirect || an_user_method_kinds(c, nm)) && nt_subtree_contains(nt, pred, q) &&
+          (indirect || !cdef_alias_predicate_leaf(c, nm)))
+        return CDEF_ALIAS_MAY_REBIND;
+      /* Leave visible argument-bearing calls on their existing path.
+         Other groups and inherited fallbacks can have different arities. */
+      if (sp_streq(nm, dest) && nt_ref(nt, q, "arguments") >= 0) return -2;
+      if (send) {
+        int ac = 0;
+        const int *av = nt_call_args(nt, q, &ac);
+        const char *to = ac ? cdef_lit(nt, av[0]) : NULL;
+        if (!to || (ac > 1 && (sp_streq(to, dest) || is_send_family(to)))) return -2;
+      }
+      if (is_prepend_name(nm) || is_method_object_maker(nm) || cdef_untracked_method_list(nm) ||
+          (send && nt_subtree_contains(nt, src->def, q))) return -2;
+    }
+    return src->def;
+  }
+  return -2;
+}
+static int cdef_alias_keep_snapshots(CdefAliasVis *scan, const CondDef *v, int n, int i, const char *dest, const char *src);
 static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n, int grouped) {
   CdefAliasVis scan = { .c = c, .taken = -1 };
-  int made = 0, own_am = -1;
+  int made = 0, own_am = -1, hooks = -1;
   for (int i = 0; i < n; i++) {
     int a = v[i].al;
     /* (a literal alias_method call on no receiver as well, where the program has no alias_method of its own) */
@@ -37671,7 +37753,24 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
       int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
       /* (a def of the name, or an alias that makes it, under a condition of its own: no plain def is the one) */
       if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd), dj = j;
-      else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
+      else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) {
+        /* A generated dispatcher would change the class expression's value.
+           A builtin reopening may refuse the corresponding conditional def. */
+        d = !grouped && v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && an_node_dropped(c, v[i].cls)
+              ? cdef_alias_chain_source(c, nt, v, j, jod, &v[i], nn, &hooks) : -2;
+        if (d == CDEF_ALIAS_MAY_REBIND) {
+          /* The predicate still runs, including its side effects. Only
+             taking the branch needs the snapshot we cannot prove. */
+          int fail = cvb_raise(c, "NotImplementedError",
+                               "spinel: a conditional alias whose predicate may rebind the source method is not supported");
+          nt_copy_loc(nt, fail, a);
+          nt_arr_replace(nt, v[i].st, "body", 0, fail);
+          nt_node_reset_keep_loc(nt, a, "NilNode");
+          made = 1;
+          d = -2;
+        }
+        dj = j;
+      }
       /* (a begin the walk does not enter, one with a rescue or an ensure that can change a method, `begin;
          ensure; def m = 2; end`: an earlier def may not be the one the alias names) */
       else if (cdef_unwalked_begin_changes(nt, v[j].lf)) d = -2;
@@ -37690,10 +37789,20 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     int at = -1;
     for (int k = 0; k < bn && at < 0; k++) if (b[k] == a) at = k;
     if (at < 0 || (grouped && (at == 0 || b[at - 1] != d))) continue;
-    const char *vis = cdef_alias_copy_vis(&scan, &v[dj], v, n, i, on, nn);
+    /* The plain intermediate alias immediately follows the original def.
+       It inherits its visibility unless the intermediate name is private. */
+    int chain = v[dj].al >= 0;
+    const char *vis = chain ? v[dj - 1].vis : cdef_alias_copy_vis(&scan, &v[dj], &v[i], on);
+    if (chain && is_implicitly_private_name(on)) {
+      if (vwa_taken(nt, "private", &scan.taken)) continue;
+      vis = "private";
+    }
     int cp = nt_clone_subtree(nt, d);
     if (cp < 0) continue;
+    if (!chain && !sp_streq(vis, v[dj].vis) && !cdef_alias_keep_snapshots(&scan, v, n, i, nn, on)) vis = v[dj].vis;
     nt_node_set_str(nt, cp, "name", nn);
+    /* The copied definition is fixed-arity. Its missing branch is not. */
+    if (chain) nt_node_set_int(nt, cp, "cond_forward_args", 1);
     int top = vis && *vis ? fwd_new_call(nt, -1, vis, cp) : cp;
     /* (`def self.m` copied into a `class << R` body is a def of the body's own) */
     if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
@@ -37824,6 +37933,72 @@ static int alias_src_mixed(const NodeTable *nt, const int *b, int n, int any) {
   }
   return 0;
 }
+/* An earlier opening or an ancestor can supply the method even if
+   none of its conditional definitions ran. */
+static int alias_src_fallback(Compiler *c, const NodeTable *nt, int cls, const char *name) {
+  if (cls < 0 || class_def_super(nt, cls) >= 0 || is_object_method_name(name) ||
+      class_def_is_module(nt, cls) || an_reopens_builtin(c, cls)) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (k != cls && sp_streq(class_def_name(nt, k), class_def_name(nt, cls))) return 1;
+  return 0;
+}
+/* None of the candidate sources ran: CRuby's NameError at the alias. */
+static void alias_src_check(Compiler *c, int cls, int st, int al, const char *m, const char *sel) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *cn = class_def_key(c, cls);
+  int rd = fwd_new_node_like(nt, al, "GlobalVariableReadNode");
+  nt_node_set_str(nt, rd, "name", sel);
+  int fa[4] = { nt_new_node(nt, "SelfNode"), ast_str(nt, m), ast_str(nt, "class"), ast_str(nt, cn ? cn : "") };
+  int fail = ast_call_args(nt, -1, "__undef_missing", fa, 4), chk = nt_new_node(nt, "UnlessNode");
+  nt_mark_builtin_call(nt, fail);
+  nt_node_set_ref(nt, chk, "predicate", rd);
+  nt_node_set_ref(nt, chk, "statements", cdef_stmts(nt, fail));
+  cdef_insert_before(nt, st, al, &chk, 1);
+}
+/* A plain alias immediately after a conditional copy takes the same
+   original, including its visibility. Only redirect it if skipping
+   the copy leaves no earlier method for the plain alias to capture. */
+static int cdef_alias_keep_snapshots(CdefAliasVis *scan, const CondDef *v, int n, int at, const char *dest, const char *src) {
+  Compiler *c = scan->c;
+  NodeTable *nt = (NodeTable *)c->nt;
+  const CondDef *arm = &v[at];
+  int al = -1, od = -1;
+  for (int j = at + 1; j < n; j++) {
+    if (v[j].al < 0 || v[j].cm != arm->cm || strcmp(v[j].path, arm->path)) continue;
+    int nw, old = cdef_alias(nt, v[j].al, &nw);
+    if (old < 0 || !sp_streq(cdef_lit(nt, old), dest) || engine_exclusive_arms(nt, arm->al, v[j].al)) continue;
+    if (j != at + 1 || nt_kind(nt, v[j].al) != NK_AliasMethodNode || !cdef_lit(nt, nw) ||
+        sp_streq(cdef_lit(nt, nw), dest) || sp_streq(cdef_lit(nt, nw), src)) return 0;
+    al = v[j].al;
+    od = old;
+  }
+  if (al < 0) return 1;
+  if (nt_kind(nt, arm->al) != NK_AliasMethodNode || !arm->here || arm->cls < 0 ||
+      is_implicitly_private_name(dest) || builtin_every_object_answers(dest, 1) ||
+      arm->tst != class_def_body(nt, arm->cls) || nt_ref(nt, arm->top, "statements") != arm->st) return 0;
+  int count = 0;
+  nt_arr(nt, arm->st, "body", &count);
+  if (count != 1 || !cdef_modifier_branch(nt, arm->st) || !cdef_aliases_plain(nt) ||
+      cdef_changes_methods(nt, nt_ref(nt, arm->top, "predicate"))) return 0;
+  const int *b = nt_arr(nt, arm->tst, "body", &count);
+  int i = 0;
+  while (i < count && b[i] != arm->top) i++;
+  if (i + 1 >= count || b[i + 1] != al || alias_src_fallback(c, nt, arm->cls, dest) ||
+      alias_src_mixed(nt, b, i + 1, 1)) return 0;
+  for (int j = 0; j < i; j++)
+    if (cdef_may_bind(nt, b[j], dest, 1, 0) || cdef_alias_edit(scan, b[j], dest, arm)) return 0;
+
+  char sel[64];
+  int serial = al;
+  do { snprintf(sel, sizeof sel, "$__spinel_cond_source_%d", serial++); }
+  while (nt_sym_lookup(nt, sel, strlen(sel)) != SP_SYM_NONE);
+  int mark = ast_gvar_write(nt, sel, nt_new_node(nt, "TrueNode"));
+  nt_pass_flag_set(nt, mark, NT_PF_DISP_MADE);
+  cdef_insert_before(nt, arm->st, arm->al, &mark, 1);
+  nt_node_set_str(nt, od, "value", src);
+  alias_src_check(c, arm->cls, arm->tst, al, dest, sel);
+  return 1;
+}
 /* The alias al (statement at of body st, in class or module node cls, -1 for a block's or the top level's), its source
    m: 1 where it is lowered */
 static int alias_src_lower(Compiler *c, int cls, int st, int at, int al, int od, const char *m) {
@@ -37838,9 +38013,7 @@ static int alias_src_lower(Compiler *c, int cls, int st, int at, int al, int od,
   }
   /* (none that surely ran: an ancestor's method of the name, or an earlier body's, may be the one) */
   if (x.bad || !x.n || alias_src_mixed(nt, b, at, !sure) ||
-      (!sure && (cls < 0 || class_def_super(nt, cls) >= 0 || is_object_method_name(m) || class_def_is_module(nt, cls) || an_reopens_builtin(c, cls)))) goto out;
-  if (!sure)
-    NT_FOREACH_KIND(nt, NK_ClassNode, k) if (k != cls && sp_streq(class_def_name(nt, k), class_def_name(nt, cls))) goto out;
+      (!sure && alias_src_fallback(c, nt, cls, m))) goto out;
   char nm[512], sel[48];
   snprintf(nm, sizeof nm, "%s#__conda%d", m, ++serial);
   snprintf(sel, sizeof sel, "$__cond_asrc%d", serial);
@@ -37858,18 +38031,7 @@ static int alias_src_lower(Compiler *c, int cls, int st, int at, int al, int od,
     cdef_insert_before(nt, x.v[i].st, s, add, sure ? 1 : 2);
   }
   nt_node_set_str(nt, od, nt_kind(nt, od) == NK_SymbolNode ? "value" : "content", nm);
-  if (!sure) {
-    /* (none of them ran: CRuby's NameError, the alias's own) */
-    const char *cn = class_def_key(c, cls);
-    int rd = fwd_new_node_like(nt, al, "GlobalVariableReadNode");
-    nt_node_set_str(nt, rd, "name", sel);
-    int fa[4] = { nt_new_node(nt, "SelfNode"), ast_str(nt, m), ast_str(nt, "class"), ast_str(nt, cn ? cn : "") };
-    int fail = ast_call_args(nt, -1, "__undef_missing", fa, 4), chk = nt_new_node(nt, "UnlessNode");
-    nt_mark_builtin_call(nt, fail);
-    nt_node_set_ref(nt, chk, "predicate", rd);
-    nt_node_set_ref(nt, chk, "statements", cdef_stmts(nt, fail));
-    cdef_insert_before(nt, st, al, &chk, 1);
-  }
+  if (!sure) alias_src_check(c, cls, st, al, m, sel);
   made = 1;
 out:
   free(x.v);
@@ -39643,7 +39805,10 @@ int desugar_conditional_defs(Compiler *c) {
     /* Alias fallback must neither claim a program global nor shift
        the names already assigned to other groups. */
     if (g[0].alias_copy) snprintf(sel, sizeof sel, "$__spinel_cond_alias_%d", g[0].def);
-    else snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
+    else {
+      do { snprintf(sel, sizeof sel, "$__cond_def%d", ++groups); }
+      while (nt_sym_lookup(nt, sel, strlen(sel)) != SP_SYM_NONE);
+    }
     if (lone_at && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
     DispArm *arm = malloc(sizeof(DispArm) * (size_t)ng);
     char (*nm)[512] = sp_xmalloc(sizeof *nm * (size_t)ng);
@@ -39709,6 +39874,14 @@ int desugar_conditional_defs(Compiler *c) {
     if (bclass || bcm || kfn) parent = 0;
     /* (not a reopened BasicObject's own, above which there is nothing, nor a builtin module's, whose super is not compiled) */
     int basic_mm = is_method_missing_method(base) && g[0].cls >= 0 && !bclass && !bcm && !(cn && (is_basic_object_name(cn) || is_builtin_module_name(cn)));
+    /* A Symbol proc can supply arguments after this pass. The skipped
+       alias reports them in NoMethodError; check the zero-argument
+       signature only on the arm that actually installed the alias. */
+    if (lone_at && ar == 0 && !blk && !bclass && !kfn && nt_int(nt, g[0].def, "cond_forward_args", 0)) {
+      int call = disp_forward_call(nt, arm[0].callee, 0, 0);
+      arm[0].stmt = disp_when_fixed_arity(c, call, 0, 0) + 1;
+      ar = -1;
+    }
     if ((bclass || bcm) && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       /* (the class side's call names the class, as a call of the builtin written in the program does) */
@@ -49639,7 +49812,7 @@ static int bs_bind_static(BsB *b, const BsShape *s, const char *const *args, int
                         j < avail ? bs_read(b, args[s->P + j]) : bs_default(b, s, j, copy_defaults));
   const char *rn = s->rest >= 0 ? nt_str(nt, s->rest, "name") : NULL;
   if (rn && *rn) {
-    int els[2]; int ne = 0;
+    int els[3]; int ne = 0;
     for (int k = s->P + s->O; k < m - s->Q; k++) els[ne++] = bs_read(b, args[k]);
     int arr = bs_new(b, "ArrayNode");
     if (arr >= 0) nt_node_set_arr(nt, arr, "elements", els, ne);
@@ -50552,6 +50725,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       elem = TY_INT;
     }
     if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw)) m = bs_one_value_call(c, id, recv, rt, nm, av, argc, &elem);
+    /* a merge's block is given the key and the two values */
+    if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw) && (ty_is_hash(rt) || rt == TY_POLY) && argc >= 1 &&
+        (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update"))) {
+      m = 3;
+      elem = TY_POLY;
+    }
     if (m == 0 && arm_rest) {
       m = sp_streq(nm, "each_with_object") || sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when") ? 2 : 1;
       elem = TY_POLY;
@@ -50623,9 +50802,9 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
         npre[i] = bs_new(&b, "RequiredParameterNode");
         if (npre[i] >= 0) { nt_node_set_str(nt, npre[i], "name", numbered_param_name(c, bp, i)); nt_decl_in(nt, npre[i], blk); }
       }
-    char names[2][64];
-    const char *argn[2];
-    int reqs[2];
+    char names[3][64];
+    const char *argn[3];
+    int reqs[3];
     for (int k = 0; k < m; k++) {
       snprintf(names[k], sizeof names[k], "__bs%d_%s", k, comp_node_tag(c, blk));
       argn[k] = names[k];
@@ -53904,6 +54083,45 @@ static int ria_mixes(Compiler *c, int s, const char *od, char **up, int nup, int
   }
   return mixed;
 }
+/* Does nothing in the program take the name od an alias in a record class binds, so that the builtin it names is found by
+   no def of the alias's: no member of the record made by call rec is it? The names an alias of the class reads as it is
+   are left to it. */
+static int ria_untaken(const NodeTable *nt, int rec, const char *od) {
+  static const char *const as_is[] = { "inspect", "to_s", "==", "eql?", "each", NULL };
+  for (int i = 0; as_is[i]; i++) if (sp_streq(as_is[i], od)) return 0;
+  int ac = 0;
+  const int *av = nt_call_args(nt, rec, &ac);
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) continue;
+    const char *m = sym_or_str_literal(nt, av[i]);
+    if (!m || sp_streq(m, od)) return 0;
+  }
+  return 1;
+}
+/* Is od one of the record's builtins an alias nothing redefines calls by its own name, `def old(*a) = dig(*a)`: 1 by a
+   rest, 2 by keywords (a Data's `with`), 0 for another */
+static int ria_by_name(const char *od, int data) {
+  return data ? (sp_streq(od, "with") ? 2 : 0) : sp_streq(od, "dig") || sp_streq(od, "values_at");
+}
+static void ria_by_name_body(NodeTable *nt, int fd, const char *od, int kw) {
+  int ps = nt_ref(nt, fd, "parameters"), args = fwd_new_node_like(nt, fd, "ArgumentsNode");
+  int sp = fwd_new_node_like(nt, fd, kw ? "AssocSplatNode" : "SplatNode");
+  nt_node_set_ref(nt, sp, kw ? "value" : "expression", local_read_like(nt, fd, "__ras"));
+  if (kw) {
+    int kr = fwd_new_node_like(nt, fd, "KeywordRestParameterNode"), kh = fwd_new_node_like(nt, fd, "KeywordHashNode");
+    nt_node_set_str(nt, kr, "name", "__ras");
+    nt_node_set_ref(nt, ps, "rest", -1);
+    nt_node_set_ref(nt, ps, "keyword_rest", kr);
+    nt_node_set_arr(nt, kh, "elements", &sp, 1);
+    sp = kh;
+  }
+  nt_node_set_arr(nt, args, "arguments", &sp, 1);
+  int call = ast_call(nt, -1, od, -1);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  nt_set_ignore_visibility(nt, call, 1);   /* (`private :with` beside the alias) */
+  nt_node_set_arr(nt, nt_ref(nt, fd, "body"), "body", &call, 1);
+}
 static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int argc) {
   static const char *const pn[] = { "__ra0", "__ra1" };
   const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
@@ -54107,15 +54325,17 @@ int desugar_record_instance_aliases(Compiler *c) {
       const char *nw = NULL, *od = NULL;
       alias_pair_names(nt, st[k], &nw, &od);
       if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#')) continue;
-      if (ria_arity(od, 0) < 0 && !sp_streq(od, "each") && !builtin_enumerable_call_arity(od, &ear) && !is_comparable_module_method(od)) continue;
+      if (ria_arity(od, 0) < 0 && !ria_by_name(od, 0) && !ria_by_name(od, 1) && !sp_streq(od, "each") && !builtin_enumerable_call_arity(od, &ear) && !is_comparable_module_method(od)) continue;
       if (kind < 0) kind = ria_record(c, ria_key(c, m), n0, up, &nup, &made);
       int argc = kind ? ria_arity(od, kind == 2) : -1, bare = 0, named = 0;
       int mixed = !kind && ria_mixes(c, st[k], od, up, nup, n0);   /* (its arguments by a rest) */
       int senum = kind == 1 && argc < 0 && ria_struct_enum(c, od, up, nup, n0);
-      if (argc < 0 && !mixed && !senum) continue;
+      int by_name = kind && argc < 0 ? ria_by_name(od, kind == 2) : 0;
+      if (argc < 0 && !mixed && !senum && !by_name) continue;
       /* (an alias of Enumerable's own binds no method of the program's, whether or not one takes the name later) */
       int taken = ria_taken_after(c, st[k], od, up, nup, n0);
-      if (!taken || (taken < 0 && !mixed) || sca_name_taken(nt, od, n0)) continue;
+      if (!taken || (taken > 0 && by_name) || (taken < 0 && !mixed && !(kind && ria_untaken(nt, made, od))) ||
+          sca_name_taken(nt, od, n0)) continue;
       /* (an Enumerator's size is the aliased one from where the alias is made on: class_size_aliased) */
       if (taken < 0 && sp_streq(nw, "size") && (ria_body_runs(nt, st, k) || ria_reopens(c, m, n0))) continue;
       for (int j = 0; j < k; j++) {
@@ -54128,6 +54348,7 @@ int desugar_record_instance_aliases(Compiler *c) {
       if (named) continue;
       int s = st[k], out2[2] = { ria_forwarder(nt, s, nw, od, argc), -1 };
       if (senum) ria_struct_enum_body(nt, out2[0], nt_name_hold(nt, od));
+      if (by_name) ria_by_name_body(nt, out2[0], nt_name_hold(nt, od), by_name == 2);
       if (mixed) nt_node_set_int(nt, out2[0], "enum_alias", 1);   /* (its super is a site of Enumerable's method: desugar_builtins) */
       if (bare) {   /* (a bare `private` ahead is not the alias's: it has the visibility of the method it names) */
         int sym = fwd_new_node_like(nt, s, "SymbolNode");
@@ -70316,12 +70537,6 @@ static int mms_no_name_raise(NodeTable *nt, int like) {
   nt_node_set_int(nt, no_id, "kernel_recv", 1);
   return no_id;
 }
-/* A builtin's method nm on obj, with arg (-1 for none), whatever the program defines */
-static int mms_builtin(NodeTable *nt, int obj, const char *nm, int arg) {
-  int k = fwd_new_call(nt, obj, nm, arg);
-  nt_mark_builtin_call(nt, k);
-  return k;
-}
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, def = s->def_node;
@@ -70436,7 +70651,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         comp_sym_intern(c, "");
         ev[en++] = none;
         nt_node_set_arr(nt, all, "elements", ev, en);
-        first = mms_builtin(nt, all, "[]", nt_new_int(nt, 0));
+        first = fwd_builtin_call(nt, all, "[]", nt_new_int(nt, 0));
       }
       nt_node_set_ref(nt, entry, "value", first);
     } else recv_nm = NULL;
@@ -70505,8 +70720,8 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int hold[5], nh = 0, whole = -1;
     if (packed) {
       hold[nh++] = mms_hold(c, nt, sp, "l", list, &whole);
-      hold[nh++] = mms_hold(c, nt, sp, "f", mms_builtin(nt, nt_clone_subtree(nt, whole), "[]", nt_new_int(nt, 0)), &name);
-      hold[nh++] = mms_hold(c, nt, sp, "a", mms_builtin(nt, nt_clone_subtree(nt, whole), "drop", nt_new_int(nt, 1)), &list);
+      hold[nh++] = mms_hold(c, nt, sp, "f", fwd_builtin_call(nt, nt_clone_subtree(nt, whole), "[]", nt_new_int(nt, 0)), &name);
+      hold[nh++] = mms_hold(c, nt, sp, "a", fwd_builtin_call(nt, nt_clone_subtree(nt, whole), "drop", nt_new_int(nt, 1)), &list);
     }
     int guarded = nt_kind(nt, name) != NK_SymbolNode;
     /* (a name that is neither, `super([n, 1][0], 1)` or `super((x; n), ...)`: evaluated once, ahead of the rest) */
@@ -70554,7 +70769,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
     raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
-    if (packed) raise = disp_choose(nt, mms_builtin(nt, whole, "empty?", -1), mms_no_name_raise(nt, sp), raise);
+    if (packed) raise = disp_choose(nt, fwd_builtin_call(nt, whole, "empty?", -1), mms_no_name_raise(nt, sp), raise);
     if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_pass_flag_set(nt, raise, NT_PF_MM_SUPER_RAISE);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
     int p = sp_par[i];

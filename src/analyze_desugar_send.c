@@ -4652,8 +4652,18 @@ int desugar_method_call_runtime_name(Compiler *c) {
   return changed;
 }
 
+/* Is variable read v, splatted into a send, a list whose elements are the arguments: a rest parameter, or an Array? Any
+   other value may be the name alone (`r.send(*s)`, s :to_i or [:+, 3]), whose own `[0]` is no name. */
+static int send_splat_is_list(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  TyKind t = infer_type(c, v);
+  if (ty_is_array(t) || ty_is_obj_array(t)) return 1;
+  const char *vn = nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+  return vn && (sp_streq(vn, "__anon_rest") || comp_scope_rest_param_is(comp_scope_of(c, v), vn));
+}
 /* `r.send(*list, x)`: the name is the first of all the arguments make, `r.send((all = [*list, x])[0], *all.drop(1))`. A
-   splat alone of a variable is desugar_dynamic_send's own, one of an Array literal expand_static_splat_args'. */
+   splat alone of a list (send_splat_is_list) is desugar_dynamic_send's own, one of an Array literal
+   expand_static_splat_args'. */
 int desugar_send_splat_name(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const sends[] = { "send", "__send__", "public_send", NULL };
@@ -4666,7 +4676,8 @@ int desugar_send_splat_name(Compiler *c) {
     if (!nm || argc < 1 || nt_kind(nt, argv[0]) != NK_SplatNode) continue;
     int kwh = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1, n = argc - (kwh >= 0);
     int from = nt_ref(nt, argv[0], "expression"), recv = nt_ref(nt, id, "receiver");
-    if (n == 1 && (from < 0 || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, from)) || nt_kind(nt, from) == NK_ArrayNode)) continue;
+    if (n == 1 && (from < 0 || nt_kind(nt, from) == NK_ArrayNode ||
+                   (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, from)) && send_splat_is_list(c, from)))) continue;
     if ((sp_streq(nm, "send") && sp_feature_required("socket")) || send_family_user_answers(c, id, recv, nm)) continue;
     int plain = 1;
     for (int i = 0; i < n && plain; i++)

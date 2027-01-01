@@ -155,6 +155,7 @@ module CextRecord
     rb_ary_each rb_ary_includes
     rb_ary_reverse rb_ary_sort rb_ary_sort_bang
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
+    rb_frame_this_func
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
@@ -167,12 +168,14 @@ module CextRecord
     rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_each
     rb_cloexec_dup rb_cloexec_fcntl_dupfd rb_cloexec_open rb_fd_fix_cloexec
+    rb_data_object_wrap rb_data_object_zalloc
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
     rb_define_protected_method
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
+    rb_enc_mbcput rb_enc_strlen
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
     rb_during_gc
     rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
@@ -190,7 +193,9 @@ module CextRecord
     rb_range_new rb_range_values
     rb_get_kwargs
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
+    rb_hash_update_by
     rb_id2name rb_include_module rb_prepend_module rb_integer_pack rb_integer_unpack
+    rb_is_const_id rb_is_global_id rb_is_instance_id rb_is_class_id rb_is_local_id rb_is_attrset_id
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
@@ -236,6 +241,7 @@ module CextRecord
     rb_thread_call_with_gvl
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_to_int rb_check_to_int
+    rb_time_num_new
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum
@@ -243,6 +249,7 @@ module CextRecord
     rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
+    rb_usascii_str_new rb_usascii_str_new_cstr
     rb_category_warn rb_category_warning
     rb_thread_fd_writable rb_thread_wait_fd rb_wait_for_single_fd
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
@@ -254,7 +261,7 @@ module CextRecord
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
     sp_cext_data_slot
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
-    sp_cext_scan_digits
+    sp_cext_memsize sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
     sp_cext_struct_get sp_cext_to_str sp_st_bucket sp_st_murmur_finish sp_st_murmur_step sp_st_rebuild
   ].freeze
@@ -273,14 +280,14 @@ module CextRecord
     rb_define_class_id
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
-  HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
+  HOST_API_TYPES = %w[rb_block_call_func rb_hash_update_func rb_unblock_function_t].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
   DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
-  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
+  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id rb_frame_this_func].freeze
 
   OPERATOR_ID = /\A[-+*\/%<>!~^&|`]\z/
 

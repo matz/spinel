@@ -5429,6 +5429,8 @@ static int masgn_target_value(Compiler *c, int t, int *rhs, int *at, int *mwp);
 static int struct_member_set_by_super(Compiler *c, int cls, int iv);
 static int struct_super_member_each(Compiler *c, int cls, int iv, int (*each)(Compiler *, Scope *, int, void *), void *ud);
 static int widen_param_hash(Compiler *c, Scope *asc, LocalVar *al, const char *an);
+static int widen_hash_sources(Compiler *c, int v);
+int backprop_call_target(Compiler *c, int call_id);
 static int want_poly_hash(Compiler *c, int v);
 /* The parameter that a bare `super` in the initialize of Struct or Data class cls hands member iv as it was passed
    (struct_zsuper_param), NULL for none; *ms its method. */
@@ -5477,8 +5479,23 @@ static int ivar_other_param_values(Compiler *c, int cls, const char *inm, int ap
   }
   return x.any;
 }
+/* Is v, a value method scope ws writes to an ivar, a parameter of ws or a Hash of its kind made from one (`h.dup`,
+   `h.merge(x)`)? */
+static int value_node_or_self(const NodeTable *nt, int n);
+static int hash_answers_receiver_kind(Compiler *c, int v);
+static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
+static int hash_value_of_param(Compiler *c, Scope *ws, int v) {
+  const NodeTable *nt = c->nt;
+  v = value_node_or_self(nt, v);
+  while (v >= 0 && nt_kind(nt, v) == NK_CallNode && backprop_call_target(c, v) < 0 && hash_answers_receiver_kind(c, v))
+    v = value_node_or_self(nt, nt_ref(nt, v, "receiver"));
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode || comp_scope_of(c, v) != ws) return 0;
+  LocalVar *lv = scope_local(ws, nt_str(nt, v, "name"));
+  return lv && lv->is_param && !lv->is_block_param && ty_is_hash(lv->type);
+}
 /* 1 when class `cls` assigns `inm` one of its methods' own parameters
-   (`@c = h`): the ivar holds the caller's hash. */
+   (`@c = h`), a copy of one, or one of two values that is (`@c = h || {}`):
+   the ivar holds the caller's hash, or one of its kind. */
 static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
   for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
@@ -5488,6 +5505,8 @@ static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls,
     Scope *ws = comp_scope_of(c, wi);
     if (!ws || ws->class_id != cls) continue;
     if (unassigned_param_or_kwarg_read(c, ws, nt_ref(nt, wi, "value")) >= 0) return 1;
+    int wl[16], nl = value_leaves(c, nt_ref(nt, wi, "value"), wl, 0, 16);
+    for (int i = 0; i < nl; i++) if (hash_value_of_param(c, ws, wl[i])) return 1;
   }
   return ivar_other_param_values(c, cls, inm, 0);
 }
@@ -5512,8 +5531,13 @@ static void widen_ivar_hash_literals(Compiler *c, const IvarWriteIndex *ivw, int
       widen_arg_hash(c, wv);
     /* the hash a user method answers (`@c = Store.str_hash`): built as the
        same variant, as an argument's is */
-    else if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode)
-      widen_returned_hashes(c, wv);
+    else if (wv < 0 || nt_kind(nt, wv) != NK_CallNode || widen_returned_hashes(c, wv) < 0) {
+      int wl[16], nl = value_leaves(c, wv, wl, 0, 16);
+      for (int i = 0; i < nl; i++) {
+        if (hash_value_of_param(c, ws, wl[i])) widen_hash_sources(c, wl[i]);
+        else if (nl > 1) want_poly_hash(c, wl[i]);
+      }
+    }
   }
   ivar_other_param_values(c, cls, inm, 1);
 }
@@ -10282,6 +10306,8 @@ static void iwcu_getter_apply_ivar(Compiler *c, const NodeTable *nt, IvarWriteIn
   TyKind tvt = st->vt;
   if (ci2->ivar_types[iv2] == TY_POLY && st->is_push && !st->concat_scalar && push_widens_arrays(nt, id, st->vt))
     *changed |= widen_boxed_ivar_array_sources(c, ivw_ix, tcls, tiv, st->vt);
+  if (ci2->ivar_types[iv2] == TY_POLY && st->is_idx_write && !st->is_push && !st->is_splice && st->kt != TY_UNKNOWN && st->vt != TY_UNKNOWN)
+    *changed |= widen_boxed_ivar_hash_sources(c, ivw_ix, tcls, tiv, st->kt, st->vt);
   /* (the writes no ivar write shows, which the walk of the read follows, widen_boxed_slot_ways: an attribute
      writer's calls, and what a Struct's constructors hand its member) */
   if (ci2->ivar_types[iv2] == TY_POLY && !st->concat_scalar &&
@@ -38486,6 +38512,10 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
   if ((sp_streq(name, "merge") || sp_streq(name, "merge!") || sp_streq(name, "update")) &&
       (ty_is_hash(rt) || rt == TY_POLY)) {
     if (rt == TY_POLY || an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
+    /* (a copy the general Hash holds hands its block the key and the values boxed, whatever the receiver's are:
+       emit_merge_any_block_boxed) */
+    if (!g_infer_optimistic && sp_streq(name, "merge") && infer_type(c, id) == TY_POLY_POLY_HASH)
+      return infer_boxed_tuple_params(c, block) | 2;
     Scope *ms = comp_scope_of(c, block);
     if (bp_widen(ms, p0, ty_hash_key(rt))) changed = 1;
     const char *mp1 = block_param_name(c, block, 1);

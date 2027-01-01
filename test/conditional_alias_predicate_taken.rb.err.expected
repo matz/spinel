@@ -1,0 +1,1 @@
+test/conditional_alias_predicate_taken.rb:19:in '<class:Changed>': spinel: a conditional alias whose predicate may rebind the source method is not supported (NotImplementedError)

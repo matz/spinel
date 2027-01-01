@@ -20,6 +20,7 @@ void dtb_mm_name(Compiler *c, int mi, const char *nm);
 int enum_name_alias_checks(Compiler *c);
 int fwd_nil_test(NodeTable *nt, int recv);
 int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
+int local_read_like_depth(NodeTable *nt, int like, const char *name, int depth);
 int local_read_like(NodeTable *nt, int like, const char *name);
 void mm_why_mark(NodeTable *nt, int call, int why);
 int program_defines_method_named(Compiler *c, const char *name);

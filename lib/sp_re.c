@@ -2030,12 +2030,16 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
      it -- which stayed invisible while a NUL-free prefix needed no escaping
      at all and the function returned `src` untouched */
   size_t in_len = sp_str_byte_len(src);
+  /* Regexp.escape and quote answer US-ASCII for seven-bit content,
+     including an empty or binary source. Escaping only adds ASCII. */
+  int ascii = sp_str_ascii_only(src);
   size_t extra = 0;
   for (size_t i = 0; i < in_len; i++) {
     extra += (SP_RE_META_ESC[(unsigned char)src[i]] != 0);
   }
   if (extra == 0) {
-    return sp_str_dup(src);   /* a new String, as CRuby answers, never the argument */
+    const char *copy = sp_str_dup(src);
+    return ascii ? sp_str_apply_encoding(copy, SP_STR_US_ASCII) : copy;
   }
   if (extra > SIZE_MAX - in_len) sp_oom_die();
   char *buf = sp_str_alloc(in_len + extra);
@@ -2051,7 +2055,7 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
     }
   }
   if (in_len > run) memcpy(buf + j, src + run, in_len - run);
-  return sp_str_bin_like(src, buf);
+  return sp_str_apply_encoding(buf, ascii ? SP_STR_US_ASCII : sp_str_encoding_mode_of(src));
 }
 /* Regexp.union over a runtime array (elements known only at run time, e.g. an
    Array held in a variable). Each element joins by alternation: a String is

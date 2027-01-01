@@ -1,0 +1,31 @@
+true
+true
+1
+[2, 2]
+[true, true]
+2
+0
+771
+771
+0
+[:TLSv1_2, :TLSv1_2]
+[771, 771]
+[771, 771]
+"example.com"
+true
+"example.com"
+true
+"sub.example.com"
+String
+"sub.example.com"
+String
+"sub.example.com"
+nil
+nil
+nil
+["example.com", "example.com"]
+["sub.example.com", "sub.example.com"]
+[nil, nil]
+1.9
+:TLSv1_2
+true

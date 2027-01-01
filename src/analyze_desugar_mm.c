@@ -308,12 +308,6 @@ static const MmSupers *mm_scope_supers(Compiler *c, int mi) {
   }
   return e;
 }
-static int mms_local(NodeTable *nt, int like, const char *nm, int depth) {
-  int r = fwd_new_node_like(nt, like, "LocalVariableReadNode");
-  nt_node_set_str(nt, r, "name", nm);
-  nt_node_set_int(nt, r, "depth", depth);
-  return r;
-}
 /* An argument a super may hand on as the error's: not a splat's keywords or a block */
 static int mms_plain_arg(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);
@@ -430,7 +424,7 @@ static int mms_hold(Compiler *c, NodeTable *nt, int sp, const char *tag, int val
   nt_node_set_str(nt, w, "name", held);
   nt_node_set_int(nt, w, "depth", 0);
   nt_node_set_ref(nt, w, "value", value);
-  *read = mms_local(nt, sp, nt_str(nt, w, "name"), 0);
+  *read = local_read_like_depth(nt, sp, nt_str(nt, w, "name"), 0);
   return w;
 }
 /* Whether a block or lambda under `id` writes the local `nm`. */
@@ -764,11 +758,11 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       entry = fwd_new_node_like(nt, bs[0], "LocalVariableWriteNode");
       nt_node_set_str(nt, entry, "name", entry_nm);
       nt_node_set_int(nt, entry, "depth", 0);
-      int first = mms_local(nt, bs[0], recv_nm, 0);
+      int first = local_read_like_depth(nt, bs[0], recv_nm, 0);
       if (in_rest) {   /* `[*args, z, :""][0]`: the last where there is none */
         int all = fwd_new_node_like(nt, bs[0], "ArrayNode"), sn = fwd_new_node_like(nt, bs[0], "SplatNode"), ev[3] = { sn }, en = 1;
         nt_node_set_ref(nt, sn, "expression", first);
-        if (qn > 0) ev[en++] = mms_local(nt, bs[0], nt_str(nt, post[0], "name"), 0);
+        if (qn > 0) ev[en++] = local_read_like_depth(nt, bs[0], nt_str(nt, post[0], "name"), 0);
         int none = fwd_new_node_like(nt, bs[0], "SymbolNode");
         nt_node_set_str(nt, none, "value", "");
         comp_sym_intern(c, "");
@@ -793,23 +787,23 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     if (nt_kind(nt, sp) == NK_ForwardingSuperNode) {
       const char *first = packed ? NULL : nt_str(nt, req[0], "name");
       if (!packed) {
-        name = mms_local(nt, sp, first, dep[i]);
-        nmsg = mms_local(nt, sp, first, dep[i]);
+        name = local_read_like_depth(nt, sp, first, dep[i]);
+        nmsg = local_read_like_depth(nt, sp, first, dep[i]);
       }
-      for (int j = 1; j < rn; j++) elems[ne++] = mms_local(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
-      for (int j = 0; j < on; j++) elems[ne++] = mms_local(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
+      for (int j = 1; j < rn; j++) elems[ne++] = local_read_like_depth(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
+      for (int j = 0; j < on; j++) elems[ne++] = local_read_like_depth(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
       if (rest >= 0) {
         int sn = fwd_new_node_like(nt, sp, "SplatNode");
-        nt_node_set_ref(nt, sn, "expression", mms_local(nt, sp, nt_str(nt, rest, "name"), dep[i]));
+        nt_node_set_ref(nt, sn, "expression", local_read_like_depth(nt, sp, nt_str(nt, rest, "name"), dep[i]));
         elems[ne++] = sn;
       }
-      for (int j = 0; j < qn; j++) elems[ne++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
+      for (int j = 0; j < qn; j++) elems[ne++] = local_read_like_depth(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
       if (kn > 0 || kwrest >= 0) {
         /* (CRuby's order: the `**k` it was handed, then each named keyword) */
         int kh = fwd_new_node_like(nt, sp, "KeywordHashNode"), ke[65], nke = 0;
         if (kwrest >= 0) {
           int as = fwd_new_node_like(nt, sp, "AssocSplatNode");
-          nt_node_set_ref(nt, as, "value", mms_local(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
+          nt_node_set_ref(nt, as, "value", local_read_like_depth(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
           ke[nke++] = as;
         }
         for (int j = 0; j < kn; j++) {
@@ -818,7 +812,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
           nt_node_set_str(nt, key, "value", kwn);
           comp_sym_intern(c, kwn);
           nt_node_set_ref(nt, as, "key", key);
-          nt_node_set_ref(nt, as, "value", mms_local(nt, sp, kwn, dep[i]));
+          nt_node_set_ref(nt, as, "value", local_read_like_depth(nt, sp, kwn, dep[i]));
           ke[nke++] = as;
         }
         nt_node_set_arr(nt, kh, "elements", ke, nke);
@@ -884,7 +878,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       /* (for another call only: a variable-like call or a super calls a private or protected method, so its
          miss is never one of those) */
       int plain = mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), receiver, kc);
-      int qname = mms_local(nt, sp, entry >= 0 ? entry_nm : recv_nm, dep[i]);
+      int qname = local_read_like_depth(nt, sp, entry >= 0 ? entry_nm : recv_nm, dep[i]);
       em = mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_NONE, mms_vis_message(c, nt, sp, s->class_id, qname, nmsg, kc, plain), em);
     }
     int msg = -1, held[2] = { whold, mms_hold(c, nt, sp, "m", em, &msg) };
@@ -1240,20 +1234,20 @@ static int super_mm_rewrite(Compiler *c, int def, const char *dn, Scope *s, int 
       for (int j = 0; j < rn; j++) ok &= nt_kind(nt, req[j]) == NK_RequiredParameterNode;
       for (int j = 0; j < qn; j++) ok &= nt_kind(nt, post[j]) == NK_RequiredParameterNode;
       if (!ok) continue;
-      for (int j = 0; j < rn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
-      for (int j = 0; j < on; j++) args[an++] = mms_local(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
+      for (int j = 0; j < rn; j++) args[an++] = local_read_like_depth(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
+      for (int j = 0; j < on; j++) args[an++] = local_read_like_depth(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
       if (rest >= 0) {
         int sn = fwd_new_node_like(nt, sp, "SplatNode");
-        nt_node_set_ref(nt, sn, "expression", mms_local(nt, sp, nt_str(nt, rest, "name"), dep[i]));
+        nt_node_set_ref(nt, sn, "expression", local_read_like_depth(nt, sp, nt_str(nt, rest, "name"), dep[i]));
         args[an++] = sn;
       }
-      for (int j = 0; j < qn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
+      for (int j = 0; j < qn; j++) args[an++] = local_read_like_depth(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
       /* (the keywords as they stand, `**opts, k: k`: CRuby puts the rest's ahead) */
       if (kn > 0 || kwrest >= 0) {
         int el[64], en = 0;
         if (kwrest >= 0) {
           int ss = fwd_new_node_like(nt, sp, "AssocSplatNode");
-          nt_node_set_ref(nt, ss, "value", mms_local(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
+          nt_node_set_ref(nt, ss, "value", local_read_like_depth(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
           el[en++] = ss;
         }
         for (int j = 0; j < kn; j++) {
@@ -1262,7 +1256,7 @@ static int super_mm_rewrite(Compiler *c, int def, const char *dn, Scope *s, int 
           nt_node_set_str(nt, key, "value", k);
           comp_sym_intern(c, k);
           nt_node_set_ref(nt, pair, "key", key);
-          nt_node_set_ref(nt, pair, "value", mms_local(nt, sp, k, dep[i]));
+          nt_node_set_ref(nt, pair, "value", local_read_like_depth(nt, sp, k, dep[i]));
           el[en++] = pair;
         }
         int kh = fwd_new_node_like(nt, sp, "KeywordHashNode");
@@ -1287,7 +1281,7 @@ static int super_mm_rewrite(Compiler *c, int def, const char *dn, Scope *s, int 
         if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
       }
       blk = fwd_new_node_like(nt, sp, "BlockArgumentNode");
-      nt_node_set_ref(nt, blk, "expression", mms_local(nt, sp, s->blk_param, dep[i]));
+      nt_node_set_ref(nt, blk, "expression", local_read_like_depth(nt, sp, s->blk_param, dep[i]));
     }
     int al = fwd_new_node_like(nt, sp, "ArgumentsNode");
     nt_node_set_arr(nt, al, "arguments", args, an);
@@ -3266,12 +3260,25 @@ int desugar_class_value_iters(Compiler *c) {
       nt_node_set_ref(nt, call, "receiver", kr);
       if (args >= 0) nt_node_set_ref(nt, call, "arguments", mm_copy(c, nt, args));
       nt_node_set_ref(nt, call, "block", mm_copy(c, nt, blk));
+      /* (a public_send's arm reaches a public method alone, and a send's a private one too) */
+      if (nt_vis_enforce(nt, id)) nt_set_vis_enforce(nt, call, 1);
+      if (nt_send_blind(nt, id)) nt_set_send_blind(nt, call, 1);
+      if (nt_ignore_visibility(nt, id)) nt_set_ignore_visibility(nt, call, 1);
       /* (before the next receiver's copy takes its facts: they are held in the order of the nodes) */
       mm_copy_facts(c, nt->count);
       top = mm_if_call(nt, id, q, call, top, NULL);
     }
     an_replace_child(c, p, id, top);
     nt_node_set_int(nt, id, "cvi_split", 1);
+    /* (an arm of a send by a run-time name is found by its dyn_name: a split without it left the send no arm of the
+       name, and a method_missing handed the name had the send make the arm again each round, up to the cap) */
+    if (nt_str(nt, id, "dyn_name")) {
+      const char *below = nt_str(nt, id, "dyn_arm_below");
+      nt_node_set_int(nt, top, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
+      nt_node_set_str(nt, top, "dyn_name", nt_str(nt, id, "dyn_name"));
+      if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, top, "dyn_fwd", nt_int(nt, id, "dyn_fwd", 0));
+      if (below) nt_node_set_str(nt, top, "dyn_arm_below", below);
+    }
     /* (what is left is a builtin's: `t.first { }` is `t.first`, a block that is never called) */
     if (all && nt_kind(nt, blk) == NK_BlockNode && builtin_ignores_block_at(c, id, nm) && call_block_reaches_no_method_missing(c, id))
       nt_node_set_ref(nt, id, "block", -1);

@@ -81,3 +81,5 @@ acc = 0.0
   acc += m.weighted + m.dot([1.0, 2.0]) + junk.size
 end
 p acc
+# an empty narrowed receiver takes a nil argument
+p Layer.new(0).load([1][9..])

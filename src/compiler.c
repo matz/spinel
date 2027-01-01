@@ -952,6 +952,7 @@ void comp_free(Compiler *c) {
   c->ver_ix_nb = 0; c->ver_ix_n = c->ver_init_ncls = 0;
   free(c->ver_pins); c->ver_pins = NULL; c->nver_pins = 0;
   free(c->ver_pin_bits); c->ver_pin_bits = NULL; c->ver_pin_bits_cap = 0;
+  free(c->presence_reads); c->presence_reads = NULL; c->npresence_reads = c->presence_reads_cap = 0;
   free(c->ver_cell_dropped); c->ver_cell_dropped = NULL; c->nver_cell_dropped = 0;
   free(c->top_self_marks); c->top_self_marks = NULL; c->top_self_stamp = 0;
   free(c->ver_vis_after); c->ver_vis_after = NULL; c->nver_vis_after = 0;
@@ -4594,6 +4595,13 @@ int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   if (sp_streq(n, "!=")) {
     MethodLookup eq = { .def_class = -1 };
     if (call_target(c, id, cid, "==", 0, &eq) >= 0 && (ro < 0 || eq.def_class != ro)) return 0;
+    int nd = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    for (int i = 0; i < nd; i++) {
+      MethodLookup dl = { .def_class = -1 };
+      if (call_target(c, id, ds[i], "!=", CT_METHODS, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+      if (call_target(c, id, ds[i], "==", CT_OWN, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+    }
   }
   /* Time's comparisons come from Comparable, which asks <=>: a Time
      subclass defining its own <=> answers them with it */
@@ -7491,9 +7499,8 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
-/* Does an instance of class cid, or of one below it, answer the call `self.class`
-   at recv with a method `class` of the program's, or a reader? */
-static int own_class_method_below(Compiler *c, int recv, int cid) {
+/* See compiler.h */
+int comp_own_class_method_below(Compiler *c, int recv, int cid) {
   for (int k = 0; k < c->nclasses; k++)
     if ((k == cid || is_descendant(c, k, cid)) && call_answers(c, recv, k, "class", 0, NULL)) return 1;
   return 0;
@@ -7512,7 +7519,7 @@ int comp_self_class_root(Compiler *c, int recv) {
   const ClassInfo *ci = &c->classes[k];
   if (!ci->name || ci->is_singleton_of || ci->def_node < 0 || nt_kind(nt, ci->def_node) != NK_ClassNode ||
       is_builtin_class_name(ci->name) || is_builtin_exception_name(ci->name)) return -1;
-  return own_class_method_below(c, recv, k) ? -1 : k;
+  return comp_own_class_method_below(c, recv, k) ? -1 : k;
 }
 
 /* The class-method candidates of `name` among class `root` and those below
@@ -9957,7 +9964,16 @@ int self_class_static_ci(Compiler *c, int recv) {
   if (ie < 0 && s && s->is_cmethod) return -1;
   int cid = ie >= 0 ? ie : s ? s->class_id : -1;
   if (cid < 0 || comp_class_is_module(c, &c->classes[cid])) return -1;
-  return comp_class_is_leaf(c, cid) && !own_class_method_below(c, recv, cid) ? cid : -1;
+  return comp_class_is_leaf(c, cid) && !comp_own_class_method_below(c, recv, cid) ? cid : -1;
+}
+
+/* ...for a name looked up among that class's instance methods. In a class
+   method self is the class and `self.class` is Class, but in a block an
+   object runs (`new.instance_eval { self.class }`). */
+int self_class_of_instance_ci(Compiler *c, int recv) {
+  int k = self_class_static_ci(c, recv);
+  const Scope *s = k >= 0 ? comp_scope_of(c, recv) : NULL;
+  return s && s->is_cmethod && ie_class_of(c, nt_ref(c->nt, recv, "receiver")) < 0 ? -1 : k;
 }
 
 /* A `super` in a class's own `def self.allocate` that no class method
@@ -10043,7 +10059,7 @@ int self_class_base_ci(Compiler *c, int recv) {
   if (cid < 0 || cid >= c->nclasses || s->is_cmethod || comp_class_is_module(c, &c->classes[cid])) return -1;
   const char *rn = nt_str(nt, recv, "name");
   int rr = nt_ref(nt, recv, "receiver");
-  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !own_class_method_below(c, recv, cid) ? cid : -1;
+  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !comp_own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
 /* A Class-valued receiver that carries its class only at run time: a variable,

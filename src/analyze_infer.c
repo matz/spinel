@@ -7644,7 +7644,10 @@ static int infer_poly_socket_fallback(Compiler *c, int id, const NodeTable *nt,
     { "recvfrom",              1, 2,          APR_NO_SPLAT, TY_POLY_ARRAY },
     { "bind",                  2, 2,          APR_NO_SPLAT, TY_INT        },
     { "connect",               2, 2,          APR_NO_SPLAT, TY_INT        },
-    { "listen",                1, 1,          APR_NO_SPLAT, TY_INT        },
+    /* (an Addrinfo's answers a socket, and a Socket's 0) */
+    { "bind",                  0, 1,          APR_NO_SPLAT, TY_POLY       },
+    { "connect",               0, 1,          APR_NO_SPLAT, TY_POLY       },
+    { "listen",                0, 1,          APR_NO_SPLAT, TY_POLY       },
     { "local_address",         0, 0,          APR_NO_SPLAT, TY_ADDRINFO   },
     { "remote_address",        0, 0,          APR_NO_SPLAT, TY_ADDRINFO   },
     { "connect_address",       0, 0,          APR_NO_SPLAT, TY_ADDRINFO   },
@@ -7900,19 +7903,7 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
   /* a user comparison operator answering something other than a bool
      (ruby-vips' Image#> builds an image) makes the boxed call's answer
      that value, not the builtin comparison's bool */
-  if (is_cmp_op(name)) {
-    /* (the classes whose chain answers the name, or every class while
-       the chain memo cannot be trusted) */
-    int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
-    for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
-      if (rp) k = rp[2 * i];
-      if (c->classes[k].is_native_class) continue;
-      int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
-      if (mi < 0 || mi >= c->nscopes) continue;
-      TyKind ur = (TyKind)c->scopes[mi].ret;
-      if (ty_is_object(ur) || ur == TY_POLY) { *out = TY_POLY; return 1; }
-    }
-  }
+  if (is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) { *out = TY_POLY; return 1; }
   /* a program's == answering anything but a bool (a Symbol, nil) answers
      it through the boxed call too, where the boxed-operator dispatch can
      call it (one positional, no rest): sp_poly_eq_value hands it back.
@@ -9139,7 +9130,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       static const AnCoreCMethodRule AN_SOCKET_CMETHODS[] = {
         { CORE_SOCKET, "gethostname",        0, 0,          0,            TY_STRING     },
         { CORE_SOCKET, "unix",               1, 1,          0,            TY_IO         },
-        { CORE_SOCKET, "tcp",                2, 2,          0,            TY_IO         },
+        { CORE_SOCKET, "tcp",                2, 5,          0,            TY_IO         },
         { CORE_SOCKET, "pair",               2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "socketpair",         2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
@@ -11588,7 +11579,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
         nt_name_is(nt, recv, SYM_CLASS)) {
       int robj = nt_ref(nt, recv, "receiver");
       TyKind rrt = robj >= 0 ? infer_type(c, robj) : TY_UNKNOWN;
-      if (ty_is_object(rrt)) {
+      if (ty_is_object(rrt) && !comp_own_class_method_below(c, recv, ty_object_class(rrt))) {
         int cid = ty_object_class(rrt);
         int mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
         if (mi >= 0) {
@@ -14016,6 +14007,7 @@ static TyKind infer_call_prelude(Compiler *c, int id) {
     const char *cn = nt_str(c->nt, id, "name");
     int synthetic = nt_int(c->nt, id, "cext_synthetic", 0);
     if (synthetic && cn && (sp_streq(cn, "__cext_invoke") || sp_streq(cn, "__cext_constant_value") || sp_streq(cn, "__cext_box") || sp_streq(cn, "__cext_class_key"))) return TY_POLY;
+    if (synthetic && cn && (sp_streq(cn, "__cext_respond_arity") || sp_streq(cn, "__cext_respond_hooks"))) return TY_INT;
     if (synthetic && cn && sp_streq(cn, "__cext_init")) return TY_NIL;
     if (synthetic && cn && sp_streq(cn, "__cext_share_new_array")) return TY_POLY_ARRAY;
     if (cn && sp_streq(cn, "source_location")) {
@@ -18522,6 +18514,9 @@ static TyKind infer_logical_op(Compiler *c, const NodeTable *nt, int id, NodeKin
   TyKind lt = infer_type(c, lnd);
   TyKind rt = infer_type(c, rnd);
   if (lt == TY_BOOL && rt == TY_BOOL) return TY_BOOL;
+  /* `v || raise(...)`: the right gives no value (cplan_diverges), so the left is the only one, as the other arm of
+     `v ? v : raise(...)` is (a left that is only nil has none either) */
+  if (nk == NK_OrNode && !ty_is_nil_or_void(lt) && cplan_diverges(c, rnd, -1, -1)) return an_lone_arm_ty(c, lnd);
   /* An empty `[]` / `{}` on the right carries no element type of its own;
      give it the container type before unifying (and preserve nil-guard
      fallbacks `nil_valued || []` / `nil_valued || {}`, #3462). */

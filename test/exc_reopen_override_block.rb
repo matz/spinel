@@ -76,12 +76,13 @@ end
     show { e.meta(&:to_s) }
     show { e.buf { true }.upcase }
     show { "xqz".index(e.buf { true }) }
-    # (a splat of more than five values: CRuby gives [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    # (a splat of more than five values, IndexError's own ten: the nine, or a refusal)
+    want = k == Few ? [1] : [1, 2, 3, 4, 5, 6, 7, 8, 9]
     begin
       r = e.ten(&:push)
-      puts r == [1, 2, 3, 4, 5, 6, 7, 8, 9] || r == [1] ? "all" : r.inspect
+      puts r == want ? "all" : r.inspect
     rescue NotImplementedError
-      puts "all"
+      puts k == Few ? "refused" : "all"
     end
   end
 end

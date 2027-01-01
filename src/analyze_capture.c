@@ -1644,7 +1644,7 @@ void mark_proc_captures(Compiler *c) {
       if (nt_is_lvar_write_kind(nt_kind(nt, q))) wl[nwl++] = q;
       int qp = is_proc_create(c, q);
       int qb = 0;
-      if (!qp && nt_kind(nt, q) == NK_CallNode) {
+      if (!qp && (nt_kind(nt, q) == NK_CallNode || nt_is_super_kind(nt_kind(nt, q)))) {
         int qblk = nt_ref(nt, q, "block");
         qb = qblk >= 0 && nt_kind(nt, qblk) == NK_BlockNode;
       }

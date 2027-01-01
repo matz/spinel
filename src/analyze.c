@@ -16834,6 +16834,10 @@ static int demr_rewrite_member_p(Compiler *c, NodeTable *nt, int id, const char 
                                  DemrRecvTy *rty, int *changed) {
   int mrc = rty->recv;
   if (nt_ref(nt, id, "block") >= 0 || demr_call_argc(nt, id) != 1 || mrc < 0) return 0;
+  /* (a splat's count is the run's, and the receiver's type may widen yet: a forwarder's `member?(*args)` keeps its
+     name, and with it the methods that take what its callers pass) */
+  { int mac; const int *mav = nt_call_args(nt, id, &mac);
+    if (nt_argv_has_splat(nt, mav, mac)) return 0; }
   TyKind mrt = demr_recv_ty(c, rty);
   /* a not-yet-narrowed local holding an empty [] literal is still an
      array; restrict the UNKNOWN case to plain variable/literal receivers

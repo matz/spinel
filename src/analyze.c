@@ -20183,9 +20183,18 @@ static int socket_class_own_method(Compiler *c, int id) {
     if (r >= 0 && socket_class_or_above(top_level_const_name(nt, r), cls)) return 1;
     if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
     if (!par && !(par = comp_parent_map(c))) return 1;
-    int p = par[d], meta = r >= 0;
-    for (; p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p])
-      if (nt_kind(nt, p) == NK_SingletonClassNode) meta = 1;
+    int p = par[d], meta = r >= 0, of = -1;
+    for (; p >= 0 && of < 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p])
+      if (nt_kind(nt, p) == NK_SingletonClassNode) {
+        meta = 1;
+        of = nt_ref(nt, p, "expression");
+        if (nt_kind(nt, of) == NK_SelfNode) of = -1;
+      }
+    /* (`class << TCPSocket`: that class's, wherever it is written) */
+    if (of >= 0) {
+      if (socket_class_or_above(top_level_const_name(nt, of), cls)) return 1;
+      continue;
+    }
     int cp = p >= 0 && meta && nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "constant_path") : -1;
     if (cp < 0 || !socket_class_or_above(key_name(c, cp), cls)) continue;
     /* (not a class of that name under another, `module Cable; class Socket`: it is not the builtin's reopening) */

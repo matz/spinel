@@ -2,12 +2,18 @@
 # socket is made, so one that raises leaves no connection. A method of an opener's name elsewhere in the program
 # leaves the openers alone.
 require "socket"
+require "tmpdir"
 
-class Socket
-  TAG = 1
-end
 class Other
   def self.tcp = :mine
+end
+class Socket
+  class << Other
+    def unix(x) = [:other, x]
+  end
+end
+class << UNIXSocket
+  def open(*a) = [:unix, a.size]
 end
 class UDPSocket
   def self.open(*a) = [:own, a.size]
@@ -40,8 +46,13 @@ s = c.handed
 p s.closed?
 s.close
 
-p Other.tcp, UDPSocket.open(1, 2)
+p Other.tcp, Other.unix(1), UDPSocket.open(1, 2), UNIXSocket.open("a", 1)
 TCPSocket.open("127.0.0.1", port) { |x| p x.class }
+path = File.join(Dir.tmpdir, "sp_open_order_#{$$}")
+listener = UNIXServer.new(path)
+p Socket.unix(path) { |x| x.class }
+listener.close
+File.unlink(path)
 Addrinfo.getaddrinfo("127.0.0.1", 0).listen { |v| p v }
 
 # a UDP server on a port the system picks has that port alone

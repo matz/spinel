@@ -14,8 +14,11 @@ TCPSocket
 Socket
 false
 :mine
+[:other, 1]
 [:own, 2]
+[:unix, 2]
 TCPSocket
+Socket
 true
 [false]
 Errno::EADDRINUSE

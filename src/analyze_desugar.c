@@ -18612,14 +18612,17 @@ static int dsend_symbol_declares(Compiler *c, int sy) {
   return m && (visibility_of_name(m) || sp_streq(m, "ruby2_keywords"));
 }
 /* May an object of class k lack its own method nm where a call of it runs: one made after method_missing's def ran
-   (mm), or removed again? The entry over its versions then hands the name to method_missing, in a call made after the
-   sends here are lowered. */
+   (mm), unless no object of k is there ahead of it (LrDef.early), or removed again? The entry over its versions then
+   hands the name to method_missing, in a call made after the sends here are lowered. */
 static int dsend_mm_name_late(Compiler *c, int k, int mm, const char *nm) {
-  if (elab_method_at(c, k, nm, 0, elab_point_of(c, c->scopes[mm].def_node), NULL) != ELAB_YES) return 1;
   ElabVersion vs[16];
-  int nv = elab_history_versions(c, k, 0, nm, vs, 16);
-  for (int i = 0; i < nv; i++) if (vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 1;
-  return nv < 0;
+  int nv = elab_history_versions(c, k, 0, nm, vs, 16), sure = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (v->kind == LR_REMOVE || v->kind == LR_UNDEF) return 1;
+    sure |= v->early && !v->may && !v->body && !v->unplaced;
+  }
+  return nv < 0 || (!sure && elab_method_at(c, k, nm, 0, elab_point_of(c, c->scopes[mm].def_node), NULL) != ELAB_YES);
 }
 /* Add nm, which a call may come to hand on, with the block one comes with */
 static void dsend_mm_add_late(Compiler *c, const char *nm, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {

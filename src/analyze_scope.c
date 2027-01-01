@@ -2527,6 +2527,10 @@ int an_dsm_call_runs_own_on_main(Compiler *c, int id) {
   return (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) &&
          prog_is_top_scope(c, comp_scope_of(c, id)) && an_own_dsm_on_main(c);
 }
+/* ...or one that the walk found the program's own definer to answer, on a class or module? */
+int an_dsm_call_runs_own(Compiler *c, int id) {
+  return nt_int(c->nt, id, "dsm_own", 0) || an_dsm_call_runs_own_on_main(c, id);
+}
 static void umk_put(AnScopeCaches *as, const char *name, int kinds) {
   if (!name || !kinds) return;
   if ((as->umk.used + 1) * 3 > as->umk.cap) {
@@ -3780,6 +3784,21 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
   return dsm_name_made_without_def(c);
 }
 
+/* ...and of a call on self in an instance method of class cls: an instance method of cls or of a class up its chain? */
+static int own_dsm_answers_object(Compiler *c, int cls) {
+  const char *nm = "define_singleton_method";
+  if (cls < 0 || cls >= c->nclasses || !an_user_method_reaches(c, nm, 0)) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, nm) || nt_ref(nt, d, "receiver") >= 0) continue;
+    int h = par[d];
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode) h = par[h];
+    if (h >= 0 && nt_kind(nt, h) == NK_ClassNode && dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, 0)) return 1;
+  }
+  return 0;
+}
 /* Does the define_singleton_method call id, on self, stand in the block of an
    eval form whose receiver is a value (`k.instance_eval { ... }`), and not
    self or a class the program names? The method is that value's alone: filed
@@ -4641,8 +4660,13 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
     else if (dsm_rk == NK_SelfNode) dm_cls = class_id;
     else dm_cls = -1;
     dm_ok = dm_cls >= 0 || dm_cls == -2;
-    int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
+    /* (a module's method may run on a class it is extended onto) */
+    int on_object = class_id >= 0 && !comp_class_is_module(c, &c->classes[class_id]) && (dm_recv < 0 || dsm_rk == NK_SelfNode) && scope_idx > 0 && !c->scopes[scope_idx].is_cmethod &&
+                    c->scopes[scope_idx].def_node >= 0 && nt_kind(c->nt, c->scopes[scope_idx].def_node) == NK_DefNode;
+    int own_answers = dm_ok && (on_object ? own_dsm_answers_object(c, class_id) : own_dsm_answers(c, scope_idx, id, dm_cls, 1));
     if (own_answers) dm_ok = 0;
+    /* (a call like any other then: an_dsm_call_runs_own) */
+    if (own_answers) nt_node_set_int((NodeTable *)c->nt, id, "dsm_own", 1);
     /* (refused where it runs, late_mixin_limit) */
     int on_value = !own_answers && dsm_on_evaled_value(c, id);
     if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);

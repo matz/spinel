@@ -37939,6 +37939,8 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
   /* (nor main's builtin define_singleton_method where the program defines
      its own, which runs instead) */
   if (ck == NK_ProgramNode && single && an_own_dsm_on_main(c)) return 0;
+  /* (nor a class's, which the walk of the scopes tells by the class: own_dsm_answers) */
+  if (ck != NK_ProgramNode && single && an_user_method_reaches(c, cn, 1)) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
   const char *mname = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")

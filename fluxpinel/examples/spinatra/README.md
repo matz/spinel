@@ -39,6 +39,7 @@ examples/spinatra/
 - `not_found`, and `error` for a class of exception
 - A subclass of an app, which has the routes, the filters and the
   handlers of its parent too
+- `helpers` with a block
 - `erb`, with a layout and with locals (`lib/spinatra/erb.rb`)
 
 The framework has no socket. `Blog.call(verb, path, query)` answers the
@@ -66,9 +67,10 @@ status, the headers and the body of one request.
   top level only.
 - `set` takes 1 name and 1 value. A Proc as the value is the value, and
   `set` makes no `title=`. `enable` and `disable` take 1 name.
-- `helpers` takes modules. In the classic style, it takes a block too.
-  An app in the modular style gives it no block: `spinel` refuses that
-  form.
+- `helpers` takes a block. In the classic style, it takes modules too.
+  `spinel` refuses some forms of the block in the modular style, such
+  as one that reads a local variable around it (`docs/targets.md`,
+  section 6.3).
 - `erb` takes the name of a template, `locals:` and `layout:`. The
   value of `layout:` is `true` or `false`, and the layout is
   `layout.erb`. The keys of `locals:` are Symbols.

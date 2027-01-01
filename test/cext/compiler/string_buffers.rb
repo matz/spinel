@@ -4,6 +4,14 @@ require_relative 'string_buffers'
 filled = Buffers.fill(30)
 p [filled, filled.bytesize, filled.encoding.to_s]
 p Buffers.fill(0)
+p Buffers.temporary(97, 3)
+p Buffers.temporary(0, 0)
+p Buffers.temporary(0, 4096).bytesize
+begin
+  Buffers.temporary(65, -1)
+rescue ArgumentError => e
+  p e.message
+end
 text = +"ab"
 p Buffers.grow(text).bytes.first(2)
 p text.bytesize

@@ -20446,39 +20446,84 @@ int is_socket_constructor_class(const char *n) {
    block -> .new: the same constructor by another name, which otherwise
    reached the private Kernel#open. With a block, which gets the socket
    closed after it -> IO.__sp_socket_open(TCPSocket.new(host, port)) { }
-   (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows). A program defining a
-   class method named open on a class of its own with one of these names
-   keeps its call too. */
+   (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows), and so are
+   Socket.tcp, .unix and .tcp_server_sockets with a block. A program defining
+   a class method of the name on a class of its own with one of these names
+   keeps its call too. An Addrinfo's #connect, #listen and the like with a block are lowered
+   the same way (LR_ADDRINFO_OPEN's rows), to a method that takes the block
+   for a Socket alone, as the receiver's class is not known here. */
 int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
-  if (!sp_feature_required("socket")) return 0;
+  return sp_feature_required("socket");
+}
+/* The socket class node n reads, or NULL: not a class of that name under another */
+static const char *socket_class_read(Compiler *c, int n) {
+  const char *cn = top_level_const_name(c->nt, n);
+  return is_socket_constructor_class(cn) && !const_reads_nested_class(c, n) ? cn : NULL;
+}
+/* Is class cn the socket class cls, or the one above it, whose class methods it has? */
+static int socket_class_or_above(const char *cn, const char *cls) {
+  return cn && (sp_streq(cn, cls) || (sp_streq(cls, "TCPServer") && sp_streq(cn, "TCPSocket")) ||
+                (sp_streq(cls, "UNIXServer") && sp_streq(cn, "UNIXSocket")));
+}
+/* Does the program define the class method call id names for the socket class that is its receiver: in the body of a
+   reopening, or as `def TCPSocket.open`? */
+static int socket_class_own_method(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int own = 0;
-  for (int id = 0; id < lc->n0 && !own; id++) {
-    if (nt_kind(nt, id) != NK_DefNode) continue;
-    const char *dn = nt_str(nt, id, "name");
-    if (dn && nt_ref(nt, id, "receiver") >= 0 && sp_streq(dn, "open")) own = 1;
-  }
-  if (!own) return 1;
-  const int *par = comp_parent_map(c);
-  for (int id = 0; id < lc->n0; id++) {
-    if (nt_kind(nt, id) != NK_ClassNode) continue;
-    int cp = nt_ref(nt, id, "constant_path");
-    if (cp < 0 || !is_socket_constructor_class(key_name(c, cp))) continue;
+  const char *nm = nt_str(nt, id, "name"), *cls = top_level_const_name(nt, nt_ref(nt, id, "receiver"));
+  if (!nm || !cls) return 0;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), nm)) continue;
+    int r = nt_ref(nt, d, "receiver");
+    if (r >= 0 && socket_class_or_above(socket_class_read(c, r), cls)) return 1;
+    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+    if (!par && !(par = comp_parent_map(c))) return 1;
+    int p = par[d], meta = r >= 0, of = -1;
+    for (; p >= 0 && of < 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p])
+      if (nt_kind(nt, p) == NK_SingletonClassNode) {
+        meta = 1;
+        of = nt_paren_single(nt, nt_ref(nt, p, "expression"));
+        if (nt_kind(nt, of) == NK_SelfNode) of = -1;
+      }
+    /* (`class << TCPSocket`: that class's, wherever it is written) */
+    if (of >= 0) {
+      if (socket_class_or_above(socket_class_read(c, of), cls)) return 1;
+      continue;
+    }
+    int cp = p >= 0 && meta && nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "constant_path") : -1;
+    if (cp < 0 || !socket_class_or_above(key_name(c, cp), cls)) continue;
     /* (not a class of that name under another, `module Cable; class Socket`: it is not the builtin's reopening) */
     int nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
-    for (int p = par ? par[id] : -1; p >= 0 && !nested; p = par[p])
+    for (p = par[p]; p >= 0 && !nested; p = par[p])
       if (nt_is_class_or_mod_kind(nt_kind(nt, p))) nested = 1;
-    if (!nested) return 0;
+    if (!nested) return 1;
   }
-  return 1;
+  return 0;
+}
+/* A call with a block that is an Addrinfo's where its receiver is one: the
+   receiver is written as an Addrinfo's constructor, or no object of the
+   program can have a method of the name. */
+static int addrinfo_open_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!lower_row_nt(nt, id, LR_ADDRINFO_OPEN) || !lower_row_spliced(nt, LR_ADDRINFO_OPEN) || nt_safe_nav(nt, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  static const char *const makers[] = { "new", "tcp", "udp", "ip", "unix", NULL };
+  const char *made = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+  const char *of = made && str_in(made, makers) ? top_level_const_name(nt, nt_ref(nt, recv, "receiver")) : NULL;
+  return (of && sp_streq(of, "Addrinfo") && !const_reads_nested_class(c, nt_ref(nt, recv, "receiver"))) || !prog_may_own_name(nt, nt_str(nt, id, "name"), -1);
 }
 int desugar_socket_open_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !sp_streq(nm, "open")) return 0;
-  if (!is_socket_constructor_class(top_level_const_name(nt, nt_ref(nt, id, "receiver")))) return 0;
-  return nt_ref(nt, id, "block") < 0 ||
-         (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK));
+  if (!nm) return 0;
+  if (!sp_streq(nm, "open"))
+    return addrinfo_open_call(c, id) ||
+           (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK) &&
+            socket_class_read(c, nt_ref(nt, id, "receiver")) && !socket_class_own_method(c, id));
+  if (!socket_class_read(c, nt_ref(nt, id, "receiver"))) return 0;
+  return (nt_ref(nt, id, "block") < 0 ||
+          (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK))) &&
+         !socket_class_own_method(c, id);
 }
 int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_socket_open_left(c, lc, id)) return 0;
@@ -20487,14 +20532,29 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_str(nt, id, "name", "new");
     return 1;
   }
-  int mk = ast_call(nt, nt_ref(nt, id, "receiver"), "new", nt_ref(nt, id, "arguments"));
+  const char *nm = nt_str(nt, id, "name");
+  const LowerRow *row = lower_row_nt(nt, id, addrinfo_open_call(c, id) ? LR_ADDRINFO_OPEN : LR_SOCKET_OPEN_BLOCK);
+  /* (`Socket.tcp(h, p, &handler(x))`: what the `&` is given runs after the arguments and before the socket is made) */
+  int *pre = NULL, np = 0, base = nt->count, at = id, blk = nt_ref(nt, id, "block");
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode && !sd_quiet_operand(nt, blk) && (np = sd_hold_call_all(c, id, &pre)) > 0) {
+    int call = bo_shallow_copy(nt, id);
+    nt_pass_flag_clear(nt, call, NT_PF_NODE_IN_PLACE);
+    pre[np] = call;
+    int body = ast_stmts(nt, pre, np + 1);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    id = call;
+  }
+  free(pre);
+  int mk = ast_call(nt, nt_ref(nt, id, "receiver"), sp_streq(nm, "open") ? "new" : nm, nt_ref(nt, id, "arguments"));
   int io = ast_const_read(nt, "IO");
   int args = mk >= 0 ? ast_args(nt, &mk, 1) : -1;
   if (io < 0 || args < 0) return 0;
   nt_copy_loc(nt, mk, id);
   nt_node_set_ref(nt, id, "receiver", io);
   nt_node_set_ref(nt, id, "arguments", args);
-  nt_node_set_str(nt, id, "name", lower_row_of(LR_SOCKET_OPEN_BLOCK)->target);
+  nt_node_set_str(nt, id, "name", row->target);
+  if (np > 0) comp_stamp_scope_from(c, base, at);
   return 1;
 }
 

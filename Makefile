@@ -1094,7 +1094,7 @@ cext-gc-test: lib/libspinel_cext_rt.a
 # Step 4: standalone build-time recorder; no regular-runtime source changes.
 .PHONY: cext-recorder cext-recorder-test cext-recorder-oracle
 cext-recorder: lib/libspinel_cext_rec.a
-build/cext/recorder.o: tools/cext/recorder.c tools/cext/recorder.h include/ruby.h include/ruby/thread.h include/ruby/spinel_record.h
+build/cext/recorder.o: tools/cext/recorder.c tools/cext/recorder.h include/ruby.h include/ruby/thread.h include/ruby/spinel_record.h include/ruby/encoding.h lib/sp_cext_encoding.h
 	@mkdir -p build/cext
 	$(CC) -std=c11 -O0 -DSP_CEXT_RECORDER -Iinclude -Itools/cext -c $< -o $@
 lib/libspinel_cext_rec.a: build/cext/recorder.o

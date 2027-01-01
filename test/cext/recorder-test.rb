@@ -127,6 +127,8 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "API address" => ['ID (*intern)(const char *) = rb_intern; intern("strip");', "rb_intern"],
     "dynamic arity" => ['int argc = 0; rb_funcall(rb_cObject, rb_intern("name"), argc);', "rb_funcall"],
     "layout" => ['RBASIC(rb_cObject);', "object layout"],
+    "unsupported encoding" => ['rb_enc_str_new("x",1,rb_enc_from_index(rb_enc_find_index("UTF-16LE")));', "unsupported encoding"],
+    "invalid ASCII" => ['rb_enc_str_new("\\xff",1,rb_usascii_encoding());', "non-ASCII byte"],
     "late freeze" => ['VALUE m=rb_define_module("M"); VALUE s=rb_str_new_cstr("x"); rb_define_const(m,"S",s); rb_str_freeze(s);', "rb_str_freeze"],
     "wrong superclass" => ['rb_define_class("C",rb_cObject); rb_define_class("C",rb_cString);', "superclass mismatch"],
     "wrong kind" => ['rb_define_class("C",rb_cObject); rb_define_module("C");', "kind mismatch"],
@@ -163,7 +165,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   end
   refusals.each do |label, (body, expected)|
     source = File.join(dir, "refused.c")
-    File.write(source, "#include \"ruby.h\"\n#include <stdlib.h>\n#include <stdio.h>\n#include <time.h>\nvoid Init_sample(void) { #{body} }\n")
+    File.write(source, "#include \"ruby.h\"\n#include <ruby/encoding.h>\n#include <stdlib.h>\n#include <stdio.h>\n#include <time.h>\nvoid Init_sample(void) { #{body} }\n")
     begin
       CextRecord.record(**options.merge(sources: [source]))
       raise "#{label} unexpectedly accepted"

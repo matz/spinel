@@ -78,6 +78,7 @@ module CextBuild
       end
     end
     inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*')].select { |p| File.file?(p) })
+    inputs << File.join(CextRecord::ROOT, 'lib/sp_cext_encoding.h')  # the recorder compiles it
     inputs.concat(%w[cext-build.rb cext-record.rb cext-extconf.rb].map { |name| File.join(CextRecord::ROOT, 'tools', name) })
     inputs.concat(recipe.fetch('libs').select { |p| File.file?(p) })
     bytes = JSON.generate(recipe).b

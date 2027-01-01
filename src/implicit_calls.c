@@ -680,6 +680,187 @@ int ic_node_may_call_program(Compiler *c, int id) {
   return r;
 }
 
+/* ---- may a method ask == of an object of the program's ---- */
+
+/* A value is open when == on it may run the program's code: an object, a
+   collection that may hold one, or a value the types and the class facts do not
+   settle. A number, a String, a Symbol, nil, a class and a collection of those
+   are closed, unless the program gives a core class an == or a <=> (eq_core). */
+static int ieq_open_type(Compiler *c, TyKind t) {
+  if (ty_is_array(t)) return ieq_open_type(c, ty_array_elem(t));
+  if (ty_is_hash(t)) return ieq_open_type(c, ty_hash_key(t)) || ieq_open_type(c, ty_hash_val(t));
+  return t != TY_CLASS && !cr_ty_builtin_value(c, t);
+}
+static int ieq_open_core(int core) {
+  static const int closed[] = { CORE_INTEGER, CORE_FLOAT, CORE_RATIONAL, CORE_COMPLEX, CORE_STRING, CORE_SYMBOL, CORE_NILCLASS,
+                                CORE_TRUECLASS, CORE_FALSECLASS, CORE_CLASS, CORE_MODULE, CORE_TIME, CORE_REGEXP, CORE_MATCHDATA };
+  for (size_t i = 0; i < sizeof closed / sizeof closed[0]; i++) if (core == closed[i]) return 0;
+  return 1;
+}
+static int ieq_open(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || c->ic->eq_core) return 1;
+  if (nt_kind(nt, node) == NK_ArrayNode) {   /* (a literal holds what it is written with) */
+    int n = 0;
+    const int *el = nt_arr(nt, node, "elements", &n);
+    for (int i = 0; i < n; i++) if (ieq_open(c, el[i])) return 1;
+    return 0;
+  }
+  if (comp_ntype(c, node) != TY_POLY) return ieq_open_type(c, comp_ntype(c, node));
+  const ClsSet *cs = cls_fact_node(c, node);
+  int k = cs ? cls_set_next(cs, -1) : -1;
+  if (!cs || cs->all || cs->os || (k >= 0 && k < c->cls_fact_ncls) || (k < 0 && !cls_bk_any(cs))) return 1;
+  for (k = 0; k <= CLS_BK_OTHER; k++) if (cls_bk_has(cs, k) && ieq_open_core(k)) return 1;
+  return 0;
+}
+
+/* May call `name` on the value of recv run code that value carries, which the
+   text of the call does not show: a Proc's, a Method's, or the default block of
+   a Hash (which a dig may reach through an Array or a Struct)? */
+static int ieq_runs_carried(Compiler *c, int recv, const char *name) {
+  TyKind t = recv < 0 ? TY_VOID : comp_ntype(c, recv);
+  if (t == TY_PROC || t == TY_METHOD || t == TY_CURRY) return 1;
+  if (prog_has_hash_default_block(c) &&
+      (sp_streq(name, "dig") || ((ty_is_hash(t) || t == TY_POLY) && (is_aref_name(name) || sp_streq(name, "values_at") || sp_streq(name, "default"))))) return 1;
+  return t == TY_POLY && is_proc_invoke(name) && cls_fact_may_hold_builtin(c, recv, CORE_PROC);
+}
+
+/* A value whose === hands what it is given to no ==: a class, nil, true, false, a Symbol */
+static int ieq_eqq_quiet(Compiler *c, int node) {
+  TyKind t = comp_ntype(c, node);
+  return !c->ic->eq_core && (t == TY_CLASS || t == TY_NIL || t == TY_BOOL || t == TY_SYMBOL);
+}
+/* Is a value that call id hands over in one of `roles` open? */
+static int ieq_role_open(Compiler *c, int id, unsigned roles) {
+  const NodeTable *nt = c->nt;
+  int n = 0, recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), v = blk >= 0 ? ic_block_value(nt, blk) : -1;
+  const int *av = nt_call_args(nt, id, &n);
+  if ((roles & (BCR_SELF | BCR_ELEM)) && ieq_open(c, recv)) return 1;
+  for (int i = 0; (roles & (BCR_ARG | BCR_ELEM)) && i < n; i++) if (ieq_open(c, av[i])) return 1;
+  return (roles & BCR_BLOCK) && v >= 0 && ieq_open(c, v);
+}
+/* May call k, one of those node id makes unnamed, run the program's code? */
+static int ieq_call_open(Compiler *c, int id, const IcCall *k) {
+  const NodeTable *nt = c->nt;
+  if (is_eqeq_name(k->name) || sp_streq(k->name, "<=>"))   /* (Comparable's == and Kernel's <=> are no methods of the program's) */
+    return !k->role || k->recv ? ieq_open(c, k->operand) : ieq_role_open(c, id, k->role);
+  if (!k->role && is_case_eq(k->name) && k->operand >= 0) {   /* a number's or a String's === asks what it tests */
+    int up = nt_kind(nt, id) == NK_WhenNode ? comp_parent_map(c)[id] : -1;
+    return !ieq_eqq_quiet(c, k->operand) && (ieq_open(c, k->operand) || up < 0 || ieq_open(c, nt_ref(nt, up, "predicate")));
+  }
+  if (!ic_defined(c, k->name)) return 0;
+  if (k->role != BCR_ASKED || nt_kind(nt, id) != NK_CallNode) return ic_operand_may_hold(c, k);
+  /* (a respond_to? or a method_missing, asked of what the call is handed: ic_operand_may_hold takes any object) */
+  return ieq_role_open(c, id, BCR_ARG | BCR_BLOCK | (nt_ref(nt, id, "receiver") < 0 ? 0u : BCR_SELF));
+}
+
+/* Does node id of method m's text ask == of an open value, or run code the walk
+   does not see? Beside the methods of the program's it names, which the walk
+   enters. */
+static int ieq_node(Compiler *c, const Scope *m, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind nk = nt_kind(nt, id);
+  int call = nk == NK_CallNode, recv = nt_ref(nt, id, "receiver"), n = 0;
+  if ((nk == NK_IndexAndWriteNode || nk == NK_IndexOrWriteNode || nk == NK_IndexOperatorWriteNode) && ieq_runs_carried(c, recv, "[]")) return 1;
+  if (call || nt_implied_super(nt, id)) {
+    const char *name = call ? nt_str(nt, id, "name") : comp_scope_def_name(c, m);
+    int blk = nt_ref(nt, id, "block"), x = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (!name || x >= 0 || (call && ieq_runs_carried(c, recv, name))) return 1;
+    if (is_eqeq_name(name) && ieq_open(c, recv)) return 1;   /* (a superclass's == it finds may be Comparable's below) */
+    if (!ic_node_runs_builtin(c, id)) return 0;
+  }
+  IcCall buf[64], *calls = buf;
+  IcSink s = { buf, 64, 0, NULL, BCR_HANDED };
+  if (ic_calls(c, id, &s, IC_ALL) == IC_ANY) return 1;
+  n = s.n;
+  if (n > 64) {   /* a `when` with many conditions */
+    calls = sp_xmalloc(sizeof *calls * (size_t)n);
+    s = (IcSink){ calls, n, 0, NULL, BCR_HANDED };
+    ic_calls(c, id, &s, IC_ALL);
+  }
+  int r = 0;
+  for (int i = 0; i < n && !r; i++) r = ieq_call_open(c, id, &calls[i]);
+  if (calls != buf) free(calls);
+  return r;
+}
+
+/* The methods call or super id enters: cplan_entries' and, for a call of a builtin that builds an object, the initialize
+   of the program's it runs -- of the class a `raise` is given, a Data's `with` or a boxed `[]` */
+static int ieq_entries(Compiler *c, int id, int *out) {
+  const NodeTable *nt = c->nt;
+  int n = cplan_entries(c, id, out, CPT_MAX), recv = nt_ref(nt, id, "receiver"), mi = -1;
+  if (n == CPT_UNKNOWN || nt_kind(nt, id) != NK_CallNode || !ic_node_runs_builtin(c, id)) return n;
+  const char *name = nt_str(nt, id, "name");
+  if (n < CPT_MAX && (mi = cplan_raise_initialize(c, id)) >= 0) out[n++] = mi;
+  int exc = cplan_raise_class_value(c, id), with = is_with_name(name), aref = is_aref_name(name) && recv >= 0 && comp_ntype(c, recv) == TY_POLY;
+  for (int k = 0; (exc || with || aref) && k < c->nclasses; k++) {
+    if (exc ? !class_is_exc_subclass(c, k) : with ? !c->classes[k].is_data : !cplan_aref_builds(c, id, k)) continue;
+    if ((mi = cplan_new_arm_initialize(c, id, k)) < 0) continue;
+    if (n == CPT_MAX) return CPT_UNKNOWN;
+    out[n++] = mi;
+  }
+  return n;
+}
+
+enum { IEQ_READ = 1, IEQ_ASKS = 2 };   /* (IcState.eq) its text is read or waits to be; it asks */
+static void ieq_ask(struct IcState *st, int mi) {
+  if (st->eq[mi] & IEQ_ASKS) return;
+  st->eq[mi] |= IEQ_ASKS;
+  st->eq_ask[st->neq_ask++] = mi;
+}
+static void ieq_enter(struct IcState *st, int mi) {
+  if (st->eq[mi] & IEQ_READ) return;
+  st->eq[mi] |= IEQ_READ;
+  st->eq_read[st->neq_read++] = mi;
+}
+/* The text of method mi from node id: what it asks, and the methods it calls */
+static void ieq_text(Compiler *c, int mi, int id) {
+  struct IcState *st = c->ic;
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) == NK_DefNode || (st->eq[mi] & IEQ_ASKS)) return;
+  int tg[CPT_MAX], n = nt_kind(nt, id) == NK_CallNode || nt_implied_super(nt, id) ? ieq_entries(c, id, tg) : 0;
+  if (n == CPT_UNKNOWN || ieq_node(c, &c->scopes[mi], id)) { ieq_ask(st, mi); return; }
+  for (int i = 0; i < n; i++) {
+    if (st->eq[tg[i]] & IEQ_ASKS) { ieq_ask(st, mi); return; }
+    ieq_enter(st, tg[i]);
+    SP_VEC_ENSURE(st->eq_calls, st->capeq_calls, st->neq_calls + 1, 64);
+    st->eq_calls[st->neq_calls] = (IcCaller){ mi, st->eq_callers[tg[i]] };
+    st->eq_callers[tg[i]] = ++st->neq_calls;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) ieq_text(c, mi, ch);
+}
+
+/* See implicit_calls.h. */
+int ic_method_asks_eq(Compiler *c, int mi) {
+  struct IcState *st = c->ic;
+  if (mi < 0 || mi >= c->nscopes) return 0;
+  if (!st || !st->typed) return 1;
+  if (!st->eq) {
+    size_t ns = (size_t)c->nscopes;
+    st->eq = sp_xcalloc(ns, 1);
+    st->eq_callers = sp_xcalloc(ns, sizeof(int));
+    st->eq_read = sp_xmalloc(ns * sizeof(int));
+    st->eq_ask = sp_xmalloc(ns * sizeof(int));
+    for (int s = 0; s < c->nscopes; s++) {
+      const char *nm = c->scopes[s].name;
+      if (nm && (c->scopes[s].class_id < 0 || c->scopes[s].is_cmethod) && (sp_streq(nm, "==") || sp_streq(nm, "===") || sp_streq(nm, "<=>"))) st->eq_core = 1;
+    }
+    for (int k = 0; k < c->nclasses; k++)
+      if (is_builtin_reopen(c->classes[k].name) &&
+          (cplan_op_hook(c, k, "==", 1).mi >= 0 || cplan_op_hook(c, k, "<=>", 1).mi >= 0)) st->eq_core = 1;
+  }
+  ieq_enter(st, mi);
+  for (; st->eq_read_at < st->neq_read; st->eq_read_at++) {
+    int r = st->eq_read[st->eq_read_at], def = c->scopes[r].def_node;
+    ieq_text(c, r, c->scopes[r].body);
+    if (def >= 0) ieq_text(c, r, nt_ref(c->nt, def, "parameters"));
+  }
+  for (; st->eq_ask_at < st->neq_ask; st->eq_ask_at++)
+    for (int e = st->eq_callers[st->eq_ask[st->eq_ask_at]]; e; e = st->eq_calls[e - 1].next) ieq_ask(st, st->eq_calls[e - 1].from);
+  return (st->eq[mi] & IEQ_ASKS) != 0;
+}
+
 /* the text for --dump-implicit: the node and what it calls */
 void ic_cause(Compiler *c, int node, const IcCall *k, char *buf, size_t n) {
   const NodeTable *nt = c->nt;
@@ -707,6 +888,7 @@ static void ic_clear(struct IcState *st) {
   anh_free(&st->cext);
   anh_free(&st->live_set);
   free(st->plain);
+  free(st->eq); free(st->eq_callers); free(st->eq_calls); free(st->eq_read); free(st->eq_ask);
   memset(st, 0, sizeof *st);
 }
 

@@ -1,0 +1,24 @@
+3
+true
+false
+false
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[false, true, false]
+false
+true
+true
+false
+true
+false
+false
+[true, false, true]
+[false, true, false]
+[false, true, false]
+undefined method '>' for an instance of Object
+[1, 2]
+7
+true
+false

@@ -3618,6 +3618,10 @@ spinel: test/reject/define_method_prepend_super_forward.rb:10: Module#define_met
 spinel: test/reject/define_method_prepend_super_frozen.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/define_method_prepend_super_frozen.rb [promote] rc=1
 spinel: test/reject/define_method_prepend_super_frozen.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_inherited.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_inherited.rb:6: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_inherited.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_inherited.rb:6: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/define_method_prepend_super_missing.rb [default] rc=1
 spinel: test/reject/define_method_prepend_super_missing.rb:7: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/define_method_prepend_super_missing.rb [promote] rc=1

@@ -29653,6 +29653,9 @@ static int prepend_super_versions(Compiler *c, const Scope *m, int id, const cha
   ElabVersion vs[2];
   /* The version write accompanies the statement. A nested call,
      e.g. the right operand of &&, could be skipped on its own. */
+  /* An inherited class method writes to the subclass receiving the
+     call. The entry for this wrapper belongs to its defining class. */
+  if (class_has_subclass(c, m->class_id)) return 0;
   if (!c->ver_built || !host || !host->is_cmethod || host->class_id != m->class_id ||
       comp_parent_map(c)[id] != host->body || nt_kind(c->nt, host->body) != NK_StatementsNode ||
       m->is_cmethod || m->mixin_guarded ||

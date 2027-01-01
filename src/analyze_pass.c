@@ -29188,7 +29188,7 @@ static int zsuper_param_take(LocalVar *dst, LocalVar *src) {
   src->push_widened = 1;
   return 1;
 }
-static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm) {
+static int bind_zsuper_target(Compiler *c, int id, Scope *s, Scope *pm) {
   int changed = spliced_rest_poison(c, pm);
   if (zsuper_kw_positional(c, s, pm))
     for (int i = 0; i < pm->nparams; i++) {
@@ -29279,6 +29279,19 @@ static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm) {
   }
   return changed | zsuper_rest_elem_stores(c, s, pm);
 }
+/* Like an explicit super (bind_call_params), the forwarded arguments
+   reach the entry and each method body it can select. */
+static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm) {
+  int changed = bind_zsuper_target(c, id, s, pm);
+  if (pm->entry) {
+    int arms[VER_MAX_ARMS + 1], na = ver_entry_targets(c, pm->idx, arms, NULL);
+    for (int j = 0; j < na; j++)
+      if (arms[j] >= 0 && arms[j] != pm->idx)
+        changed |= bind_zsuper_target(c, id, s, &c->scopes[arms[j]]);
+  }
+  return changed;
+}
+
 
 /* A conditional attribute write is not a CallNode, but its RHS still
    reaches a defined writer's parameter, beside the ordinary assignments. */

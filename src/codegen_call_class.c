@@ -4964,6 +4964,9 @@ static int emit_self_class_static_new(Compiler *c, int id, Buf *b, const NodeTab
   if (emit_ctor_yield_inline(c, id, cid, rtid, b) || emit_ctor_new_with_proc(c, id, cid, rtid, b) ||
       emit_ctor_site_alloc(c, id, cid, nt_ref(nt, id, "arguments"), rtid, b))
     return 1;
+  /* (a record's members take their arguments as the constant's `new` gives them: each in its member's form, one left
+     out nil) */
+  if (cp.is_struct && cp.table_initm < 0 && !rtid && emit_struct_new_call(c, id, cid, argc, argv, b)) return 1;
   if (cp.table_initm < 0 && cp.is_exc) { emit_exc_new_no_init(c, id, cid, argc, argv, b); return 1; }
   if (cp.table_initm < 0 && argc > 0 && !cp.is_struct && !cp.is_native) {
     if (c->classes[cid].nsub_root > 0 && ctor_args_selectable(c, argc, argv) &&

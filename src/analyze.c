@@ -29149,6 +29149,13 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
   comp_stamp_nodes_from(c, base, id);
 }
 
+/* Is r `self.class`, or a bare `class` call? */
+int nt_recv_self_class(const NodeTable *nt, int r) {
+  if (nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_CLASS) || nt_ref(nt, r, "arguments") >= 0 ||
+      nt_ref(nt, r, "block") >= 0) return 0;
+  int rr = nt_ref(nt, r, "receiver");
+  return rr < 0 || nt_kind(nt, rr) == NK_SelfNode;
+}
 #define SPLAT_SPREAD_MAX 24   /* the longest list of a length known here that is spread, one argument per element */
 
 /* The call id keeps its splat for a method of the program's of the name: where its receiver turns out to be a builtin that
@@ -29213,6 +29220,12 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     /* (a Proc's or a Method's `[]` is its call, which spreads a splat of
        any length as `call(*a)` does: an Array's index counts are not its) */
     if (sp_streq(cnm, "[]") && splat_recv_proc_local(c, nt_ref(nt, id, "receiver"))) continue;
+    /* (`self.class[*a]` in an Array or Hash subclass builds one, of a list of any length: rewrite_array_subclasses,
+       which spreads any other here) */
+    if (from == 0 && sp_streq(cnm, "[]") && nt_recv_self_class(nt, nt_ref(nt, id, "receiver"))) {
+      nt_node_set_int(nt, id, "spl_self_class", 1);
+      continue;
+    }
     int listed = splat_builtin_arity(cnm) >= 0 || sp_streq(cnm, "slice") || sp_streq(cnm, "fill");
     /* (a splat of a length known here, `a = [x]; r.find(*a) { }`, is the
        one call it spreads into, the block on it as written: only a length
@@ -36365,9 +36378,9 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
     if (s && s->is_cmethod) k = s->class_id;
   }
   /* `self.class.at(...)` in an instance method of a Time subclass nothing
-     inherits (tzinfo's TimeWithOffset#round), or `self.class.new(...)` in
-     one of any builtin's subclass nothing inherits: self.class is that
-     class */
+     inherits (tzinfo's TimeWithOffset#round), or `self.class.new(...)` or
+     `self.class[...]` in one of any builtin's subclass nothing inherits:
+     self.class is that class */
   else if (nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) &&
            nt_ref(nt, recv, "arguments") < 0 && nt_ref(nt, recv, "block") < 0) {
     int sr = nt_ref(nt, recv, "receiver");
@@ -36375,7 +36388,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
     int nd = 0;
     /* (a `class` the program defines answers what it says, not self's
        class; ie_class_of is not built yet, as this runs before the fixpoint) */
-    if ((time_maker || sp_streq(nm, "new")) && (sr < 0 || nt_kind(nt, sr) == NK_SelfNode) && s && !s->is_cmethod && s->class_id >= 0 &&
+    if ((time_maker || sp_streq(nm, "new") || sp_streq(nm, "[]")) && (sr < 0 || nt_kind(nt, sr) == NK_SelfNode) && s && !s->is_cmethod && s->class_id >= 0 &&
         comp_ary_root(c, s->class_id) >= 0 && (!time_maker || comp_ary_is_time(c, s->class_id)) &&
         (comp_descendants(c, s->class_id, &nd), nd == 0) &&
         call_target(c, id, s->class_id, "class", CT_METHODS, NULL) < 0 && !self_rebound_at(c, id)) {
@@ -36871,8 +36884,46 @@ static void rewrite_time_maker_class_local(Compiler *c, int id) {
   }
 }
 
+/* `self.class[*a]` in an Array or Hash subclass with subclasses, whose class the run tells: its arguments become the
+   one Array `[*a]` (cv_list), which the dispatch on the Class value reads them from. 1 if it did. */
+static int self_class_aref_list(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *s = comp_scope_of(c, id);
+  int k = s && !s->is_cmethod ? s->class_id : -1, nd = 0, ncc = 0, an = 0;
+  if (k < 0 || comp_ary_root(c, k) < 0 || comp_ary_is_str(c, k) || comp_ary_is_range(c, k) || comp_ary_is_time(c, k) ||
+      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || self_rebound_at(c, id)) return 0;
+  comp_descendants(c, k, &nd);
+  comp_cmethod_candidates(c, "[]", &ncc);
+  if (!nd || ncc) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_name_is(nt, d, SYM_CLASS)) return 0;
+  const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+  int list = arysub_node(c, "ArrayNode", id);
+  if (list < 0) return 0;
+  av = nt_call_args(nt, id, &an);
+  nt_node_set_arr(nt, list, "elements", av, an);
+  nt_node_set_ref(nt, id, "arguments", arysub_args(c, id, &list, 1));
+  nt_node_set_int(nt, id, "cv_list", 1);
+  return 1;
+}
+/* The `self.class[*a]` rewrite_array_subclass_new did not take: read from a list, or spread where
+   expand_static_splat_args left it */
+static void spread_self_class_splats(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int left = nt_int(nt, id, "spl_self_class", 0), an = 0;
+    if (left) nt_node_set_int(nt, id, "spl_self_class", 0);
+    if (!nt_name_is(nt, id, SYM_AREF) || !nt_recv_self_class(nt, nt_ref(nt, id, "receiver"))) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    /* (one of several splats was never that pass's to spread) */
+    if (nt_argv_has_splat(nt, av, an) && !self_class_aref_list(c, id) && left) expand_static_splat_args(c, id, id + 1);
+  }
+}
+
 static void rewrite_array_subclass_calls(Compiler *c) {
-  if (!c->has_arysub) return;
+  if (!c->has_arysub) { spread_self_class_splats(c); return; }
   const NodeTable *nt = c->nt;
   int n0 = nt->count;
   MtabMark mt_pass = mtab_mark(c);
@@ -36954,6 +37005,7 @@ static void rewrite_array_subclass_calls(Compiler *c) {
     expand_static_splat_args(c, n0, nt->count);
     arysub_keep_builtin_only(c, m0, NULL);
   }
+  spread_self_class_splats(c);
 }
 
 void an_rewrite_array_subclass_new(Compiler *c, int id) { rewrite_array_subclass_new(c, id); }

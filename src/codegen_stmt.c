@@ -7942,9 +7942,16 @@ static void emit_pm_diag(Compiler *c, PmCx *px, int pat, const char *v, PmDiag *
 
 /* A subject kind the arm deconstructs its own way (#deconstruct on an object,
    a MatchData's captures, a Time's fields), which the boxed walk would not
-   repeat. */
-static int pm_subject_deconstructs_apart(Compiler *c, TyKind pt) {
-  (void)c;
+   repeat. An Array or a Hash subclass's instance is read as its container,
+   unless a class it may be defines its own. */
+static int pm_subject_deconstructs_apart(Compiler *c, int pat, TyKind pt) {
+  if (ty_is_object(pt)) {
+    int cid = ty_object_class(pt), n = 0, dc = -1;
+    comp_descendants(c, cid, &n);
+    if (n == 0 && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid)))
+      return comp_deconstruct_method(c, pat, cid, &dc) >= 0 || comp_deconstruct_missing(c, cid) ||
+             comp_deconstruct_keys_method(c, pat, cid, &dc) >= 0;
+  }
   return !(pt == TY_POLY || pt == TY_INT || pt == TY_FLOAT || pt == TY_STRING || pt == TY_SYMBOL ||
            pt == TY_BOOL || pt == TY_NIL || ty_is_array(pt) || ty_is_hash(pt) ||
            pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX);
@@ -8007,7 +8014,7 @@ static void emit_pm_nomatch_raise(Compiler *c, PmCx *px, int pred, int pat, int 
      deconstructs as the arm did -- the boxed kinds, the scalars, arrays and
      hashes; an object, a MatchData or a Time is not. */
   int walk = pat >= 0 && pm_diag_ok(c, pat) &&
-             (!pm_diag_deconstructs(c, pat) || !pm_subject_deconstructs_apart(c, pt) ||
+             (!pm_diag_deconstructs(c, pat) || !pm_subject_deconstructs_apart(c, pat, pt) ||
               /* (an object's hash pattern whose match kept its answer) */
               (ty_is_object(pt) && nt_kind(c->nt, pat) == NK_HashPatternNode && pm_check_of(px, pat).array));
   /* The pattern is one value or class (the last of its alternatives): the arm
@@ -8136,6 +8143,7 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
 
 typedef struct {
   int arm_t, reject_arm, poly_class_guard, live_subject;
+  int whole;   /* arm_t is the subject itself, boxed: the match asks the pattern's constant too */
   TyKind arm_pt;
   Buf qual_buf, find_subject;
   char qual_ref[24];
@@ -8198,12 +8206,38 @@ static void emit_pm_struct_inline_deconstruct(Compiler *c, TyKind pt, int t, int
   arm->arm_pt = is_hash ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
 }
 
+/* An Array or a Hash subclass's instance that answers with the builtin's own
+   #deconstruct or #deconstruct_keys is the container itself: the arm matches
+   it boxed, as it does one whose class only the run time tells. The match then
+   asks the pattern's constant ahead of its values, and a class below that has
+   a method of its own answers with it. */
+static int pm_bsub_subject(Compiler *c, int pat, NodeKind pk, TyKind pt) {
+  if (!ty_is_object(pt)) return 0;
+  int cid = ty_object_class(pt), dc = -1;
+  if (pk == NK_ArrayPatternNode)
+    return comp_ary_is_array_proper(c, cid) && comp_deconstruct_method(c, pat, cid, &dc) < 0 && !comp_deconstruct_missing(c, cid);
+  return pk == NK_HashPatternNode && comp_ary_is_hash(c, cid) && comp_deconstruct_keys_method(c, pat, cid, &dc) < 0;
+}
+static void emit_pm_bsub_subject(Compiler *c, int t, TyKind pt, int indent, PmArm *arm, Buf *b) {
+  char src[24];
+  snprintf(src, sizeof src, "_t%d", t);
+  Buf bx = {0};
+  emit_boxed_text(c, pt, src, &bx);
+  arm->arm_t = ++g_tmp;
+  emit_indent(b, indent + 1);
+  emit_root_rbval(b, arm->arm_t, bx.p, "\n");
+  free(bx.p);
+  arm->arm_pt = TY_POLY;
+  arm->whole = 1;
+}
+
 /* Materialize any qualifier guard and deconstructed subject for an `in` arm. */
 static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind pk,
                                         int t, TyKind pt, int array_cache, int indent,
                                         PmArm *arm, Buf *b) {
   const NodeTable *nt = c->nt;
   g_pm_qual = NULL;
+  if (pm_bsub_subject(c, pat, pk, pt)) { emit_pm_bsub_subject(c, t, pt, indent, arm, b); return; }
   if ((ty_is_object(pt) || pt == TY_MATCHDATA || pt == TY_TIME || pt == TY_TMS) &&
       (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
     int qn = nt_ref(nt, pat, "constant");
@@ -8430,7 +8464,7 @@ static void emit_pm_hash_cond(Compiler *c, PmCx *px, int pat, int pred, int t, T
   } else if (arm->arm_pt == TY_POLY) {
     char es[24]; snprintf(es, sizeof es, "_t%d", arm->arm_t);
     Buf pc = {0};
-    emit_pm_hash_cond_poly(c, px, pat, es, arm->arm_t != t, &pc);
+    emit_pm_hash_cond_poly(c, px, pat, es, arm->arm_t != t && !arm->whole, &pc);
     emit_indent(b, indent + 1);
     buf_printf(b, "_t%d = (%s);\n", hcond, pc.p ? pc.p : "0");
     free(pc.p);
@@ -8625,7 +8659,7 @@ static void emit_pm_arm(Compiler *c, PmCx *px, int id, int pred, int cond_node,
     g_pm_hash_sink = b;
     g_pm_hash_sink_indent = indent + 1;
     has_cond = emit_pm_cond_subj(c, px, pat, arm.arm_t, arm.arm_pt,
-                                 arm.arm_t == t && arm.arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
+                                 arm.whole ? -1 : arm.arm_t == t && arm.arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
     g_pm_hash_sink = saved_sink;
     g_pm_hash_sink_indent = saved_sink_indent;
   }
@@ -17796,41 +17830,7 @@ static int writer_arm_of(Compiler *c, int bw_site, int k, const char *base, TyKi
            !slot_takes_subclass(c, ivt, at));
 }
 
-/* Does a writer call id of name nm with a block go to the general dispatch: a literal block, `&nil` or a Proc's
-   (one no call refuses), and a class of the program whose own method of the name is no attribute's? */
-int poly_writer_block_to_dispatch(Compiler *c, int id, const char *nm) {
-  const NodeTable *nt = c->nt;
-  int blk = nt_ref(nt, id, "block");
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
-  return comp_name_answered(c, nm, 0);
-}
-
-static int any_class_has_writer(Compiler *c, const char *base) {
-  for (int k = 0; k < c->nclasses; k++)
-    if (comp_is_writer(&c->classes[k], base)) return 1;
-  return 0;
-}
-
-int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
-                          int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, const char **wbase_out) {
-  int wr_kw = argc == 1 && pos_argc == 0 && kwh >= 0;
-  /* the result is the value: boxed, or the value's own scalar kind (a
-     computed send of one known name with an Integer, `public_send("#{n}=",
-     1)`, is typed by its one arm's def, not boxed), or an Integer or Float
-     that can be nil, held boxed in the temp (poly_arg_temp_ty) and read into
-     the call's oint result */
-  int ret_fits = ret == TY_POLY ||
-                 (pos_argc == 1 && ret != TY_UNKNOWN && is_scalar_ret(ret) &&
-                  (ret == val_ty || (val_ty == TY_POLY && oint_kind(ret) && repr_opt_producer(c, id))));
-  /* (one splat, `o.send(:x=, *args)`, gives the writer the one element
-     its arm finds, after the arm's own count check: boxed) */
-  int wr_splat = splat_a == 0 && pos_argc == 1 && kwh < 0 && ret == TY_POLY;
-  if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || (splat_a >= 0 && !wr_splat) || !(kwh < 0 || wr_kw) ||
-      !ret_fits || (nt_ref(c->nt, id, "block") >= 0 && !poly_writer_block_to_dispatch(c, id, name)) || !name_is_plain_setter(name) ||
-      !(*wbase_out = setter_base(name)))
-    return 0;
-  return any_class_has_writer(c, *wbase_out);
-}
+/* poly_writer_block_to_dispatch and poly_writer_attr_arms are defined in call_plan.c. */
 
 void emit_boxed_writer_miss(Compiler *c, const char *nm, const char *recv, TyKind at, int at_h, const char *src, Buf *b) {
   buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", %s, 1, (sp_RbVal[]){", c_lit_text(nm), recv);
@@ -18142,17 +18142,39 @@ static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
   *last = end;
   return at < 32 && sg_def_bits(c, end) ? at : -1;
 }
+/* The bits of _sp_sgrepl for the names statement def of link ci defines. */
+static unsigned sg_repl_mask(Compiler *c, int ci, int def) {
+  unsigned mask = 0;
+  for (int s = 1; def > 0 && s < c->nscopes; s++) {
+    const Scope *d = &c->scopes[s];
+    if (d->class_id != ci || d->sg_def != def || d->is_cmethod || d->origin_module_ci) continue;
+    int bit = sg_repl_bit(c, d->name);
+    if (bit >= 0) mask |= 1u << bit;
+  }
+  return mask;
+}
 /* The mark singleton node `at` leaves on the object recv reads: its class id, and the statement's bit. */
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
-  int last = -1, bit = sg_def_bit(c, ci, (int)nt_int(c->nt, at, "sg_def", 0), &last);
+  int def = (int)nt_int(c->nt, at, "sg_def", 0), last = -1, bit = sg_def_bit(c, ci, def, &last);
   /* (self is of its singleton class from the start: ctor_cls_id) */
+  unsigned repl = sg_self_family(c, ci) ? sg_repl_mask(c, ci, def) : 0;
   if (c->classes[ci].sg_self == 2) {
     buf_printf(b, "((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
     buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
+    if (repl) {   /* (the statement defines them again) */
+      buf_printf(b, ", ((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
+      buf_printf(b, "))->_sp_sgrepl &= ~0x%xu", repl);
+    }
     return;
   }
+  /* (an object with accessors of its own stays of their class: a def of one of those names is noted in the object,
+     and the accessor's entry hands the call on) */
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
   buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
+  if (repl) {
+    buf_printf(b, ", ((sp_%s *)(", c->classes[sg_self_variant(c, ci)].c_name); emit_sg_recv(c, at, recv, b);
+    buf_printf(b, "))->_sp_sgrepl |= 0x%xu", repl);
+  }
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
@@ -18203,6 +18225,15 @@ void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
     if (bit >= 0) mask |= 1u << bit;
   }
   if (sg_def_bit(c, s->class_id, s->sg_def, &last) < 0) mask = 0;
+  /* (an accessor a method gives its own self answers once its statement has run, whatever class the object is of by
+     now: a Method taken of it keeps calling it after a later def moves the object to the plain link, and every other
+     call picks the body by the object's class) */
+  if (mask && c->classes[s->class_id].sg_self == 2) {
+    buf_printf(b, "!(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
+    int r = c->sg_held ? -1 : sg_repl_bit(c, s->name);
+    if (r >= 0) buf_printf(b, " || (((sp_%s *)%s)->_sp_sgrepl & 0x%xu)", c->classes[last].c_name, self, 1u << r);
+    return;
+  }
   buf_printf(b, "!sp_class_le((sp_Class){%s->cls_id}, (sp_Class){%d})", self, s->class_id);
   if (mask) buf_printf(b, " || !(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
 }
@@ -22210,9 +22241,9 @@ static int emit_call_stmt_attr_writer(Compiler *c, int id, Buf *b, int indent, c
     int nk = comp_native_answer_class(c, rc, nm);
     if (attr_writer_trailing_splats_ok(nt, an, argv) &&
         (an == 1 || !comp_name_answered(c, nm, 0)) &&
-        call_target(c, id, rc, nm, 0, NULL) < 0 &&
+        !cplan_has_method(c, id, rc, nm, 0) &&
         !(nk >= 0 && comp_native_method_find(c, nk, nm, 1, 0) >= 0) &&
-        any_class_has_writer(c, base))
+        comp_name_writer_any(c, base))
       return emit_call_stmt_attr_writer_sub(c, id, recv, rt, base, nm, an, argv, b, indent, nt);
   } else if (rt == TY_POLY) {
     int blk = nt_ref(nt, id, "block");
@@ -22220,7 +22251,7 @@ static int emit_call_stmt_attr_writer(Compiler *c, int id, Buf *b, int indent, c
     int an = 0; const int *argv = nt_call_args(nt, id, &an);
     if (attr_writer_trailing_splats_ok(nt, an, argv) &&
         (an == 1 || (!comp_name_answered(c, nm, 0) && !ty_poly_face_owners(nm, 1, 0, 1, 1))) &&
-        any_class_has_writer(c, base))
+        comp_name_writer_any(c, base))
       return emit_call_stmt_attr_writer_poly(c, id, recv, base, nm, an, argv, b, indent, nt);
   }
   return 0;

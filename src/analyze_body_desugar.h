@@ -16,6 +16,7 @@ const char *top_level_const_name(const NodeTable *nt, int n);
 
 /* Defined in analyze_body_desugar.c */
 void analyze_body_desugar_caches_free(void);
+int const_reads_nested_class(Compiler *c, int n);
 void desugar_literal_const_get(Compiler *c);
 void desugar_module_nesting(Compiler *c);
 void refuse_reinit_mismatch(Compiler *c);

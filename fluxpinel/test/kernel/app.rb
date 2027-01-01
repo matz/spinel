@@ -793,6 +793,15 @@ class FxAsks
   end
 end
 
+# `dup` of a value that an instance variable holds under its own type
+class FxKept
+  def initialize(list, pairs, text) = (@list = list; @pairs = pairs; @text = text)
+  def list = @list.dup
+  def pairs = @pairs.dup
+  def text = @text.dup
+end
+FxKept.new([1, "a", nil], { "a" => 1, :b => "x" }, String.new("a") << "b").then { |k| [k.list, k.pairs, k.text].size }
+
 # Methods that ask a boxed argument for its class where a test has told it
 class FxHeld
   def initialize(v) = @v = v

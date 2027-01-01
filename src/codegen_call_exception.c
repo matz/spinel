@@ -385,14 +385,7 @@ static int exc_poly_acc_known(Compiler *c, const char *m) {
   return 0;
 }
 
-/* the call emit_call_exception_arms re-enters on the boxed exception
-   (exc_user_method_name), -1 outside it */
-static int exc_um_skip = -1;
-int exc_um_reentered(int id) { return id >= 0 && id == exc_um_skip; }
-/* ...where the default is Exception's own backtrace or cause, which a lookup finds ahead of Object's */
-int exc_um_state_reader(int id, const char *name) {
-  return exc_um_reentered(id) && (sp_streq(name, "backtrace") || sp_streq(name, "cause"));
-}
+/* exc_um_reentered, exc_um_state_reader, and exc_um_skip_swap are defined in call_plan.c. */
 static int hold_poly_rooted(Compiler *c, int node, int boxed, Buf *b) {
   int orig = ++g_tmp;
   int t = hold_operand(c, node, TY_POLY, boxed, orig, 1, " ", b);
@@ -572,7 +565,7 @@ static int emit_exc_poly_arms(Compiler *c, int id, const NodeTable *nt, const ch
     free(call.p);
     return 1;
   }
-  if (argc == 0 && (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
+  if (argc == 0 && (exc_poly_acc_known(c, name) || (exc_um_reentered(id) && exc_um_only_acc(name))) &&
       (g_arm.builtin_arm || !(user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name)))) {
     if (is_class_name_name(name)) g_cgp.uses_symbols = 1;
     if (mk == EXCM_MESSAGE && (exc_has_user_msg_override(c) || exc_has_nonstring_msg_override(c))) {
@@ -638,7 +631,7 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   }
   int opt = exc_attr_written(c, name, argc) && repr_opt_producer(c, id);
   ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
-  int sv_skip = exc_um_skip; exc_um_skip = id;
+  int sv_skip = exc_um_skip_swap(id);
   int sn = comp_safe_nav(c, id);
   int sv_sn = g_cg.arm.sn_skip;
   TyKind at = repr_as_ty(c, id);
@@ -664,7 +657,7 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   else emit_expr(c, id, b);
   if (sn_tok >= 0) view_pop(c, sn_tok);
   g_cg.arm.sn_skip = sv_sn;
-  exc_um_skip = sv_skip;
+  (void)exc_um_skip_swap(sv_skip);
   view_unwind(vm);
   buf_puts(b, "; })");
   return 1;
@@ -906,7 +899,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       emit_exc_subclass_arms(c, id, nt, name, mk, recv, argc, argv, rt, b)) return 1;
   if (mk == EXCM_BACKTRACE && argc == 0 && rr.exc &&
       !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
-      !(rt == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc)) &&
+      !(rt == TY_EXCEPTION && !exc_um_reentered(id) && exc_user_method_name(c, id, name, argc)) &&
       !(cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN)) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t); emit_expr(c, recv, b);
@@ -928,7 +921,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     return 1;
   }
   if (rt == TY_POLY && emit_exc_poly_arms(c, id, nt, name, mk, recv, argc, argv, b)) return 1;
-  if (rt == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc) &&
+  if (rt == TY_EXCEPTION && !exc_um_reentered(id) && exc_user_method_name(c, id, name, argc) &&
       emit_exc_user_method_reenter(c, id, name, recv, argc, argv, b)) return 1;
   if (mk != EXCM_MESSAGE && mk != EXCM_TO_S &&
       !(mk == EXCM_INSPECT && argc == 0 && nt_ref(nt, id, "block") < 0) &&

@@ -5548,7 +5548,7 @@ static void cf_scal_build(CF *f) {
     { "__enumw_each_entry", "each_entry" }, { "__enumw_with_index", "with_index" },
     { "__enumw_str_chars_with_index", "with_index" }, { "__enumw_str_bytes_with_index", "with_index" },
     { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" },
-    { "__enumw_sum0", "sum" }, { "__enumw_sum1", "sum" } };
+    { "__enumw_sum0", "sum" }, { "__enumw_sum1", "sum" }, { "__enumw_sum_splat", "sum" } };
   for (size_t i = 0; CF_CLOSED(f) && i < sizeof enumw / sizeof enumw[0]; i++) {
     int mi = comp_method_index(c, enumw[i][0]);
     if (mi <= 0 || !cf_prelude_scope(f, mi)) continue;
@@ -6631,6 +6631,10 @@ static int cf_call(CF *f, int v) {
   int args_dyn = cf_call_args_dynamic(nt, argv, argc, blk);
   if (argc >= 2 && is_raise_alias(nm) && cf_raise_builds(f, argv, argc)) args_dyn = 1;
   if (f->round == 0 && ((nf & CF_NF_SETTER) || is_index_assign(nm))) cf_add_set(f, v, cf_bk_any(f));
+  /* the value of `obj.x = v` is v: a store through it is one into v */
+  if (f->round == 0 && (nf & CF_NF_SETTER) && argc == 1 && call_is_setter_assign(nt, v) &&
+      nt_kind(nt, argv[0]) != NK_SplatNode && !an_value_dropped(c, f->par, v))
+    cf_flow(f, argv[0], v);
   if (f->round == 0 || args_dyn) cf_scal_bind(f, v, nm, r, argv, argc, blk);
   if (f->round == 0) cf_anon_struct_value(f, v), cf_to_set_value(f, v, nm, argc);
   { int site; if (cplan_class_new(c, v, &site) != CNEW_NONE) { cf_add_set(f, v, cf_classval(f, site)); return args_dyn; } }

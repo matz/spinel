@@ -1320,7 +1320,7 @@ sp_int sp_IOBuffer_read_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int of
      first, or a raw read would step over it */
   if (f->own_buf) {   /* the handle reads into its own buffer: what it holds, or one fill */
     for (;;) {
-      if (!sp_io_pending(f) && !sp_io_rbuf_fill(f)) return 0;
+      if (!sp_io_pending(f) && !sp_io_rbuf_fill_upto(f, (size_t)length)) return 0;
       at = iob_io_span(b, &length, offset, 1);   /* the fill can park and raise, as below */
       size_t pend = sp_io_pending(f), want = (size_t)length < pend ? (size_t)length : pend;
       size_t got = sp_io_rbuf_take(f, at, want);

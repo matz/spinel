@@ -2193,7 +2193,7 @@ int call_answers_no_value(Compiler *c, int node) {
      returns: `x = (o.a = v)` is v) */
   size_t nl = strlen(nm);
   if (nl > 1 && nm[nl - 1] == '=' && (is_index_assign(nm) || nm[0] == '_' || (nm[0] >= 'a' && nm[0] <= 'z') ||
-                                      (nm[0] >= 'A' && nm[0] <= 'Z')))
+                                      (nm[0] >= 'A' && nm[0] <= 'Z') || (unsigned char)nm[0] >= 0x80))
     return 0;
   int recv = nt_ref(nt, node, "receiver");
   int mi = -1, cid = -1;
@@ -7221,6 +7221,33 @@ int sg_self_variant(Compiler *c, int k) {
   return k;
 }
 
+/* Does a def of some object's own name the accessor `name`? */
+static int sg_name_replaceable(Compiler *c, const char *name) {
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *d = &c->scopes[s];
+    if (d->class_id < 0 || d->sg_def <= 0 || d->is_cmethod || d->origin_module_ci || !d->name) continue;
+    if (c->classes[d->class_id].is_singleton_of && c->classes[d->class_id].sg_self != 2 && sp_streq(d->name, name)) return 1;
+  }
+  return 0;
+}
+
+/* The bit of _sp_sgrepl that says a def has replaced the accessor `name` on an object; -1 where no def can. */
+int sg_repl_bit(Compiler *c, const char *name) {
+  if (!c->n_self_attrs || !name) return -1;
+  const char *seen[32];
+  int n = 0;
+  for (int s = 1; s < c->nscopes && n < 32; s++) {
+    const Scope *o = &c->scopes[s];
+    if (o->class_id < 0 || c->classes[o->class_id].sg_self != 2 || !o->name) continue;
+    int had = 0;
+    for (int i = 0; i < n && !had; i++) had = sp_streq(seen[i], o->name);
+    if (had || !sg_name_replaceable(c, o->name)) continue;
+    if (sp_streq(o->name, name)) return n;
+    seen[n++] = o->name;
+  }
+  return -1;
+}
+
 /* The cls_id a fresh instance is stamped with. A synthesized singleton subclass
    starts as its PARENT: the `extend` / `def obj.m` that created the subclass
    has not run yet, and in Ruby the override takes effect from there rather than
@@ -11780,19 +11807,7 @@ void emit_cell_elem_type(Compiler *c, LocalVar *lv, Buf *b) {
   buf_puts(b, "sp_int");
 }
 
-/* True if the AST subtree at `id` has a YieldNode, not crossing DefNode. */
-int proc_body_has_yield(Compiler *c, int id) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(c->nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_YieldNode) return 1;
-  if (ty_k == NK_DefNode) return 0;
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (proc_body_has_yield(c, ch)) return 1; }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (proc_body_has_yield(c, ids[k])) return 1; }
-  return 0;
-}
+/* proc_body_has_yield is defined in call_plan.c. */
 
 /* True if the subtree at `id` runs the block its method was given: a
    yield, or a call of the method's own `&blk` (`blk.call(x)`), which the
@@ -15805,7 +15820,8 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
   if (ci->nsub_root > 0) buf_printf(b, "  union { %s nbase; sp_int cls_id; };\n", c->classes[ci->nsub_root - 1].c_struct);
   else buf_puts(b, "  sp_int cls_id;\n");
   if (ci->cext_layout) buf_puts(b, "  void *cext_data;\n  const rb_data_type_t *cext_type;\n");  /* runtime class tag for virtual dispatch */
-  if (sg_self_family(c, cid)) buf_puts(b, "  uint32_t _sp_sgdefs;   /* which statements gave the object accessors of its own */\n");
+  if (sg_self_family(c, cid)) buf_puts(b, "  uint32_t _sp_sgdefs;   /* which statements gave the object accessors of its own */\n"
+                                          "  uint32_t _sp_sgrepl;   /* which of those a def of the object's own has replaced */\n");
   /* the nil bytes of the Integer / Float ivars that can hold nil (byte i:
      ivar i is nil); sized for the whole hierarchy so the fields after it
      sit at one offset in every struct of it (class_nilbyte_count) */
@@ -15963,6 +15979,7 @@ static void emit_ivar_nil_inits_from(Compiler *c, Buf *b, ClassInfo *ci, int fro
     }
   }
   if (sg_def_bits(c, cid) || sg_self_family(c, cid)) buf_printf(b, "%s%s_sp_sgdefs = 0%s", lead, lv, term);
+  if (sg_self_family(c, cid)) buf_printf(b, "%s%s_sp_sgrepl = 0%s", lead, lv, term);
   for (int i = from; i < ci->nivars; i++) {
     if (!comp_ivar_on(ci, i, IVS_INST)) continue;
     const char *name = iv_c(ci->ivars[i] + 1);  /* skip leading '@', mangle to a C field */
@@ -33642,6 +33659,13 @@ static void emit_method_prototypes(Compiler *c, Buf *b) {
     emit_method_signature(c, &c->scopes[s], b);
     buf_puts(b, ";\n");
     if (poll_pure_wrapped(c, s)) poll_pure_proto(c, s, b);
+    if (sg_held_scope(c, s)) {
+      c->sg_held = s + 1;
+      emit_method_signature(c, &c->scopes[s], b);
+      buf_puts(b, ";\n");
+      if (poll_pure_wrapped(c, s)) poll_pure_proto(c, s, b);
+      c->sg_held = 0;
+    }
   }
 }
 
@@ -33963,6 +33987,12 @@ static void emit_method_unit(Compiler *c, int s, int loop_callee, Buf *body) {
   if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);
   emit_cm_civ_picks(c, s, 0, body);
   EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
+  /* (an accessor a def can replace has a second entry, which a Method taken of it calls) */
+  if (sg_held_scope(c, s)) {
+    c->sg_held = s + 1;
+    EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
+    c->sg_held = 0;
+  }
   emit_cm_civ_picks(c, s, 1, body);
   g_unsup.quiet = 0;
   if (g_diag.n == first) {
@@ -34585,9 +34615,9 @@ static void emit_late_hooks(Compiler *c, Buf *hooks) {
     emit_display_overrides(c, hooks);
   }
   if (prog_has_cls_user_display(c, "to_hash")) emit_class_user_dispatch(c, "to_hash", "", hooks);
-  if (!g_ext_init_name) emit_cls_user_display_hooks(c, hooks);
+  emit_cls_user_display_hooks(c, hooks);
   emit_bivar_nstatic(c, hooks);
-  if (!g_ext_init_name) emit_builtin_display_hook(c, hooks);
+  emit_builtin_display_hook(c, hooks);
   emit_super_nomethod_text(c, hooks);
   emit_exc_text_tail(c, hooks);
   emit_ostruct_sub(c, hooks);

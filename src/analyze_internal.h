@@ -1407,6 +1407,7 @@ int desugar_core_kernel_name_split(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
 int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
+int desugar_builtin_class_eval_body(Compiler *c);
 int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
@@ -2088,6 +2089,7 @@ int desugar_value_form_drop_block(Compiler *c);
 int desugar_iter_splat_args(Compiler *c);
 int desugar_class_value_iters(Compiler *c);
 int desugar_missing_splat_args(Compiler *c);
+int reduce_left_operator(Compiler *c, int id);
 /* Does a class of the program define method_missing, for its instances or for itself? */
 int iter_program_missing(Compiler *c);
 int desugar_builtin_iter_block_shapes(Compiler *c);
@@ -2398,6 +2400,7 @@ int is_descendant(Compiler *c, int k, int anc);
 /* nt_replace_child, for an expression that may stand anywhere: where it is a parameter's default, the scope's record of it
    (pdefault), which a call that leaves the parameter out evaluates, follows. */
 void an_replace_child(Compiler *c, int parent, int old, int with);
+void desugar_flip_flop(Compiler *c);
 int class_includes_module(Compiler *c, int cid, int mod);
 /* Defined in call_plan.c; distinct implementations of call `call`'s
    `name` across cid's subtree. */
@@ -2517,6 +2520,7 @@ void narrow_nil_guard_params(Compiler *c);
 int narrow_nonblock_guards(Compiler *c);
 /* shared by analyze.c and analyze_ie.c (the instance_eval self map) */
 int ie_nonobj_node(Compiler *c, int node);
+int ie_blk_only_evaled(Compiler *c, int n, const char *bp, int depth);
 int ie_recv_mark(Compiler *c, int id, TyKind rt);
 void proc_binding_selves(Compiler *c);
 void mark_ie_rebindable_literals(Compiler *c);

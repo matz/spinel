@@ -1,0 +1,35 @@
+7
+[7, 8, 9, 10]
+4
+4
+4
+[4, 4, 4, 4]
+40
+40
+40
+[40, 40, 40, 40]
+"undefined method 'foo' for an instance of Plain"
+false
+false
+["undefined method 'foo' for an instance of Plain", "undefined method 'foo' for an instance of Explicit", "undefined method 'foo' for an instance of Derived", "undefined method 'foo' for an instance of Record"]
+5
+true
+true
+[5, 5, 5, 5]
+:own
+[:above, :own]
+:first
+[:above, :first]
+:second
+[:above, :second]
+"undefined method 'bar' for an instance of Caller"
+"super: no superclass method 'bar' for an instance of Above"
+[:own, 1]
+2
+"3b"
+:"4"
+2
+true
+true
+false
+true

@@ -62,6 +62,11 @@ t("mixed_dup") { d = FxAsks.mixed_dup(m); d << 3; [d.class, d, d.v, m] }
 t("title_class") { FxAsks.title_class(n) }
 t("title_class plain") { FxAsks.title_class(+"a") }
 t("title_class_held") { FxAsks.title_class_held(n) }
+h = with(Conf.new.merge!("a" => 1, b: "x"))
+k = FxKept.new(m, h, n)
+t("kept") { [k.list, k.pairs, k.text].map { |d| [d.class, d, d.v] } }
+k = FxKept.new([1, "a", nil], { "a" => 1, b: "x" }, +"ab")
+t("kept plain") { [k.list, k.pairs, k.text].map { |d| [d.class, d] } }
 puts "-- the object, boxed"
 [s, with(Conf.new), n, with(Moment.at(0)), with(Plain.new), with(Under.new), [1], { a: 1 }, "a".dup, 1, nil].each { |x|
   t(x.class) { FxAsks.any(x) }

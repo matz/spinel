@@ -5,4 +5,4 @@
 wrong number of arguments (given 0, expected 1)
 undefined method 'one' for an instance of OnlyClass
 [:class_a, :class_b]
-[:a, :b]
+[:b]

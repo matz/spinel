@@ -42,7 +42,8 @@ rescue NoMethodError => e
   puts e.message
 end
 
-# a module's methods may run on a class that extends it
+# a module's methods may run on a class that extends it, whose own a takes
+# the count where the instances' does not
 module Calls
   def go(ks) = ks.map { |k| send(k) }
 end
@@ -50,8 +51,8 @@ class Both
   extend Calls
   include Calls
   def self.a = :class_a
-  def a = :a
+  def a(x) = x
   def self.b = :class_b
   def b = :b
 end
-p Both.go([:a, :b]), Both.new.go([:a, :b])
+p Both.go([:a, :b]), Both.new.go([:b])

@@ -1926,12 +1926,34 @@ static int fx_library_known(const char *name) {
   return found || fx_lib_in(name, fx_runtime_libs);
 }
 
+/* io/console is a feature of the runtime (IO.console, winsize, raw, ...)
+   and a package file beside it (getpass, echo=, the cursor methods): the
+   runtime's part goes on before the file loads over it, under the name the
+   generated table's winsize row asks for, however the require spelled it */
+static void fx_io_console_on(void) {
+  fx_feature_loaded = 1;
+  fx_console_loaded = 1;
+  fx_feature_add("io/console");
+  fx_methods_gen++;
+}
+/* Is the file a require found the package's io/console.rb (reached through
+   $LOAD_PATH, a directory of it naming packages/io)? */
+static int fx_is_io_console_pkg(const char *found) {
+  char *pkg = fx_real_path(sp_sprintf("%s/io/io/console.rb", FX_PACKAGES_DIR));
+  char *real = pkg ? fx_real_path(found) : NULL;
+  int same = pkg && real && !strcmp(pkg, real);
+  free(pkg);
+  free(real);
+  return same;
+}
+
 static sp_RbVal fx_require_lib_run(const char *name) {
   static const char *const preloaded[] = { "set", NULL };
   if (fx_autoload_provided(name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
+    if (fx_is_io_console_pkg(found)) fx_io_console_on();
     if (!fx_load_once_as(found, feature, NULL, name)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1954,15 +1976,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   char *real = pkg ? fx_real_path(sp_sprintf("%s.rb", path)) : NULL;
   if (real) {
     struct stat st;
-    /* io/console: a feature of the runtime (IO.console, winsize, raw, ...)
-       and a package file beside it (getpass, echo=, the cursor methods), so
-       the runtime's part is on before the file loads over it */
-    if (nl == 10 && !strncmp(name, "io/console", 10)) {
-      fx_feature_loaded = 1;
-      fx_console_loaded = 1;
-      fx_feature_add(name);   /* (the rows of the generated table it gates: winsize) */
-      fx_methods_gen++;
-    }
+    if (nl == 10 && !strncmp(name, "io/console", 10)) fx_io_console_on();   /* (io/console.rb too) */
     extra = sp_sprintf("%s.share.rb", path);
     int has_extra = fx_path_embedded(extra) ? fx_embed_find(extra) >= 0 : !stat(extra, &st);
     /* (set and set.rb are one library) */

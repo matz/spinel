@@ -8,12 +8,12 @@
 	thread-puts-test threaded-render-test
 
 TESTS := $(wildcard test/*.rb)
-# Build-incompatible: regexp_unicode_casefold, regexp_unicode_ctype and
-# string_succ_non_ascii_alnum pin what the Unicode case and type tables
-# answer, and either RE_NO_UNICODE_* switch is the ASCII build that leaves
-# both out.
+# Build-incompatible: regexp_block_property, regexp_unicode_casefold,
+# regexp_unicode_ctype and string_succ_non_ascii_alnum pin what the Unicode
+# case and type tables answer, and either RE_NO_UNICODE_* switch is the ASCII
+# build that leaves both out.
 ifneq (,$(findstring RE_NO_UNICODE_,$(RE_CASE_FLAGS)))
-TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb test/string_succ_non_ascii_alnum.rb,$(TESTS))
+TESTS := $(filter-out test/regexp_block_property.rb test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb test/string_succ_non_ascii_alnum.rb,$(TESTS))
 endif
 # Parser-incompatible: a program whose inline RBS annotations decide what
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
@@ -537,11 +537,17 @@ endif
 # answers wrongly or refuses today is listed in RBS_SEED_SHARE_SKIP, with a
 # comment naming the bug it waits on. The programs are only discovered when
 # vendor/rbs is fetched, as for rbs-seed-test.
+RBS_SEED_SQLITE = $(shell grep -l '^\# spinel: rbs-seed-check-sqlite3$$' test/rbs-seed/*.rb)
 RBS_SEED_SHARE_SKIP =
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
 RBS_SEED_SHARE_TESTS =
 else
 RBS_SEED_SHARE_NO = $(shell grep -l '^\# spinel: rbs-seed-no-share$$' test/rbs-seed/*.rb)
+ifneq ($(SQLITE3_AVAILABLE),yes)
+RBS_SEED_SHARE_NO += $(RBS_SEED_SQLITE)
+else
+share-strings-test: | packages/sqlite3/build/cext/complete
+endif
 RBS_SEED_SHARE_TESTS = $(foreach t,$(filter-out $(RBS_SEED_SHARE_SKIP) $(RBS_SEED_SHARE_NO),$(wildcard test/rbs-seed/*.rb)),$(if $(wildcard $(t:.rb=.expected)),$(t)))
 endif
 # Each program runs in tools/share_strings_one.sh, one per core: one after
@@ -1662,6 +1668,11 @@ rbs-seed-test:
 	+@$(MAKE) --no-print-directory rbs-seed-test
 else
 RBS_SEED_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-check$$' test/rbs-seed/*.rb)) contradicted_returns
+ifeq ($(SQLITE3_AVAILABLE),yes)
+RBS_SEED_SQLITE_CASES := $(patsubst test/rbs-seed/%.rb,%,$(RBS_SEED_SQLITE))
+RBS_SEED_CHECKS += $(RBS_SEED_SQLITE_CASES)
+$(addprefix build/rbs-seed-results/,$(addsuffix .res,$(RBS_SEED_SQLITE_CASES))): | packages/sqlite3/build/cext/complete
+endif
 RBS_SEED_RUN_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-run$$' test/rbs-seed/*.rb))
 RBS_SEED_RESULTS := $(patsubst %,build/rbs-seed-results/%.res,$(RBS_SEED_CHECKS)) \
                     $(patsubst %,build/rbs-seed-results/%.run,$(RBS_SEED_RUN_CHECKS))

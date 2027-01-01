@@ -146,6 +146,11 @@ extern unsigned long g_nt_transient_edits;
 extern int g_nt_probe_depth;
 static inline unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
 static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
+/* The edits that count for what reads the tree's names and shape alone: not an int field's or a pass flag's, nor, outside a
+   probe, those a probe made and took back. A cache keyed on it keeps an_nt_in_probe beside it. */
+static inline unsigned long an_nt_shape_edits(const NodeTable *nt) {
+  return (an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
+}
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
@@ -257,6 +262,10 @@ enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4, NIE_GAP = 8 };
    (LocalVar.rest_elem_at): the first REST_ELEM_HEAD and the last
    REST_ELEM_TAIL. ELEM_ANY: an index not known, or past them. */
 enum { REST_ELEM_HEAD = 4, REST_ELEM_TAIL = 2, ELEM_ANY = -1000 };
+/* The frame a $_ local is of (LocalVar.is_lastline, a node's ll_local): a def or a class body, or the block of a
+   thread or a fiber. */
+enum { LL_DEF = 1, LL_BLOCK = 2 };
+
 typedef struct {
   char *name;       /* Ruby local name (without sigil) */
   char *wname;      /* (a parameter) the name the program wrote where a pass renamed it
@@ -471,7 +480,7 @@ typedef struct {
   int gvar_seeded; /* (globals) gvar_seeded_before_read's answer, asked once:
                       0 not asked yet, 1 a read can see its first nil, 2 a
                       non-nil value is written before anything can read it */
-  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it. */
+  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it: LL_DEF or LL_BLOCK. */
   unsigned char ver_cell; /* (globals) a version cell the call plan made
                              (ver_cell_node), not a global of the program's */
   int or_written; /* some write to this local is a `||=`, which can run before
@@ -1143,6 +1152,7 @@ typedef struct {
   unsigned char *cvar_nullable_int; /* the Integer or Float class variable can
                                        hold nil (an oint), as
                                        ivar_nullable_int for an ivar */
+  unsigned char *cvar_nullable_int_elem; /* NIE_ bits for numeric arrays */
   int ncvars, ccvars;
   char **readers;      /* attr reader method names (no '@') */
   int nreaders, creaders;
@@ -1250,6 +1260,9 @@ typedef struct {
                           (#class, inspect, name), like CRuby's hidden
                           singleton class. See singleton_visible_ci. */
   int sg_ndefs;        /* of an is_singleton_of class, the statements that put methods on it (Scope.sg_def) */
+  unsigned char sg_self;   /* 1: a class one of whose methods gives self accessors of its own (`class << self;
+                              attr_accessor :x; end`, register_self_accessors); 2: the singleton class made for that,
+                              of the class or of one below it, of any object they may run on */
   int kw_init;         /* Struct#keyword_init?: 0 unspecified (nil), 1 true,
                           -1 explicit false. */
   /* Native-bound class (Path B typed object): C-backed, declared by a package
@@ -1401,6 +1414,7 @@ typedef struct {
   int cmp_extended;     /* Comparable is on its singleton chain: `extend
                           Comparable` in a body, `include Comparable` in its
                           `class << self`, `K.extend(Comparable)` */
+  int enum_extended;    /* ...and Enumerable, the same ways */
   int enum_prepended;   /* its bodies `prepend Enumerable`: in front of the class itself */
   /* The attr_reader / attr_accessor names this class's own bodies declare,
      as against readers[], which also holds those a module it includes and a
@@ -1490,7 +1504,7 @@ typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inl
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
 typedef struct { char *name, *init; int slots, constants; int host_closed, host_errinfo; char **host_paths; int nhost_paths;
-                 int host_known; } CextExtension;
+                 int host_known; char **slot_names, **constant_names; } CextExtension;
 typedef struct { char *key; int kind, argc, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
 
@@ -1810,7 +1824,14 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
-                   ANameHash lits; } dsn;
+                   ANameHash lits;
+                   /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
+                      hands on, the calls that take a name which is no literal, and whether C or a script calls */
+                   ANameHash handed; int *by_name; int nby_name, by_name_cap, foreign;
+                   /* the sends given the names their method's callers write, how many each has, and the bodies
+                      taken back in by then (dsend_param_names_again) */
+                   struct { int id, n; } *by_param; int nby_param, by_param_cap, woken; } dsn;
+  ANameHash enum_again;   /* the names of methods whose super with no block is an Enumerator that calls them again (lower_builtin_supers) */
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
      set, or a computed name's list after its prefix and suffix filter),
@@ -1857,6 +1878,10 @@ typedef struct {
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
+  /* an alias of a method_missing defined under a condition was made a dispatcher of its own (cdef_alias_snapshot) */
+  int mm_alias_made;
+  /* a call on a class value had its unused `&b` taken off (desugar_class_value_unused_block) */
+  int cls_drops;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever
@@ -1977,6 +2002,7 @@ typedef struct {
   int *class_cname_slots, class_cname_cap, class_cname_n; /* c_name -> class index + 1 (comp_class_mangled_name_exists) */
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
   int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
+  int n_self_attrs;     /* the statements that give self accessors of its own, each a bit of _sp_sgdefs */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers
@@ -2075,7 +2101,6 @@ typedef struct {
   CextExtension *cext_extensions;
   int n_cext_extensions;
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
-  int kernel_ahead_calls;   /* desugar_kernel_name_ahead split a call: its arms are nodes made after the parse */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;
   int n_cext_classes;
@@ -2728,6 +2753,8 @@ static inline int comp_node_plain(const Compiler *c, int id) {
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
 extern int g_cmr_opt;
+void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept through such a loop: forgotten, */
+int psb_no_hold(Compiler *c);    /* and whether each still holds */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_drop_typed(Compiler *c);
@@ -2848,7 +2875,8 @@ int comp_lvw_first(Compiler *c, const char *name);
 int comp_mixes_in(Compiler *c, int m, int k, int prepends);   /* is module k m, or does m include it (prepends: or prepend it), through m's own mixins? */
 int comp_class_singleton_has_module(Compiler *c, int ci, int mod);
 int comp_class_singleton_has_comparable(Compiler *c, int ci);
-/* May `case k when M` (want: M's class, or -1 for Comparable; label: the
+int comp_class_singleton_has_enumerable(Compiler *c, int ci);
+/* May `case k when M` (want: M's class, -1 for Comparable or -2 for Enumerable; label: the
    `when` label's node) be answered by the class-match test of a Class
    value? 1 only where some class has want on its singleton chain, and each
    such class got it from an extend that has run, for certain, by the
@@ -3679,7 +3707,6 @@ int        send_family_defined_anywhere(Compiler *c, const char *name);   /* ana
    inference is past its optimistic stage with no element seen. */
 int        comp_ary_root(Compiler *c, int cid);
 int        comp_ary_is_array_proper(Compiler *c, int cid);
-int        comp_implicit_to_ary_mi(Compiler *c, int site, int op, int cid);
 int        comp_ty_ary_root(Compiler *c, TyKind t);
 int        comp_ty_arysub_array(Compiler *c, TyKind t);
 /* Which of a method's visibilities make a String subclass answer it as its own: an
@@ -4018,6 +4045,8 @@ int        comp_plain_class(Compiler *c, int cid);    /* only Object's and Kerne
 int        comp_chain_includes_core(Compiler *c, int cid, const char *mod);   /* builtin module mod is among the class's ancestors */
 int        comp_const_path_on_math(Compiler *c, int par_id);   /* a path's parent is Math or a program class that includes it */
 TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm);   /* analyze_infer.c: Float::INFINITY, Process::WNOHANG; TY_UNKNOWN for none */
+const char *bca_binds(const NodeTable *nt, int id);   /* analyze_const.c: the constant a node binds, or NULL */
+int bca_hides_binding(const NodeTable *nt, int id);   /* ...and may a call bind one the text does not show? */
 const char *builtin_const_owner_at(int i);   /* analyze_infer.c: the builtins builtin_owners_of_const asks; NULL past the last */
 int        builtin_owner_named(const char *n);   /* is n one of builtin_const_owner_at's */
 int        builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm);   /* builtin_io_const_own by the receiver's name */
@@ -4054,6 +4083,7 @@ int        self_is_main_raw(Compiler *c, int node);
 int        self_class_body(Compiler *c, int node);
 int        sclass_self_target(Compiler *c, int node);
 int        attr_decl_call(Compiler *c, int id);
+const char *dm_decl_call(Compiler *c, int id);
 enum { VIS_DECL_NIL = 1, VIS_DECL_SYM, VIS_DECL_STR, VIS_DECL_ARRAY, VIS_DECL_SELF };
 int        vis_decl_call(Compiler *c, int id);
 int        vis_decl_class(Compiler *c, int id);   /* the class such a word acts on (a class body's, or a method body's word's), -1 for none */

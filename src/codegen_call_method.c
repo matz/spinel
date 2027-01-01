@@ -5300,11 +5300,9 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
     emit_guarded_public_capture(c, id, bsym, -1, st->tbr, b);
     emit_boxed_public_capture_closed(c, id, bsym, st->tbr, b);
     /* (the test of the name a boxed receiver takes: the wrapper took the receiver boxed when it was made, so a
-       receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
-       too, as the wrapper's plan says it may lack the name) */
-    if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
-      emit_capture_guard(c, id, mi, bsym, st->tbr, b);
+       receiver narrowed since is tested too, an instance of an anonymous class a local holds or the Integer of a
+       method's copy for that type, as the wrapper's plan says it may lack the name) */
+    if (bsym) emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);
     buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
@@ -5782,7 +5780,7 @@ static void emit_method_capture(Compiler *c, int id, Buf *b, const NodeTable *nt
 
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
   if (capture < 0 && emit_boxed_class_instance_method(c, id, name, recv, argc, b)) return 1;
-  if (capture < 0 && sp_streq(name, "bind") && emit_bind_held(c, id, recv, argv, argc, b)) return 1;
+  if (capture < 0 && is_bind_name(name) && emit_bind_held(c, id, recv, argv, argc, b)) return 1;
   MethodObjOp mop = lookup_method_obj_op(name);
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */
   if (mop == MOBJ_OP_INSTANCE_METHOD && method_sym_arg(c, id) != NULL && capture >= 0) {

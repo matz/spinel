@@ -12,3 +12,4 @@ require "net/http"
      r.method, r.request_body_permitted?, r.response_body_permitted?]
 end
 p Net::HTTP::Get::METHOD.frozen?
+p [Net::HTTP::HTTPVersion, Net::HTTP::HTTPVersion.frozen?]

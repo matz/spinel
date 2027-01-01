@@ -9,21 +9,29 @@
 #include <poll.h>
 #include <errno.h>
 #include <time.h>
-void rb_fd_init(rb_fdset_t *set) { set->bits=NULL;set->capacity=0; }
+#include <limits.h>
+void rb_fd_init(rb_fdset_t *set) { set->bits=NULL;set->maxfd=0; }
 void rb_fd_term(rb_fdset_t *set) { free(set->bits);rb_fd_init(set); }
-void rb_fd_set(int fd,rb_fdset_t *set) {
-    if(fd<0)rb_raise(rb_eArgError,"negative file descriptor");
-    size_t needed=(size_t)fd/8+1;
-    if(needed>set->capacity) {
+static size_t fd_bytes(int max) { return ((size_t)max+7)/8; }
+static void fd_resize(int max,rb_fdset_t *set) {
+    if(!set || max<=set->maxfd)return;
+    size_t had=fd_bytes(set->maxfd),needed=fd_bytes(max);
+    if(needed>had) {
         unsigned char *bits=realloc(set->bits,needed);
         if(!bits)rb_raise(rb_eNoMemError,"file descriptor set allocation failed");
-        memset(bits+set->capacity,0,needed-set->capacity);
-        set->bits=bits;set->capacity=needed;
+        memset(bits+had,0,needed-had);
+        set->bits=bits;
     }
+    set->maxfd=max;
+}
+void rb_fd_set(int fd,rb_fdset_t *set) {
+    if(fd<0)rb_raise(rb_eArgError,"negative file descriptor");
+    if(fd==INT_MAX)rb_raise(rb_eArgError,"file descriptor too large");
+    fd_resize(fd+1,set);
     set->bits[fd/8]|=(unsigned char)(1u<<(fd%8));
 }
 int rb_fd_isset(int fd,const rb_fdset_t *set) {
-    return fd>=0 && (size_t)fd/8<set->capacity && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
+    return fd>=0 && fd<set->maxfd && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
 }
 typedef struct { struct pollfd *fds; nfds_t count; int canceled,result,error; double deadline; } sp_cext_select;
 static double select_now(void) {
@@ -52,6 +60,9 @@ static void *select_native(void *pointer) {
 }
 int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *except,struct timeval *timeout) {
     if(max<0 || (timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000))) { errno=EINVAL;return -1; }
+    fd_resize(max,read);
+    fd_resize(max,write);
+    fd_resize(max,except);
     VALUE handle;
     struct pollfd *fds=sp_cext_allocv(&handle,sizeof(*fds),(size_t)max);
     sp_cext_select args={.fds=fds,.deadline=timeout ? select_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1};
@@ -65,9 +76,9 @@ int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *e
     rb_thread_call_without_gvl(select_native,&args,select_unblock,&args);
     if(args.result<0) { errno=args.error;return -1; }
     for(nfds_t i=0;i<args.count;i++)if(fds[i].revents&POLLNVAL) { errno=EBADF;return -1; }
-    if(read && read->bits)memset(read->bits,0,read->capacity);
-    if(write && write->bits)memset(write->bits,0,write->capacity);
-    if(except && except->bits)memset(except->bits,0,except->capacity);
+    if(read && read->bits)memset(read->bits,0,fd_bytes(read->maxfd));
+    if(write && write->bits)memset(write->bits,0,fd_bytes(write->maxfd));
+    if(except && except->bits)memset(except->bits,0,fd_bytes(except->maxfd));
     int result=0;
     for(nfds_t i=0;i<args.count;i++) {
         struct pollfd entry=fds[i];

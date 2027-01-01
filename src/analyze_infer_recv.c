@@ -1990,7 +1990,11 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
       return 1;
     }
-    if (is_text_conversion(name)) { *out = TY_STRING; return 1; }
+    if (is_text_conversion(name)) {
+      /* (a reopened builtin exception's #inspect answers for a subclass, which may be no String) */
+      *out = is_inspect_name(name) && class_is_exc_subclass(c, cid) && exc_has_nonstring_inspect_override(c) ? TY_POLY : TY_STRING;
+      return 1;
+    }
   }
   return 0;
 }
@@ -2516,6 +2520,14 @@ static int infer_poly_enum_str_surface(PolyCallCtx *p, TyKind *out) {
 
 /* Post-merge/to_json surface on TY_POLY: scan, exceptions, Time/Proc, OpenStruct,
    collection/string mutators, Data#with, and Class#new. */
+/* Does an attribute of the name, in some class of the program, hold anything but a String? */
+static int reader_beside_strings(Compiler *c, int id, const char *name) {
+  for (int k = 0; k < c->nclasses; k++) {
+    TyKind t = TY_UNKNOWN;
+    if (attr_reader_ty(c, id, k, name, &t) && t != TY_STRING && t != TY_UNKNOWN) return 1;
+  }
+  return 0;
+}
 static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
   Compiler *c = p->c;
   const NodeTable *nt = p->nt;
@@ -2542,8 +2554,8 @@ static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
        sp_streq(name, "backtrace") || sp_streq(name, "cause") ||
        sp_streq(name, "full_message") || sp_streq(name, "detailed_message") || exc_own_acc(c, name) ||
        (an_exc_um_reentry(id) && exc_um_only_acc(name)))) {
-    *out = (sp_streq(name, "message") && !exc_has_nonstring_msg_override(c)) ||
-           is_exception_full_message(name) ? TY_STRING : TY_POLY;
+    *out = ((sp_streq(name, "message") && !exc_has_nonstring_msg_override(c)) || is_exception_full_message(name)) &&
+           !(pctx_udr(p) && reader_beside_strings(c, id, name)) ? TY_STRING : TY_POLY;
     return 1;
   }
   if (!has_blk && !pctx_urdm(p)) {
@@ -2653,7 +2665,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
   if (!name) return 0;
-  if (sp_streq(name, "__to_h_subject") || sp_streq(name, "__to_h_key_subject") || sp_streq(name, "__to_h_blk")) {
+  if (sp_streq(name, "__to_h_subject") || sp_streq(name, "__to_h_key_subject") || sp_streq(name, "__to_h#blk")) {
     *out = TY_POLY;
     return 1;
   }

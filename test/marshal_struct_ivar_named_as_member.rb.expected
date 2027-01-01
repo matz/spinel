@@ -1,0 +1,22 @@
+#<struct Pair m=1, n=2>
+1
+2
+[:@m, :@x]
+"beside @m"
+"beside @x"
+7
+"pt"
+1
+"e"
+[:@extra, :@pt, :@other]
+[nil, nil]
+[1, 2, 3]
+3
+nil
+[:@n]
+4
+7
+[1, 2]
+true
+true
+true

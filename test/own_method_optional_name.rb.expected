@@ -1,0 +1,24 @@
+"GET"
+"/x"
+"GET"
+"/x"
+"GET"
+"/x"
+"GET"
+"/x"
+Req4
+"GET"
+4
+"/x"
+[:only, 4]
+"PUT"
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+NameError
+0
+-2
+[2, 3]
+["GET", "PUT", "STR"]
+"/x"
+:path
+:cm
+3

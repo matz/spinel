@@ -1007,10 +1007,9 @@ int block_of_body(Compiler *c, int body);
 
 /* When set inside a loop-as-expression, BreakNode assigns its value here. */
 /* Valued-break-from-block state (see codegen_util.c). */
-/* A block operation reached through a boxed Array (emit_face_arm): the
-   receiver node, the temp holding the box, and whether the emitter ran the
-   loop on the box itself (emit_array_filter_loop), so nothing is written
-   back from the poly copy. */
+/* The boxed receiver and its temp in emit_face_arm. Hash fetches keep
+   the original receiver for KeyError. An Array loop that works on the
+   box itself sets used to skip writing back the copy. */
 typedef struct { int recv, box, used; } CgFaceLive;
 extern CgFaceLive g_face_live;
 /* When set, tail positions assign to this var instead of `return`ing
@@ -1474,6 +1473,7 @@ int class_has_subclass(Compiler *c, int ocid);
 int exc_has_user_msg_override(Compiler *c);   /* call_plan.c */
 int exc_has_user_inspect(Compiler *c);        /* call_plan.c */
 int exc_has_nonstring_msg_override(Compiler *c);   /* call_plan.c */
+int exc_has_nonstring_inspect_override(Compiler *c); /* call_plan.c */
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 /* codegen_call.c: is arg of call id an object whose class has no #coerce? */
@@ -1969,9 +1969,11 @@ int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
+int sg_self_family(Compiler *c, int ci);   /* do objects of a class of ci's hierarchy take accessors of their own (ClassInfo.sg_self)? */
 /* The condition that a statement giving the object `obj` (a C expression), of singleton class k, a method `name` of its
    own has run; 0, with nothing written, where the object's class id alone tells */
 int emit_sg_name_run(Compiler *c, int k, const char *name, const char *obj, Buf *b);
+int emit_sg_vcall_check(Compiler *c, int id, Buf *b);
 int sg_body_guards(Compiler *c, const Scope *s);
 void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
@@ -2203,7 +2205,10 @@ int mixin_reads_maybe_absent(Compiler *c, int id);
 /* a copy hook that takes `*` alone, and the Array it is handed the original in */
 int init_copy_takes_star(const Scope *m);
 void init_copy_star_arg(const char *boxed, char *out, size_t n);
-int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b);
+int data_with_by_class(Compiler *c, int k);
+void emit_arysub_copy_freeze(Compiler *c, int cid, const char *cond, const char *o, const char *d, Buf *b);
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, int freeze, Buf *b);
+int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
 int pattern_is_str_obj(Compiler *c, int node);
@@ -2716,6 +2721,7 @@ int emit_lazy_class_expr(Compiler *c, int id, Buf *b);
 int emit_lazy_pipeline_expr(Compiler *c, int id, Buf *b);
 int ie_self_outside(Compiler *c, int node, CgSelfState *out);   /* the self around the instance_eval blocks node is outside of */
 void ie_frame_scope(Compiler *c, int frame, int outside, int *moved);   /* ...and the class-method scope around them */
+int ie_frame_holds(Compiler *c, int node);   /* node is in a literal block an instance_eval being emitted runs in place */
 int ie_frame_depth(void);              /* instance_eval splices in flight (EmitUnitState) */
 void ie_frame_depth_reset(int d);
 int env_read_skip_mark(void);         /* the call emitted past its read through ENV (emit_call_env_box_read), for a refusal to put back */
@@ -2906,6 +2912,8 @@ void emit_args_in_source_order(Compiler *c, const int *argv, int argc, Buf *b);
    receiverless call), which CRuby reads as the caller's, and each read a
    later argument rebinds (`instance_exec(x, (x = 2))` binds the 1). */
 void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b);
+/* ...and an argument that may raise is run too, for a check that raises once the arguments have. */
+void emit_args_off_self_raising(Compiler *c, const int *argv, int argc, Buf *b);
 /* emit_args_in_source_order, where the nodes `after` also run ahead of the
    binding reading the values -- a block's defaults -- and so can change what
    a read among them reads. */
@@ -3080,6 +3088,7 @@ void ty_recv_call_extra_args(const Compiler *c, const int *av, int argc,
 int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
+int emit_output_block_arg(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 /* The `&` argument of call id to a method that ignores its block (Dir[]), which CRuby still converts after the
    arguments: its conversion (a to_proc, the TypeError) as statements into b, ahead of the call, where the operand
@@ -3545,6 +3554,12 @@ const char *view_held_text(int node);
    lives. Called by the binder that rooted it, right after view_bind_temp.
    Only a ran-first slot takes it. */
 void view_hold(int slot);
+/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
+/* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
+   Array operand x ran into, binding x to it from g_argov mark start. */
+const char *splat_copy_fn(TyKind at);
+void emit_splat_copy(Compiler *c, int x, int start);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
 static inline void emit_argov_handle(int slot, Buf *b) {
   const char *t = g_argov.text[slot];

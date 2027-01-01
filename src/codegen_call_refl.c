@@ -85,9 +85,10 @@ static int refl_vis_wanted(int v, int pub, int prot, int priv) {
 typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv, cls, own; } ReflCand;
 /* (the visibilities a list shows, as ReflNames.vis_mask holds them) */
 static int refl_vis_mask(int pub, int prot, int priv) { return (!!pub) | ((!!prot) << 1) | ((!!priv) << 2); }
+static ReflNames *g_refl_skip;   /* (names the list being made leaves to a later pass, or out; NULL for none) */
 static void refl_cand_note(void *ud, const char *nm, int vis) {
   ReflCand *n = ud;
-  if (name_is_synth_method(n->c, nm)) return;
+  if (name_is_synth_method(n->c, nm) || (g_refl_skip && refl_find(g_refl_skip, nm) >= 0)) return;
   /* (the visibility where the list runs: its own class's, or for the inherited form the receiving class's as its
      chain has it there) */
   if (n->r->at && !(n->r->at_side & CT_CMETHOD)) vis = cplan_own_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
@@ -335,6 +336,12 @@ static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
   if (n->r->at) vis = cplan_cmethod_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_cand_note(ud, nm, vis);
 }
+/* The class can change the visibility of a method installed by its hook. */
+static void refl_hook_method_note(void *ud, const char *nm, int vis) {
+  const ReflCand *n = ud;
+  if (n->r->at) vis = cplan_method_vis(n->c, n->r->at - 1, n->cls, nm, CPV_CMETHOD, NULL);
+  refl_cand_note(ud, nm, vis);
+}
 /* The class methods `ci` defines (defs, `class << self` aliases and
    accessors) of the visibilities asked, then with `all` those of its
    superclasses and extended modules. */
@@ -343,18 +350,18 @@ static void refl_class_cmethods(Compiler *c, int ci, int all, int pub, int prot,
   r->vis_mask = (!!pub) | ((!!prot) << 1) | ((!!priv) << 2);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, CT_CMETHOD | (all ? 0 : CT_OWN), refl_cmethod_cand_note, &n);
+  /* (a hook's `def base.m` is the class's own: the module desugar_hook_param_defs made for it is extended) */
+  for (int e = 0; !all && e < c->classes[ci].nextended_mods; e++) {
+    int m = c->classes[ci].extended_mods[e];
+    if (m >= 0 && c->classes[m].def_node >= 0 && nt_int(c->nt, c->classes[m].def_node, "hook_defs", 0))
+      cplan_module_methods(c, m, 1, refl_hook_method_note, &n);
+  }
   mtab_build_leave(c);
 }
 /* The names Klass.singleton_methods lists (a class's methods(false) is the
    same list): its public and protected class methods. */
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r) {
   refl_class_cmethods(c, ci, all, 1, 1, 0, r);
-  /* (a hook's `def base.m` is the class's own: the module desugar_hook_param_defs made for it is extended) */
-  for (int e = 0; !all && e < c->classes[ci].nextended_mods; e++) {
-    int m = c->classes[ci].extended_mods[e];
-    if (m >= 0 && c->classes[m].def_node >= 0 && nt_int(c->nt, c->classes[m].def_node, "hook_defs", 0))
-      refl_module_own_methods(c, m, 1, 1, 0, r);
-  }
 }
 /* The names Klass.private_methods(false) lists: the private class methods
    the class defines, beside Class's own private instance methods (inherited,
@@ -587,6 +594,26 @@ int refl_names_may_list(Compiler *c, const ReflNames *r) {
   return n;
 }
 
+/* The names a module singleton class cid is extended with sets the visibility of by a word the run decides
+   (`private :m if x`), into out. The list takes a module's word as run, so such a name is not listed from the
+   module: the class's method of the name stays as it is. */
+static void refl_extended_vis_unsure(Compiler *c, int cid, ReflNames *out) {
+  ReflNames all = {0};
+  refl_own_instance_methods(c, cid, 1, 1, 1, 1, &all);
+  int *mods = NULL, cap = 0, n = class_mixin_set(c, cid, &mods, &cap);
+  for (int i = 0; i < all.n; i++) {
+    if (elab_method_vis_words_sure(c, all.v[i])) continue;
+    mtab_enter(c);   /* (a question about the name, not an answer the list gives) */
+    int si = comp_method_in_class(c, cid, all.v[i]);
+    mtab_leave(c);
+    if (si >= 0 && c->scopes[si].origin_module_ci == 0) continue;   /* (the object's own def) */
+    for (int j = 0; j < n; j++)
+      if (elab_history_vis_word(c, mods[j], 0, all.v[i])) { refl_note(out, all.v[i], 1); break; }
+  }
+  free(mods);
+  refl_free(&all);
+}
+
 /* The names obj.methods(false) / public_methods(false) /
    singleton_methods(false) answer for an instance of `cid`: the singleton
    methods the object has of its own (public and protected), and for
@@ -595,16 +622,23 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
   int vm = method_list_vis_mask(name);
   int pub = (vm >> SP_VIS_PUBLIC) & 1, prot = (vm >> SP_VIS_PROTECTED) & 1, priv = (vm >> SP_VIS_PRIVATE) & 1;
   int k = cid;
+  /* (public_methods, private_methods and protected_methods, unlike methods(false) and singleton_methods(false)) */
+  int by_vis = sp_streq(name, "public_methods") || sp_streq(name, "private_methods") || sp_streq(name, "protected_methods");
   mtab_build_enter(c);
   if (c->classes[cid].is_singleton_of) {
-    refl_own_instance_methods(c, cid, pub, prot, priv, 0, r);
+    /* (by_vis: the modules the object is extended with are its own too, and hide the class's method of a name) */
+    ReflNames unsure = {0};
+    if (by_vis) refl_extended_vis_unsure(c, cid, &unsure);
+    g_refl_skip = &unsure;
+    refl_own_instance_methods(c, cid, pub, prot, priv, by_vis, r);
+    g_refl_skip = NULL;
+    refl_free(&unsure);
     for (int i = 0; i < r->n; i++) r->show[i] |= REFL_OWN;   /* (the object's own, whatever the class's cells say of the name) */
     k = c->classes[cid].is_singleton_of - 1;
   }
   /* (methods(false) and singleton_methods(false) are the singleton methods alone; public_methods(false),
      private_methods(false) and protected_methods(false) add the class's own of their visibility) */
-  if ((sp_streq(name, "public_methods") || sp_streq(name, "private_methods") || sp_streq(name, "protected_methods")) &&
-      k >= 0) {
+  if (by_vis && k >= 0) {
     refl_at(r, id, k, CT_OWN);   /* (the class's own methods ask the plan at the call, as a chain's list does) */
     refl_own_instance_methods(c, k, pub, prot, priv, 0, r);
   }
@@ -735,8 +769,7 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
   int prot = 0, sg = 0;
   if (!object_method_list_form(name, &prot, &sg)) return 0;
   int all = an_object_methods_all_arg(c, -1, argc, argv);
-  int helper = sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-               sp_streq(name, "protected_methods");
+  int helper = !sg;
   if (all < 0 || (all == 1 && helper)) return 0;
   int tv = ++g_tmp, ta = ++g_tmp;
   char obj[24];
@@ -800,7 +833,8 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
       if (!c->classes[k].instantiated) continue;
       /* (an object of a singleton class lists as the class it was made from
          until its `def obj.m` runs: listed as that class, as a boxed one is) */
-      if (c->classes[k].is_singleton_of) k = c->classes[k].is_singleton_of - 1;
+      if (c->classes[k].is_singleton_of && !(c->classes[k].sg_self == 2 && an_object_methods_listable(c, id, k, name)))
+        k = c->classes[k].is_singleton_of - 1;
       if (k == cid) continue;
       /* (one that answers the name itself, or whose list is not made here,
          leaves the class's list for every object, as before) */
@@ -961,6 +995,41 @@ static void emit_refl_names_table(Compiler *c, int cid, const ReflNames *r, Buf 
   }
   mtab_build_leave(c);
 }
+/* The cases of the boxed list for the objects whose methods may give them accessors of their own
+   (register_self_accessors): the names of the statements that have run on the object, then its class's */
+static void emit_self_attr_lists(Compiler *c, const char *form, int pub, int prot, int priv, Buf *b) {
+  for (int k = 0; c->n_self_attrs && k < c->nclasses; k++) {
+    int up = c->classes[k].parent;
+    if (c->classes[k].sg_self != 2 || up < 0 || !an_object_methods_listable(c, -1, up, form)) continue;
+    ReflNames r = {0};
+    int nown = 1;
+    for (int s = 1; s < c->nscopes; s++) nown += c->scopes[s].class_id == k;
+    refl_object_methods_vis(c, up, pub, prot, priv, 0, &r);
+    buf_printf(b, "    case %d: { static const char *const t[] = { ", k);
+    emit_refl_names_table(c, up, &r, b);
+    buf_printf(b, "NULL }; const char *v1[sizeof t / sizeof *t + %d]; int i1 = 0;\n"
+                  "      uint32_t on = ((const struct { sp_int cls_id; uint32_t sgdefs; } *)v.v.p)->sgdefs; (void)on;\n", nown);
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *o = &c->scopes[s];
+      if (o->class_id != k || o->is_cmethod || !o->name || o->sg_def <= 0) continue;
+      unsigned mask = 0;
+      int first = 1, listed = 0;
+      for (int q = 1; q < c->nscopes; q++) {
+        const Scope *w = &c->scopes[q];
+        if (w->class_id != k || w->is_cmethod || w->sg_def <= 0 || !sp_streq(w->name, o->name)) continue;
+        first &= q >= s;
+        mask |= 1u << (w->sg_def - 1);
+      }
+      for (int i = 0; i < r.n && !listed; i++) listed = sp_streq(r.v[i], o->name);
+      int vis = cplan_method_vis(c, -1, k, o->name, 0, NULL);
+      if (!first || listed || !(vis == SP_VIS_PRIVATE ? priv : vis == SP_VIS_PROTECTED ? prot : pub)) continue;
+      buf_printf(b, "      if (on & 0x%xu) v1[i1++] = \"%s\";\n", mask, c_lit_text(o->name));
+    }
+    buf_puts(b, "      for (int i = 0; t[i]; i++) v1[i1++] = t[i];\n"
+                "      v1[i1] = NULL;\n      return sp_value_methods_from_table(v1); }\n");
+    refl_free(&r);
+  }
+}
 
 /* sp_value_methods(k): a fresh Array of the names of class k/4 of
    value_methods_classes, the list of form k%4 (value_methods_index,
@@ -1029,6 +1098,7 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
       buf_puts(b, "NULL }; n = t; break; }\n");
       refl_free(&r);
     }
+    emit_self_attr_lists(c, name, pub, prot, priv, b);
     buf_puts(b, "    default: break;\n    }\n");
   }
   buf_puts(b, "    if (n) return sp_value_methods_from_table(n);\n  } else {\n    const char *cn = sp_poly_class_name(v);\n");
@@ -1063,8 +1133,7 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
   /* the builtin default of a boxed call beside a class's own `methods`
      (emit_poly_builtin_default): the list, for the receivers no arm took */
   if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
-      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "protected_methods")) &&
+      is_object_method_list(name) &&
       an_object_methods_all_arg(c, -1, argc, argv) == 1) cls = "";
   if (!cls) return 0;
   int form = value_methods_form(name), prot = form == 1;

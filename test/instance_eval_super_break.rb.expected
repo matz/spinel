@@ -1,0 +1,18 @@
+42
+[:wrapped_sub, 42]
+[:wrapped_sub, :sub_super]
+42
+[:wrapped_sub, :sub_super]
+[42, 42]
+[:base, [:wrapped_sub, :sub_super]]
+[42, [:wrapped_sub, 42]]
+11
+[:wrapped_exec, 11]
+[:wrapped_exec, [:sub_super, 10]]
+[11, 11]
+12
+[:wrapped_fixed, 12]
+99
+:sub_tail
+:ensured
+77

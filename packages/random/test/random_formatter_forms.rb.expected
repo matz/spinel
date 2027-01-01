@@ -1,0 +1,19 @@
+"000000"
+[0, 0]
+"00000000-0000-4000-8000-000000000000"
+"AAAAA"
+"xxx"
+32
+0
+true
+"abab"
+[ArgumentError, "comparison of Integer with String failed"]
+[ArgumentError, "negative string size (or size too big)"]
+[ArgumentError, "extra_timestamp_bits must be in 0..12"]
+""
+""
+4
+0
+0
+true
+22

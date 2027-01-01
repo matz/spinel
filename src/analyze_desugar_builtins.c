@@ -743,36 +743,32 @@ int own_enum_block_exits(const NodeTable *nt, int id) {
     if (own_enum_block_exits(nt, ch)) return 1;
   return 0;
 }
-static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
-  if (id < 0) return;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) own_enum_to_enum(nt, _ch, mname); }
-  if (nt_kind(nt, id) != NK_CallNode) return;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for"))) return;
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !nt_name_is(nt, recv, SYM_U_SELF)) return;
+/* ...the rewrite of call id itself, whose walk calls walked.mname (the block's own read of the receiver). size is the
+   lambda a pass before made of the size block, the call's last argument, or -1. Answers the Enumerator.new, or -1 when
+   the call stays as written. */
+int own_enum_rewrite(NodeTable *nt, int id, const char *mname, int walked, int size) {
   int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
-  if (ac < 1 || nt_kind(nt, av0[0]) != NK_SymbolNode || !sp_streq(nt_str(nt, av0[0], "value"), mname)) return;
-  for (int j = 1; j < ac; j++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av0[j]))) return;
-  int blk = nt_ref(nt, id, "block"), size = -1;
+  if (size >= 0) ac--;
+  for (int j = 1; j < ac; j++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av0[j]))) return -1;
+  int blk = nt_ref(nt, id, "block");
   if (blk >= 0) {
-    if (nt_kind(nt, blk) != NK_BlockNode) return;
+    if (nt_kind(nt, blk) != NK_BlockNode) return -1;
     int bp = nt_ref(nt, blk, "parameters"), ln = 0;
     if (bp >= 0 && (nt_kind(nt, bp) != NK_BlockParametersNode || nt_ref(nt, bp, "parameters") >= 0 ||
-                    (nt_arr(nt, bp, "locals", &ln), ln > 0))) return;
+                    (nt_arr(nt, bp, "locals", &ln), ln > 0))) return -1;
     /* (a return or break in it leaves the call as written, as before) */
-    if (own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) return;
+    if (own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) return -1;
     size = ast_builtin_lambda(nt, blk);
   }
   int *ma = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac - 1 : 1));
   int *pre = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac : 1));
-  if (!ma || !pre) { free(ma); free(pre); return; }
+  if (!ma || !pre) { free(ma); free(pre); return -1; }
   /* to_enum takes its argument values when it is called: an argument that
      is not a literal is passed, in order, to a lambda called there, whose
      parameter the generator reads. A parameter is new for each call, so
      enumerators made from one site in a loop keep their own values. */
   int npre = 0, *preargs = pre, *lamreq = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac : 1));
-  if (!lamreq) { free(ma); free(pre); return; }
+  if (!lamreq) { free(ma); free(pre); return -1; }
   for (int j = 1; j < ac; j++) {
     NodeKind ak = nt_kind(nt, av0[j]);
     if (ak == NK_SymbolNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_NilNode ||
@@ -793,7 +789,8 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
   int iblk = nt_new_node(nt, "BlockNode");
   nt_node_set_ref(nt, iblk, "parameters", ibp);
   nt_node_set_ref(nt, iblk, "body", ast_stmts(nt, &step, 1));
-  int mcall = ast_call(nt, ast_lvar_read(nt, "__self"), mname, ac > 1 ? ast_args(nt, ma, ac - 1) : -1);
+  nt_node_set_str(nt, iblk, "enum_tramp", "1");   /* (the method reads the arity and parameters of the block each is given) */
+  int mcall = ast_call(nt, walked, mname, ac > 1 ? ast_args(nt, ma, ac - 1) : -1);
   /* to_enum reaches a private method of the module */
   nt_node_set_int(nt, mcall, "ignore_visibility", 1);
   free(ma);
@@ -828,8 +825,22 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
     nt_node_set_ref(nt, id, "arguments", ast_args(nt, preargs, npre));
     nt_node_set_ref(nt, id, "block", -1);
   }
+  int made = npre == 0 ? id : en;
   free(lamreq);
   free(pre);
+  return made;
+}
+static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
+  if (id < 0) return;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) own_enum_to_enum(nt, _ch, mname); }
+  if (nt_kind(nt, id) != NK_CallNode) return;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for"))) return;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !nt_name_is(nt, recv, SYM_U_SELF)) return;
+  int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+  if (ac < 1 || nt_kind(nt, av0[0]) != NK_SymbolNode || !sp_streq(nt_str(nt, av0[0], "value"), mname)) return;
+  own_enum_rewrite(nt, id, mname, ast_lvar_read(nt, "__self"), -1);
 }
 static int own_enum_generic(NodeTable *nt, BiRoots *br, int def, const char *cls) {
   int copy = nt_clone_subtree(nt, def);

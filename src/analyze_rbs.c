@@ -164,6 +164,10 @@ static TyKind seed_union_type(Compiler *c, const char *list, int *nilable_out, i
   return TY_UNKNOWN;
 }
 
+/* A nested array declares an Array for strict checks without pinning the
+   representation chosen by narrow_object_arrays. Other unpinned types use 1. */
+enum { SEED_UNPINNED_TABLE = 2 };
+
 static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, int *unpinned_out) {
   if (nilable_out) *nilable_out = 0;
   if (unpinned_out) *unpinned_out = 0;
@@ -213,7 +217,7 @@ static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, in
   /* Nor is a nested table (`Array[Array[Float]]`): see seed_nested_array_req.
      The slot keeps its inferred type, and the signature's other types still
      pin. */
-  if (seed_nested_array_req(buf)) { if (unpinned_out) *unpinned_out = 1; return TY_UNKNOWN; }
+  if (seed_nested_array_req(buf)) { if (unpinned_out) *unpinned_out = SEED_UNPINNED_TABLE; return TY_UNKNOWN; }
   if (!strncmp(buf, "obj_", 4)) {
     /* the full seed matcher, not a bare table lookup: an obj_ token names a
        class the same way a `class` seed line does (module-nested leaf,
@@ -267,8 +271,7 @@ static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, in
    handed out would leave codegen with no arm -- so the ivar seed arm records
    it as a request the pass answers, and every other arm drops it as before
    (#4444). Answers the element class, or -1 for any other token. */
-/* `Array[Array[Integer]]` / `Array[Array[Float]]` arrive as int_array_array /
-   float_array_array. Like obj_X_ptr_array they name a kind only
+/* Nested Integer, Float and String arrays arrive as *_array_array. Like obj_X_ptr_array they name a kind only
    narrow_object_arrays produces, so they are requests rather than pins -- and
    here the distinction is not a nicety. parse_seed_type would have to answer
    TY_POLY_ARRAY for them (the tags map to no scalar kind), which PINS the ivar,
@@ -279,6 +282,7 @@ static int seed_nested_array_req(const char *tok) {
   if (!tok) return 0;
   if (sp_streq(tok, "int_array_array"))   return SEED_OA_INT_TABLE;
   if (sp_streq(tok, "float_array_array")) return SEED_OA_FLT_TABLE;
+  if (sp_streq(tok, "str_array_array"))   return SEED_OA_STR_TABLE;
   return 0;
 }
 
@@ -1658,8 +1662,9 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
                          const char *where, const char *head, int from_rbs, int replay) {
   if (!s) return;
   if (ret_tok && sp_streq(ret_tok, "-void")) s->ret_rbs_void = 1;
-  int ret_nilable = 0;
-  TyKind rt0 = parse_seed_type(c, ret_tok, &ret_nilable, NULL);
+  int ret_nilable = 0, ret_unpinned = 0;
+  TyKind rt0 = parse_seed_type(c, ret_tok, &ret_nilable, &ret_unpinned);
+  if (ret_unpinned == SEED_UNPINNED_TABLE) s->ret_rbs_parsed_type = TY_POLY_ARRAY;
   TyKind rt = seed_slot_type(c, rt0, s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
   if (rt != TY_UNKNOWN) {
@@ -1735,8 +1740,13 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
        argument (desugar_param_default_assigns_local_at), which the declared
        type does not hold: pinned, the default never ran. */
     if (s->pdefault && pdl_is_absent_marker(c->nt, s->pdefault[slot])) continue;
-    int param_nilable = 0;
-    TyKind pt0 = parse_seed_type(c, field, &param_nilable, NULL);
+    int param_nilable = 0, param_unpinned = 0;
+    TyKind pt0 = parse_seed_type(c, field, &param_nilable, &param_unpinned);
+    if (param_unpinned == SEED_UNPINNED_TABLE) {
+      LocalVar *lv = scope_local(s, s->pnames[slot]);
+      if (lv) lv->rbs_parsed_type = TY_POLY_ARRAY;
+      continue;
+    }
     TyKind pt = seed_slot_type(c, pt0, s, slot, NULL);
     int box_kind = pt == TY_POLY && pt0 != TY_POLY ? (ty_is_array(pt0) ? 1 : ty_is_string(pt0) ? 3 : 0) : 0;
     /* `nil` types a parameter that only ever holds nil. No C slot kind
@@ -2009,6 +2019,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
     snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
     int idx = comp_ivar_intern(&c->classes[cur_ci], ivn, IVS_INST);
     c->classes[cur_ci].ivar_oa_seed[idx] = nreq ? nreq : oac + 1;
+    if (nreq) class_record_rbs_ivar(&c->classes[cur_ci], ivn, TY_POLY, TY_POLY_ARRAY, 0);
     /* `@t = []` under a nested seed: the empty literal's default kind is
        the int array, which would type the ivar as one and keep it out of
        the narrowing pass altogether. The seed says the literal is the
@@ -3300,8 +3311,7 @@ static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
       if (slot == TY_TIME && comp_ary_is_time(c, cv)) return 1;
     }
   }
-  if (slot == TY_POLY_ARRAY &&
-      (ty_is_prim_array(val)))
+  if (slot == TY_POLY_ARRAY && (ty_is_prim_array(val) || ty_is_row_table(val)))
     return 1;
   if (slot == TY_STR_POLY_HASH && (val == TY_STR_STR_HASH || val == TY_STR_INT_HASH))
     return 1;
@@ -3920,8 +3930,12 @@ static void check_param_reassign_contradictions(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     if (!nm || v < 0 || !sc || sc->def_node < 0) continue;
     LocalVar *lv = scope_local(sc, nm);
-    if (!lv || !lv->is_param || !lv->rbs_seeded) continue;
+    if (!lv || !lv->is_param) continue;
     TyKind slot = lv->rbs_type != TY_UNKNOWN ? lv->rbs_type : lv->type;
+    if (!lv->rbs_seeded) {
+      if (lv->rbs_parsed_type != TY_POLY_ARRAY) continue;
+      slot = lv->rbs_parsed_type;
+    }
     for (int d = 0; d < 32; d++) {
       NodeKind vk = nt_kind(nt, v);
       if (vk != NK_InstanceVariableWriteNode && vk != NK_LocalVariableWriteNode &&
@@ -4373,6 +4387,7 @@ void check_rbs_obj_array_seeds(Compiler *c) {
       /* promote: rows of the Integers the program boxes answer the request in the boxed table */
       if (req == SEED_OA_INT_TABLE)      { if (got == TY_INT_ARRAY_ARRAY || cl->ivar_oa_conflict[iv] == 2) continue; asked = "Array[Integer]"; }
       else if (req == SEED_OA_FLT_TABLE) { if (got == TY_FLOAT_ARRAY_ARRAY) continue; asked = "Array[Float]"; }
+      else if (req == SEED_OA_STR_TABLE) { if (got == TY_STR_ARRAY_ARRAY) continue; asked = "Array[String]"; }
       else {
         if (ty_is_obj_array(got)) continue;
         int want = req - 1;

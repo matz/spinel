@@ -25,8 +25,8 @@
 #include <stdlib.h>
 #include <stdarg.h>   /* sp_sprintf */
 #include <unistd.h>
-#include <pwd.h>     /* getpwnam for File.expand_path("~user") */
 #include "sp_alloc.h"   /* sp_str_alloc / sp_str_set_len / sp_raise_cls */
+#include "sp_userdb.h"  /* sp_userdb_user for File.expand_path("~user") */
 #include "sp_array.h"   /* sp_StrArray for Dir.glob */
 #include "sp_hash.h"    /* sp_StrIntHash for Dir.glob(sort: false) */
 #include <dirent.h>
@@ -292,7 +292,7 @@ int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
    as CRuby expands it, with *rest at the path after the name; ArgumentError
    for a user it has not. NULL when p is not of that form ("~", "~/x", a
    name with no tilde). Windows has no passwd database: NULL there. */
-static const char *sp_file_tilde_home(const char *p, const char **rest) {
+static char *sp_file_tilde_home(const char *p, const char **rest) {
 #if defined(_WIN32)
   (void)p; (void)rest;
   return NULL;
@@ -303,10 +303,14 @@ static const char *sp_file_tilde_home(const char *p, const char **rest) {
   size_t m = n < sizeof user ? n : sizeof user - 1;
   memcpy(user, p + 1, m);
   user[m] = 0;
-  struct passwd *pw = getpwnam(user);
-  if (!pw) sp_raise_cls("ArgumentError", sp_sprintf("user %s doesn't exist", user));
+  struct passwd pw;
+  char *buf = sp_userdb_user(user, &pw);
+  if (!buf) sp_raise_cls("ArgumentError", sp_sprintf("user %s doesn't exist", user));
   *rest = p + 1 + n;
-  return pw->pw_dir;
+  char *home = strdup(pw.pw_dir ? pw.pw_dir : "");
+  free(buf);
+  if (!home) sp_oom_die();
+  return home;
 #endif
 }
 
@@ -391,7 +395,8 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
      allocated. */
   const char *parts[5] = { NULL, NULL, NULL, NULL, NULL };
   char *cwd = NULL;
-  const char *urest, *uhome = tilde ? sp_file_tilde_home(path, &urest) : NULL;
+  const char *urest;
+  char *uhome = tilde ? sp_file_tilde_home(path, &urest) : NULL;   /* (malloc'd; the base's below) */
   if (uhome) {   /* ~user */
     parts[0] = uhome; parts[1] = urest;
   }
@@ -407,9 +412,10 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   }
   else {
     if (base && base[0]) {
-      const char *brest, *bhome = tilde ? sp_file_tilde_home(base, &brest) : NULL;
-      if (bhome) {   /* ~user */
-        parts[0] = bhome; parts[1] = brest;
+      const char *brest;
+      if (tilde) uhome = sp_file_tilde_home(base, &brest);
+      if (uhome) {   /* ~user */
+        parts[0] = uhome; parts[1] = brest;
       }
       else if (tilde && base[0] == '~' && (base[1] == '\0' || base[1] == '/')) {
         parts[0] = home; parts[1] = base + 1;
@@ -434,6 +440,7 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   }
   char *raw = sp_file_path_cat(parts, 5);
   free(cwd);
+  free(uhome);
 
 #if defined(_WIN32)
   /* "/x" is the current drive's (or share's): Windows has no root above
@@ -5897,10 +5904,15 @@ sp_bool sp_dir_empty(const char *path) {SP_GC_ROOT_STR(path);
 }
 const char *sp_dir_home_user(const char *user) {SP_GC_ROOT_STR(user);
   if (!user || !*user) return sp_dir_home();
-  struct passwd *pw = getpwnam(user);
-  if (!pw || !pw->pw_dir)
+  struct passwd pw;
+  char *buf = sp_userdb_user(user, &pw);
+  if (!buf || !pw.pw_dir) {
+    free(buf);
     sp_raise_cls("ArgumentError", sp_sprintf("user %s doesn't exist", user));
-  return sp_str_dup_external(pw->pw_dir);
+  }
+  const char *home = sp_str_dup_external(pw.pw_dir);
+  free(buf);
+  return home;
 }
 sp_StrArray *sp_dir_children(const char *path) {SP_GC_ROOT_STR(path); return sp_dir_entries_impl(path, 1); }
 /* Dir.entries / Dir.children with an encoding: keyword, the form Find.find

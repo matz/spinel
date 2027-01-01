@@ -1,0 +1,66 @@
+[:exit, 0]
+[:exit, 4]
+[:exit, 1]
+[:exit, 0]
+Float
+0
+0
+Float
+[NoMethodError, "private method 'exit' called for an instance of R"]
+[NoMethodError, "private method 'rand' called for an instance of R"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:exit, 0]
+[:exit, 4]
+[:exit, 1]
+[:exit, 0]
+Float
+0
+0
+Float
+[NoMethodError, "private method 'exit' called for an instance of Integer"]
+[NoMethodError, "private method 'rand' called for an instance of Integer"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:exit, 0]
+[:exit, 4]
+[:exit, 1]
+[:exit, 0]
+Float
+0
+0
+Float
+[NoMethodError, "private method 'exit' called for an instance of String"]
+[NoMethodError, "private method 'rand' called for an instance of String"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:exit, 0]
+[:exit, 4]
+[:exit, 1]
+[:exit, 0]
+Float
+0
+0
+Float
+[NoMethodError, "private method 'exit' called for nil"]
+[NoMethodError, "private method 'rand' called for nil"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:exit, 0]
+[:exit, 4]
+[:exit, 1]
+[:exit, 0]
+Float
+0
+0
+Float
+[NoMethodError, "private method 'exit' called for an instance of Array"]
+[NoMethodError, "private method 'rand' called for an instance of Array"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+true
+true
+false
+Float
+Float
+Float

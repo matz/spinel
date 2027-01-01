@@ -3817,8 +3817,10 @@ static const LowerRow lower_rows[] = {
     "__enumw_select", "builtins/enumerator" },
   { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_sum0", "builtins/enumerator" },
-  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS | LR_NO_SPLAT, 0, 0, 0,
     "__enumw_sum1", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sum_splat", "builtins/enumerator" },
   /* a Proc or a Method for the pattern of a query is called with each
      element (Proc#===, Method#===) */
   { LR_QUANT_CALLABLE, "any?", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, 0,
@@ -4807,3 +4809,11 @@ int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
 
 #include "../lib/sp_cruby_consts.h"
 int is_cruby_scoped_const(const char *nm) { return sp_cruby_scoped_const_p(nm); }
+
+int poly_splat_keyed(const char *name) {
+  static const char *const splat_keyed[] = {
+    "slice", "values_at", "fetch_values", "dig", "except", "delete", "start_with?", "end_with?", NULL };
+  if (is_line_read(name)) return 1;
+  for (int k = 0; name && splat_keyed[k]; k++) if (sp_streq(name, splat_keyed[k])) return 1;
+  return 0;
+}

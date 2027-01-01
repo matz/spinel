@@ -27,7 +27,8 @@
 #include "sp_kernel_private.h"
 #include "sp_cruby_consts.h"
 #if !defined(__wasi__) && !defined(_WIN32) && !defined(__NEWLIB__)
-#include <grp.h>   /* initgroups, getgrnam */
+#include <grp.h>   /* initgroups */
+#include "sp_userdb.h"
 #endif
 
 /* Object conversion probing helpers (used exclusively within sp_poly_cold.c). */
@@ -4580,9 +4581,11 @@ static gid_t sp_process_gid_arg(sp_RbVal v) {
   if (name) {
     SP_GC_ROOT_STR(name);
     if (memchr(name, 0, sp_str_byte_len(name))) sp_raise_cls("ArgumentError", SPL("string contains null byte"));
-    struct group *g = getgrnam(name);
-    if (!g) sp_raise_cls("ArgumentError", sp_sprintf("can't find group for %s", name));
-    return g->gr_gid;
+    struct group g;
+    char *buf = sp_userdb_group(name, &g);
+    if (!buf) sp_raise_cls("ArgumentError", sp_sprintf("can't find group for %s", name));
+    free(buf);
+    return g.gr_gid;
   }
   if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long'");
   long long n = sp_poly_to_int_arg(v);

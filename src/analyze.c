@@ -31321,8 +31321,7 @@ static int psb_arm(const VpLeaf *leaf, void *ud) {
 }
 /* Per-Compiler cached indexes for psb_collect, rebuilt once per AST/scope
    shape and freed in comp_free:
-   - pip: iterator first-block-params sorted by (scope, name, call) for O(log n)
-     lookup on local reads (replaces global g_pip + linear scan).
+   - pip: bindings sorted by (scope or class, name, call) for O(log n) lookup.
    - pmu: container mutation calls sorted by (recv_kind, name, call) for O(log n)
      lookup in psb_mutations (replaces global g_pmu).
    - untraced_ivars / untraced_attrs / any_dyn_ivar_set: precomputed sets from
@@ -31409,6 +31408,10 @@ typedef struct { const NodeTable *nt; Compiler *c; struct PsbIndex *ix; int call
 static void psb_bind_add(const PsbBinder *b, int node, int prefix, int rest) {
   const char *vn = nt_str(b->nt, node, "name");
   int sc = psb_node_scope(b->c, node);
+  /* An instance variable can be read in a different method. Its @
+     prefix keeps class keys distinct from local names in the same index. */
+  if (sc >= 0 && nt_kind(b->nt, node) == NK_InstanceVariableTargetNode)
+    sc = b->c->scopes[sc].class_id;
   if (!vn || sc < 0 || prefix < 0) return;
   SP_VEC_ENSURE(b->ix->pip, b->ix->pip_cap, b->ix->pip_n + 1, 256);
   b->ix->pip[b->ix->pip_n++] = (PsbIterParam){ sc, vn, b->call, b->src, prefix, rest, b->kind };
@@ -31418,6 +31421,7 @@ static void psb_bind(const PsbBinder *b, int node, int prefix) {
   const NodeTable *nt = b->nt;
   switch (nt_kind(nt, node)) {
   case NK_RequiredParameterNode: case NK_OptionalParameterNode: case NK_LocalVariableTargetNode:
+  case NK_InstanceVariableTargetNode:
     psb_bind_add(b, node, prefix, 0);
     return;
   case NK_MultiTargetNode: case NK_MultiWriteNode: {
@@ -32035,6 +32039,7 @@ static void psb_collect_member(Compiler *c, const char *vn, int cls, int elems, 
     }
 }
 
+static void psb_collect_bindings(Compiler *c, int si, const char *vn, int elems, PsbSyms *s, int depth);
 /* The Symbols instance variable vn of class cls can hold: what the class's methods write to it (`@h = h` of an
    initialize, whose parameter is what `new` passes), and any Symbol where something else writes it */
 static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
@@ -32043,6 +32048,7 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
   if (!s->spec && !s->part && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
   psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, elems, s, depth);
   psb_collect_member(c, vn, cls, elems, s, depth);
+  psb_collect_bindings(c, cls, vn, elems, s, depth);
   int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
   for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
     int w = ivw_shared_node(r);
@@ -32131,6 +32137,24 @@ static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, Psb
   default: return;
   }
 }
+static void psb_collect_bindings(Compiler *c, int si, const char *vn, int elems, PsbSyms *s, int depth) {
+  struct PsbIndex *ix = psb_idx(c);
+  int lo = 0, hi = ix->pip_n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (ix->pip[mid].scope < si || (ix->pip[mid].scope == si && strcmp(ix->pip[mid].name, vn) < 0)) lo = mid + 1;
+    else hi = mid;
+  }
+  int np = 0;
+  while (lo + np < ix->pip_n && ix->pip[lo + np].scope == si && sp_streq(ix->pip[lo + np].name, vn)) np++;
+  if (np > 0) {
+    /* (a copy: the walk may rebuild the index) */
+    PsbIterParam pbuf[16], *ps = np <= 16 ? pbuf : sp_xmalloc(sizeof *ps * (size_t)np);
+    memcpy(ps, ix->pip + lo, sizeof *ps * (size_t)np);
+    for (int i = 0; i < np; i++) psb_collect_bound(c, &ps[i], elems, s, depth);
+    if (ps != pbuf) free(ps);
+  }
+}
 /* ...the local variable node reads (or writes with `||=`): what its writes, an iterator over a container of them and a
    call's argument give it */
 static void psb_collect_local(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
@@ -32156,22 +32180,7 @@ static void psb_collect_local(Compiler *c, int node, int elems, PsbSyms *s, int 
   psb_mutations(c, NK_LocalVariableReadNode, vn, si, 0, elems, s, depth);
   /* a block's or lambda's parameter, a multiple assignment's target and a for's variable hold a part of another
      value: `syms.each { |s| m(&s) }`, `h.each { |k, v| m(&v) }`, `for s in syms; m(&s); end` */
-  { struct PsbIndex *ix = psb_idx(c);
-    int lo = 0, hi = ix->pip_n;
-    while (lo < hi) {
-      int mid = lo + (hi - lo) / 2;
-      if (ix->pip[mid].scope < si || (ix->pip[mid].scope == si && strcmp(ix->pip[mid].name, vn) < 0)) lo = mid + 1;
-      else hi = mid;
-    }
-    int np = 0;
-    while (lo + np < ix->pip_n && ix->pip[lo + np].scope == si && sp_streq(ix->pip[lo + np].name, vn)) np++;
-    if (np > 0) {
-      /* (a copy: the walk may rebuild the index) */
-      PsbIterParam pbuf[16], *ps = np <= 16 ? pbuf : sp_xmalloc(sizeof *ps * (size_t)np);
-      memcpy(ps, ix->pip + lo, sizeof *ps * (size_t)np);
-      for (int i = 0; i < np; i++) psb_collect_bound(c, &ps[i], elems, s, depth);
-      if (ps != pbuf) free(ps);
-    } }
+  psb_collect_bindings(c, si, vn, elems, s, depth);
   psb_param_args(c, node, vn, elems, s, depth);
 }
 /* ...the global or class variable `name`: what every write of the name gives it */

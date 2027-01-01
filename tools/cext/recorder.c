@@ -345,6 +345,10 @@ int rb_const_defined(VALUE value,ID id) {
     Binding *b=binding(rb_cObject,name);
     return b && owner(b->value,"rb_const_defined")->builtin;
 }
+st_index_t rb_memhash(const void *p, long len) {
+    if (len < 0) refuse("rb_memhash", "negative length");
+    return st_hash(p, (size_t)len, 0);
+}
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
 VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {

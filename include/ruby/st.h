@@ -9,6 +9,10 @@
  * reading words in the host's byte order as CRuby does. */
 typedef uintptr_t st_data_t;
 typedef st_data_t st_index_t;
+#ifdef __cplusplus
+extern "C"
+#endif
+st_index_t rb_memhash(const void *, long);
 /* what an rb_hash_foreach callback answers */
 enum st_retval { ST_CONTINUE, ST_STOP, ST_DELETE, ST_CHECK, ST_REPLACE };
 

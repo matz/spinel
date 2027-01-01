@@ -22926,12 +22926,22 @@ static int builtin_word_bits_at(Compiler *c, int node, int k, const char *m) {
   if (v >= 0) return core_bit_of_vis(v);
   return elab_vis_words_all_after(c, k, m, p) ? 0 : last;
 }
+/* See call_plan.h. */
+const char *cplan_near_builtin(Compiler *c, int ci) {
+  for (int k = ci, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (ki->enclosing_class < 0 && (ki->is_builtin_const ||
+                                    (core_class_ancestors(ki->name) && comp_builtin_class_named(c, ki->name) == k)))
+      return ki->name;
+  }
+  return NULL;
+}
 /* The builtin class whose ancestors class ci's own chain goes on in: a reopened builtin on it, or the builtin at its
    root. NULL where none is known, or where a class, or a module one includes, ahead of it gives m a visibility. */
 static const char *builtin_chain_start(Compiler *c, int ci, const char *m) {
   for (int k = ci, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     const ClassInfo *ki = &c->classes[k];
-    if (ki->is_builtin_const && ki->enclosing_class < 0) return ki->name;
+    if (cplan_near_builtin(c, k) == ki->name) return ki->name;
     if (refl_builtin_vis_in(c, k, m, 0, 1, NULL, NULL)) return NULL;
   }
   const char *root = refl_builtin_root(c, ci);
@@ -22967,9 +22977,8 @@ static int mixin_reopen_bits(Compiler *c, int id, int cid, const char *qm) {
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses && !c->classes[k].is_builtin_const; k = c->classes[k].parent, g++)
     if (refl_explicit_vis(&c->classes[k], qm)) return -1;
   /* (a builtin on the chain first: its own method of the name, Array's map, comes ahead of a module the class includes) */
-  int k = cid;
-  while (k >= 0 && !c->classes[k].is_builtin_const) k = c->classes[k].parent;
-  const char *bn = k >= 0 ? c->classes[k].name : refl_builtin_root(c, cid);
+  const char *bn = cplan_near_builtin(c, cid);
+  if (!bn) bn = refl_builtin_root(c, cid);
   if (bn && *bn && core_method_vis(bn, qm, 1, NULL) > 0) return builtin_ancestor_word_bits(c, id, -1, bn, qm);
   if (!cplan_mixin_name(c, cid, qm)) return -1;
   return builtin_ancestor_word_bits(c, id, -1, name_is_enumerable_module_method(qm) ? "Enumerable" : "Comparable", qm);

@@ -10471,16 +10471,21 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     /* (a builtin module the class or one above it includes: its methods, by the runtime's table, past the program's
        own and Kernel's rows, for a name the run time gives) */
     static const char *const refl_bmods[] = { "Comparable", "Enumerable", NULL };
-    const char *root = refl_builtin_root(c, k), *ranc = root && *root ? core_class_ancestors(root) : NULL;
+    const char *root = refl_builtin_root(c, k), *near = cplan_near_builtin(c, k);
+    if (!near) near = root;
+    const char *ranc = near && *near ? core_class_ancestors(near) : NULL;
+    int behind = 0;
     for (int q = 0; refl_bmods[q]; q++) {
       int inc = 0;
-      /* (one the builtin root includes already stays behind the root: Array's own map, below) */
-      if (ranc && core_ancestry_contains(ranc, refl_bmods[q])) continue;
+      /* (one the nearest builtin class includes already stays behind it: Array's own map, below) */
+      int held = ranc && core_ancestry_contains(ranc, refl_bmods[q]);
+      if (held && near == root) continue;
       for (int u = k, n = 0; !inc && u >= 0 && u < c->nclasses && n < c->nclasses; u = c->classes[u].parent, n++) {
         inc = q == 0 ? comp_comparable_reaches(c, u) : comp_enum_reaches(c, u);
         if (u == c->classes[u].parent) break;
       }
       if (!inc) continue;
+      if (held) { behind = 1; continue; }
       nrows += refl_md_builtin_anc_rows(c, k, refl_bmods[q], 1, &asked, only, callers, ncallers, &rows);
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
                         "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
@@ -10500,8 +10505,14 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       }
     }
     /* (a reopened builtin's own ancestors, which are not its root: the tail reads CRuby's table for it) */
-    if (!root && c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0 && core_class_ancestors(c->classes[k].name))
-      nrows += refl_md_builtin_anc_rows(c, k, c->classes[k].name, 1, &asked, only, callers, ncallers, &rows);
+    if (near != root && ranc && (behind || (!root && near == c->classes[k].name))) {
+      nrows += refl_md_builtin_anc_rows(c, k, near, 1, &asked, only, callers, ncallers, &rows);
+      if (behind) {
+        buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
+                          "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", near);
+        nrows++;
+      }
+    }
     nrows += refl_md_ends(c, k, &rows);
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);

@@ -4523,6 +4523,9 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
    whether a program entry determined it, including visibility edits. */
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
+/* The name of the nearest builtin class on class ci's chain, ci itself first: a reopened one, or one a package
+   defines (Set). NULL for none. */
+const char *cplan_near_builtin(Compiler *c, int ci);
 int cplan_enum_subs_edited(Compiler *c);   /* does the program change Enumerator's, Enumerable's or its subclasses' methods */
 int cplan_enum_subs_hide(Compiler *c);     /* ...in a way that may take away or hide one of their methods */
 int cplan_respond_to_enum_split(Compiler *c, int id, TyKind rt, const char *qm, int argc, int base, int ans[5]);   /* respond_to? read from an Enumerator's subclass flags */

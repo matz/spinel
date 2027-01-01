@@ -20,3 +20,20 @@
 [:max_by, true, false]
 [Complex, false, false]
 [Rational, true, true]
+[:map, Array, true, false]
+[:map, Row, true, false]
+[:map, Row2, true, false]
+[:min_by, Array, false, true]
+[:min_by, Row, false, true]
+[:min_by, Row2, false, true]
+[:min_by, Set, false, true]
+[:min_by, Tags, false, true]
+[:to_set, Array, false, true]
+[:to_set, Row, false, true]
+[:to_set, Row2, false, true]
+[:to_set, Set, true, false]
+[:to_set, Tags, true, false]
+true
+true
+false
+[[true, true], [true, false]]

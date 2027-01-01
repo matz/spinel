@@ -71859,15 +71859,15 @@ static void od_block_operand(NodeTable *nt, int id, int blk, int has_body, const
   }
   st[(*ns)++] = pr;
 }
-/* Has the program a method of this name of its own: a def, an alias, or an alias_method or define_method of the literal
-   name? */
+/* Has the program a method of this name of its own: a def, an alias, or an alias_method, define_method or
+   define_singleton_method of the literal name? */
 static int od_binds_name(const NodeTable *nt, int n0, const char *name) {
   if (program_defines_name(nt, n0, name)) return 1;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
     const char *nw = id < n0 ? sym_or_str_literal(nt, nt_ref(nt, id, "new_name")) : NULL;
     if (nw && sp_streq(nw, name)) return 1;
   }
-  static const char *const makers[] = { "alias_method", "define_method", NULL };
+  static const char *const makers[] = { "alias_method", "define_method", "define_singleton_method", NULL };
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = id < n0 ? nt_str(nt, id, "name") : NULL;
     int an = 0, k = 0;

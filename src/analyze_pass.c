@@ -39377,8 +39377,11 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
     return cs_type_params_site(c, recv, argv, argc);
   /* A parenthesized value (`(t = expr; lambda { |x| x.send(t) }).call(v)`,
      which a computed Symbol's `.to_proc` becomes): the literal in its value
-     position. Left untyped, the parameter took the Integer default. */
-  if (nt_kind(nt, recv) == NK_ParenthesesNode) {
+     position. Left untyped, the parameter took the Integer default. A write
+     called where it stands (`(f = ->(s) { }).call(v)`) is the literal it
+     writes; its parentheses may be gone by now. */
+  if (rk == NK_ParenthesesNode || rk == NK_LocalVariableWriteNode ||
+      rk == NK_InstanceVariableWriteNode || rk == NK_GlobalVariableWriteNode) {
     if (depth > 4) return 0;
     CsProcArms a = { c, recv, argv, argc, depth, 0 };
     for_each_value_position(nt, recv, VPS_ALL, cs_proc_arm, &a);

@@ -1680,7 +1680,8 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   int body = nt_ref(nt, def, "body"), np = 0, nk = 0, blk0 = e->blk;
   CtVal pv[CT_ARGS], kv[CT_ARGS];
   const char *kn[CT_ARGS];
-  int passed = ct_block_passed(nt, e, call);
+  int given = e->give_blk - 1, passed = given >= 0 ? given : ct_block_passed(nt, e, call);
+  e->give_blk = 0;
   if (!ct_step(e) || e->depth >= CT_MACRO_DEPTH || (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) ||
       !(nt_kind(nt, call) == NK_ForwardingSuperNode ? ct_zsuper_values(nt, e, pv, &np, kn, kv, &nk) : ct_call_values(nt, e, call, pv, &np, kn, kv, &nk)))
     return 0;
@@ -1700,6 +1701,7 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   e->frames[f].def = def;
   e->frames[f].call = call;
   e->frames[f].blk = passed;
+  e->frames[f].blk_call = given >= 0 ? call : -1;
   e->frames[f].parent = e->depth ? caller : -1;
   e->frames[f].loc = NULL;
   e->frames[f].nloc = 0;
@@ -2056,6 +2058,8 @@ static int ct_names_add(Mv m, int splat, int attr, char ***v, int *n, int *cap) 
   }
   return 1;
 }
+/* A visibility word's one argument, or the one a splat gives (`*[[:a, :b]]`), may be an Array of the names. */
+static Mv ct_lone_names(Mv m, int splat) { return splat && m.k == MV_ARR && m.n == 1 && m.a[0].k == MV_ARR ? m.a[0] : m; }
 /* The names the arguments of `call`, an attr_* call (attr, ct_names_add) or a visibility word, give, a splat's Array
    (`attr_reader(*names)`) spelled out: an array of *n of them, NULL where one is not known. A bare super gives the
    parameters of the def that runs, as they stand. */
@@ -2074,17 +2078,17 @@ static char **ct_word_names(const NodeTable *nt, CtEnv *e, int call, int attr, i
       for (int i = 0; i < pn + (a == 1 && rest >= 0) && ok; i++) {
         const char *nm = nt_str(nt, i < pn ? pv[i] : rest, "name");
         const CtVal *x = nm ? ct_lookup(e, nm) : NULL;
-        ok = x && x->k == CT_VALUE && !x->stale && ct_names_add(x->mv, i == pn, attr, &v, n, &cap);
+        ok = x && x->k == CT_VALUE && !x->stale && ct_names_add(attr == 2 && i == pn && !*n ? ct_lone_names(x->mv, 1) : x->mv, i == pn || (attr == 2 && pn == 1 && rest < 0 && x->mv.k == MV_ARR), attr, &v, n, &cap);
       }
     }
   }
   else {
     const int *av = nt_call_args(nt, call, &argc);
     for (int i = 0; i < argc && ok; i++) {
-      int splat = nt_kind(nt, av[i]) == NK_SplatNode;
+      int splat = nt_kind(nt, av[i]) == NK_SplatNode, alone = argc == 1 && attr == 2;
       Mv m;
       ok = (splat || !nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) &&
-           ct_value(nt, e, splat ? nt_ref(nt, av[i], "expression") : av[i], &m) && ct_names_add(m, splat, attr, &v, n, &cap);
+           ct_value(nt, e, splat ? nt_ref(nt, av[i], "expression") : av[i], &m) && ct_names_add(alone ? ct_lone_names(m, splat) : m, splat || (alone && m.k == MV_ARR), attr, &v, n, &cap);
     }
   }
   if (ok) return v;
@@ -2159,6 +2163,9 @@ static int ct_exec_super(const NodeTable *nt, CtEnv *e, int call) {
     f->name = v[0];
     f->block = blk;
     f->passed = 1;
+    int at = e->frame;
+    while (e->frames[at].blk_call < 0 && e->frames[at].blk == blk && e->frames[at].parent >= 0) at = e->frames[at].parent;
+    if (e->frames[at].blk_call >= 0) { f->passed = 2; f->site = e->frames[at].blk_call; f->frame = e->frames[at].parent; }
     free(v);
     return 1;
   }
@@ -2244,10 +2251,14 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   }
   if (lam) { blk = -1; argc = 2; }
   /* another macro on self: what its frame does, this one does */
-  if (e->self_macro && name && (blk < 0 || (e->more && ct_block_passed(nt, e, call) > -2)) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) {
+  /* (a macro's own block literal to the class's own define_method: the super there hands it on) */
+  int give = e->self_macro && e->depth && !e->blk && argc == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_define_method_name(name) &&
+             !nt_int(nt, call, "define_method_name", 0);
+  if (e->self_macro && name && (blk < 0 || give || (e->more && ct_block_passed(nt, e, call) > -2)) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) {
     int def = e->self_macro(e->host, name);
     if (def >= 0) {
       ct_env_relied(e, name);
+      if (give) e->give_blk = blk + 1;
       int nfx0 = e->nfx, ok = ct_run_macro(nt, e, call, def), defines = 0, left = 0;
       for (int i = nfx0; ok && i < e->nfx; i++) {
         left |= e->fx[i].k == CT_FX_RESIDUAL;
@@ -2912,10 +2923,38 @@ static void ct_shown(CtEnv *e, Mv m, int depth) {
   if ((m.k != MV_ARR && m.k != MV_HASH) || depth > 16) return;
   for (int i = 0, n = (m.k == MV_HASH ? 2 : 1) * m.n; i < n; i++) ct_shown(e, m.a[i], depth + 1);
 }
+static int ct_prints_known(const NodeTable *nt, CtEnv *e, int id);
+/* ...for each entry of an Array it knows (`names.each { |n| puts n }`) */
+static int ct_prints_each(const NodeTable *nt, CtEnv *e, int id) {
+  int blk = nt_ref(nt, id, "block"), bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  int ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, body = ps >= 0 ? nt_ref(nt, blk, "body") : -1, rn = 0, sn = 0, an = 0, more = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL, *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
+  const char *pn = rn == 1 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
+  static const char *const other[] = { "optionals", "keywords", "posts" };
+  for (int i = 0; ps >= 0 && i < 3; i++) { int n = 0; nt_arr(nt, ps, other[i], &n); more += n; }
+  if (bp >= 0) { int n = 0; nt_arr(nt, bp, "locals", &n); more += n; }
+  ct_args(nt, id, &an);
+  Mv arr;
+  if (!pn || !sn || an || more || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 || nt_ref(nt, ps, "block") >= 0 || nt_safe_nav(nt, id) ||
+      ct_lookup(e, pn) || !ct_value(nt, e, nt_ref(nt, id, "receiver"), &arr) || arr.k != MV_ARR || arr.n > 64) return 0;
+  int ok = 1, nloc = e->nloc;
+  e->blk++;
+  for (int i = 0; i < arr.n && ok; i++) {
+    CtVal v; memset(&v, 0, sizeof v);
+    v.mv = arr.a[i];
+    ok = ct_env_set(e, pn, ct_element_val(v));
+    for (int j = 0; j < sn && ok; j++) ok = ct_step(e) && ct_prints_known(nt, e, ss[j]);
+  }
+  e->blk--;
+  ct_drop_locals(e, nloc);
+  if (ok) ct_env_ran(e, "Array", "each");
+  return ok;
+}
 /* Does node id write values the run knows with Kernel's puts, print or p (`puts "#{name} #{names}"`)? It changes
    and keeps nothing. */
 static int ct_prints_known(const NodeTable *nt, CtEnv *e, int id) {
   int an = 0;
+  if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") >= 0 && !strcmp(nt_str(nt, id, "name"), "each")) return ct_prints_each(nt, e, id);
   const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   if (!nm || !is_stmt_output_name(nm) || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
   const int *av = ct_args(nt, id, &an);

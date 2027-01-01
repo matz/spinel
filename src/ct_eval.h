@@ -119,7 +119,8 @@ typedef struct {
   CtRound *round; int nround, loops;
   int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
   int in_def;           /* CT_FX_CODE: a parameter's default, code of the frame's def */
-  int passed;           /* a define_method whose block is the caller's, handed on by a super: it reads no local of the frame */
+  int passed;           /* a define_method the class's own one hands on by a super: 1, its block the class body's, which reads no local
+                           of a frame; 2, one of the frame (whose call of the class's own is site) */
   char *on;             /* a define_method on another class (sg 2), `Gen.define_method(name) { }`: its name in full, or NULL */
   int under;            /* CT_FX_ATTR: the condition's node + 1 it is made under, negated for an unless; 0 for none */
 } CtFx;
@@ -133,7 +134,8 @@ typedef struct { char *name; int after; } CtRelied;
 enum { CT_SUPER_CORE = -2 };   /* (CtEnv.self_super) */
 /* a macro frame: the def whose body ran for call `call` of frame parent's
    (-1: the first), its locals as the body left them */
-typedef struct { int def, call, parent; CtLocal *loc; int nloc; int blk; } CtFrame;   /* blk: the block literal the call passes, or -1 */
+typedef struct { int def, call, parent; CtLocal *loc; int nloc; int blk, blk_call; } CtFrame;   /* blk: the block literal the call passes, or -1; blk_call: that call in its frame, the parent, where the block is
+                                               the parent's own code, else -1 */
 
 typedef struct {
   CtLocal loc[64]; int nloc;
@@ -202,6 +204,7 @@ typedef struct {
      set when more than CT_IVAR_LOST_MAX were) */
   CtVal *lost; int nlost, clost, ivar_lost;
   /* a `return` ran in the frame running (returning), with this value */
+  int give_blk;   /* the block literal + 1 the macro run next takes, a macro's own code; 0 for the one its call passes */
   CtVal ret; int returning;
   /* macro mode: the `raise` statement the run reached (its node + 1; 0:
      none). It is left as written, the last thing the call runs in any frame.

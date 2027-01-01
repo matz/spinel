@@ -69967,20 +69967,108 @@ int desugar_block_to_class_eval(Compiler *c) {
   return changed;
 }
 
-/* ---- `private def x` where the program has a private of its own ----
+/* ---- `private def x` where the program has a private, or a declaration, of its own ----
  *
  *   class K; def self.private(*n) = super; private def x = 1; end   -> ...; def x = 1; private :x; end
  *
- * The method takes the Symbol the def answers, and a run of the class body (ct_macro_form) reads a Symbol's literal
- * where it reads no def. The call stays after the def, so the statement's value is the call's as before. */
+ *   private attr_reader :a   ->  attr_reader :a; private [:a]
+ *   private define_method(:x) { 1 }   ->  define_method(:x) { 1 }; private :x
+ *   def self.private(*n) = p(super)   ->  ... __own_word_N = super; p __own_word_N
+ *
+ * The method takes what the declaration answers, and a run of the class body (ct_macro_form) reads a Symbol's or an
+ * Array's literal where it reads no def or call, and a super in a local's write where it reads none in an argument.
+ * The call stays after the declaration, so the statement's value is the call's as before. The program's own attr_* or
+ * define_method is split from its word too, where it ends in a super, which answers what Module's does. */
+/* does def d end in a super, or in a `p` of one? */
+static int own_word_ends_in_super(const NodeTable *nt, int d) {
+  int body = nt_ref(nt, d, "body"), n = 0, an = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (!n) return 0;
+  if (nt_kind(nt, b[n - 1]) == NK_CallNode && nt_ref(nt, b[n - 1], "receiver") < 0 && nt_str(nt, b[n - 1], "name") && sp_streq(nt_str(nt, b[n - 1], "name"), "p")) {
+    const int *av = nt_call_args(nt, b[n - 1], &an);
+    return an == 1 && nt_is_super_kind(nt_kind(nt, av[0]));
+  }
+  return nt_is_super_kind(nt_kind(nt, b[n - 1]));
+}
+/* what declaration `decl`, the one argument of a word, answers as a literal node made here; -1 for another node. kept:
+   the program's own methods of these names that do not end in a super */
+static int own_word_answer(NodeTable *nt, int decl, int kept_attr, int kept_dm) {
+  if (nt_ref(nt, decl, "receiver") >= 0) return -1;
+  const char *nm = nt_str(nt, decl, "name");
+  if (nt_kind(nt, decl) == NK_DefNode) {
+    int sym = fwd_new_node_like(nt, decl, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", nm);
+    return sym;
+  }
+  int an = 0, attr = is_attr_name(nm) && !sp_streq(nm, "attr");
+  if (nt_kind(nt, decl) != NK_CallNode || !(attr ? !kept_attr : is_define_method_name(nm) && !kept_dm)) return -1;
+  const int *av = nt_call_args(nt, decl, &an);
+  if (!an || an > 32 || (attr ? nt_ref(nt, decl, "block") >= 0 : an + (nt_ref(nt, decl, "block") >= 0) != 2)) return -1;
+  const char *lit[32];
+  for (int i = 0; i < (attr ? an : 1); i++) if (!(lit[i] = an_literal_name(nt, av[i]))) return -1;
+  int el[64], n = 0;
+  for (int i = 0; i < (attr ? an : 1); i++)
+    for (int w = 0; w < 2; w++) {
+      if (w ? !is_attr_writer_family(nm) : attr && !is_attr_reader_family(nm)) continue;
+      char wn[300];
+      if (snprintf(wn, sizeof wn, "%s%s", lit[i], w ? "=" : "") >= (int)sizeof wn) return -1;
+      el[n] = fwd_new_node_like(nt, decl, "SymbolNode");
+      nt_node_set_str(nt, el[n++], "value", wn);
+    }
+  if (!attr) return el[0];
+  int arr = fwd_new_node_like(nt, decl, "ArrayNode");
+  nt_node_set_arr(nt, arr, "elements", el, n);
+  return arr;
+}
+/* `p super`, or `puts "x", super`, in statement list `list`, the body of a def of a word's name: the super in a local's write before it */
+static int own_word_super_first(NodeTable *nt, int list) {
+  int n = 0, o = 0;
+  const int *b = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(2 * n + 1));
+  for (int i = 0; i < n; i++) {
+    int an = 0, st = b[i], call = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0;
+    const int *av = call ? nt_call_args(nt, st, &an) : NULL;
+    int at = 0;
+    while (at < an && (nt_kind(nt, av[at]) == NK_StringNode || nt_kind(nt, av[at]) == NK_SymbolNode || nt_kind(nt, av[at]) == NK_IntegerNode)) at++;
+    if (at < an && an <= 16 && nt_is_super_kind(nt_kind(nt, av[at]))) {
+      int args[16];
+      memcpy(args, av, sizeof(int) * (size_t)an);
+      char nm[40];
+      snprintf(nm, sizeof nm, "__own_word_%d", st);
+      int w = fwd_new_node_like(nt, st, "LocalVariableWriteNode"), r = fwd_new_node_like(nt, st, "LocalVariableReadNode");
+      nt_node_set_str(nt, w, "name", nm);
+      nt_node_set_int(nt, w, "depth", 0);
+      nt_node_set_ref(nt, w, "value", args[at]);
+      nt_node_set_str(nt, r, "name", nm);
+      nt_node_set_int(nt, r, "depth", 0);
+      args[at] = r;
+      nt_node_set_arr(nt, nt_ref(nt, st, "arguments"), "arguments", args, an);
+      out[o++] = w;
+      b = nt_arr(nt, list, "body", &n);
+    }
+    out[o++] = st;
+  }
+  if (o > n) nt_node_set_arr(nt, list, "body", out, o);
+  free(out);
+  return o > n;
+}
 int desugar_own_vis_word_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int has[4] = { 0 }, any = 0, changed = 0, n0 = nt->count;
+  int has[4] = { 0 }, any = 0, changed = 0, n0 = nt->count, own_attr = 0, own_dm = 0, kept_attr = 0, kept_dm = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    int v = visibility_of_name(nt_str(nt, d, "name"));
-    if (v > BVIS_MODULE_FUNCTION && !ext_def_in_builtins(nt, d)) has[v & 3] = any = 1;
+    const char *dn = nt_str(nt, d, "name");
+    int v = visibility_of_name(dn), at = is_attr_name(dn), dm = is_define_method_name(dn);
+    if ((!at && !is_class_body_word_name(dn)) || ext_def_in_builtins(nt, d)) continue;
+    any = 1;
+    if (v > BVIS_MODULE_FUNCTION) has[v & 3] = 1;
+    own_attr |= at;
+    own_dm |= dm;
+    if (!own_word_ends_in_super(nt, d)) kept_attr |= at, kept_dm |= dm;
   }
   if (!any) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (d < n0 && (is_attr_name(nt_str(nt, d, "name")) || is_class_body_word_name(nt_str(nt, d, "name"))) && !ext_def_in_builtins(nt, d))
+      changed |= own_word_super_first(nt, nt_ref(nt, d, "body"));
   for (int m = 0; m < 2; m++)
     NT_FOREACH_KIND(nt, m ? NK_ModuleNode : NK_ClassNode, h) {
       int list = h < n0 ? class_def_body(nt, h) : -1, n = 0;
@@ -69991,12 +70079,14 @@ int desugar_own_vis_word_defs(Compiler *c) {
         int an = 0, st = b[i];
         const char *w = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
         int v = w ? visibility_of_name(w) : 0;
-        const int *av = v > BVIS_MODULE_FUNCTION && has[v & 3] ? nt_call_args(nt, st, &an) : NULL;
-        if (an == 1 && nt_kind(nt, av[0]) == NK_DefNode && nt_ref(nt, av[0], "receiver") < 0) {
-          int def = av[0], sym = fwd_new_node_like(nt, def, "SymbolNode");
-          nt_node_set_str(nt, sym, "value", nt_str(nt, def, "name"));
-          nt_node_set_arr(nt, nt_ref(nt, st, "arguments"), "arguments", &sym, 1);
-          out[o++] = def;
+        const int *av = v > BVIS_MODULE_FUNCTION ? nt_call_args(nt, st, &an) : NULL;
+        int decl = an == 1 ? av[0] : -1;
+        const char *dn = decl >= 0 && nt_kind(nt, decl) == NK_CallNode ? nt_str(nt, decl, "name") : NULL;
+        int ans = decl >= 0 && (has[v & 3] || (own_attr && is_attr_name(dn)) || (own_dm && is_define_method_name(dn)))
+                  ? own_word_answer(nt, decl, kept_attr, kept_dm) : -1;
+        if (ans >= 0) {
+          nt_node_set_arr(nt, nt_ref(nt, st, "arguments"), "arguments", &ans, 1);
+          out[o++] = decl;
         }
         out[o++] = st;
         b = nt_arr(nt, list, "body", &n);

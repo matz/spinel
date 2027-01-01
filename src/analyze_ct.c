@@ -3563,6 +3563,8 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (b->apply) nt_node_set_ref(nt, gpar, "block", -1);
     return 1;
   }
+  /* (a block another macro's code passes, no literal of the call's) */
+  if (v && v->v.k == CT_BLOCK && !b->apply && v->v.node != nt_ref(nt, b->call, "block") && nt_kind(nt, par) != NK_DefinedNode) return 0;
   /* (the block parameter, a define_method's block reading it: that block runs later, so it and every other read
      read the local that holds the Proc, ct_promote) */
   if (v && v->v.k == CT_BLOCK && nt_kind(nt, par) != NK_DefinedNode && (!b->fx || b->value || (b->residual && ct_read_later(b, nm)))) {
@@ -3903,7 +3905,7 @@ static void ct_bind_free(CtBind *b) {
 /* the code effect f of the macro becomes, bound: its node (a
    define_method's block, a residual statement, a local write's value) */
 static int ct_fx_code(const CtFx *f, const NodeTable *nt) {
-  return f->k == CT_FX_DEFINE_METHOD ? (f->passed ? -1 : f->block) : f->k == CT_FX_RESIDUAL ? f->site :
+  return f->k == CT_FX_DEFINE_METHOD ? (f->passed == 1 ? -1 : f->block) : f->k == CT_FX_RESIDUAL ? f->site :
          f->k == CT_FX_LOCAL ? (ct_fx_local_code(nt, f) ? nt_ref(nt, f->site, "value") : -1) :
          f->k == CT_FX_CONST_SET ? f->vcode - 1 : -1;
 }
@@ -4376,7 +4378,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     nt_node_set_ref(nt, dm, "block", -1);
   }
   else nt_node_set_ref(nt, dm, "block", blk);
-  if (!f->passed) ct_bind_fx(b, c, list, f, blk);
+  if (f->passed != 1) ct_bind_fx(b, c, list, f, blk);
   if (!f->on) return dm;
   /* (`Gen.define_method(:name) { }`: in a class_eval of it, whose block stands a level deeper) */
   int k = -1, ce = ct_node_at(nt, "CallNode", call), cb = ct_node_at(nt, "BlockNode", call), cs = ct_node_at(nt, "StatementsNode", call);
@@ -5870,7 +5872,7 @@ static int ct_mv_hidden(Mv v, int depth, int *budget) {
 /* does define_method effect f's block read a local of the macro's whose value the run does not know? */
 static int ct_reads_unknown(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
   const CtFrame *fr = &e->frames[f->frame];
-  for (int i = 0; i < fr->nloc && !f->passed; i++) {
+  for (int i = 0; i < fr->nloc && f->passed != 1; i++) {
     const CtVal *v = &fr->loc[i].v;
     int budget = 4096;
     if ((v->k == CT_CODE || v->k == CT_VALUE) && ct_reads_name(nt, f->block, fr->loc[i].name) &&

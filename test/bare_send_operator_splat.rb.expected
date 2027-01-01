@@ -1,0 +1,38 @@
+[:plus]
+[:plus, 1]
+[:plus, 1, 2]
+0
+1
+3
+[1, []]
+[1, [2, 3]]
+-1
+1
+[[1], {}]
+[[1], {x: 2}]
+[[], {x: 3}]
+[:div, 1]
+[:div, 1, 2]
+[:add, 1]
+[:add, 1, 2]
+[:sub, 1]
+[:sub, 1, 2]
+[:aref, 1]
+[1, 2]
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 2, expected 1)
+wrong number of arguments (given 1, expected 2)
+[:+]
+[:+, 1]
+[:+, 1, 2]
+[:[], 1, 2, 3]
+true
+false
+true
+false
+false
+true
+true
+true
+false
+true

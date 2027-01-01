@@ -932,6 +932,7 @@ void emit_state_release(Compiler *c, EmitUnitState *s, int rollback);
    cannot reach the caller's block. */
 void refuse_yield_lost_block(Compiler *c, int id);
 void emit_yield_no_block_key(Compiler *c, int id, Buf *b);
+void emit_no_block_raise(int exec, Buf *b);
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 const char *conv_hook_owner(const char *cls, const char *hook);   /* the reopened class whose hook a builtin CLS's value answers, or NULL */
 /* Entering the body of a proc made from a literal block of scope `bs`, with
@@ -3309,6 +3310,11 @@ int view_push_iteration(Compiler *c, int block, TyKind kind, int pair);
    ArmCtx, g_arm, BoxedTemps, OperandResult, and view_* stack operations are
    declared in view_state.h. */
 void codegen_view_init(void);
+int zip_recv_is_array(Compiler *c, int recv);
+typedef struct { int recv, flag; } ZipBoxed;
+ZipBoxed zip_recv_boxed(ZipBoxed next);
+const char *zip_recv_array_cond(Compiler *c, int recv, char *buf, size_t cap);
+const char *zip_arg_fn(const char *cond, const char *row, const char *plain, char *buf, size_t cap);
 void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, int boxed, Buf *b);
 void emit_str_bang_transform(Compiler *c, int id, const char *bang, StrTransform *t, int mark, Buf *pre, int indent, Buf *b);
 void emit_as_equality(Compiler *c, int id, int condition, Buf *b);
@@ -4036,7 +4042,7 @@ void emit_sock_family_arg(Compiler *c, int arg, int is_family, Buf *b);
 void emit_sock_port_arg(Compiler *c, int arg, Buf *b);
 void emit_sock_host_port(Compiler *c, int host, int port, const char *st, int *th, int *tp, Buf *b);
 /* TCPSocket.new with a local address or connect_timeout:; 0 with neither */
-int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b);
+int emit_tcp_connect_from(Compiler *c, int socket, int argc, const int *argv, Buf *b);
 int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b);
 int emit_unresolved_into(Compiler *c, int node, Repr dest, Buf *b);
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);

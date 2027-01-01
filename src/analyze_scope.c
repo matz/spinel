@@ -2359,6 +2359,7 @@ static int singleton_const_class(Compiler *c, int recv, int class_id) {
   if (ci < 0 && (is_builtin_class_name(name) || is_builtin_module_const_name(name))) {
     comp_class_new(c, name, -1);
     ci = c->nclasses - 1;
+    elab_core_class_made(c, ci);
   }
   return ci;
 }
@@ -7490,6 +7491,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   dst->super_of = src->super_of;
   /* (a copy of a method the compiler wrote is one the program did not write either) */
   dst->unwritten = src->unwritten;
+  dst->else_super = src->else_super;
   dst->alias_of = src->alias_of ? sp_xstrdup(src->alias_of) : NULL;
   /* A copied &block has the same Proc-or-NULL ABI as the original. It is
      outside pnames, so copying the positional/keyword locals does not
@@ -7676,6 +7678,18 @@ static int sg_link_root(const Compiler *c, int k) {
   return k;
 }
 
+/* May a visibility word of the module of pending extend x run after the extend does (a later reopening's
+   `private :m`)? The copies carry each method's last visibility, which the calls before the word must not see. */
+static int sg_module_vis_later(Compiler *c, const SgExtend *x) {
+  ElabWindow w;
+  if (elab_call_window(c, x->node, &w) != ELAB_YES) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id == x->mod && !m->is_cmethod && m->name && elab_vis_word_after(c, x->mod, 0, m->name, &w)) return 1;
+  }
+  return 0;
+}
+
 /* Do the pending extends over class root leave a method's visibility to the run, with nothing of its own on any of
    those objects' links? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
    1 no, 2 yes). */
@@ -7686,7 +7700,7 @@ static int sg_root_takes_record(Compiler *c, int root, const int *roots, signed 
     int mod = g_sg_ext.v[j].mod;
     if (roots[j] != root) continue;
     if (!vis[mod]) vis[mod] = sg_module_vis_unsure(c, mod) ? 2 : 1;
-    if (vis[mod] == 2) return 1;
+    if (vis[mod] == 2 || sg_module_vis_later(c, &g_sg_ext.v[j])) return 1;
   }
   return 0;
 }
@@ -8818,6 +8832,15 @@ static int cmethod_names_ivar(Compiler *c, int ci, const char *ivname) {
       const char *nm = nt_str(nt, id, "name");
       if (si >= 0 && si < c->nscopes && c->scopes[si].is_cmethod &&
           c->scopes[si].class_id == ci && nm && sp_streq(nm, ivname)) return 1;
+    }
+  /* (one of a name the run gives may be this one's) */
+  static const char *const by_name[] = { "instance_variable_get", "instance_variable_set", "instance_variable_defined?" };
+  for (size_t k = 0; k < sizeof by_name / sizeof by_name[0]; k++)
+    for (int id = an_calls_named_first(c, by_name[k]); id >= 0; id = an_calls_named_next(id)) {
+      const Scope *s = comp_scope_of(c, id);
+      if (!s || !s->is_cmethod || s->class_id != ci || nt_ref(nt, id, "receiver") >= 0) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (ac && nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
     }
   return 0;
 }
@@ -11747,6 +11770,68 @@ void register_ffi_decls(Compiler *c) {
   ffi_order_sources(c);
   ffi_resolve_struct_specs(c);
   bare_c_func_calls(c);
+}
+
+/* Does module `mod` bind `name` to C: a function, a buffer, or an accessor? */
+static int ffi_module_binds(Compiler *c, const char *mod, const char *name) {
+  int si, fi;
+  return comp_native_find(c, mod, name) >= 0 || ffi_find_func(c, mod, name) >= 0 || ffi_find_buf(c, mod, name) >= 0 ||
+         ffi_find_reader(c, mod, name) >= 0 || ffi_find_writer(c, mod, name) >= 0 ||
+         ffi_struct_method(c, mod, name, &si, &fi) != FFI_SM_NONE;
+}
+
+/* `D = C; D.strlen(p)`: a binding is found by the name of the module that
+   declares it, so a call on another constant holding that module reads the
+   module itself. */
+void rewrite_ffi_alias_calls(Compiler *c) {
+  if (c->n_ffi_funcs + c->n_ffi_bufs + c->n_ffi_readers + c->n_ffi_writers + c->n_ffi_structs + c->n_native_funcs == 0) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  /* The aliases are read against the tree as it is: every new node would
+     have the index of constant writes built again. */
+  int *at = NULL, *to = NULL, n = 0, cap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    const char *key = const_key_at(c, recv);
+    if (!key || ffi_module_binds(c, key, name)) continue;
+    int ci = -1;
+    for (int d = 0; key && ci < 0 && d <= c->nconsts; d++) {
+      ci = resolve_class_alias_id(c, key);
+      key = const_alias_source(c, key);
+    }
+    if (ci < 0 || !c->classes[ci].name || !ffi_module_binds(c, c->classes[ci].name, name)) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 16;
+      at = sp_xrealloc(at, sizeof *at * (size_t)cap);
+      to = sp_xrealloc(to, sizeof *to * (size_t)cap);
+    }
+    at[n] = id; to[n++] = ci;
+  }
+  for (int i = 0; i < n; i++) {
+    int recv = ast_const_read(nt, c->classes[to[i]].name);
+    comp_node_set_class(c, recv, to[i]);
+    int id = at[i], alias = nt_ref(nt, id, "receiver");
+    if (!an_const_read_may_raise(c, alias)) {
+      nt_node_set_ref(nt, id, "receiver", recv);
+      continue;
+    }
+    /* an alias not yet assigned is a NameError ahead of the arguments:
+       `(D; C.strlen(p))` */
+    int call = nt_clone_node(nt, id);
+    nt_node_set_ref(nt, call, "receiver", recv);
+    int body[2] = { alias, call };
+    int stmts = ast_stmts(nt, body, 2);
+    nt_node_set_type(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    comp_stamp_scope_from(c, recv, id);
+  }
+  free(at); free(to);
 }
 
 /* Determine whether any ffi_callback is active in the program: every callback
@@ -18500,8 +18585,8 @@ static int cmethod_reaches_override(Compiler *c, int mi, int ci, int def_cls, in
    still pointed at the base class's slot (#4051). A `class << self` accessor
    (`self.x = v`) reads and writes such an @ivar as well. The depth cap bounds the walk
    and doubles as a cycle guard for mutually-recursive cmethods. */
-/* Is call id instance_variable_get, _set or _defined? of a literal `@x`? */
-static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
+/* Is call id instance_variable_get, _set or _defined? of a literal `@x`, or of a name the run gives? */
+static int is_ivar_reflection_call(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "instance_variable_get") && !sp_streq(nm, "instance_variable_set") &&
               !sp_streq(nm, "instance_variable_defined?"))) return 0;
@@ -18509,6 +18594,7 @@ static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
   if (!av || ac < 1) return 0;
   const char *iv = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                    nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
   return iv && iv[0] == '@' && iv[1] != '@';
 }
 static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, unsigned char *seen);
@@ -18532,10 +18618,9 @@ static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, un
     if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
         k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
         k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableTargetNode) return 1;
-    /* a receiverless instance_variable_get, _set or _defined? of a literal
-       name, which desugar_ivar_reflection_self_recv makes that access once
+    /* a receiverless instance_variable_get, _set or _defined?, which desugar_ivar_reflection_self_recv makes that access once
        this step has run */
-    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_literal_call(nt, id)) return 1;
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_call(nt, id)) return 1;
     /* a super runs the parent's method of the name with self the same
        class: its @ivars are the calling class's as well */
     if (nt_is_super_kind(k)) {
@@ -19687,6 +19772,8 @@ void specialize_inherited_cls_new(Compiler *c) {
           sp_streq(c->scopes[d].name, src->name) &&
           is_descendant(c, c->scopes[d].class_id, src->class_id)) { specialized = 1; break; }
     if (!specialized) continue;
+    /* (a guarded mixin's copy stays: its entry runs it by no call node of the program's) */
+    if (src->mixin_guarded) continue;
     /* keep it if some <Class>.<name> call still resolves HERE: the defining
        class itself, or a subclass that got no specialized copy of its own
        (`Sub2.describe` when only Sub needed one) -- that call is emitted

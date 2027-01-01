@@ -5921,7 +5921,8 @@ static void emit_capture_never_made_raise(Compiler *c, int id, int recv, Buf *b)
   buf_printf(b, "({ sp_RbVal _t%d = ", t);
   if (recv >= 0) emit_boxed(c, recv, b);
   else emit_call_self_boxed(c, id, b);
-  buf_printf(b, "; if (_t%d.v.p == sp_main_self().v.p) ", t);
+  /* (rooted: the first sp_main_self makes main, which could take the address of a box collected there) */
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJECT && _t%d.v.p == sp_main_self().v.p) ", t, t, t, t);
   emit_main_capture_absent_raise(c, id, b);
   buf_puts(b, " sp_exc_stage_name(");
   emit_str_literal(b, mn);

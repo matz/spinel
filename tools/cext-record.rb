@@ -101,7 +101,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
-               rb_path2class rb_str_append rb_str_buf_append
+               rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_to_symbol
                rb_range_values
                rb_ary_each].freeze
@@ -126,7 +126,7 @@ module CextRecord
   # reaches Ruby only through the extension's own calls, which are on the
   # lists.
   HOST_CLOSED_API = %w[
-    rb_absint_size rb_apply rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_absint_size rb_apply rb_array_const_ptr rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
     rb_ary_cat rb_hash_bulk_insert
     rb_any_to_s
     rb_absint_numwords
@@ -153,10 +153,11 @@ module CextRecord
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
-    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
+    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
+    rb_Float rb_big2dbl rb_float_value
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
@@ -299,6 +300,9 @@ module CextRecord
       when "rb_ary_each"
         names << "each"
         arities << 0
+      when "rb_Float"
+        names.concat(%w[respond_to? to_f])
+        arities.concat([0, 2])
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true
@@ -508,6 +512,22 @@ module CextRecord
     names
   end
 
+  def link_imports(compiler, dir, symbols, links)
+    probe = File.join(dir, "import-probe.c")
+    declarations = symbols.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
+    File.write(probe, declarations + "\nvoid (*volatile imports[])(void)={" + symbols.join(",") + "};\nint main(void){return imports[0]==0;}\n")
+    command(*compiler, probe, *links, "-o", File.join(dir, "import-probe"))
+  end
+
+  # A missing weak hook must keep its null address when Init runs.
+  def missing_weak?(compiler, dir, symbol, links)
+    link_imports(compiler, dir, [symbol], links)
+    false
+  rescue Refusal => error
+    raise unless error.message.include?(symbol)
+    true
+  end
+
   def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
     raise Refusal, "invalid extension name" unless name =~ /\A[A-Za-z_][A-Za-z_0-9]*\z/
     raise Refusal, "invalid Init symbol" unless init =~ /\AInit_[A-Za-z_0-9]+\z/
@@ -561,13 +581,20 @@ module CextRecord
       # nm's portable format on Darwin and GNU binutils, stripping Darwin's
       # single ABI underscore only (not the C identifier's own underscore).
       darwin = RUBY_PLATFORM.include?("darwin")
-      defined = []; undefined = []; own = []
+      defined = []; undefined = []; own = []; required = []
       [rec, *objects].each do |obj|
+        # Darwin's portable nm output labels weak imports U as well.
+        weak = []
+        if darwin && obj != rec && !libs.nil?
+          weak = command("nm", "-gm", obj).lines.map { |line| line.split.last if line.include?("(undefined) weak external ") }.compact
+        end
         command("nm", "-g", "-P", obj).lines.each do |line|
           sym, type, = line.split
           next unless sym && type
+          type = "w" if type == "U" && weak.include?(sym)
           sym = sym.delete_prefix("_") if darwin
           if type == "U" || type == "w" || type == "v"
+            required << sym if type == "U"
             undefined << sym unless obj == rec
           else
             defined << sym
@@ -577,16 +604,18 @@ module CextRecord
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - LIBC_HELPERS - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
-      imports=[]; links=[]; record_objects=objects
+      imports=[]; links=[]; weak_flags=[]; record_objects=objects
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
         invalid=unknown-callable
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
-        probe=File.join(dir,'import-probe.c')
-        probe_declarations=unknown.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
-        File.write(probe,probe_declarations+"\nvoid (*volatile imports[])(void)={"+unknown.join(',')+"};\nint main(void){return imports[0]==0;}\n")
-        command(*compiler,probe,*links,'-o',File.join(dir,'import-probe'))
+        missing = (unknown - required).select { |sym| missing_weak?(compiler, dir, sym, links) }
+        unknown -= missing
+        weak_flags = missing.map { |sym| "-Wl,-U,_#{sym}" } if darwin
+        link_imports(compiler, dir, unknown, links) unless unknown.empty?
+      end
+      unless unknown.empty?
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
@@ -607,7 +636,7 @@ module CextRecord
       # Match the program's archive link so an unrelated object defining main stays out.
       recorded = File.join(dir, "recorded.a")
       command("ar", "rcs", recorded, *record_objects)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), *weak_flags, "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -639,6 +668,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["link_flags"] = weak_flags unless weak_flags.empty?
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?

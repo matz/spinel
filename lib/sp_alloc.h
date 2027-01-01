@@ -190,6 +190,7 @@ extern int sp_gc_disabled;             /* GC.disable: no collection but one the 
 int  sp_gc_set_disabled(int off);       /* GC.disable / GC.enable: was it disabled before? */
 void sp_stw_collect(void);   /* lib/sp_sched.c: stop-the-world collect (threaded) */
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_start(int full_mark);    /* GC.start(full_mark:): a full collection, or a minor one when 0 */
 void sp_gc_join_collection(void);   /* park for a collection another thread asked */
 
 /* SPINEL_ALLOC_REPORT counters (#1336): defined in sp_alloc.c. The `on` flag

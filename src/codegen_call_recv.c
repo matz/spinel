@@ -12453,7 +12453,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     *out = 1; return 1;
   }
   if (sp_streq(name, "to_h") && argc == 0) { emit_struct_to_h(c, id, sc, recv, b, nt); *out = 1; return 1; }
-  if (sp_streq(name, "values_at")) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
+  if (sp_streq(name, "values_at") && !sc->is_data) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
     emit_struct_hash_method(c, sc, recv, b);
     *out = 1; return 1;
@@ -21232,13 +21232,12 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     buf_puts(b, boxed ? "), SP_BUILTIN_ENUMERATOR)" : ")");
     return 1;
   }
-  /* zip with no argument: each element alone, on every owner and on a File or an IO, whose lines
-     sp_poly_arr_recv reads (no face arm takes one) */
+  /* The zero-argument helper roots the boxed receiver before any allocation. */
   if (kinds && argc == 0 && !has_blk && is_zip_name(name)) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
-    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_n(" : "sp_poly_zip_n(");
+    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_none(" : "sp_poly_zip_none(");
     emit_boxed(c, recv, b);
-    buf_puts(b, boxed ? ", sp_PolyArray_new()))" : ", sp_PolyArray_new())");
+    buf_puts(b, boxed ? "))" : ")");
     return 1;
   }
   int one = kinds && !(kinds & (kinds - 1)), misfit = one && face_args_misfit(c, id, kinds);
@@ -21979,6 +21978,21 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
          nothing was reported (#4071). The dispatch below builds the cls_id switch
          with an arm for the class and keeps a builtin one for the arrays. */
       if (!user_defines_or_reads(c, name)) {
+        /* (a list kept whole for a program's own `join` with a rest, splat_disp_build_else_arm: here it is the arguments) */
+        if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_SplatNode) {
+          int tr = ++g_tmp, tl = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+          if (boxed) buf_puts(b, "sp_box_str_new(");
+          buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b); buf_puts(b, "; ");
+          emit_gc_root_tmp(c, TY_POLY, tr, b);
+          buf_printf(b, " sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", tl);
+          emit_boxed(c, nt_ref(c->nt, argv[0], "expression"), b);
+          buf_puts(b, ")); ");
+          emit_gc_root_tmp(c, TY_POLY_ARRAY, tl, b);
+          buf_printf(b, " (void)sp_poly_ary_chk(_t%d, \"join\", 0); if (_t%d->len > 1) sp_raise_arity(_t%d->len, 0, 1, NULL);"
+                        " sp_poly_join_boxed(_t%d, _t%d->len ? _t%d->data[0] : sp_box_nil()); })", tr, tl, tl, tr, tl, tl);
+          if (boxed) buf_puts(b, ")");
+          return 1;
+        }
         /* ...but a NUMERIC argument cannot be a separator (Array#join(5) is a
            TypeError in CRuby), so it is Thread#join(limit) and answers the thread
            or nil rather than a string (#4287). */

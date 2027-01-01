@@ -539,6 +539,7 @@ VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("
 VALUE rb_ary_aref(int n,const VALUE *args,VALUE v) { (void)n;(void)args;(void)v;DENIED("rb_ary_aref"); }
 VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }
+const VALUE *rb_array_const_ptr(VALUE v) { (void)v;DENIED("RARRAY_CONST_PTR"); }
 VALUE rb_ary_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_ary_subseq"); }
 VALUE rb_ary_dup(VALUE ary) { (void)ary; DENIED("rb_ary_dup"); }
 VALUE rb_ary_freeze(VALUE ary) { (void)ary; DENIED("rb_ary_freeze"); }
@@ -632,6 +633,9 @@ struct timespec rb_time_timespec(VALUE v) { (void)v;DENIED("rb_time_timespec"); 
 struct timespec rb_time_timespec_interval(VALUE v) { (void)v;DENIED("rb_time_timespec_interval"); }
 struct timeval rb_time_timeval(VALUE v) { (void)v;DENIED("rb_time_timeval"); }
 struct timeval rb_time_interval(VALUE v) { (void)v;DENIED("rb_time_interval"); }
+VALUE rb_Float(VALUE v) { (void)v;DENIED("rb_Float"); }
+double rb_big2dbl(VALUE v) { (void)v;DENIED("rb_big2dbl"); }
+double rb_float_value(VALUE v) { (void)v;DENIED("rb_float_value"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
 VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }

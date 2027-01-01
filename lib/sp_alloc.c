@@ -362,6 +362,12 @@ SP_WEAK void (*sp_gc_collect_fn)(void) = sp_gc_collect;
    (sp_gc_collect clears it). Here, not in sp_gc.c, so the --gc=none archive
    that names no collector still links GC.start. */
 int sp_gc_full_next = 0;
+/* Set by GC.start(full_mark: false): the next collection may be a minor one
+   even where the cadence would have made it full (sp_gc_collect clears it).
+   A full collection something else asks for -- sp_gc_full_next, an old
+   generation outgrowing its last live total, an overflowed remembered set --
+   still wins, as CRuby's need_major_gc does. */
+int sp_gc_minor_next = 0;
 /* GC.disable. An allocation then collects only when the heap has no room for it (sp_gc_alloc_or_collect); GC.start
    collects as ever, as CRuby's does. */
 int sp_gc_disabled = 0;

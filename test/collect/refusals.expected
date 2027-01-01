@@ -1158,6 +1158,14 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_proc_block_arg.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_proc_class_from_included_module.rb [default] rc=1
+spinel: test/reject/class_eval_proc_class_from_included_module.rb:17: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_included_module.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_class_from_included_module.rb:17: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_superclass.rb [default] rc=1
+spinel: test/reject/class_eval_proc_class_from_superclass.rb:16: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_superclass.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_class_from_superclass.rb:16: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_proc_module_aliased_class_new.rb [default] rc=1
 spinel: test/reject/class_eval_proc_module_aliased_class_new.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_proc_module_aliased_class_new.rb [promote] rc=1
@@ -6187,6 +6195,18 @@ spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_through_send.rb [promote] rc=1
 spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_builtin_above.rb [default] rc=1
+spinel: test/reject/table_loop_inherited_builtin_above.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_builtin_above.rb [promote] rc=1
+spinel: test/reject/table_loop_inherited_builtin_above.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_extended.rb [default] rc=1
+spinel: test/reject/table_loop_inherited_extended.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_extended.rb [promote] rc=1
+spinel: test/reject/table_loop_inherited_extended.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_inherited_hook.rb [default] rc=1
 spinel: test/reject/table_loop_inherited_hook.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)

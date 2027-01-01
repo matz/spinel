@@ -1193,8 +1193,10 @@ void sp_fiber_release_stack(sp_Fiber *f) {
   f->stack_released = 1;   /* the pointer stays: a NULL stack means the root fiber elsewhere */
   sp_stack_cache_give(f->stack, f->stack_size);
 }
+void sp_sig_fiber_gone(sp_Fiber *f);   /* lib/sp_cold.c: the trap procs left open on f */
 static void sp_Fiber_fin(void *p) {
   sp_Fiber *f = (sp_Fiber *)p;
+  sp_sig_fiber_gone(f);
   if (f->stack && !f->stack_released) sp_stack_cache_give(f->stack, f->stack_size);
   if (f->saved_roots) free(f->saved_roots);
   if (f->exc_ctx) sp_exc_ctx_free(f->exc_ctx);

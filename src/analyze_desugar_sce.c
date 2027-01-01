@@ -5,6 +5,7 @@
    (fw_*). Moved from analyze_desugar.c unchanged. */
 #include "builtin_ops.h"
 #include "analyze_internal.h"
+#include "ct_value.h"
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"
@@ -3914,6 +3915,67 @@ static int dmu_hash_side(const NodeTable *nt, const char *nm, int *r) {
   *r = nt_ref(nt, *r, "receiver");
   return side;
 }
+/* A loop over a list its receiver computes (`STATES.values.flat_map(&:keys).uniq.each { |ev| .. }`): the constants it reads
+   are resolved as a table's own, and what one holds must be what its write gave it when the loop runs. */
+typedef struct { Compiler *c; DmuConsts *dc; DmuWide *wx; const ANameHash *wn; const int *wv, *recv_of; int n0, body, st, blk; } DmuList;
+/* The levels of objects in v that may change, v's own aside: 0 for a leaf, one more for each Array or Hash, and for a String
+   that is not frozen */
+static int dmu_levels(Mv v) {
+  if (v.k == MV_STR) return !v.frozen;
+  if (v.k != MV_ARR && v.k != MV_HASH) return 0;
+  int d = 0;
+  for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) { int x = dmu_levels(v.a[i]); if (x > d) d = x; }
+  return d + 1;
+}
+/* Does node id run after the loop st has its list (in the loop, or in a later statement of the body), or in a list
+   worked out already, which hands nothing it reads on? */
+static int dmu_after_list(const NodeTable *nt, const int *par, int body, int st, int id) {
+  for (; id >= 0 && id != st && par[id] != body; id = par[id]) if (nt_int(nt, id, "dmu_listed", 0)) return 1;
+  return id >= 0 && (id == st || dmu_stmt_index(nt, body, id) > dmu_stmt_index(nt, body, st));
+}
+/* Does the use of node id, which holds `levels` levels of objects, hand none of them on: a reader that answers none, or
+   an element's read whose answer is used so? */
+static int dmu_use_keeps(const NodeTable *nt, DmuConsts *x, const int *par, int id, int levels) {
+  static const char *const NONE[] = { "key?", "has_key?", "include?", "member?", "size", "length", "empty?", "keys", NULL };
+  for (; levels > 0; levels--) {
+    id = dmu_receiver_call(nt, par, id);
+    const char *nm = id >= 0 && nt_ref(nt, id, "block") < 0 ? nt_str(nt, id, "name") : NULL;
+    if (!nm || core_method_redefined(nt, "Array", nm) || core_method_redefined(nt, "Hash", nm) || core_method_redefined(nt, "String", nm)) return 0;
+    if (str_in(nm, NONE)) return 1;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 0;
+    if (sp_streq(nm, "dig")) levels -= an - 1;
+    else if (an != 1 || !(sp_streq(nm, "[]") || sp_streq(nm, "fetch"))) return 0;
+  }
+  return 1;
+}
+/* (CtEnv.self_const) the value constant read `node` names where the loop runs */
+static int dmu_list_const(void *host, int node, Mv *out) {
+  DmuList *l = host;
+  const NodeTable *nt = l->c->nt;
+  const char *cn = nt_kind(nt, node) == NK_ConstantReadNode ? nt_str(nt, node, "name") : NULL;
+  int wi = cn ? anh_find(l->wn, cn) : -1, w = wi >= 0 ? l->wv[wi] : cn ? dmu_wide_const(l->c, l->wx, node) : -1;
+  if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode) return 0;
+  const int *par = comp_parent_map(l->c);
+  Mv v;
+  if (!ct_pure_value(nt, par, nt_ref(nt, w, "value"), NULL, NULL, &v)) return 0;
+  const char *own = wi >= 0 ? dmu_frame_name(nt, par[l->body]) : NULL;
+  int box = v.k == MV_ARR || v.k == MV_HASH, fixed = !mv_holds_mutable(v) && (box ? v.frozen : v.k != MV_STR || v.frozen);
+  if (!box || !dmu_const_settled(nt, l->dc, l->recv_of, l->n0, wi >= 0 ? l->body : par[w], cn, w, node, v.frozen, par, l->blk, own)) return 0;
+  if (!fixed) {
+    /* (the objects it holds: no other read of it that may run ahead of the loop hands one on) */
+    if (dmu_const_reflected(nt, cn, par, l->blk, own, 0)) return 0;
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) { const char *pn = nt_str(nt, id, "name"); if (pn && sp_streq(pn, cn)) return 0; }
+    NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+      const char *pn = nt_str(nt, id, "name");
+      if (id != node && pn && sp_streq(pn, cn) && par[id] >= 0 && !dmu_after_list(nt, par, l->body, l->st, id) &&
+          !dmu_use_keeps(nt, l->dc, par, id, dmu_levels(v))) return 0;
+    }
+  }
+  *out = v;
+  return 1;
+}
 static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -4006,6 +4068,15 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     /* (written here, its values run ahead of the loop: literals only) */
     tv = dmu_table_literal(nt, r, &frozen);
     if (tv < 0 && !side) tv = dmu_tuple_table(nt, r, &tuple, tbox);
+    NodeKind lk = nt_kind(nt, listed);
+    if (tv < 0 && dropped && (lk == NK_CallNode || lk == NK_ParenthesesNode) && (sp_streq(nm, "each") || windex) &&
+        dmu_defines(nt, nt_ref(nt, blk, "body"), want) > 0) {
+      DmuList l = { c, dc, wx, wn, wv, recv_of, n0, body, st, blk };
+      tv = ct_pure_list(nt, comp_parent_map(c), listed, dmu_list_const, &l);
+      comp_grow_node_arrays(c);
+      if (tv >= 0) nt_node_set_int(nt, listed, "dmu_listed", 1);
+      tuple = side = 0;
+    }
   }
   if (tv < 0) return 0;
   int hash = nt_kind(nt, tv) == NK_HashNode;

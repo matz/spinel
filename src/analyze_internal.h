@@ -1482,6 +1482,9 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
                                    const char *const *leaves, int n);   /* a const_set loop's names are given a value elsewhere (analyze_ct.c) */
 int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, const char *cls, const char *meth);   /* the program changes cls#meth (analyze_ct.c) */
 void ct_table_each_memo_reset(void);
+struct Mv;
+int ct_pure_value(const NodeTable *nt, const int *parent, int expr, int (*konst)(void *host, int node, struct Mv *out), void *host, struct Mv *out);   /* expr's value, run ahead of time by core methods the program leaves alone */
+int ct_pure_list(NodeTable *nt, const int *parent, int expr, int (*konst)(void *host, int node, struct Mv *out), void *host);   /* ...an Array of leaf values, as a new literal; -1 for another */
 int ct_table_each_changed_now(NodeTable *nt, const char *cls, const char *meth);   /* the same of the whole table, kept as a step appends nodes */
 int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call);   /* a call in a loop the walk may run (analyze_ct.c) */
 int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* nothing reads the value of `id` (analyze_ct.c) */

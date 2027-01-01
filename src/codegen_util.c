@@ -515,10 +515,10 @@ int  g_indent = 0;
 /* Node whose Class-tag dispatch is emitting its non-Class arm, so the
    re-entered emission takes the ordinary path instead of rebuilding it. */
 /* True if evaluating the subtree at `id` may allocate (and so may trigger
-   a GC): any call, container literal, lambda, string, symbol or regexp
-   interpolation, or a read of the last match qualifies -- `$~` builds its
-   MatchData, $` and $' their String; $& and $+ are reads, counted with
-   them. Operand ordering also uses this walk: even a call that cannot
+   a GC): any call, container literal, lambda, backtick command, string, symbol
+   or regexp interpolation, or a read of the last match qualifies -- `$~`
+   builds its MatchData, $` and $' their String; $& and $+ are reads, counted
+   with them. Operand ordering also uses this walk: even a call that cannot
    collect can raise before the next operand runs. */
 static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
@@ -529,6 +529,7 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
       nt_is_hash_kind(k) ||
       k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode ||
       k == NK_InterpolatedRegularExpressionNode || k == NK_BackReferenceReadNode ||
+      k == NK_XStringNode || k == NK_InterpolatedXStringNode ||
       k == NK_LambdaNode || k == NK_SuperNode ||
       k == NK_ForwardingSuperNode || k == NK_YieldNode)
     return NT_WALK_STOP;
@@ -3406,6 +3407,9 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
                          "compile time (see docs/limitations.md)", mname);
       return CR_FEATURE;
     }
+    /* a `load` the parser did not make a file's load (sp_load_once_note) */
+    const char *lw = recv < 0 ? nt_str(c->nt, id, "load_why") : NULL;
+    if (lw) { snprintf(msg, cap, "%s", lw); return CR_FEATURE; }
     int n = snprintf(msg, cap, "unsupported %s: node %d (%s `%s`) recv=%s/ty%d argc=%d",
                      what, id, ty, mname,
                      recv >= 0 ? nt_type(c->nt, recv) : "-",

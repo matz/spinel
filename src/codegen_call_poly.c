@@ -725,7 +725,7 @@ int base_arg_may_gc(Compiler *c, int arg) {
 }
 
 void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b) {
-  int ib = repr_as_ty(c, arg) == TY_INT;
+  int ib = repr_as_ty(c, arg) == TY_INT && !repr_opt_producer(c, arg);
   snprintf(bv, n, ib ? "_t%d" : "sp_poly_arg_int_chk(_t%d)", t);
   buf_printf(b, ib ? "; sp_int _t%d = " : "; sp_RbVal _t%d = ", t);
   if (ib) emit_int_expr(c, arg, b);
@@ -3342,10 +3342,12 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     if (obj_spread && a < poly_last_splat(nt, argc, argv) && nt_kind(nt, argv[a]) != NK_KeywordHashNode &&
         (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) && !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
-    /* (a nil-typed argument of == or != held boxed: the comparison reads
-       it for its effect alone, emit_case_eq_call's a_niltyped) */
-    int nil_eq = is_eq_or_ne(name) && argc == 1 && repr_as_ty(c, argv[a]) == TY_NIL && atmp_ty[a] == TY_POLY;
-    if (poly_arm_reads_arg_temp(c, id, argv[a]) && !nil_eq &&
+    /* A nil argument held boxed also fits the radix arm: emit_base_arg
+       reads the box, so a side effect runs once and conversion still
+       happens after the receiver's arity check. */
+    int boxed_nil = argc == 1 && repr_as_ty(c, argv[a]) == TY_NIL && atmp_ty[a] == TY_POLY &&
+                    (is_eq_or_ne(name) || is_text_conversion(name));
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) && !boxed_nil &&
         (rereads || ((repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) && !held_h &&
                      !poly_arg_held_oint(c, argv[a], atmp_ty[a]))))
       return 0;
@@ -6223,10 +6225,11 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   }
   const char *wbase = NULL;
   int wr_kw = argc == 1 && ps.pos_argc == 0 && ps.kwh >= 0;
-  /* (one the analysis typed as the general Hash, as the attributes are then, is stored as it is: the builtin default
-     would build another) */
+  /* (one the analysis typed as the general Array or Hash, as the attributes are then, is stored as it is: the builtin
+     default would build another) */
   int wr_empty = D.is_setter_val && ps.pos_argc == 1 && D.splat_a < 0 &&
-                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_POLY_HASH) && an_bare_empty_container(c, argv[0]);
+                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_ARRAY || D.atmp_ty[0] == TY_POLY_POLY_HASH) &&
+                 an_bare_empty_container(c, argv[0]);
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, ps.pos_argc, ps.kwh, D.splat_a, D.ret,
                                       ps.pos_argc == 1 ? poly_arg_temp_ty(c, name, ps.pos_argc, argv[0]) : TY_POLY,
                                       D.is_setter_val && !wr_empty, &wbase);

@@ -80,7 +80,8 @@ typedef struct {
                                   descriptor is non-blocking and a read that
                                   finds nothing parks in the runtime.
                                   SP_OWN_SOCK a connected stream socket,
-                                  SP_OWN_PIPE a pipe's read end */
+                                  SP_OWN_PIPE a pipe's read end,
+                                  SP_OWN_TTY a sync terminal */
   unsigned char park_first;    /* own_buf: the last read found nothing, so a
                                   fill on an empty rbuf parks before it reads */
   unsigned char park_first_run; /* own_buf: fills in a row that parked first */
@@ -187,6 +188,7 @@ int sp_open_fifo_aware(const char *path, int fl, int perm);   /* open(2) that le
 sp_File *sp_io_fdopen_sock(int fd, const char *kind);
 #define SP_OWN_SOCK 1
 #define SP_OWN_PIPE 2
+#define SP_OWN_TTY  3   /* a terminal made sync, whose stdio stream is unbuffered (sp_File_set_sync) */
 /* IO.for_fd / IO.new over a connected stream socket, or over a pipe's read
    end that is non-blocking: the handle takes own_buf. */
 void sp_io_take_own_buf(sp_File *f);

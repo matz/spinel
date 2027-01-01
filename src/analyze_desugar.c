@@ -55254,6 +55254,10 @@ int desugar_builtin_scalar_calls(Compiler *c) {
        generic stands in for. */
     { int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
       if (od >= 0 && cplan_runs_before_def_node(c, id, od)) continue; }
+    /* (a call in a method body, a block or a lambda that may run ahead of the def: the ordinary call, whose entry
+       raises until the def has run; one whose receiver widens to a Bignum later takes the copy then) */
+    if (nt_int(nt, copy, "bx_orig_def", 0) > 0 && (rt == TY_INT || rt == TY_FLOAT) &&
+        cplan_may_meet_none(c, id, comp_core_class(c, rt == TY_INT ? CORE_INTEGER : CORE_FLOAT), name)) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     /* Integer#fdiv by an object is the Float of what its #coerce's pair

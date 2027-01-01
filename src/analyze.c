@@ -35839,6 +35839,25 @@ static void desugar_not_equal(Compiler *c) {
   comp_grow_node_arrays(c);
 }
 
+/* The names of asked_names: a call's inside a `defined?`, and, where the program asks respond_to? or lists methods, each
+   that a Symbol or a String literal spells. */
+static void note_asked_names(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  SpStrSet *names = &c->asked_names;
+  int lists = 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int n = 0, *sub = nt_subtree_ids(nt, &d, 1, &n);
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, sub[i]) == NK_CallNode) sp_strset_add_copy(names, nt_str(nt, sub[i], "name"), 64);
+    free(sub);
+  }
+  static const char *const asks[] = { "respond_to?", "methods", "public_methods", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, q) if (str_in(nt_str(nt, q, "name"), asks)) { lists = 1; break; }
+  if (lists) {
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y) sp_strset_add_copy(names, vis_arg_name(nt, y), 64);
+    NT_FOREACH_KIND(nt, NK_StringNode, y) sp_strset_add_copy(names, vis_arg_name(nt, y), 64);
+  }
+}
 static void an_phase_desugar_register(Compiler *c) {
   ct_table_each_memo_reset();
   comp_poly_candidates_reset();
@@ -35848,6 +35867,7 @@ static void an_phase_desugar_register(Compiler *c) {
   Scope *top = comp_scope_new(c, NULL, -1);
   { top->body = nt_ref(c->nt, c->nt->root_id, "statements"); comp_touch_scope(top->idx); }
   prog_file_scopes(c);   /* and each required file's */
+  note_asked_names(c);
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);

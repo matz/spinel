@@ -1,0 +1,44 @@
+"undefined method 'added_s' for an instance of String"
+"undefined method 'added_i' for an instance of Integer"
+"undefined method 'added_f' for an instance of Float"
+"undefined method 'added_n' for an instance of Integer"
+"undefined method 'added_n' for an instance of Float"
+"undefined method 'added_a' for an instance of Array"
+"undefined method 'added_h' for an instance of Hash"
+"undefined method 'added_y' for an instance of Symbol"
+"undefined method 'added_r' for an instance of Range"
+"undefined method 'added_t' for true"
+"undefined method 'added_e' for an instance of ArgumentError"
+"undefined method 'added_z' for nil"
+"undefined method 'added_z' for an instance of String"
+"undefined method 'added_b' for an instance of Integer"
+"undefined method 'added_c' for an instance of String"
+"undefined method 'added_s' for an instance of String"
+nil
+"undefined method 'added_s' for an instance of String"
+"undefined method 'added_s' for an instance of String"
+"undefined method 'added_d' for an instance of Random"
+"undefined method 'added_k' for an instance of String"
+"undefined method 'added_k' for an instance of String"
+["a", 1]
+4
+5.0
+[4, 1]
+[1.5, 1]
+2
+[:a]
+"a"
+6
+1
+["q", 1]
+1
+"undefined method 'added_z' for an instance of String"
+8
+"ss"
+["b", 2]
+nil
+["c", 3]
+["lam", 4]
+[1, 2]
+"kkkkkk"
+"kkkk"

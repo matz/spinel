@@ -4533,6 +4533,9 @@ int an_poly_str_block_builtin(Compiler *c, int id);
    at the program's top level (not in a method body, a block or a lambda
    run later)? */
 int cplan_runs_before_def_node(Compiler *c, int id, int dn);
+/* May call id meet no method `name` of the program's on cls's instance side: one that runs, or whose window opens,
+   ahead of the first definition? */
+int cplan_may_meet_none(Compiler *c, int id, int cls, const char *name);
 
 /* Visibility decision helpers owned by call_plan (formerly in codegen_call.c). */
 int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);

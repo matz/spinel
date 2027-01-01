@@ -11277,6 +11277,31 @@ static int mm_held(Compiler *c, int id, int cls, int sg, int want) {
   for (int k = 0; k < m.n && k < VER_MAX_ARMS; k++) held |= !ds[k] ? MM_NOT_RUN : wd < 0 || ds[k]->node == wd ? MM_RAN : MM_UNKNOWN;
   return held;
 }
+/* May a call that no version of name on builtin class cls's instance side has run for raise? Not where the program asks
+   after the name (a guard may answer ahead of the def, and the call then runs the later method), nor where a class or
+   module behind cls that its chain of versions leaves out defines the name too. */
+static int ver_builtin_none_raises(Compiler *c, int cls, const char *name) {
+  if (sp_strset_has(&c->asked_names, name)) return 0;
+  int root = cls == comp_core_class(c, CORE_OBJECT);   /* (Kernel's methods are in Object's chain) */
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (k != cls && kn && (sp_streq(kn, "Numeric") || (!root && sp_streq(kn, "Kernel")) || sp_streq(kn, "Comparable") || sp_streq(kn, "Enumerable") || is_builtin_exception_name(kn)) &&
+        (elab_own_has(c, k, name, 0) || elab_mixin_has_method(c, k, name))) return 0;
+  }
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_may_meet_none(Compiler *c, int id, int cls, const char *name) {
+  if (cls < 0 || !name || !ver_builtin_none_raises(c, cls, name)) return 0;
+  const struct VerChainSlot *s = ver_chain_slot(c, cls, 0, name);
+  if (s->late != 2 && !s->body) return 0;
+  const LrDef *ds[VER_MAX_ARMS];
+  ElabMeet m;
+  elab_call_meet(c, id, cls, name, 0, ct_meet_how(c, id), &m, ds, VER_MAX_ARMS);
+  if (m.at != ELAB_UNKNOWN) return m.at == ELAB_NO;
+  for (int k = 0; m.win == ELAB_YES && k < m.n && k < VER_MAX_ARMS; k++) if (!ds[k]) return 1;
+  return 0;
+}
 /* MmOwner.run of call id on class ci (its class side when cmethod; main for -1): is the method_missing its lookup
    reaches there where it runs (mm_held), on ci's chain and past its classes, as every lookup but a blank slate's runs
    into Object's methods (main's history holds a top-level def, Object's an Object or a Kernel reopen's): there
@@ -11784,6 +11809,18 @@ static int ct_core_eq_at(Compiler *c, int id, int cls, const char *name) {
   for (int i = 0; core && i < n; i++) if (vs[i].v == d && d->kind != LR_REMOVE) return 0;
   return core;
 }
+static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk);
+static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
+/* Does each def of name on builtin class cls's chain run for sure, at load, with none removed, and no builtin answer
+   the name? A call the record places ahead of them raises on its own route, with no entry. */
+static int ct_builtin_defs_sure(Compiler *c, int cls, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  if (!ver_builtin_chain(c, cls, 0, name, -1, 0) || builtin_object_method_known(name) || builtin_instance_name_known(name) || !ver_builtin_none_raises(c, cls, name)) return 0;
+  int nv = elab_chain_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->may || vs[i].v->body || vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF || ver_cond_accessor(c, &vs[i])) return 0;
+  return nv > 0;
+}
 static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml) {
   int up = ct_guarded_above(c, id, cls, name, flags, mi);
   if (up >= 0) {
@@ -11934,7 +11971,8 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
             (removed && (!d || d->kind == LR_REMOVE)) ||
             (!sg && !(flags & CT_CAPTURE) && rcls >= 0 && d && d->kind == LR_UNDEF &&
              !comp_is_undeffed_in_chain(c, rcls, name))) &&
-           elab_class_live_at(c, rcls, on_class, p);
+           elab_class_live_at(c, rcls, on_class, p) &&
+           !(!sg && rcls >= 0 && !d && ct_runs_at_point_only(c, id) && ct_builtin_defs_sure(c, rcls, name));
   else if (m.win == ELAB_YES) {
     n = m.n;
     for (int k = 0; k < n && k < VER_MAX_ARMS; k++) {
@@ -36579,7 +36617,7 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
     snprintf(msg, sizeof msg, "%s '%s'%s for ", what, name, verb);
     return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
   }
-  else if (nd || (mod && !sg) || comp_class_anonymous(c, cls)) {
+  else if (nd || (mod && !sg) || (!sg && (cls == comp_core_class(c, CORE_NUMERIC) || is_builtin_exception_name(c->classes[cls].name))) || comp_class_anonymous(c, cls)) {
     snprintf(msg, sizeof msg, "%s '%s'%s for %s", what, name, verb, sg ? "class " : "an instance of ");
     return disp_raise_no_method_self(c, name, msg, !sg, ar, vcall);
   }
@@ -37002,8 +37040,8 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
        (!sg && ver_exc_text(c, rcls, name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
-       (!sg && (removed || vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1])) && !builtin_object_method_known(name) &&
-        !builtin_instance_name_known(name)) ||
+       (!sg && (removed || vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1]) || ver_builtin_none_raises(c, rcls, name)) &&
+        !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        /* (Object's chain, a top-level def's where a mixin of Object has the name too (ct_top_chain), for a name no
           builtin answers: past its versions, what main's chain finds, none) */
        (!sg && rcls >= 0 && rcls == comp_core_class(c, CORE_OBJECT) && !builtin_object_method_known(name) &&
@@ -50251,14 +50289,23 @@ static int hands_block_container(Compiler *c, const Scope *m, int id, int strict
   return 0;
 }
 
+/* hands_block_container of method m's body; a version entry's, which passes on what each version hands the block, of
+   its versions' */
+static int method_hands_container(Compiler *c, Scope *m, int strict) {
+  if (!m->entry) return hands_block_container(c, m, m->body, strict);
+  int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, (int)(m - c->scopes), to, NULL);
+  for (int i = 0; i < n; i++)
+    if (to[i] >= 0 && hands_block_container(c, &c->scopes[to[i]], c->scopes[to[i]].body, strict)) return 1;
+  return 0;
+}
 int reopen_yields_container(Compiler *c, Scope *m) {
   if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 0);
+  return method_hands_container(c, m, 0);
 }
 
 int reopen_yields_known_container(Compiler *c, Scope *m) {
   if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 1);
+  return method_hands_container(c, m, 1);
 }
 
 int poly_writer_block_to_dispatch(Compiler *c, int id, const char *nm) {

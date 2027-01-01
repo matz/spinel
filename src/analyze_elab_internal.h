@@ -106,7 +106,13 @@ typedef struct {
 
 /* What elab_superclass_file answered of the tree as it stands (nt, ver, count, edits): of ClassNode k the file t and the
    class statement def, in slot k % 1024; of class statement def, whether elab_superclass_alone, likewise, by mod.
-   hooked: elab_declaring_calls, 0 not asked yet. */
+   hooked: elab_declaring_calls, 0 not asked yet. inh: the defs of `inherited`, definer: whether one of a definer's name
+   is defined, dhook: what a def says of elab_declaring_calls (elab_defs_read, ninh -1 not read yet).
+   Kept from one state of the tree to the next: heads, the class and module statements by last name, and reads, the
+   constants read by last name, while no constant changes; word, whether a Symbol or a String is a mixin call's name,
+   while none of them does. */
+typedef struct { const char *name; int id; } ElabHead;
+typedef struct { const NodeTable *nt; unsigned cver, kver[2]; int n, cap; ElabHead *v; } ElabHeadList;
 typedef struct {
   const NodeTable *nt;
   unsigned ver;
@@ -114,6 +120,12 @@ typedef struct {
   unsigned long edits;
   struct { int k, t, def; } at[1024];
   struct { int def, alone; } of[2][1024];
+  int ninh, cinh, definer, dhook;
+  int *inh;
+  ElabHeadList heads, reads;
+  const NodeTable *wnt;
+  unsigned wver;
+  int word;
 } ElabSuperCache;
 
 /* The versions of a name a window holds on a class, as lr_span_live keeps them: what it was asked (vers the name's

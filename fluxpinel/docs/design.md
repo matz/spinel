@@ -533,7 +533,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
 - **One constant pool.** Each file has a prism parser of its own. A node
   names a local, a method or a constant by an id in the constant pool of
   its parser, so all the parsers share one pool (`L.pool`). The pool only
-  grows, and an id stays valid.
+  grows, and an id stays valid. Once the parse finishes, the source keeps
+  the newline offsets, starting line and encoding. Fluxpinel releases the
+  parser before calling `Warning.warn`.
 - **File of a node.** A source keeps its bytes, and a node points into
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
@@ -577,7 +579,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     It stays the last step of a require, so a library of spinel or of
     Fluxpinel comes before a gem of the lock. A binary of `xpin compile`
     does not search: the build finds the gems, and the binary has their
-    files (section 3.3.21).
+    files (section 3.3.21). `Bundler.require` reads
+    `.bundle/spinel.require`, which `xpin bundle` writes (section 3.3.20).
   - Any other name is a LoadError. spinel refuses it at compile time under
     `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in
@@ -1034,7 +1037,7 @@ The build kit is the set of files that such a build needs.
 - **No CRuby.** The interpreter runs the tools of the kit, as the second
   stage of a bootstrap build does (section 3.3.11).
 - **A build with `EMBED=1` has no kit.** `xpin build` prints one line
-  there and exits with status 2.
+  there and exits with status 2. `xpin bundle` needs no kit and runs.
 - `xpin doctor` tells whether the C compiler and `kit.conf` are there.
 
 ### 3.3.15 xpin build
@@ -1347,7 +1350,7 @@ such method from the source, and runs it on the native object.
 - **`make host`.** A host build of the Makefile has no
   `fx_kernel_sources`, and no fill.
 
-### 3.3.20 xpin init, xpin add and xpin console
+### 3.3.20 xpin init, xpin add, xpin console and xpin bundle
 
 - **`xpin init` and `xpin add`.** The spin of the build kit does the
   work (`lib/fluxpinel/xpin/spin.rb`), so `spin.toml` and `spin.lock`
@@ -1370,6 +1373,15 @@ such method from the source, and runs it on the native object.
   - `ARG` is an option of IRB.
 - **The check.** `test/xpin.rb` runs the three commands. A session of
   IRB reads its lines from stdin there.
+
+`xpin bundle` (`lib/fluxpinel/xpin/bundle.rb`) runs a script in the `ruby`
+of `PATH`, which must be CRuby. CRuby's Bundler reads the `Gemfile`, and
+the script writes `.bundle/spinel.require` beside it: a line with the
+version of the format and the name of the `Gemfile`, then the name, the
+groups and the `require:` of each gem. It reads the text of the `Gemfile`
+with prism first, and stops at the forms whose gems can change while the
+`Gemfile` does not; the check is not complete. `Bundler.require`
+(`lib/bundler/setup.rb` and `lib/bundler/require_file.rb`) reads the file.
 
 ### 3.3.21 xpin compile
 

@@ -36,10 +36,26 @@ p CextConv.freeze_macro(word), word.frozen?, CextConv.freeze_macro(word)
 p CextConv.freeze_macro([1, 2]), CextConv.freeze_macro(nil)
 p CextConv.class_by_path("Outer::Inner")
 p CextConv.class_by_path("String")
+p CextConv.resolve("Outer::Inner")
+p CextConv.resolve("String")
+p CextConv.resolve("Outer")
+begin
+  CextConv.class_by_path("Missing")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  CextConv.resolve("Outer::Missing")
+rescue ArgumentError => e
+  p e.class
+end
 a = [1, "two", 3, "two"]
 p CextConv.delete_from(a, "two")
 p a
 p CextConv.delete_from(a, "none")
+p CextConv.delete_from(a, "missing") { |item| "absent: #{item}" }
+p CextConv.delete_from([nil, 1], nil) { raise "removed nil" }
+p CextConv.delete_from([1, 2], 2.0) { raise "removed integer" }
 p CextConv.sym_name(:hello)
 p CextConv.plus("foo", "bar")
 p CextConv.plus("x".b, "y").encoding

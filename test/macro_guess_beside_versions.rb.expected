@@ -1,0 +1,10 @@
+{b: 1}
+{b: 1, a: 1}
+{b: 1, a: 1, c: 1}
+:second
+"Sub"
+:second
+[:one, 1]
+wrong number of arguments (given 0, expected 1)
+[:one, 1, :two]
+wrong number of arguments (given 0, expected 1)

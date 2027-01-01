@@ -1930,4 +1930,5 @@ void rtconst_note_reads(Compiler *c) {
     }
     else rtc_note_naming(c, nt, id);
   }
+  nt_parents_unpin(nt);
 }

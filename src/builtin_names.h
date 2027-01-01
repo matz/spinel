@@ -636,9 +636,11 @@ static inline int is_range_class_name(const char *n) { return n && sp_streq(n, "
 static inline int is_range_or_time_class(const char *n) { return n && (sp_streq(n, "Time") || sp_streq(n, "Range")); } /* Range Time */
 static inline int is_numeric_class_name(const char *n) { return n && (sp_streq(n, "Integer") || sp_streq(n, "Float")); } /* Float Integer */
 static inline int is_queue_class_name(const char *n) { return n && (sp_streq(n, "Queue") || sp_streq(n, "SizedQueue")); } /* Queue SizedQueue */
-/* The builtin a class of builtins/queue.rb stands under, for a program's subclass of it; NULL for another class */
+static inline int is_openstruct_class_name(const char *n) { return n && sp_streq(n, "OpenStruct"); } /* OpenStruct */
+/* The builtin a class of builtins/queue.rb or builtins/ostruct.rb stands under, for a program's subclass of it; NULL for another class */
 static inline const char *queue_base_builtin(const char *n) {
-  return !n ? NULL : sp_streq(n, "Spinel__Queue") ? "Queue" : sp_streq(n, "Spinel__SizedQueue") ? "SizedQueue" : NULL;
+  return !n ? NULL : sp_streq(n, "Spinel__Queue") ? "Queue" : sp_streq(n, "Spinel__SizedQueue") ? "SizedQueue"
+             : sp_streq(n, "Spinel__OpenStruct") ? "OpenStruct" : NULL;
 }
 static inline int is_thread_class_name(const char *n) { return is_queue_class_name(n) || (n && (sp_streq(n, "Mutex") || sp_streq(n, "ConditionVariable"))); } /* Queue SizedQueue Mutex ConditionVariable */
 static inline int is_thread_const_name(const char *n) { return n && sp_streq(n, "Thread"); } /* Thread */
@@ -1066,6 +1068,7 @@ enum {
   LR_SOCKET_OPEN_BLOCK,   /* desugar_socket_open */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */
   LR_ENUM_WALK,        /* desugar_enum_walk_calls */
+  LR_ZIP_SPLAT,        /* desugar_zip_splat_args */
   LR_QUANT_CALLABLE,   /* desugar_quant_callable_pattern: any?(pattern) with a Proc or a Method for the pattern */
   LR_STR_WALK,         /* the String walk with an index (desugar_iter_receivers) */
   LR_ENUM_NAME,        /* desugar_builtin_enum_calls: a name for a builtins/enumerable.rb definition */
@@ -1092,7 +1095,8 @@ enum {
   LR_NO_SPLAT = 32,      /* no argument is a splat */
   LR_PLAIN_ARGS = 64,    /* no argument is a splat, a keyword hash or a block argument */
   LR_HAS_RECV = 128,     /* the call has a receiver (for the receiver call: of its own) */
-  LR_NO_ARGS = 256       /* no ArgumentsNode at all (a synthesized call may carry an empty one) */
+  LR_NO_ARGS = 256,      /* no ArgumentsNode at all (a synthesized call may carry an empty one) */
+  LR_SPLATS = 512        /* every argument is a splat */
 };
 typedef struct {
   int family;                      /* LR_*: the desugar that reads it */
@@ -1180,6 +1184,7 @@ static inline int is_hash_const_name(const char *n) { return n && sp_streq(n, "H
 static inline int is_erb_const_name(const char *n) { return n && sp_streq(n, "ERB"); }      /* ERB: a class of the program's own by that name */
 static inline int is_ffi_registry_name(const char *n) { return n && sp_streq(n, "FFI__Registry"); }   /* FFI__Registry: the module the bundled ffi package defines */
 static inline int is_hash_read_only(const char *n) { return bn_has(n, BN_HASH_READ_ONLY); }      /* the Hash calls that read a table and leave it as it is */
+static inline int is_to_ary_name(const char *n) { return n && sp_streq(n, "to_ary"); }       /* to_ary: implicit Array conversion */
 static inline int is_to_a_name(const char *n) { return n && sp_streq(n, "to_a"); }           /* to_a: the receiver's own Array, for an Array */
 static inline int is_hash_self_answer(const char *n) { return bn_has(n, BN_HASH_SELF_ANSWER); }    /* each each_pair each_key each_value freeze to_h: answer the Hash itself */
 static inline int is_core_change_call(const char *n) { return bn_has(n, BN_CORE_CHANGE_CALL); }    /* class_eval .. module_exec include prepend define_method send family alias_method remove_method undef_method: may change a class's methods */

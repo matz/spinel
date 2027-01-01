@@ -1593,7 +1593,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      `{ private def m = 1 }`): the definition emits with its class and its
      statement form is nothing, while the expression is the name as a
      Symbol, or the Array of names, which the block answers */
-  if (nt_kind(nt, id) == NK_DefNode || attr_decl_call(c, id) || vis_decl_call(c, id)) return 1;
+  if (nt_kind(nt, id) == NK_DefNode || attr_decl_call(c, id) || vis_decl_call(c, id) || dm_decl_call(c, id)) return 1;
   /* a variable's `||=`, `&&=` or `op=` (a local's, an instance, global or
      class variable's, a constant's) or a multiple write: the statement form is
      an if over the write, whose value is void, and the block answers the
@@ -4959,6 +4959,19 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
     emit_unbox_text(c, repr_as_ty(c, id), box, b);
     buf_puts(b, "; })");
   }
+  /* an unboxed Array receiver beside a boxed result (the enum-own arm of a
+     boxed receiver's dispatch, where the arm's receiver narrowed to an Array):
+     the iteration answers the receiver, boxed into the result's slot. Only an
+     Array: a Range's block `step` also answers its receiver, and its arm is
+     boxed around this expression already (boxing it here fed an sp_RbVal to
+     sp_box_range). */
+  else if (rr.kind != RK_BOXED && repr_of(c, id).kind == RK_BOXED &&
+           (ty_is_array(rr.as_ty) || ty_is_obj_array(rr.as_ty))) {
+    char box[24]; snprintf(box, sizeof box, "_t%d", ta);
+    buf_puts(b, " ");
+    emit_boxed_repr(c, rr, box, b);
+    buf_puts(b, "; })");
+  }
   else buf_printf(b, " _t%d; })", ta);
   if (to) view_unbind(g_argov.n - 1);
   return 1;
@@ -6286,8 +6299,11 @@ static int emit_range_walk_head_for(Buf *b, int indent, const char *var, int dec
 
 /* `(1..2).each { body }` with no block parameter iterates just the same: the
    emitter required one, so a paramless block fell through to NoMethodError
-   (the `throw` idiom under catch is written that way) (#3858). */
-static void iter_range_each_paramless(Compiler *c, int recv, int body, Buf *b, int indent) {
+   (the `throw` idiom under catch is written that way) (#3858). A rest
+   parameter alone takes each value, `|*x|` in a method spliced in at its call. */
+static void iter_range_each_paramless(Compiler *c, int block, int recv, int body, Buf *b, int indent) {
+  const char *rest = block_rest_name(c, block);
+  int binds = rest && *rest;
   int t0, ts0, te0;
   emit_range_walk_setup(c, recv, b, indent, &t0, &ts0, &te0);
   int ti0 = ++g_tmp;
@@ -6303,7 +6319,7 @@ static void iter_range_each_paramless(Compiler *c, int recv, int body, Buf *b, i
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d;\n", ti0);
   }
-  if (!open0 && range_lit_int_span(c, recv) >= 0) {
+  if (!open0 && !binds && range_lit_int_span(c, recv) >= 0) {
     /* one with an Integer begin counts its passes, which a block loop's
        region takes in runs (emit_int_count_walk_head) */
     char cnt[48], from[48];
@@ -6314,11 +6330,16 @@ static void iter_range_each_paramless(Compiler *c, int recv, int body, Buf *b, i
   else {
     char v[32];
     snprintf(v, sizeof v, "_t%d", ti0);
-    g0 = emit_range_walk_head_for(b, indent, v, !open0, t0, ts0, te0, open0 ? lbl0 : NULL);
+    g0 = emit_range_walk_head_for(b, indent, v, !open0, t0, ts0, te0, open0 && !binds ? lbl0 : NULL);
   }
+  if (binds) emit_scalar_temp(c, block, NULL, NULL, TY_INT, ti0, b, indent + 1);
   emit_loop_body(c, body, b, indent + 1);
   emit_indent(b, indent); buf_puts(b, "}\n");
-  if (open0) {
+  if (open0 && binds) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (!_g%d && _t%d.noend && _t%d > 0) sp_raise_cls(\"RangeError\", \"integer overflow in Range#each\");\n", g0, t0, ts0);
+  }
+  else if (open0) {
     emit_indent(b, indent);
     buf_printf(b, "if (!_g%d && _t%d.noend && _t%d > 0) { _g%d = 1; goto %s; }\n", g0, t0, ts0, g0, lbl0);
   }
@@ -6759,7 +6780,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
   IterOp op = iter_op_of_name(name);
   if (op == ITER_OP_EACH && rt == TY_RANGE && !p0 && block >= 0 &&
       nt_kind(nt, block) == NK_BlockNode && !range_float_begin(c, recv)) {
-    iter_range_each_paramless(c, recv, body, b, indent);
+    iter_range_each_paramless(c, block, recv, body, b, indent);
     return 1;
   }
   if (op == ITER_OP_EACH && rt == TY_RANGE && p0) {

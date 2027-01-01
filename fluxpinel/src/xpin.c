@@ -101,6 +101,7 @@ static const struct fx_xpin_cmd {
 } fx_xpin_cmds[] = {
   { "init",    fx_xpin_ruby,   "Write a spin.toml for the project" },
   { "add",     fx_xpin_ruby,   "Add a package to the project" },
+  { "bundle",  fx_xpin_ruby,   "Write the file that Bundler.require reads" },
   { "build",   fx_xpin_ruby,   "Build the native part that the settings name" },
   { "compile", fx_xpin_ruby,   "Make one binary from a Ruby file" },
   { "run",     fx_xpin_ruby,   "Run the program the fastest way that is ready" },
@@ -135,21 +136,26 @@ static int fx_xpin(int *argcp, char ***argvp) {
     if (strcmp(argv[1], c->name)) continue;
     if (c->run == fx_xpin_ruby) {
 #ifdef FX_KIT_CONF
+      const char *kit = FX_KIT_CONF;
+#else
+      /* bundle runs the ruby of PATH, and needs no kit */
+      const char *kit = "";
+      if (strcmp(c->name, "bundle")) {
+        fprintf(stderr, "%s: this build of Fluxpinel has no build kit, so it has no command %s\n", prog, c->name);
+        return 2;
+      }
+#endif
       char **with = malloc(sizeof *with * (size_t)(argc + 4));
       with[0] = argv[0];
       size_t xl = strlen(FX_LIB_DIR) + sizeof "/fluxpinel/xpin.rb";
       with[1] = malloc(xl);
       snprintf(with[1], xl, "%s/fluxpinel/xpin.rb", FX_LIB_DIR);
       with[2] = (char *)prog;
-      with[3] = (char *)FX_KIT_CONF;
+      with[3] = (char *)kit;
       for (int k = 1; k <= argc; k++) with[k + 3] = argv[k];
       *argcp = argc + 3;
       *argvp = with;
       return -1;
-#else
-      fprintf(stderr, "%s: this build of Fluxpinel has no build kit, so it has no command %s\n", prog, c->name);
-      return 2;
-#endif
     }
     if (c->run) return c->run(prog, argc - 2, argv + 2);
     fprintf(stderr, "%s: the command %s is not available yet\n", prog, c->name);

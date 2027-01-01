@@ -49713,10 +49713,11 @@ static int csb_split(Compiler *c, int id, const char *nm) {
   nt_node_set_ref(nt, gen, "receiver", genr);
   nt_node_set_int(nt, gen, "cls_split", 1);
   /* (`inject(init, sym) { }` never calls its block, but for a class's own; desugar_reduce_runtime_symbol, which takes it
-     off, stops at a program that has one) */
+     off, stops at a program that has one. An object's own inject keeps it) */
   int an = 0;
   const int *av = nt_call_args(nt, gen, &an);
-  if (is_reduce_alias(nm) && an == 2 && nt_kind(nt, blk) == NK_BlockNode &&
+  if (is_reduce_alias(nm) && an == 2 && nt_kind(nt, blk) == NK_BlockNode && !an_user_recv_defines_method(c, nm) &&
+      !an_native_defines_method(c, nm) &&
       !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) nt_node_set_ref(nt, gen, "block", -1);
   nt_copy_loc(nt, own, id);
   nt_node_set_str(nt, own, "name", side);

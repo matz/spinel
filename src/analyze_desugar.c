@@ -10286,9 +10286,26 @@ static int fold_operands_ahead(Compiler *c, int id, int ex, int *stm, int cap) {
   if (an) nt_node_set_arr(nt, args, "arguments", nv, an);
   return ns;
 }
+/* May lazy stage id, whose `&ex` is the own block parameter of ms, be given its block by lazy_block_arg_one: where each call
+   of the name that hands a block on gives a Proc, a Method, a curried lambda, a literal Symbol or nil. Another value is
+   converted at its call first, or raises there */
+static int lazy_own_block_plain(Compiler *c, int id, const Scope *ms) {
+  const NodeTable *nt = c->nt;
+  int multi = lazy_source_multi(c, nt_ref(nt, id, "receiver"));
+  for (int u = ms->name ? an_calls_named_first(c, ms->name) : -1; u >= 0; u = an_calls_named_next(u)) {
+    if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), ms->name)) continue;
+    int b = nt_ref(nt, u, "block"), e = nt_kind(nt, b) == NK_BlockArgumentNode ? nt_ref(nt, b, "expression") : -1;
+    if (e < 0) continue;
+    TyKind t = infer_type(c, e);
+    if (t == TY_PROC || t == TY_METHOD || ty_is_nil_or_void(t)) continue;
+    if (multi || (t != TY_CURRY && nt_kind(nt, e) != NK_SymbolNode)) return 0;
+  }
+  return 1;
+}
 int desugar_reduce_proc_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  LazyParents live = { NULL, -1 };
   int n0 = nt->count;
   int *calls, ncalls = an_calls_named_if(c, reduce_proc_arg_name, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
@@ -10378,6 +10395,11 @@ int desugar_reduce_proc_arg(Compiler *c) {
     /* a Method (`&method(:m)`, held in a local) calls the same way, for the
        one-parameter transforms, scan and match, and for a fold from an initial value on any but an Array,
        whose emitter takes it */
+    if (lazyp && (ext == TY_CURRY || ext == TY_SYMBOL || ty_is_nil_or_void(ext))) {
+      changed |= !lazy_stage_below_waits(nt, id) && (ty_is_nil_or_void(ext) || !lazy_source_multi(c, nt_ref(nt, id, "receiver"))) &&
+                 lazy_block_arg_one(c, id, &live);
+      continue;
+    }
     if (!(ext == TY_PROC || (meth && ext == TY_METHOD) || (lazyp && ext == TY_POLY))) continue;
     /* (a to_proc of the program's runs once, as the stage is called: the block below would run it for each item. A
        class's own is left to desugar_to_proc_block_arg) */
@@ -10394,8 +10416,10 @@ int desugar_reduce_proc_arg(Compiler *c) {
       own = es && es->blk_param && en && sp_streq(es->blk_param, en);
       if (own && !reduce && !iterp && !lazyp && !srec) continue;
       /* (a Lazy's stage without a block raises where it is called, not where the chain runs) */
-      if (own && lazyp && fwd_method_called_blockless(c, es)) continue;
-      if (!own && lazyp && lazy_name_wrote_nil(c, es, en, 0)) continue;
+      if (lazyp && (own ? fwd_method_called_blockless(c, es) : lazy_name_wrote_nil(c, es, en, 0))) {
+        changed |= !lazy_stage_below_waits(nt, id) && (!own || lazy_own_block_plain(c, id, es)) && lazy_block_arg_one(c, id, &live);
+        continue;
+      }
       /* (a lambda's or a block's `&b` is no method's: it may be nil, and nothing branches on it) */
       if (!own && (iterp || srec) && es && en) {
         LocalVar *blv = scope_local_intern(es, en);
@@ -10482,6 +10506,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
     changed = 1;
   }
   free(calls);
+  free(live.par);
   return changed;
 }
 

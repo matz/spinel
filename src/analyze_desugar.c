@@ -53879,14 +53879,17 @@ static int reduce_splat_args(Compiler *c, int late) {
         if (nt_ref(nt, av[k], "expression") < 0) splat = -1;
         else if (splat == 0) splat = 1;
       }
-    /* (`inject(init, sym) { }`, its method_missing receivers sent the block by now: a builtin never calls it, and the
-       fold of a boxed value is the one with no block. desugar_reduce_runtime_symbol left it for them) */
-    if (late && !splat && argc == 2 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode && !ty_is_object(infer_type(c, recv)) &&
-        !nt_argv_has(nt, av, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) && !an_user_recv_defines_method(c, nm) &&
-        !an_native_defines_method(c, nm) && !iter_name_class_method(c, nm)) {
-      nt_node_set_ref(nt, id, "block", -1);
-      changed = 1;
-      continue;
+    /* (the calls desugar_reduce_runtime_symbol left for a method_missing, whose receivers have been split off by now) */
+    if (late && !splat && !nt_argv_has(nt, av, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+      TyKind rt = infer_type(c, recv);
+      int blk = nt_ref(nt, id, "block"), two = argc == 2 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+      if ((two || nt_int(nt, id, "rrs_left", 0)) && rt != TY_UNKNOWN && !ty_is_object(rt) && !an_user_recv_defines_method(c, nm) &&
+          !an_native_defines_method(c, nm) && !iter_name_class_method(c, nm)) {
+        /* (`inject(init, sym) { }`: a builtin never calls it, and the fold of a boxed value is the one with no block) */
+        if (two) { nt_node_set_ref(nt, id, "block", -1); changed = 1; }
+        changed |= reduce_left_operator(c, id);
+        continue;
+      }
     }
     if (splat <= 0) continue;
     TyKind rt = infer_type(c, recv);

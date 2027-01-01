@@ -12321,6 +12321,53 @@ static int rrs_builtin_literal(const NodeTable *nt, int recv) {
   NodeKind k = nt_kind(nt, nt_paren_single(nt, recv));
   return k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode;
 }
+/* `r.inject(init, s)`, s no literal -> `r.inject(init) { |a, b| a.public_send(s, b) }` */
+static void rrs_block_form(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argn = nt_ref(nt, id, "arguments"), an = 0;
+  const int *av = nt_arr(nt, argn, "arguments", &an);
+  int s = av[an - 1];
+  const char *vn = nt_kind(nt, s) == NK_LocalVariableReadNode ? nt_str(nt, s, "name") : NULL;
+  char pa[64], pb[64];
+  snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
+  snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
+  int kpa = nt_new_node(nt, "RequiredParameterNode"), kpb = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, kpa, "name", pa);
+  nt_node_set_str(nt, kpb, "name", pb);
+  int preq[2] = { kpa, kpb };
+  int params = nt_new_node(nt, "ParametersNode");
+  nt_node_set_arr(nt, params, "requireds", preq, 2);
+  int bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int sr = vn ? ast_lvar_read(nt, vn) : nt_clone_subtree(nt, s);
+  if (vn) nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
+  nt_node_set_int(nt, id, "rrs_pending", 1);
+  int sa[2] = { sr, ast_lvar_read(nt, pb) };
+  int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
+  /* This send represents a reduction, whose missing operator is
+     reported differently from a direct public_send of the same symbol. */
+  nt_node_set_int(nt, call, "reduce_send", 1);
+  int blk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, blk, "parameters", bparams);
+  nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, id, "block", blk);
+  reduce_keep_init(nt, id, argn, av, an);
+}
+/* A call desugar_reduce_runtime_symbol left as written for a method_missing (rrs_left), whose receivers of one have
+   been split off: the builtin's fold, which takes the operator as the other calls' does. The caller knows that no
+   class of the program answers the name. */
+int reduce_left_operator(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (!nt_int(nt, id, "rrs_left", 0) || an < 1 || an > 2 || nt_ref(nt, id, "block") >= 0) return 0;
+  int base = nt->count;
+  nt_node_set_int(nt, id, "rrs_left", 0);
+  if (reduce_string_name(nt, av[an - 1])) reduce_string_to_symbol(nt, id, av, an);
+  else rrs_block_form(c, id);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1, missing = -1, n0 = nt->count;
@@ -12354,38 +12401,16 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
       own = rrs_program_names_reduce(nt);
     }
     if (own) break;
-    /* (an object's method_missing is handed the operator as written: a receiver that may be one keeps the call) */
+    /* (an object's method_missing is handed the operator as written: a receiver that may be one keeps the call
+       until those are split off, reduce_left_operator) */
     if (missing < 0) missing = rrs_program_missing(nt);
-    if (missing && !rrs_builtin_literal(nt, nt_ref(nt, id, "receiver"))) continue;
+    if (missing && !rrs_builtin_literal(nt, nt_ref(nt, id, "receiver"))) { nt_node_set_int(nt, id, "rrs_left", 1); continue; }
     if (lit) {
       reduce_string_to_symbol(nt, id, av, an);
       changed = 1;
       continue;
     }
-    char pa[64], pb[64];
-    snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
-    snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
-    int kpa = nt_new_node(nt, "RequiredParameterNode"), kpb = nt_new_node(nt, "RequiredParameterNode");
-    nt_node_set_str(nt, kpa, "name", pa);
-    nt_node_set_str(nt, kpb, "name", pb);
-    int preq[2] = { kpa, kpb };
-    int params = nt_new_node(nt, "ParametersNode");
-    nt_node_set_arr(nt, params, "requireds", preq, 2);
-    int bparams = nt_new_node(nt, "BlockParametersNode");
-    nt_node_set_ref(nt, bparams, "parameters", params);
-    int sr = vn ? ast_lvar_read(nt, vn) : nt_clone_subtree(nt, s);
-    if (vn) nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
-    nt_node_set_int(nt, id, "rrs_pending", 1);
-    int sa[2] = { sr, ast_lvar_read(nt, pb) };
-    int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
-    /* This send represents a reduction, whose missing operator is
-       reported differently from a direct public_send of the same symbol. */
-    nt_node_set_int(nt, call, "reduce_send", 1);
-    int blk = nt_new_node(nt, "BlockNode");
-    nt_node_set_ref(nt, blk, "parameters", bparams);
-    nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
-    nt_node_set_ref(nt, id, "block", blk);
-    reduce_keep_init(nt, id, argn, av, an);
+    rrs_block_form(c, id);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);

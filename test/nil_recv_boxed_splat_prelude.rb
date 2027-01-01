@@ -43,8 +43,10 @@ def spread(request, values)
 end
 
 p spread(Request.new(Policy.new), Policy.new)
+values = Policy.new
 begin
-  spread(Request.new(nil), Policy.new)
+  spread(Request.new(nil), values)
 rescue NoMethodError => e
   puts e.message
 end
+p values.sources

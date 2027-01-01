@@ -21032,20 +21032,22 @@ static int lr_body_runs_after(Compiler *c, int body, LoadPoint p, int late) {
    one nested in it (LoadRecord.rmade), which has run before a call of
    another region reaches it */
 static int lr_region_class(const Compiler *c, LoadRecord *r, int k);
+/* Does file root `root` stand in a region other than region 0, so that lr_extents gives it an extent? */
+static int lr_region_root(const LoadRecord *r, int root) {
+  return root >= 0 && root < r->n && r->at[root] >= 0 && r->st[r->at[root]].region > 0;
+}
 static int lr_version_extent(Compiler *c, const LrHist *h, const LrDef *v) {
   LoadRecord *r = c->lrec;
   if (v->body || r->ext_building || !r->recorded || r->walk) return v->body;
   LoadPoint q = elab_point_of(c, v->node);
   if (q.region <= 0 || q.seq < 0) return 0;
-  /* (ahead of the run points, which a rewrite of the tree has made again from the whole of it: the classes a region
-     makes are the record's own) */
+  /* (told without the run points, which a rewrite of the tree has made again from the whole of it: the classes a region
+     makes and the roots that have an extent are the record's own) */
   r = c->lrec;
   for (int a = h ? h->a : LR_MAIN, k = 0; a >= 0 && a < c->nclasses && k < c->nclasses; a = c->classes[a].enclosing_class, k++)
     if (lr_region_class(c, r, a) == q.region) return 0;
-  lr_run_points(c);
-  r = c->lrec;
   int f = r->st[q.seq].file, root = f > 0 && f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
-  return root > 0 && root < r->cextix && r->extix[root] ? root : 0;
+  return root > 0 && lr_region_root(r, root) ? root : 0;
 }
 /* See analyze.h. */
 int elab_version_extent(Compiler *c, const ElabVersion *ev) {
@@ -23877,7 +23879,7 @@ static void lr_extents(Compiler *c) {
   }
   for (int f = 1; f < nt_nroots(c->nt); f++) {
     int root = nt_root(c->nt, f);
-    if (root >= 0 && root < n && r->at[root] >= 0 && r->st[r->at[root]].region > 0 && !(root < r->cextix && r->extix[root])) lr_ext_make(c, root, LR_B_REGION);
+    if (lr_region_root(r, root) && !(root < r->cextix && r->extix[root])) lr_ext_make(c, root, LR_B_REGION);
   }
   for (int i = 0; i < r->next; i++) lr_ext_time(c, par, n, i);
   if (r->nregion > 1) lr_region_time(c, par, n);

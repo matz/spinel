@@ -121,6 +121,18 @@ jobs:
       - name: Build the bundled packages
         run: make -j$(nproc) runtime-pic
 
+      # The C extensions of the bundled packages (racc's cparse): the
+      # recorder and an extension's C compile against include/ruby.h with
+      # MinGW's own headers, not lib/win32's, so a POSIX header one of
+      # them includes stops this build here. The calculator of racc's test
+      # then parses through cparse.
+      - name: Build the bundled C extensions and run racc's parser
+        run: |
+          make -j$(nproc) bundled-cext
+          bin/spinel packages/racc/test/racc_cparse_calc.rb -o racc_calc.exe
+          timeout 60 ./racc_calc.exe > racc_calc.out
+          diff --strip-trailing-cr packages/racc/test/racc_cparse_calc.rb.expected racc_calc.out
+
       # The probe built the package (its _pic object is there), and a
       # program that requires it links statically: libcrypto.a needs the
       # Windows libraries it calls after it on the line, which

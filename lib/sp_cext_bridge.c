@@ -185,6 +185,9 @@ static int wait_one(int fd,int events,const struct timeval *timeout,int32_t *set
     if(entry.revents&POLLPRI)ready|=POLLPRI;
     return ready;
 }
+/* The wait bits an extension passes are poll's: ruby/io.h spells them out
+ * where an extension has no <poll.h> to take them from (Windows). */
+_Static_assert(RB_WAITFD_IN==POLLIN && RB_WAITFD_PRI==POLLPRI && RB_WAITFD_OUT==POLLOUT, "ruby/io.h's wait bits must be poll's");
 int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
     if(fd<0) { errno=EBADF;return -1; }
     if(timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000)) { errno=EINVAL;return -1; }

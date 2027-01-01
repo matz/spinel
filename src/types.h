@@ -271,6 +271,7 @@ int fold_seed_typed(TyKind seed, TyKind elem);
 TyKind fold_sum_type(TyKind seed, TyKind elem, int promote);
 /* Shared type for a block fold's accumulator binding and result slot. */
 TyKind fold_accumulator_type(TyKind seed, TyKind value);
+int fold_value_leaves_container(TyKind seed, TyKind value);
 /* The seed kind a fold decides by, from the kind already resolved for the node
    and the node's own type name. An empty `[]` or `{}` literal resolves to
    TY_UNKNOWN so that a later push can narrow it, and TY_UNKNOWN is the one

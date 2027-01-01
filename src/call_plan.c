@@ -226,6 +226,8 @@ struct CplanMemo {
   /* cplan_targets per-Compiler cache (previously file-scope g_ct_*) */
   struct {
     int *n, *off, cap;
+    unsigned *was;                      /* (the call an answer was made for, ct_call_stamp) */
+    int kept_nscopes; unsigned kept_edits;   /* (the methods as ver_memo_drop_kept last found them) */
     int *pool, npool, poolcap;
     int *idx, nidx, idx_nscopes;
     unsigned idx_sgen, idx_sc_name, drops, ver_memo_gen;
@@ -588,7 +590,7 @@ void cplan_memo_free(Compiler *c) {
   free(m->many_cm.kept);
   free(m->ie_own.ks[0]); free(m->ie_own.ks[1]);
   free(m->ce.stamp); free(m->ce.n); free(m->ce.off); free(m->ce.pool);
-  free(m->ct.n); free(m->ct.off); free(m->ct.pool); free(m->ct.idx);
+  free(m->ct.n); free(m->ct.off); free(m->ct.was); free(m->ct.pool); free(m->ct.idx);
   for (int i = 0; i < m->cu.cap; i++) free(m->cu.tab[i].name);
   free(m->cu.tab);
   anh_free_owned(&m->bmu.yes); anh_free_owned(&m->bmu.no);
@@ -4435,6 +4437,8 @@ static int cplan_super_gathers(Compiler *c, int id, const Scope *s) {
   int n; const int *av = nt_call_args(nt, id, &n);
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
+    /* (in an initialize, which reaches BasicObject's here, keywords are one more argument, where they are any) */
+    if (k == NK_KeywordHashNode && i == n - 1 && s->name && is_initialize_name(comp_scope_user_name((Scope *)s))) continue;
     if (k == NK_ForwardingArgumentsNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode ||
         (k == NK_SplatNode && nt_ref(nt, av[i], "expression") < 0))
       return 0;
@@ -10623,9 +10627,9 @@ static int cplan_to_ary_string_class(Compiler *c);
 /* Filter the survey, not the version at a call. pc_build already found
    the method in the chain, or left mi negative for a reader. Only
    ct_boxed_to_ary_classes needs to ask which version runs at a site. */
-static int cplan_to_ary_candidate(Compiler *c, const PolyCand *pc, int early) {
+static int cplan_to_ary_candidate(Compiler *c, const PolyCand *pc, int early, int require_zero) {
   int k = pc->cls, mi = pc->mi;
-  if (pc->native || mi < 0 || comp_ary_is_array_proper(c, k) || !cplan_conv_zero_enters(c, mi)) return -1;
+  if (pc->native || mi < 0 || comp_ary_is_array_proper(c, k) || (require_zero && !cplan_conv_zero_enters(c, mi))) return -1;
   if (k == cplan_to_ary_string_class(c)) return mi;
   const ClassInfo *ci = &c->classes[k];
   return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
@@ -10641,7 +10645,7 @@ const CplanToAryEntries *cplan_to_ary_entries(Compiler *c) {
   es->cls = cls;
   es->scope = scope;
   for (int i = 0; i < np; i++) {
-    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], 0);
+    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], 0, 1);
     /* (the program's String has no class id for the switch to key a case on) */
     if (mi < 0 || k == cplan_to_ary_string_class(c)) continue;
     int e = cplan_implied_entry(c, k, "to_ary", mi);
@@ -10715,7 +10719,7 @@ int cplan_value_to_ary(Compiler *c, TyKind t) {
   int np = 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np; i++)
-    if (cplan_to_ary_candidate(c, &pc[i], 1) >= 0 && cplan_to_ary_takes(c, pc[i].cls, t)) return 1;
+    if (cplan_to_ary_candidate(c, &pc[i], 1, 1) >= 0 && cplan_to_ary_takes(c, pc[i].cls, t)) return 1;
   return 0;
 }
 /* See call_plan.h. */
@@ -10723,7 +10727,7 @@ int cplan_any_to_ary(Compiler *c) {
   int np = 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np; i++)
-    if (cplan_to_ary_candidate(c, &pc[i], 1) >= 0) return 1;
+    if (cplan_to_ary_candidate(c, &pc[i], 1, 1) >= 0) return 1;
   return 0;
 }
 /* The classes whose own to_ary the implied to_ary call node id makes on
@@ -10749,9 +10753,14 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
   int n = 0, np = 0;
   TyKind ot = op >= 0 ? comp_ntype(c, op) : TY_POLY;
   if (ot != TY_POLY && cplan_to_ary_class_of(c, ot) < 0) return 0;
+  /* A destructure checks the selected version below. The table method
+     alone cannot rule out an earlier version with different parameters. */
+  int owner = id;
+  while (owner >= 0 && nt_kind(c->nt, owner) == NK_MultiTargetNode) owner = comp_parent_map(c)[owner];
+  int destructure = owner >= 0 && nt_kind(c->nt, owner) == NK_MultiWriteNode;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np && n < cap; i++) {
-    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], early);
+    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], early, !destructure);
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);
@@ -10801,9 +10810,9 @@ int cplan_typed_to_ary_held(Compiler *c, TyKind t, int at, int op, int *boxed, i
     }
   }
   int mi = cls >= 0 ? cplan_to_ary_table_method(c, at, op, cls) : -1;
-  /* (a to_ary the zero-argument call can enter: the desugared `t&.to_ary` call
-     fills its defaults as any call does) */
-  if (mi < 0 || !cplan_conv_zero_enters(c, mi)) return -1;
+  /* The table method contributes shape below. Only the version at
+     the destructuring site has to accept the zero-argument call. */
+  if (mi < 0) return -1;
   MethodLookup ml;
   int vi = cplan_implied_target(c, at, op, cls, "to_ary", 0, &ml);
   if (vi < 0 || ml.kind == ML_TABLE || !cplan_conv_zero_enters(c, vi)) return -1;
@@ -25888,6 +25897,18 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *o
 static int g_ct_depth;
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }
 
+/* The call id as it stands: its name, its parts and its receiver's type, which a pass may rewrite or settle after it
+   was answered (`inject` to __enum_s_inject) */
+static unsigned ct_call_stamp(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver");
+  unsigned h = (unsigned)nt_kind(nt, id) * 31u + (nm ? (unsigned)sp_strhash(nm) : 0u);
+  h = h * 131u + (unsigned)r;
+  h = h * 131u + (r >= 0 ? (unsigned)comp_ntype(c, r) : 0u);
+  h = h * 131u + (unsigned)nt_ref(nt, id, "arguments");
+  return h * 131u + (unsigned)nt_ref(nt, id, "block");
+}
 static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
   if (g_ct_depth == 0) g_ct_unsettled = 0;
   *items = NULL;
@@ -25898,6 +25919,7 @@ static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
     int ncap = c->node_cap;
     m->ct.n = (int *)sp_xrealloc(m->ct.n, (size_t)ncap * sizeof *m->ct.n);
     m->ct.off = (int *)sp_xrealloc(m->ct.off, (size_t)ncap * sizeof *m->ct.off);
+    m->ct.was = (unsigned *)sp_xrealloc(m->ct.was, (size_t)ncap * sizeof *m->ct.was);
     for (int i = m->ct.cap; i < ncap; i++) m->ct.n[i] = CT_NONE;
     m->ct.cap = ncap;
   }
@@ -25921,6 +25943,7 @@ static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
       int ncap = c->node_cap > id ? c->node_cap : id + 1;
       m->ct.n = (int *)sp_xrealloc(m->ct.n, (size_t)ncap * sizeof *m->ct.n);
       m->ct.off = (int *)sp_xrealloc(m->ct.off, (size_t)ncap * sizeof *m->ct.off);
+      m->ct.was = (unsigned *)sp_xrealloc(m->ct.was, (size_t)ncap * sizeof *m->ct.was);
       for (int i = m->ct.cap; i < ncap; i++) m->ct.n[i] = CT_NONE;
       m->ct.cap = ncap;
     }
@@ -25934,6 +25957,7 @@ static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
       m->ct.npool += n;
     }
     m->ct.n[id] = n;
+    m->ct.was[id] = ct_call_stamp(c, id);
   }
   int n = m->ct.n[id];
   *items = n > 0 ? m->ct.pool + m->ct.off[id] : NULL;
@@ -38358,7 +38382,9 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   }
   /* (a class's own respond_to_missing? with no version run: Kernel's, which the class object reaches, false) */
   if (sg && cls >= 0 && sp_streq(name, RESPOND_TO_MISSING_NAME)) return farther ? VK_KEEP : VK_BUILTIN;
-  if (!sg && cls >= 0 && ar >= -1 && (((is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) || ver_exc_text(c, cls, name))) return VK_TEXT;
+  /* (a reopened core class's own to_s or inspect, String's: the builtin's on self) */
+  int core_text = !sg && cls >= 0 && c->classes[cls].is_builtin_const && ver_builtin_instance_answers(c, cls, name, ar);
+  if (!core_text && !sg && cls >= 0 && ar >= -1 && (((is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) || ver_exc_text(c, cls, name))) return VK_TEXT;
   if (is_method_missing_method(name) && !farther && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
@@ -43115,10 +43141,10 @@ static int ver_cells_put(Compiler *c, int marked) {
   free(made); free(all); free(hz); free(w);
   return nm;
 }
-void ver_memo_drop(Compiler *c) {
+/* The version answers of c and every plan that binds them, but the target answers */
+static void ver_answers_free(Compiler *c) {
   c->ver_memo_gen++;
-  cplan_targets_drop();
-  /* (and the user/refuse/limits/poly/ce plans, which bind those versions and
+  /* (the user/refuse/limits/poly/ce plans, which bind those versions and
      entries; the arms handed out stay kept with the Compiler; struct_conv is
      intentionally preserved as the inference-to-codegen latch for to_h super) */
   struct CplanMemo *m = c->cplan_memo;
@@ -43157,6 +43183,37 @@ void ver_memo_drop(Compiler *c) {
   c->meet_memo = (struct MeetMemo){ NULL, 0 };
   new_sites_free(c);
   attr_facts_free(c);
+}
+void ver_memo_drop(Compiler *c) {
+  ver_answers_free(c);
+  cplan_targets_drop();   /* (they bind those versions too) */
+}
+/* The target answers held of the calls under node id forgotten: whether there were any */
+static int ct_forget_under(Compiler *c, struct CplanMemo *m, int id) {
+  if (id < 0) return 0;
+  int held = id < m->ct.cap && m->ct.n[id] != CT_NONE, ch;
+  if (held) m->ct.n[id] = CT_NONE;
+  for (NtChildIter it = nt_children(c->nt, id); nt_child_next(c->nt, &it, &ch); ) held |= ct_forget_under(c, m, ch);
+  return held;
+}
+/* See call_plan.h. */
+void ver_memo_drop_kept(Compiler *c, const int *calls, int n) {
+  struct CplanMemo *m = cplan_memo(c);
+  ct_sync(c, m);   /* (what is held now stands, or is gone) */
+  ver_answers_free(c);
+  if (m->ct.kept_nscopes != c->nscopes || m->ct.kept_edits != c->scope_edit_gen) {
+    /* (a method made since, a copy of one for the types a call hands it, may be what a call reaches now) */
+    m->ct.kept_nscopes = c->nscopes; m->ct.kept_edits = c->scope_edit_gen;
+    cplan_targets_drop();
+    return;
+  }
+  int held = 0;
+  for (int i = 0; i < n; i++) held |= ct_forget_under(c, m, nt_ref(c->nt, calls[i], "block"));
+  /* (and those made for the call as it was before a pass rewrote it, or its receiver took the type it has now) */
+  for (int id = 0; id < m->ct.cap; id++)
+    if (m->ct.n[id] != CT_NONE && m->ct.was[id] != ct_call_stamp(c, id)) { m->ct.n[id] = CT_NONE; held = 1; }
+  if (held) g_ct_drops++;
+  m->ct.drops = g_ct_drops; m->ct.ver_memo_gen = c->ver_memo_gen;   /* (the rest are this version's) */
 }
 static int ver_late_key_cmp(const struct VerLate *x, const struct VerLate *y) {
   int d = strcmp(x->name, y->name);

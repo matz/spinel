@@ -233,13 +233,23 @@ void rb_undef_alloc_func(VALUE o) {
     if (owner(o,"rb_undef_alloc_func")->module == 1) refuse("rb_undef_alloc_func","expected a class");
     event("undef_allocator",o); end();
 }
+/* Keep ordinary IDs above the character IDs used by compiled extensions. */
+static const char *const operators[128] = {
+    ['+']="+", ['-']="-", ['*']="*", ['/']="/", ['%']="%", ['<']="<", ['>']=">",
+    ['!']="!", ['~']="~", ['^']="^", ['&']="&", ['|']="|", ['`']="`"
+};
 ID rb_intern(const char *s) {
-    for (size_t i=0;i<symbol_count;i++) if (!strcmp(s,symbols[i])) return i+1;
+    unsigned ch = (unsigned char)s[0];
+    if (ch < 128 && operators[ch] && !s[1]) return ch;
+    for (size_t i=0;i<symbol_count;i++) if (!strcmp(s,symbols[i])) return i+128;
     char **next = realloc(symbols,(symbol_count+1)*sizeof(*next));
     if (!next) refuse("rb_intern","out of memory");
-    symbols=next; symbols[symbol_count++]=copy(s); return symbol_count;
+    symbols=next; symbols[symbol_count++]=copy(s); return symbol_count+127;
 }
-const char *rb_id2name(ID id) { return id && id<=symbol_count ? symbols[id-1] : NULL; }
+const char *rb_id2name(ID id) {
+    if (id < 128 && operators[id]) return operators[id];
+    return id>=128 && id-128<symbol_count ? symbols[id-128] : NULL;
+}
 static const char *required_id_name(ID id) {
     const char *name=rb_id2name(id);
     if (!name) refuse("rb_id2name","unknown ID");
@@ -339,6 +349,10 @@ VALUE rb_const_get(VALUE value,ID id) {
 /* From the extension's own definitions and the builtins it knows, never from
  * the program's Ruby: the run-time bridge answers from the same facts, so
  * both runs of Init take the same path and define the same things. */
+int rb_const_defined_at(VALUE value,ID id) {
+    const char *name=rb_id2name(id);constant_name(name);
+    return binding(value,name)!=NULL;
+}
 int rb_const_defined(VALUE value,ID id) {
     const char *name=required_id_name(id);constant_name(name);
     if(binding(value,name))return 1;
@@ -401,6 +415,7 @@ void rb_gc_adjust_memory_usage(ssize_t n) { (void)n;DENIED("rb_gc_adjust_memory_
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }
 void rb_gc_mark_locations(const VALUE *a,const VALUE *b) { (void)a;(void)b;DENIED("rb_gc_mark_locations"); }
 void rb_check_frozen(VALUE v) { (void)v;DENIED("rb_check_frozen"); }
+VALUE rb_io_taint_check(VALUE v) { (void)v;DENIED("rb_io_taint_check"); }
 void rb_error_frozen_object(VALUE v) { (void)v;DENIED("rb_error_frozen_object"); }
 void rb_error_frozen(const char *what) { (void)what;DENIED("rb_error_frozen"); }
 VALUE rb_obj_init_copy(VALUE v,VALUE orig) { (void)v;(void)orig;DENIED("rb_obj_init_copy"); }
@@ -480,6 +495,10 @@ int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;
 VALUE rb_hash_new(void) { DENIED("rb_hash_new"); }
 char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
+int rb_cloexec_open(const char *p,int f,mode_t m) { (void)p;(void)f;(void)m;DENIED("rb_cloexec_open"); }
+int rb_cloexec_dup(int fd) { (void)fd;DENIED("rb_cloexec_dup"); }
+int rb_cloexec_fcntl_dupfd(int fd,int n) { (void)fd;(void)n;DENIED("rb_cloexec_fcntl_dupfd"); }
+void rb_fd_fix_cloexec(int fd) { (void)fd;DENIED("rb_fd_fix_cloexec"); }
 void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }
 void rb_fd_set(int fd,rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_set"); }
@@ -586,6 +605,7 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     DENIED("rb_funcallv");
 }
 VALUE rb_io_path(VALUE io) { (void)io; DENIED("rb_io_path"); }
+VALUE rb_io_print(int n,const VALUE *a,VALUE io) { (void)n;(void)a;(void)io;DENIED("rb_io_print"); }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
 VALUE rb_iv_set(VALUE v, const char *s, VALUE a) {
     Node *n=owner(v,"rb_iv_set");
@@ -720,6 +740,10 @@ VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n
 /* a constant of the build, as the bridge answers it */
 int rb_ascii8bit_encindex(void) { return 0; }
 
+void *rb_thread_call_with_gvl(void *(*fn)(void *), void *data) {
+    (void)fn; (void)data;
+    DENIED("rb_thread_call_with_gvl");
+}
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {
     (void)fn; (void)data; (void)ubf; (void)ubf_data;

@@ -167,8 +167,9 @@ module CextRecord
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
-    rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_extract_keywords rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
     rb_range_new rb_range_values
+    rb_get_kwargs
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
     rb_id2name rb_include_module rb_prepend_module rb_integer_pack rb_integer_unpack
     rb_hash_fetch rb_hash_delete
@@ -189,7 +190,7 @@ module CextRecord
     rb_check_frozen rb_error_frozen_object rb_error_frozen rb_io_taint_check
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
-    rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
+    rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export rb_str_export_to_enc rb_str_freeze
     rb_str_tmp_new
     rb_str_conv_enc
     rb_str_encode_ospath rb_str_export_locale

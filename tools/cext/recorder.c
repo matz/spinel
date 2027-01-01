@@ -477,6 +477,7 @@ long rb_str_offset(VALUE v,long pos) { (void)v;(void)pos;DENIED("rb_str_offset")
 VALUE rb_str_replace(VALUE v,VALUE f) { (void)v;(void)f;DENIED("rb_str_replace"); }
 VALUE rb_str_export_locale(VALUE v) { (void)v;DENIED("rb_str_export_locale"); }
 VALUE rb_str_encode_ospath(VALUE v) { (void)v;DENIED("rb_str_encode_ospath"); }
+VALUE rb_str_export(VALUE v) { (void)v;DENIED("rb_str_export"); }
 VALUE rb_str_dup(VALUE v) { (void)v;DENIED("rb_str_dup"); }
 VALUE rb_str_new_shared(VALUE v) { (void)v;DENIED("rb_str_new_shared"); }
 VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
@@ -575,11 +576,15 @@ VALUE rb_ary_concat(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_ary_concat"
 VALUE rb_ary_replace(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_ary_replace"); }
 VALUE rb_hash_aref(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_aref"); }
 VALUE rb_hash_lookup(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_lookup"); }
+int rb_get_kwargs(VALUE h,const ID *ids,int req,int opt,VALUE *out) {
+    (void)h;(void)ids;(void)req;(void)opt;(void)out;DENIED("rb_get_kwargs");
+}
 VALUE rb_hash_lookup2(VALUE h,VALUE k,VALUE d) { (void)h;(void)k;(void)d;DENIED("rb_hash_lookup2"); }
 VALUE rb_hash_fetch(VALUE hash, VALUE key) { (void)hash; (void)key; DENIED("rb_hash_fetch"); }
 VALUE rb_hash_delete(VALUE hash, VALUE key) { (void)hash; (void)key; DENIED("rb_hash_delete"); }
 VALUE rb_hash_dup(VALUE h) { (void)h;DENIED("rb_hash_dup"); }
 VALUE rb_hash_set_ifnone(VALUE hash, VALUE value) { (void)hash; (void)value; DENIED("rb_hash_set_ifnone"); }
+VALUE rb_extract_keywords(VALUE *hash) { (void)hash;DENIED("rb_extract_keywords"); }
 VALUE rb_hash_clear(VALUE h) { (void)h;DENIED("rb_hash_clear"); }
 VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
 void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }

@@ -11237,50 +11237,45 @@ static int block_param_handed_computed_name(VoWalk *w, Compiler *c, int arg, con
    literal spells (`cmd, arg = ARGV`, `cmd, *rest = line.split`)? */
 static int binding_hands_computed_name(VoWalk *w, Compiler *c, int arg, const char *vn, int depth) {
   const NodeTable *nt = c->nt;
-  Scope *s = comp_scope_of(c, arg);
-  if (depth > 10 || c->send_slices_read == 1) return 0;   /* (list_hands_outside_name) */
-  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
-    if (comp_scope_of(c, mw) != s) continue;
-    int ln = 0, rn = 0, at = -1;
-    const int *lv = nt_arr(nt, mw, "lefts", &ln), *rv = nt_arr(nt, mw, "rights", &rn);
-    int v = nt_ref(nt, mw, "value");
-    v = v >= 0 ? an_paren_tail(nt, v) : -1;
-    for (int i = 0; i < ln && at < 0; i++) if (name_eq(nt, lv[i], vn)) at = i;
-    if (v >= 0 && at >= 0 && nt_kind(nt, v) == NK_ArrayNode) {
-      int en = 0, splat = 0; const int *ev = nt_arr(nt, v, "elements", &en);
-      for (int i = 0; i <= at && i < en; i++) splat |= nt_kind(nt, ev[i]) == NK_SplatNode;
-      if (!splat) {
-        if (at < en && vo_walk_node(w, ev[at], depth + 1)) return 1;
-        continue;
-      }
-    }
-    for (int i = 0; i < rn && at < 0; i++) if (name_eq(nt, rv[i], vn)) at = i;
-    if (v < 0 || at < 0) continue;
-    int open = g_ino_open++;
-    int res = iter_hands_computed(w, c, v, -1, depth + 1);
-    g_ino_open = open;
-    if (!open) ino_close();
-    if (res) return 1;
-  }
-  /* (`for cmd in ARGV`) */
-  NT_FOREACH_KIND(nt, NK_ForNode, f) {
-    if (comp_scope_of(c, f) != s || !name_eq(nt, nt_ref(nt, f, "index"), vn)) continue;
-    int open = g_ino_open++;
-    int res = iter_hands_computed(w, c, nt_ref(nt, f, "collection"), -1, depth + 1);
-    g_ino_open = open;
-    if (!open) ino_close();
-    if (res) return 1;
-  }
-  /* (`case ARGV in [cmd, *rest]`) */
   const int *par = comp_parent_map(c);
-  if (par) NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
-    if (!name_eq(nt, t, vn) || comp_scope_of(c, t) != s) continue;
+  if (!par || depth > 10 || c->send_slices_read == 1) return 0;   /* (list_hands_outside_name) */
+  Scope *s = comp_scope_of(c, arg);
+  for (int t = lw_first(c, 1, vn); t >= 0; t = an_local_writes_named_next(t)) {
+    if (nt_kind(nt, t) != NK_LocalVariableTargetNode || comp_scope_of(c, t) != s) continue;
     int p = par[t];
-    while (p >= 0 && nt_kind(nt, p) != NK_CaseMatchNode && nt_kind(nt, p) != NK_MatchRequiredNode &&
-           nt_kind(nt, p) != NK_MatchPredicateNode && nt_kind(nt, p) != NK_StatementsNode && nt_kind(nt, p) != NK_DefNode) p = par[p];
     NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_DefNode;
-    if (pk == NK_StatementsNode || pk == NK_DefNode) continue;
-    if (list_hands_outside_name(c, nt_ref(nt, p, pk == NK_CaseMatchNode ? "predicate" : "value"))) return 1;
+    int list = -1;   /* what it is handed an element of */
+    if (pk == NK_MultiWriteNode) {
+      int ln = 0, rn = 0, at = -1;
+      const int *lv = nt_arr(nt, p, "lefts", &ln), *rv = nt_arr(nt, p, "rights", &rn);
+      int v = nt_ref(nt, p, "value");
+      v = v >= 0 ? an_paren_tail(nt, v) : -1;
+      for (int i = 0; i < ln && at < 0; i++) if (lv[i] == t) at = i;
+      if (v >= 0 && at >= 0 && nt_kind(nt, v) == NK_ArrayNode) {
+        int en = 0, splat = 0; const int *ev = nt_arr(nt, v, "elements", &en);
+        for (int i = 0; i <= at && i < en; i++) splat |= nt_kind(nt, ev[i]) == NK_SplatNode;
+        if (!splat) {
+          if (at < en && vo_walk_node(w, ev[at], depth + 1)) return 1;
+          continue;
+        }
+      }
+      for (int i = 0; i < rn && at < 0; i++) if (rv[i] == t) at = i;
+      if (at >= 0) list = v;
+    }
+    else if (pk == NK_ForNode) list = nt_ref(nt, p, "index") == t ? nt_ref(nt, p, "collection") : -1;   /* (`for cmd in ARGV`) */
+    else {   /* (`case ARGV in [cmd, *rest]`) */
+      while (p >= 0 && nt_kind(nt, p) != NK_CaseMatchNode && nt_kind(nt, p) != NK_MatchRequiredNode &&
+             nt_kind(nt, p) != NK_MatchPredicateNode && nt_kind(nt, p) != NK_StatementsNode && nt_kind(nt, p) != NK_DefNode) p = par[p];
+      pk = p >= 0 ? nt_kind(nt, p) : NK_DefNode;
+      if (pk != NK_StatementsNode && pk != NK_DefNode &&
+          list_hands_outside_name(c, nt_ref(nt, p, pk == NK_CaseMatchNode ? "predicate" : "value"))) return 1;
+    }
+    if (list < 0) continue;
+    int open = g_ino_open++;
+    int res = iter_hands_computed(w, c, list, -1, depth + 1);
+    g_ino_open = open;
+    if (!open) ino_close();
+    if (res) return 1;
   }
   return 0;
 }

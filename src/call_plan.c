@@ -17773,6 +17773,10 @@ int cplan_ie_poly_own(Compiler *c, int id) {
   int takes = 0;
   return nt_int(c->nt, id, "ie_own_split", 0) != 2 && cplan_ie_own_any(c, id, &takes) && !(takes & 2);
 }
+/* (the class of a `self.class` without subclasses is known, and `new` on it has its own arms: `[]` has none) */
+static int cv_ctor_known_self_class(Compiler *c, int recv, int aref) {
+  return aref && nt_kind(c->nt, recv) == NK_CallNode && self_class_static_ci(c, recv) >= 0;
+}
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return CVC_NONE;
@@ -17790,11 +17794,13 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
      block: the builtin's `new` takes that, a Hash's as its default proc) */
   if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0 && nt_ref(nt, id, "block") < 0) return CVC_NONE;
   if (aref) {
+    /* (a `[]` of the program's own answers: any class's, or the known class's) */
     int ncc = 0;
-    comp_cmethod_candidates(c, nm, &ncc);
+    if (cv_ctor_known_self_class(c, recv, 1)) ncc = call_target(c, id, self_class_static_ci(c, recv), nm, CT_CMETHOD, NULL) >= 0;
+    else comp_cmethod_candidates(c, nm, &ncc);
     if (ncc) return CVC_NONE;
   }
-  if (!class_recv_may_be_dynamic(c, recv) || class_var_static_ci(c, recv) >= 0) return CVC_NONE;
+  if (!(class_recv_may_be_dynamic(c, recv) || cv_ctor_known_self_class(c, recv, aref)) || class_var_static_ci(c, recv) >= 0) return CVC_NONE;
   return aref ? CVC_AREF : vector ? CVC_NEW_VECTOR : CVC_NEW;
 }
 
@@ -17812,7 +17818,7 @@ CvCtor cplan_cv_ctor(Compiler *c, int id) {
   if (f == CVC_NONE) return f;
   /* a constant holds a class value where its slot is typed one
      (class_recv_is_dynamic) */
-  if (!class_recv_is_dynamic(c, recv)) return CVC_NONE;
+  if (!class_recv_is_dynamic(c, recv) && !cv_ctor_known_self_class(c, recv, f == CVC_AREF)) return CVC_NONE;
   return f;
 }
 

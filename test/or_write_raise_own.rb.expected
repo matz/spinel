@@ -1,0 +1,5 @@
+"raise 1"
+{1 => "raise 1"}
+"bare raise"
+{n: "door n"}
+{1 => 3}

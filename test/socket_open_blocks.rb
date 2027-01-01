@@ -8,7 +8,8 @@ require "tmpdir"
 def try(label)
   puts "#{label}: #{yield.inspect}"
 rescue SystemCallError, SocketError, ArgumentError, TypeError, RuntimeError => e
-  puts "#{label}: #{e.class}#{": #{e.message}" unless e.is_a?(Socket::ResolutionError)}"
+  # (the system's words: macOS says "Can't assign")
+  puts "#{label}: #{e.class}#{": #{e.message.sub("Can't assign", "Cannot assign")}" unless e.is_a?(Socket::ResolutionError)}"
 end
 
 server = TCPServer.new("127.0.0.1", 0)

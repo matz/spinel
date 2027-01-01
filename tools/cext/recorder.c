@@ -509,6 +509,7 @@ VALUE rb_str_to_interned_str(VALUE v) { (void)v;DENIED("rb_str_to_interned_str")
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
 VALUE rb_str_inspect(VALUE str) { (void)str; DENIED("rb_str_inspect"); }
 VALUE rb_str_dump(VALUE str) { (void)str; DENIED("rb_str_dump"); }
+VALUE rb_str_scrub(VALUE v,VALUE r) { (void)v;(void)r;DENIED("rb_str_scrub"); }
 VALUE rb_str_substr(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_substr"); }
 long rb_str_strlen(VALUE v) { (void)v;DENIED("rb_str_strlen"); }
 VALUE rb_str_length(VALUE v) { (void)v;DENIED("rb_str_length"); }
@@ -542,10 +543,12 @@ VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) {
 VALUE rb_any_to_s(VALUE v) { (void)v;DENIED("rb_any_to_s"); }
 VALUE sp_cext_convert_must(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_convert_type"); }
 VALUE sp_cext_obj_as_string(VALUE v,VALUE c) { (void)v;(void)c;DENIED("rb_obj_as_string"); }
+void rb_notimplement(void) { DENIED("rb_notimplement"); }
 void rb_error_arity(int a,int mn,int mx) { (void)a;(void)mn;(void)mx;DENIED("rb_error_arity"); }
 VALUE rb_ary_new(void) { DENIED("rb_ary_new"); }
 VALUE rb_range_new(VALUE a,VALUE b,int x) { (void)a;(void)b;(void)x;DENIED("rb_range_new"); }
 int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;(void)x;DENIED("rb_range_values"); }
+VALUE rb_hash(VALUE obj) { (void)obj;DENIED("rb_hash"); }
 /* an empty Hash made in Init and handed to Ruby (nokogiri's XSLT @modules):
    an opaque value here, as the bridge's own Init makes it */
 VALUE rb_hash_new(void) { Node *n=new_node();n->opaque=T_HASH;return (VALUE)n; }

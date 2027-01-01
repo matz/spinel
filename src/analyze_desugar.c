@@ -8,6 +8,7 @@
    this file split. */
 #include "builtin_ops.h"
 #include "analyze_internal.h"
+#include "analyze_reach.h"
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"
@@ -19968,7 +19969,9 @@ int desugar_dynamic_send(Compiler *c) {
   changed |= desugar_nested_sends(c);
   dsn_memo_begin(c);
   dtop_shared_reset(c);
+  du_hold(1);
   changed |= desugar_dynamic_send_inner(c);
+  du_hold(0);
   dsn_memo_end(c);
   return changed;
 }
@@ -26068,6 +26071,93 @@ static int cow_recv_joins_later(Compiler *c, int recv, TyKind rt) {
     }
   }
   return 0;
+}
+
+/* Does the value of `||=` id surely never come: a call of Kernel's raise, fail, throw, exit or abort, whatever self is?
+   cplan_kernel_diverges answers for the self the call is written under, and a write is dropped here. So in a block, which
+   an instance_eval may run on any object, a method of the name anywhere counts. So does a method_missing that may take
+   the name: where the program takes the method away, and for a BasicObject, which self may be in a block, in a module or
+   in a class below it. */
+static int cn_name_taken_away(const NodeTable *nt, const char *nm);
+static int or_write_value_never(Compiler *c, int id) {
+  int val = nt_ref(c->nt, id, "value"), v = -1;
+  if (!cplan_kernel_diverges(c, val, -1, -1) || vp_one(c->nt, val, VPS_NONE, &v) != VP1_NODE) return 0;
+  const char *nm = nt_str(c->nt, v, "name");
+  int in_block = nt_is_block_kind(nt_kind(c->nt, for_frame_of(c->nt, comp_parent_map(c), id)));
+  if (in_block && (elab_names_method(c, nm) || comp_name_reader_any(c, nm))) return 0;   /* (a Struct's member is a reader) */
+  if (!elab_names_method(c, "method_missing")) return 1;
+  Scope *sc = comp_scope_of(c, id);
+  int ci = sc ? sc->class_id : -1;
+  if (program_has_basic_object(c) &&
+      (in_block || (ci >= 0 && (comp_class_is_module(c, &c->classes[ci]) || class_is_blank_slate(c, ci))))) return 0;
+  return !cn_name_taken_away(c->nt, nm);
+}
+/* The frame (for_frame_of) whose local a write or read of one names, `depth` levels out */
+static int local_home(const NodeTable *nt, const int *par, int id) {
+  int a = for_frame_of(nt, par, id);
+  for (int d = nt_int(nt, id, "depth", 0); d > 0 && a >= 0; d--) a = for_frame_of(nt, par, a);
+  return a;
+}
+/* Is the local of `||=` id bound without it, as a parameter or by a write in the home's own code? One the `||=` alone
+   binds is found by that write, and a lambda that closes over it would have no variable to capture. */
+static int or_write_local_bound(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int home = local_home(nt, par, id), sc = c->nscope[id];
+  if (!name || home < 0) return 0;
+  if (nt_is_callable_kind(nt_kind(nt, home)) && nt_param_binds(nt, nt_ref(nt, home, "parameters"), name)) return 1;
+  for (int w = comp_lvw_first_sc(c, sc, name); w >= 0; w = comp_lvw_next_sc(c, w))
+    if (c->nscope[w] == sc && nt_str_is(nt, w, "name", name) && for_frame_of(nt, par, w) == home && local_home(nt, par, w) == home &&
+        !(nt_kind(nt, w) == NK_LocalVariableOrWriteNode && cplan_kernel_diverges(c, nt_ref(nt, w, "value"), -1, -1))) return 1;
+  return 0;
+}
+/* `x ||= raise(...)` is `x || raise(...)`: where the right side gives no value, nothing is ever written, and the write
+   left standing boxed the slot with the type of a value that never comes. For a local, an @ivar, an element (`h[k]`) and
+   an attribute (`o.v`), each of which reads as the operator write does. A constant's, a @@cvar's and a $global's stay:
+   the operator write asks whether the name is defined, which a read of it does not. So does one anywhere under a
+   defined?, which asks of the code as written. */
+void desugar_diverging_or_writes(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind kinds[] = { NK_LocalVariableOrWriteNode, NK_InstanceVariableOrWriteNode, NK_IndexOrWriteNode, NK_CallOrWriteNode };
+  static const char *const reads[] = { "LocalVariableReadNode", "InstanceVariableReadNode", "CallNode", "CallNode" };
+  int *ids = NULL, nids = 0, cap = 0;
+  char *in_defined = NULL;
+  for (int q = 0; q < 4; q++)
+    NT_FOREACH_KIND(nt, kinds[q], id) {
+      int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), n = 0;
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+      if (!or_write_value_never(c, id)) continue;
+      /* (a splatted key keeps the operator write's own lowering) */
+      if (q >= 2 && (recv < 0 || nt_safe_nav(nt, id) || nt_argv_has_splat(nt, av, n))) continue;
+      if (q == 0 && !or_write_local_bound(c, comp_parent_map(c), id)) continue;
+      if (!in_defined) {
+        in_defined = sp_xcalloc((size_t)nt->count + 1, 1);
+        NT_FOREACH_KIND(nt, NK_DefinedNode, d) defined_subtree_mark(nt, d, in_defined);
+      }
+      if (in_defined[id]) continue;
+      SP_VEC_ENSURE(ids, cap, nids + 1, 16);
+      ids[nids++] = id;
+    }
+  free(in_defined);
+  for (int i = 0; i < nids; i++) {
+    int id = ids[i], val = nt_ref(nt, id, "value"), q = 0;
+    while (kinds[q] != nt_kind(nt, id)) q++;
+    int rd = nt_new_node(nt, reads[q]);
+    nt_copy_loc(nt, rd, id);
+    nt_node_set_str(nt, rd, "name", q == 2 ? "[]" : nt_str(nt, id, "name"));
+    if (q == 0) nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
+    if (q >= 2) {
+      nt_node_set_ref(nt, rd, "receiver", nt_ref(nt, id, "receiver"));
+      nt_node_set_ref(nt, rd, "arguments", nt_ref(nt, id, "arguments"));
+      nt_node_set_ref(nt, rd, "block", -1);
+      nt_set_ignore_visibility(nt, rd, nt_ignore_visibility(nt, id));
+    }
+    nt_node_reset_keep_loc(nt, id, "OrNode");
+    nt_node_set_ref(nt, id, "left", rd);
+    nt_node_set_ref(nt, id, "right", val);
+    comp_stamp_scope_from(c, rd, id);
+  }
+  free(ids);
 }
 
 /* `recv.attr ||= value` / `&&=` where the receiver is a builtin a reopening
@@ -76488,16 +76578,57 @@ static void mm_sends_gather(Compiler *c, NodeTable *nt) {
     s->n[s->len++] = n;
   }
 }
+/* A call that puts its arguments by in a collection of its receiver's */
+static int mm_keeping_call(const char *nm) {
+  static const char *const K[] = { "<<", "push", "append", "unshift", "prepend", "insert", "add", "[]=", "store", NULL };
+  return nm && str_in(nm, K);
+}
+/* Does subtree n put the local vn by: in an Array, a Hash or an instance variable, or with a call such as `<<` or `[]=`? */
+static int mm_puts_by(const NodeTable *nt, int n, const char *vn) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  int keeps = k == NK_ArrayNode || k == NK_AssocNode || k == NK_InstanceVariableWriteNode;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int an = 0;
+    const int *av = mm_keeping_call(cn) ? nt_call_args(nt, n, &an) : NULL;
+    for (int i = 0; i < an; i++)
+      if (nt_kind(nt, av[i]) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, av[i], "name"), vn)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+    if (keeps && nt_kind(nt, ch) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ch, "name"), vn)) return 1;
+    if (mm_puts_by(nt, ch, vn)) return 1;
+  }
+  return 0;
+}
+/* Does the method_missing mi keep the name it is handed (`@calls << [name, args]`), for another method to send? */
+static int mm_keeps_name(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  int def = c->scopes[mi].def_node, ps = def >= 0 ? nt_ref(nt, def, "parameters") : -1, nr = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  const char *vn = nr > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
+  return vn && mm_puts_by(nt, nt_ref(nt, def, "body"), vn);
+}
 static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm, int blk) {
   if (mi < 0) return;
   dtb_mm_name(c, mi, nm);
   mm_sends_gather(c, nt);
   AnDesugarCaches *ad = ad_caches(c);
+  int kept = -1, cls = c->scopes[mi].class_id;
   for (int s = 0; s < ad->mm_sends.len; s++) {
     int n = ad->mm_sends.n[s];
     if (n >= c->node_cap) continue;
     /* (the kind first: the scale test counts each send this visits, which the scope's array read is not) */
-    if (nt_kind(nt, n) != NK_CallNode || c->nscope[n] != mi || !is_send_family(nt_str(nt, n, "name"))) continue;
+    if (nt_kind(nt, n) != NK_CallNode || !is_send_family(nt_str(nt, n, "name"))) continue;
+    int si = c->nscope[n];
+    if (si != mi) {
+      /* (a send of another method of the class sends the names its method_missing put by) */
+      if (cls < 0 || si < 0 || si >= c->nscopes || c->scopes[si].class_id != cls) continue;
+      if (kept < 0) kept = mm_keeps_name(c, mi);
+      if (!kept) continue;
+    }
     if (nt_int(nt, n, "dyn_send_no_lit_relower", 0)) continue;
     int dn = 0; const int *arms = nt_arr(nt, n, "dyn_send_arms", &dn);
     int has = 0;
@@ -76510,7 +76641,7 @@ static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm,
     /* (the arms of the names it had are kept, and only the new name's made, desugar_dynamic_send: made again
        whole at each name a split hands on, the send's arms were most of the nodes a delegator's program grew by) */
     dsend_arms_again(nt, n, arms, dn, nm);
-    if (ad->mm_relowered.v && mi < ad->mm_relowered.n) ad->mm_relowered.v[mi] = 1;
+    if (ad->mm_relowered.v && si < ad->mm_relowered.n) ad->mm_relowered.v[si] = 1;
   }
 }
 /* An assignment's value held in __mm_v<id> where it is evaluated, and the

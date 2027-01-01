@@ -1,0 +1,11 @@
+twice 2
+thrice 2
+twice 3
+4
+4
+6
+6
+6
+10
+10
+[:cube, :square, :thrice, :twice]

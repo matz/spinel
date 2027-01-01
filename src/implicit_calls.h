@@ -99,6 +99,14 @@ int ic_operand_may_hold(Compiler *c, const IcCall *k);
    are not asked: the operand-order record walks them (order_sum). */
 int ic_node_may_call_program(Compiler *c, int id);
 
+/* May a call of method mi ask == of an object of the program's before it
+   returns: by name, through a builtin (Kernel's <=>, !=, an Array's include?, a
+   `when`), in a method it calls, its super or an initialize a builtin runs for
+   it, or in code a value carries (a stored Proc, a Hash's default block)? Asked
+   once the types settle. Each method's text is read once, so the answers for
+   all methods together take time linear in the program. */
+int ic_method_asks_eq(Compiler *c, int mi);
+
 /* The node of the value a block answers: the last statement of its body, -1
    for an empty one */
 int ic_block_value(const NodeTable *nt, int blk);
@@ -120,6 +128,7 @@ void ic_cause(Compiler *c, int node, const IcCall *k, char *buf, size_t n);
 
 typedef struct { char *name, *cause; int scope; } IcMark;
 typedef struct { char *name, *cause; } IcLive;
+typedef struct { int from, next; } IcCaller;
 struct IcState {
   int typed;           /* the run's types are settled (1 or 2), else 0 */
   int scope;           /* the scope being collected */
@@ -130,6 +139,14 @@ struct IcState {
   int obj_range;       /* some value is a Range of objects (TY_OBJ_RANGE), typed run only */
   int obj_coll;        /* some value is an Array or a Hash whose elements may be objects, typed run only */
   unsigned char *plain;/* per class: 0 not asked, 1 not plain, 2 plain (comp_plain_class) */
+  /* ic_method_asks_eq: what is known of each method, and its callers met so
+     far (a list in eq_calls, by its place there plus 1); the methods in the
+     order their texts are read, and in the order they were found to ask */
+  unsigned char *eq;
+  int *eq_callers, *eq_read, *eq_ask;
+  IcCaller *eq_calls;
+  int neq_calls, capeq_calls, neq_read, eq_read_at, neq_ask, eq_ask_at;
+  int eq_core;         /* the program gives a core class or a class object an == or a <=> of its own */
   /* --dump-implicit alone: what each scope's nodes call, and the calls of
      the reachable scopes, one per name */
   IcMark *marks;

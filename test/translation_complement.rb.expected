@@ -98,3 +98,7 @@ false
 false
 #<Encoding:UTF-8>
 true
+nil
+"text"
+"text"
+"invalid byte sequence in US-ASCII"

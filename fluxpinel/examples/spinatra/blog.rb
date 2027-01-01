@@ -35,6 +35,14 @@ class Blog < Spinatra::Base
     "made post #{params["id"]} with #{params["title"]}"
   end
 
+  # the value is the status, the headers and the body
+  put("/posts/:id") { [202, { "x-post" => params["id"] }, "kept post #{params["id"]}"] }
+
+  post("/notes") do
+    text = request.body.read
+    "a note of #{text.bytesize} bytes (#{request.content_type})"
+  end
+
   get("/old/:id") { redirect "/posts/#{params[:id]}" }
 
   get("/admin/stats") { "#{POSTS.size} posts" }

@@ -3422,7 +3422,9 @@ static int sp_bt_is_runtime(const char *n) {
     "poly_div_operand_", "poly_typed_hash_store_miss",
     "ivar_name_check", "cvar_name_check", "syserr_", "poly_exc_", "rbs_",
     "obj_clamp", "poly_clamp", "kernel_fork_", "poly_cmp_eq_",
-    "poly_case_eq", "obj_conv", "poly_kernel_rational1", 0
+    "poly_case_eq", "obj_conv", "poly_kernel_rational1",
+    /* the helpers a call in a copied block goes through (desugar_cls_side_helpers) */
+    "__cls_side_", 0
   };
   static const char *exact[] = {
     "cext_backtrace", "cext_invoke",
@@ -10985,7 +10987,8 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
 static const char *sp_sub_hash_key(const char *str, const char *pat, size_t start, size_t len, int global) {
   int keep = !global && sp_str_is_ascii7(str);
   int tagged = pat && sp_str_is_ascii7(pat);
-  if (keep == tagged || sp_bytes_all_ascii(str + start, len)) return pat;
+  if ((keep == tagged && (!pat || sp_str_is_binary(str) == sp_str_is_binary(pat))) ||
+      sp_bytes_all_ascii(str + start, len)) return pat;
   if (keep) return sp_str_substr(str, (sp_int)start, (sp_int)len);
   return sp_str_bin_like(str, (char *)sp_str_from_bytes(str + start, len));
 }
@@ -11023,7 +11026,9 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   if (!pat) sp_re_nil_pattern();
   if (!str) return str;
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
-  const char *key = sp_sub_hash_key(pat, pat, 0, plen, 1);
+  const char *first = plen ? sp_bytestr(str, slen, pat, plen) : str;
+  if (!first) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
+  const char *key = sp_sub_hash_key(str, pat, (size_t)(first - str), plen, 1);
   SP_GC_ROOT_STR(key);
   const char *rep = (h && sp_StrStrHash_has_key(h, key)) ? sp_StrStrHash_get(h, key) : &("\xff" "")[1];
   if (!rep) rep = &("\xff" "")[1];
@@ -11031,8 +11036,7 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   size_t rlen = sp_str_byte_len(rep), n = 0;
   int bin = sp_str_is_binary(str);
   if (plen == 0) { for (size_t i = 0; i < slen; i++) if (bin || ((unsigned char)str[i] & 0xC0) != 0x80) n++; n++; }
-  else for (const char *q = sp_bytestr(str, slen, pat, plen); q; q = sp_bytestr(q + plen, slen - (size_t)(q + plen - str), pat, plen)) n++;
-  if (n == 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
+  else for (const char *q = first; q; q = sp_bytestr(q + plen, slen - (size_t)(q + plen - str), pat, plen)) n++;
   sp_re_sub_matched = 1;
   size_t total = slen + n * rlen - (plen ? n * plen : 0);
   char *out = sp_str_alloc_raw(total + 1);

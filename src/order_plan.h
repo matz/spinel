@@ -10,6 +10,9 @@
 
 #include "compiler.h"
 
+/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
+
 /* What a walk of "runs no code" asks beside the node's own shape
    (order_pure_walk): `ran`, when set, answers a node that already ran into
    a temp, which reads that temp whatever its shape (emission's bindings,

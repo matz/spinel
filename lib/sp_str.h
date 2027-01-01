@@ -388,6 +388,7 @@ static inline int sp_str_eq(const char *a, const char *b) {
   }
   return sp_str_eq_slow(a, b);
 }
+static inline uint64_t sp_str_hash(const char *s);
 /* ...the rest of it for the same bytes: of two encodings, or where k is the bytes of a handle */
 int sp_str_key_eq_rare(const char *a, const char *k, size_t len);
 /* The key compare of a Hash's probe loop. Kept out-of-line so sp_str_probe_eq
@@ -401,12 +402,14 @@ static SP_O0_INLINE SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) 
     uint32_t la = ha->len, lk = hk->len;
     if (la != SP_STR_LEN_UNSET && lk != SP_STR_LEN_UNSET) {
       if (la != lk || memcmp(a, k, la) != 0) return 0;
+      /* A preserved coderange can give equal bytes different Hash keys. */
+      if (sp_str_hash(a) != sp_str_hash(k)) return 0;
       if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0 &&
           SP_LIKELY(((const unsigned char *)k)[-1] != SP_STR_MARKER_PAYLOAD)) return 1;
       return sp_str_key_eq_rare(a, k, la);
     }
   }
-  return sp_str_eq_slow(a, k);
+  return sp_str_eq_slow(a, k) && sp_str_hash(a) == sp_str_hash(k);
 }
 static inline int sp_str_probe_eq(const char*a,const char*k){return a==k||sp_str_key_eq(a,k);}
 /* `s == "lit"` for a literal of n ASCII bytes, none of them NUL, that the

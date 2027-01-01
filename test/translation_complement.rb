@@ -151,3 +151,22 @@ dst.replace(text)
 p dst.ascii_only?, dst.encoding
 dst.replace("x")
 p dst.ascii_only?
+
+# Keys in the same probe chain must retain their encoded hashes.
+s = "b".tr("^a", "\u00e9").freeze
+t = [233].pack("C").force_encoding("UTF-8").freeze
+h = {}
+["M", "*", '"'].each { |k| h[k] = 1 }
+h[t] = 88
+p h[s]
+
+# A binary pattern does not change the encoding of the matched text.
+pair = "x".tr("^a", "\u00c3") + "x".tr("^a", "\u00a9")
+lookup = {"é" => "text", "é".b => "binary"}
+p "é".sub(pair.b, lookup), "é".gsub(pair.b, lookup)
+bad = "é".dup.force_encoding("US-ASCII")
+begin
+  p "x".squeeze(bad)
+rescue ArgumentError => e
+  p e.message
+end

@@ -2133,7 +2133,10 @@ sp_int sp_str_count_n(const char *s, const char **chars, sp_int n) {
   sp_cset_multi_init(&cm, bin, chars, n);
   size_t bl = sp_str_byte_len(s);
   sp_int c = 0;
-  if (bytes) {
+  /* ASCII bytes never occur inside valid UTF-8 multibyte characters.
+     For short strings, decoding costs less than checking the upper table. */
+  if (bytes ||
+      (bl >= 16 && !cm.hi_possible && !memchr(cm.tab + 128, 1, 128))) {
     for (size_t i = 0; i < bl; i++) c += cm.tab[(unsigned char)s[i]];
   } else {
     const char *p = s, *end = s + bl;
@@ -2860,7 +2863,7 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
       sp_str_check_valid(set);
     }
   } else {
-    sp_str_sets_check(s, chars, n, 0);
+    sp_str_filter_check(s, chars, n, 0);
   }
   int bin = sp_str_is_binary(s);
   size_t bl = sp_str_byte_len(s);

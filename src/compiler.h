@@ -1825,6 +1825,11 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
+                   /* the methods a class with a method_missing defines, or may undefine from a class above, each with
+                      whether an object may lack it where a call runs (late: -1 not asked yet), for the
+                      histories, scopes and classes they were read from (dsend_mm_late) */
+                   struct DsnLate { const char *nm; int cls, hook, late; } *mml; int nmml, mml_built;
+                   unsigned long mml_hgen; unsigned mml_edit, mml_name, mml_shape; int mml_nhist, mml_recorded;
                    ANameHash lits;
                    /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
                       hands on, the calls that take a name which is no literal, and whether C or a script calls */

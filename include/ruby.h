@@ -406,12 +406,20 @@ VALUE rb_class_path(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
+VALUE rb_external_str_new(const char *, long);
+VALUE rb_external_str_new_cstr(const char *);
+VALUE rb_locale_str_new(const char *, long);
+VALUE rb_locale_str_new_cstr(const char *);
+VALUE rb_filesystem_str_new(const char *, long);
+VALUE rb_filesystem_str_new_cstr(const char *);
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
+VALUE rb_obj_dup(VALUE);
+VALUE rb_obj_clone(VALUE);
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_init_copy(VALUE, VALUE);
 #define RB_OBJ_INIT_COPY(obj, orig) ((obj) != (orig) && (rb_obj_init_copy((obj), (orig)), 1))
@@ -580,6 +588,7 @@ VALUE rb_block_proc(void);
 /* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_alloc(VALUE, VALUE);
 VALUE rb_struct_new(VALUE, ...);
 #define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
@@ -640,6 +649,9 @@ VALUE rb_ary_pop(VALUE);
 VALUE rb_ary_shift(VALUE ary);
 VALUE rb_ary_unshift(VALUE ary, VALUE item);
 VALUE rb_ary_clear(VALUE ary);
+VALUE rb_ary_reverse(VALUE);
+VALUE rb_ary_sort(VALUE);
+VALUE rb_ary_sort_bang(VALUE);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);

@@ -2625,8 +2625,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   case OPK_FDIV:
     if (argc == 1 && rt == TY_POLY && repr_as_ty(c, id) == TY_FLOAT &&
         (!an_program_makes_complex(c, nt) || !cls_fact_may_hold_builtin(c, recv, CORE_COMPLEX))) {
-      buf_puts(b, "sp_poly_fdiv("); emit_boxed(c, recv, b); buf_puts(b, ", ");
-      emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      emit_poly_call2_ordered(c, "sp_poly_fdiv", "", recv, argv[0], b);
       return 1;
     }
     break;

@@ -2264,6 +2264,7 @@ void cr_implied_begin(void);
 void cr_implied_end(void);
 void refuse_native_singleton_reopen(Compiler *c, Scope *s);
 void compute_instantiated(Compiler *c, int early);
+void mark_classes_never_made(Compiler *c);
 void aname_add(ANameSet *s, const char *nm);
 void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth);   /* names a closure reads through a lazy chain local */
 /* (ANameHash and anh_*: compiler.h / analyze.h) */

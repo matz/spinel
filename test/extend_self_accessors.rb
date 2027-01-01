@@ -74,3 +74,17 @@ p seen.instance_of?(Holder)
 seen.extend(Named)
 p seen.instance_of?(Holder)
 p seen.class
+
+# a Method taken of the accessor keeps calling it after a def of the name
+kept = Holder.new
+kept.extend(Named)
+kept.open_y
+kept.y = 7
+held = kept.method(:y)
+writer = kept.method(:y=)
+def kept.y = 99
+p held.call
+p kept.y
+writer.call(8)
+p held.call
+p kept.y

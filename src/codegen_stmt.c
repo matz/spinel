@@ -18139,6 +18139,13 @@ void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
     if (bit >= 0) mask |= 1u << bit;
   }
   if (sg_def_bit(c, s->class_id, s->sg_def, &last) < 0) mask = 0;
+  /* (an accessor a method gives its own self answers once its statement has run, whatever class the object is of by
+     now: a Method taken of it keeps calling it after a later def moves the object to the plain link, and every other
+     call picks the body by the object's class) */
+  if (mask && c->classes[s->class_id].sg_self == 2) {
+    buf_printf(b, "!(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
+    return;
+  }
   buf_printf(b, "!sp_class_le((sp_Class){%s->cls_id}, (sp_Class){%d})", self, s->class_id);
   if (mask) buf_printf(b, " || !(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
 }

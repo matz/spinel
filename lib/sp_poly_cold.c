@@ -23855,6 +23855,19 @@ sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text) {
   return sp_user_write_hook(recv, 2, av);
 }
 
+/* Dir[] accepts base: and sort: only. Bind them after ** expansion. */
+sp_StrArray *sp_dir_aref_keywords(sp_RbVal patterns, sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(patterns); SP_GC_ROOT_RBVAL(opts);
+  static const char *const keys[] = { "base", "sort", NULL };
+  static const char *const none[] = { NULL };
+  sp_kwargs_verify(opts, keys, none, none, 1);
+  sp_bool has_base = 0, has_sort = 0;
+  sp_RbVal base = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("base")), &has_base);
+  SP_GC_ROOT_RBVAL(base);
+  sp_RbVal sort = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("sort")), &has_sort);
+  return sp_dir_glob_keywords(patterns, has_base ? base : sp_box_nil(), sp_box_nil(), 0, sort, has_sort);
+}
+
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given) { pattern = sp_arr_res(pattern);
   SP_GC_ROOT_RBVAL(pattern); SP_GC_ROOT_RBVAL(base); SP_GC_ROOT_RBVAL(sort);

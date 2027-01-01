@@ -23,6 +23,20 @@ Dir.mkdir(dir)
 begin
   %w[visible b.txt a a-b].each { |f| File.write(File.join(dir, f), f) }
   pats = ["v*", "b*"]
+  opts = { base: dir, sort: true }
+  p Dir[**opts]
+  p Dir["v*", "b*", **opts]
+  p Dir["v*", **opts, sort: false]
+  begin
+    p Dir[**{sort: 3}]
+  rescue ArgumentError => e
+    p e.message
+  end
+  begin
+    p Dir[**{flags: 0}]
+  rescue ArgumentError => e
+    p e.message
+  end
   p Dir["v*", "b*", base: dir]
   p Dir[*pats, base: dir]
   p Dir["v*", "b*", sort: false, base: dir].sort

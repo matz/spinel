@@ -1,3 +1,8 @@
+[]
+["visible", "b.txt"]
+["visible"]
+"expected true or false as sort: 3"
+"unknown keyword: :flags"
 ["visible", "b.txt"]
 ["visible", "b.txt"]
 ["b.txt", "visible"]

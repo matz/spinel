@@ -285,7 +285,7 @@ class StringIO
     off = __int_arg(offset)
     raise ArgumentError, "negative string size (or size too big): #{n}" if n < 0
     raise IOError, "not opened for reading" if closed_read?
-    return String.new if n == 0
+    return outbuf.nil? ? String.new : outbuf if n == 0
     raise Errno::EINVAL, "pread: Invalid offset argument: #{off}" if off < 0
     str = string
     raise EOFError, "end of file reached" if off >= str.bytesize

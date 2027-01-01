@@ -1,0 +1,32 @@
+"get 4 a"
+"read 5 a"
+8
+[:mm, :read, [2, 3]]
+[:mm, :nope, [1]]
+undefined method 'nope' for an instance of Src
+wrong number of arguments (given 1, expected 2+)
+"shut a"
+"close a"
+"shut a"
+"close a"
+"shut a"
+"close a"
+"close a"
+"shut a"
+"close a"
+"close a"
+"shut a"
+"close a"
+"shut a"
+"shut a"
+"close a"
+"shut a"
+"close a"
+"close a"
+"close a"
+"close a"
+"shut a"
+"shut a"
+["close a", "shut a"]
+[2, 3]
+[2, 3, 4]

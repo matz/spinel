@@ -1,0 +1,17 @@
+[true, "ASCII-8BIT"]
+[false, "UTF-8"]
+[true, "ASCII-8BIT"]
+binmode specified twice
+binmode specified twice
+both textmode and binmode specified
+both textmode and binmode specified
+both textmode and binmode specified
+[true, "ASCII-8BIT"]
+[true, "ASCII-8BIT"]
+both textmode and binmode specified
+textmode specified twice
+both textmode and binmode specified
+[true, "UTF-8"]
+[true, "UTF-8"]
+[false, "ASCII-8BIT"]
+[false, "ASCII-8BIT"]

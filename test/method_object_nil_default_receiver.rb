@@ -19,7 +19,7 @@ def e2(t = nil) = t.method(:==).call(Time.at(0))
 t { e2(Time.at(0)) }
 t { e2 }
 def y(t = nil) = t.method(:year).call
-t { y(Time.at(0)) }
+t { y(Time.at(15_000_000)) }
 t { y }
 def d(t = nil) = t.method(:dup).call
 t { d(Time.at(0)) == Time.at(0) }

@@ -1537,13 +1537,24 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_printf(b, ") %s 0)", name);
     return 1;
   }
+  /* a number beside a value that is none (a Time, a Proc, true), and either beside a
+     Complex: the boxed operator, which coerces or raises as CRuby does. (An Integer,
+     Float or Bignum has arms of its own below for what names its class.) */
+  if (a0r.kind != RK_BOXED && !ty_is_unknown_or_void(a0t) && a0t != TY_POLY &&
+      (rt == TY_COMPLEX || rt == TY_RATIONAL ||
+       (ty_is_numeric(rt) && !ty_is_numeric(a0t) && a0t != TY_RATIONAL && a0t != TY_NIL && a0t != TY_STRING &&
+        a0t != TY_CLASS && !ty_is_array(a0t) && !ty_is_hash(a0t) && !ty_is_object(a0t) &&
+        a0t != TY_RANGE && a0t != TY_FLOAT_RANGE && a0t != TY_STR_RANGE))) {
+    int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+    buf_printf(b, "%s(_t%d, _t%d)", find_rel_op(name)->poly_fn, ta, tb2);
+    return 1;
+  }
   if (ty_is_numeric(rt)) {
     /* a statically non-numeric operand (nil, a string, ...) raises the
        Comparable ArgumentError instead of comparing against a coerced 0 */
-    if (a0t == TY_NIL || a0t == TY_STRING || a0t == TY_BOOL || a0t == TY_SYMBOL) {
+    if (a0t == TY_NIL || a0t == TY_STRING) {
       const char *cn9 = rt == TY_FLOAT ? "Float" : rt == TY_RATIONAL ? "Rational" : "Integer";
-      const char *an9 = a0t == TY_NIL ? "nil" : a0t == TY_STRING ? "String"
-                      : a0t == TY_SYMBOL ? "Symbol" : "boolean";
+      const char *an9 = a0t == TY_NIL ? "nil" : "String";
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b);
       buf_printf(b, "), sp_raise_cls(\"ArgumentError\", \"comparison of %s with %s failed\"), 0)",

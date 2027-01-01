@@ -1,0 +1,42 @@
+nil
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+nil
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+nil
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+nil
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+nil
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+nil
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:UTF-8>
+3
+#<Encoding:UTF-8>
+false
+#<Encoding:UTF-8>
+"café"
+true
+encoding is set to UTF-8 already
+ASCII incompatible encoding needs binmode
+#<Encoding:UTF-8>
+"hello"
+nil
+"\xEF\xBB!"
+nil
+"abc"
+true
+#<Encoding:UTF-8>
+"boxed"

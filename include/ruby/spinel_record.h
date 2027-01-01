@@ -48,8 +48,33 @@ void rb_define_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_private_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_singleton_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_module_function(VALUE, const char *, VALUE (*)(ANYARGS), int);
+#define rb_define_global_const(name, value) rb_define_const(rb_cObject, (name), (value))
+#define rb_define_global_function(name, fn, arity) rb_define_module_function(rb_mKernel, (name), (fn), (arity))
+
+#if defined(__cplusplus) && __cplusplus >= 201103L
+/* In C++ a typed method or captureless lambda needs a cast to VALUE (*)(...). */
+extern "C++" {
+template <typename... Args>
+static inline VALUE (*sp_cext_method(VALUE (*f)(Args...)))(...) {
+    return reinterpret_cast<VALUE (*)(...)>(reinterpret_cast<void (*)(void)>(f));
+}
+#define SP_CEXT_METHOD_OVERLOAD(name)                                               \
+    template <typename F> static inline auto name(VALUE owner, const char *method,  \
+                                                  F f, int arity)                   \
+        -> decltype((void)sp_cext_method(+f)) {                                    \
+        name(owner, method, sp_cext_method(+f), arity);                             \
+    }
+SP_CEXT_METHOD_OVERLOAD(rb_define_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_private_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_singleton_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_module_function)
+#undef SP_CEXT_METHOD_OVERLOAD
+}
+#endif
+
 void rb_define_alloc_func(VALUE, VALUE (*)(VALUE));
 void rb_define_const(VALUE, const char *, VALUE);
+void rb_const_set(VALUE, ID, VALUE);
 void rb_define_alias(VALUE, const char *, const char *);
 void rb_define_attr(VALUE, const char *, int, int);
 void rb_prepend_module(VALUE, VALUE);
@@ -66,7 +91,7 @@ ID rb_intern2(const char *, long);
 #define CONST_ID_CACHE RUBY_CONST_ID_CACHE
 const char *rb_id2name(ID);
 static inline VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE superclass) {
-    return rb_define_class_under(outer, rb_id2name(id), superclass);
+    return rb_define_class_under(outer, rb_id2name(id), superclass ? superclass : rb_cObject);
 }
 static inline VALUE rb_define_module_id_under(VALUE outer, ID id) {
     return rb_define_module_under(outer, rb_id2name(id));
@@ -93,6 +118,10 @@ VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_struct_getmember(s, id) rb_struct_aref((s), ID2SYM(id))
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
+static inline VALUE rb_define_class_id(ID id, VALUE super) {
+    (void)id;   /* CRuby creates an anonymous class */
+    return rb_class_new(super ? super : rb_cObject);
+}
 #define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))
 /* StringValue: a String as it is, anything else through its to_str */
 VALUE sp_cext_to_str(VALUE, VALUE);
@@ -113,6 +142,7 @@ VALUE rb_ivar_defined(VALUE, ID);
 VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);
+int rb_const_defined_at(VALUE, ID);
 VALUE rb_eval_string(const char *);
 /* The recorder collects the literal global reads for the compiler. */
 #define rb_stdin rb_eval_string("$stdin")
@@ -141,7 +171,20 @@ VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
     rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
 #define rb_check_array_type(v) rb_check_convert_type((v), T_ARRAY, "Array", "to_ary")
 #define rb_check_hash_type(v) rb_check_convert_type((v), T_HASH, "Hash", "to_hash")
+VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
+#define rb_convert_type(v, t, tname, method) ({ VALUE sp_cm_v_ = (v); int sp_cm_t_ = (t); \
+  rb_type(sp_cm_v_) == sp_cm_t_ && sp_cm_t_ != T_DATA ? sp_cm_v_ : sp_cext_convert_must(sp_cm_v_, sp_cm_t_, (tname), (method), \
+    rb_obj_respond_to(sp_cm_v_, rb_intern(method), 1) ? rb_funcall(sp_cm_v_, rb_intern(method), 0) : Qundef); })
 #define rb_check_string_type(v) rb_check_convert_type((v), T_STRING, "String", "to_str")
+/* ex as in CRuby: 1 or 4 leaves out private methods, and 2 with either of
+   them protected ones */
+#define rb_method_boundp(klass, id, ex) ({ \
+  VALUE sp_mb_klass_ = (klass); VALUE sp_mb_name_ = ID2SYM(id); int sp_mb_ex_ = (ex); \
+  int sp_mb_public_ = sp_mb_ex_ & 5; \
+  RTEST(sp_mb_public_ && (sp_mb_ex_ & 2) \
+        ? rb_funcall(sp_mb_klass_, rb_intern("public_method_defined?"), 1, sp_mb_name_) \
+        : rb_funcall(sp_mb_klass_, rb_intern("method_defined?"), 1, sp_mb_name_)) || \
+  (!sp_mb_public_ && RTEST(rb_funcall(sp_mb_klass_, rb_intern("private_method_defined?"), 1, sp_mb_name_))); })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 VALUE rb_any_to_s(VALUE);

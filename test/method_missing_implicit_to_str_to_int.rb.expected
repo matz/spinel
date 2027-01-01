@@ -1,0 +1,23 @@
+"at"
+"at"
+true
+true
+2
+["a", "b"]
+"axc"
+"a/b"
+"a-b"
+3
+[1, 2]
+"b"
+"abab"
+[7, 7]
+[1]
+"he"
+6
+"at"
+6
+no implicit conversion of Count into String
+no implicit conversion of Text into Integer
+can't convert Wrong to String (Wrong#to_str gives Symbol)
+can't convert Wrong to Integer (Wrong#to_int gives Symbol)

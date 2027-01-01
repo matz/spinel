@@ -196,12 +196,13 @@ const char*sp_str_bytesplice5(const char*s,sp_int start,sp_int len,const char*va
 int sp_str_splice_encoding(const char *s, const char *val);
 int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,sp_int*vstart,sp_int*vlen);
 int sp_str_ascii_only(const char*s);
-int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
+void sp_str_enc_mismatch(int left, int right);
+int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int mode);
 char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a substitution's result, as s + rep */
 /* the common step inline: a part in the encoding so far keeps it */
-static inline int sp_str_enc_step_i(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
-  if (state == part_bin) return state;
-  return sp_str_enc_step(state, acc, acc_len, part, part_len, part_bin);
+static inline int sp_str_enc_step_i(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int mode) {
+  if (state == mode) return state;
+  return sp_str_enc_step(state, acc, acc_len, part, part_len, mode);
 }
 const char*sp_str_format_strarr(const char*fmt,sp_StrArray*a);
 const char*sp_str_sub(const char*s,const char*pat,const char*rep);

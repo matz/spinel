@@ -91,6 +91,9 @@ void sp_cext_set_errinfo(VALUE value) {
     sp_cext_errinfo = value;
 }
 int (*sp_cext_data_class_fn)(int);
+/* set by the bridge: a call of sp_exc.o from here would link the bridge
+ * into a test that has no program */
+sp_int (*sp_cext_builtin_id_fn)(const char *);
 int (*sp_cext_package_data_fn)(int);
 static sp_cext_handle **table;
 static size_t capacity, count;
@@ -192,6 +195,12 @@ VALUE sp_cext_value(sp_RbVal v) {
         return LONG2FIX(v.v.i);
     if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
     ensure_hooks();
+    /* A builtin class is one VALUE, in the form Ruby has it, its id: rb_cInteger
+     * and rb_path2class look it up by name. */
+    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && sp_cext_builtin_id_fn) {
+        sp_int id = sp_cext_builtin_id_fn(v.v.s);
+        if (id != SP_CLASS_NIL_ID) { v.cls_id = (int)id; v.v.i = id; }
+    }
     if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id >= 0 && sp_cext_data_class_fn && sp_cext_data_class_fn(v.cls_id))
         v.cls_id = (int)((sp_cext_data *)v.v.p)->cls_id;
     if (!capacity) rehash(32);
@@ -234,6 +243,22 @@ void sp_cext_arena_restore(sp_cext_arena_mark mark) {
 }
 size_t sp_cext_handle_count(void) { return count; }
 size_t sp_cext_handle_capacity(void) { return capacity; }
+
+/* The extension lock serializes reports. Update the shared counter directly
+ * so a release on another worker can offset the allocation. */
+void rb_gc_adjust_memory_usage(ssize_t diff) {
+    if (diff > 0) {
+        size_t n = (size_t)diff;
+        if (n > SIZE_MAX / 2 - sp_gc_cext_bytes) n = SIZE_MAX / 2 - sp_gc_cext_bytes;
+        sp_gc_cext_bytes += n;
+        SP_GC_CTR_ADD(sp_gc_bytes, n);
+    } else if (diff < 0) {
+        size_t n = 0 - (size_t)diff;
+        if (n > sp_gc_cext_bytes) n = sp_gc_cext_bytes;
+        sp_gc_cext_bytes -= n;
+        SP_GC_CTR_SUB(sp_gc_bytes, n);
+    }
+}
 
 void rb_gc_mark(VALUE v) {
     if (SPECIAL_CONST_P(v)) return;

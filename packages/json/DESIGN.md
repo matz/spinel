@@ -109,6 +109,10 @@ may be any class the Loader makes (`object_class`, `create_additions`).
   for each walk, at the value's depth, as json's generate passes its State.
   The walk stores the State in its own buffer, on its own stack, so a nested
   walk and another Thread's walk each have their own.
+  A `JSON.generate(x)` call goes to `JSON.__generate` directly
+  (`desugar_json_generate_core`), so a program that never makes a State
+  carries none of its code. A program with a `#to_json` of its own, or its own
+  `JSON.generate`, keeps the call as written: the hook needs a State to pass.
 - **Options or a State: Ruby.** `JSON::State#generate` walks the value in
   Ruby (`State#__emit`):
   - core values are handled in place;

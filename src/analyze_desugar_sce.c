@@ -1921,7 +1921,7 @@ static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
 }
 /* the def, class, module or file whose locals node id names: one a def's receiver, a class's path or superclass, or
    a `class <<`'s object reads is the frame's around it */
-static int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
+int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
   int a = par[id];
   for (int from = id; a >= 0 && par[a] >= 0; from = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
@@ -7508,19 +7508,28 @@ static const char *fw_arg_name(const NodeTable *nt, int call, int k) {
   const int *a = nt_call_args(nt, call, &n);
   return k < n ? an_literal_name(nt, a[k]) : NULL;
 }
-/* May a block reach the method `name`: does the program give one to a call of the name, by a send too, or to another
-   name of it (an alias, a delegator's), take the method as an object, or run a super in a def of the name? */
-static int fw_name_given_block(Compiler *c, const int *par, int par_n, const char *name, int depth) {
+/* Does call id pass a block, or keywords (`keywords`), or a `...` that may hold either? */
+static int fw_call_gives(const NodeTable *nt, int id, int keywords) {
+  int n = 0;
+  const int *a = nt_call_args(nt, id, &n);
+  if (n > 0 && nt_kind(nt, a[n - 1]) == NK_ForwardingArgumentsNode) return 1;
+  if (!keywords) return nt_ref(nt, id, "block") >= 0;
+  return n > 0 && nt_kind(nt, a[n - 1]) == NK_KeywordHashNode;
+}
+/* May a block, or keywords (`keywords`), reach the method `name`: does the program give one to a call of the name, by a
+   send too, or to another name of it (an alias, a delegator's), take the method as an object, or run a super in a def of
+   the name? */
+static int fw_name_given(Compiler *c, const int *par, int par_n, const char *name, int keywords, int depth) {
   static const char *const sends[] = { "send", "__send__", "public_send" };
   static const char *const takes[] = { "method", "public_method", "instance_method", "public_instance_method" };
   static const char *const renames[] = { "alias_method", "def_delegator", "def_instance_delegator", "def_single_delegator" };
   const NodeTable *nt = c->nt;
   if (depth > 8) return 1;
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
-    if (nt_ref(nt, id, "block") >= 0) return 1;
+    if (fw_call_gives(nt, id, keywords)) return 1;
   for (int i = 0; i < 3; i++)
     for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_ref(nt, id, "block") < 0) continue;
+      if (!fw_call_gives(nt, id, keywords)) continue;
       const char *nm = fw_arg_name(nt, id, 0);
       if (!nm || sp_streq(nm, name)) return 1;
     }
@@ -7533,13 +7542,13 @@ static int fw_name_given_block(Compiler *c, const int *par, int par_n, const cha
     for (int id = an_calls_named_first(c, renames[i]); id >= 0; id = an_calls_named_next(id)) {
       const char *old = fw_arg_name(nt, id, 1), *nw = fw_arg_name(nt, id, i ? 2 : 0);
       if (old && nw && sp_streq(old, name) && !sp_streq(nw, name) &&
-          fw_name_given_block(c, par, par_n, nw, depth + 1)) return 1;
+          fw_name_given(c, par, par_n, nw, keywords, depth + 1)) return 1;
     }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
     int on = nt_ref(nt, id, "old_name"), nn = nt_ref(nt, id, "new_name");
     const char *old = on >= 0 ? an_literal_name(nt, on) : NULL, *nw = nn >= 0 ? an_literal_name(nt, nn) : NULL;
     if (old && nw && sp_streq(old, name) && !sp_streq(nw, name) &&
-        fw_name_given_block(c, par, par_n, nw, depth + 1)) return 1;
+        fw_name_given(c, par, par_n, nw, keywords, depth + 1)) return 1;
   }
   static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
   for (int i = 0; i < 2; i++)
@@ -7553,8 +7562,10 @@ static int fw_name_given_block(Compiler *c, const int *par, int par_n, const cha
 }
 
 /* Synthesize one forwarding DefNode: `als` delegating to `meth` of `r`,
-   handing on the block of its call where one may be given (`given`). */
-static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, const char *meth, size_t ml,
+   handing on the block of its call where one may be given (`given`), and
+   its keywords as keywords where one is given some (`keywords`), as
+   Forwardable's own, marked ruby2_keywords, does. */
+static int fw_build_def(NodeTable *nt, int given, int keywords, const char *r, size_t rl, const char *meth, size_t ml,
                         const char *als, size_t al, int single, int at) {
   int d = fw_new_at(nt, "DefNode", at);
   nt_node_set_str(nt, d, "name", als);
@@ -7582,13 +7593,18 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
     if (ml == al && memcmp(meth, als, al) == 0 && rl > 0 && (r[0] == '@' || r[0] == '_' || (r[0] >= 'a' && r[0] <= 'z')))
       nt_node_set_int(nt, d, "fw_same", 1);
     int blk = given || (ml == 4 && memcmp(meth, "each", 4) == 0) || (ml > 5 && memcmp(meth, "each_", 5) == 0);
+    if (keywords) {
+      int kp = fw_new_at(nt, "KeywordRestParameterNode", at);
+      nt_node_set_str(nt, kp, "name", "_fw_k");
+      nt_node_set_ref(nt, ps, "keyword_rest", kp);
+    }
     if (blk) {
       int bp = fw_new_at(nt, "BlockParameterNode", at);
       nt_node_set_str(nt, bp, "name", "_fw_b");
       nt_node_set_ref(nt, ps, "block", bp);
-      nt_node_set_str(nt, d, "locals", "_fw_a,_fw_b");
+      nt_node_set_str(nt, d, "locals", keywords ? "_fw_a,_fw_k,_fw_b" : "_fw_a,_fw_b");
     } else {
-      nt_node_set_str(nt, d, "locals", "_fw_a");
+      nt_node_set_str(nt, d, "locals", keywords ? "_fw_a,_fw_k" : "_fw_a");
     }
     int arm[2] = { -1, -1 };
     for (int wb = 0; wb < 1 + blk; wb++) {
@@ -7600,9 +7616,20 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
       int sp = fw_new_at(nt, "SplatNode", at);
       nt_node_set_ref(nt, sp, "expression", fw_new_lvar(nt, "_fw_a", at));
       int c1 = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, sp, 0, at);
+      int c2 = -1;   /* the call where keywords came */
+      if (keywords) {
+        int s2 = fw_new_at(nt, "SplatNode", at), as = fw_new_at(nt, "AssocSplatNode", at);
+        nt_node_set_ref(nt, s2, "expression", fw_new_lvar(nt, "_fw_a", at));
+        nt_node_set_ref(nt, as, "value", fw_new_lvar(nt, "_fw_k", at));
+        int args[2] = { s2, fw_new_at(nt, "KeywordHashNode", at) };
+        nt_node_set_arr(nt, args[1], "elements", &as, 1);
+        c2 = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, s2, 0, at);
+        nt_node_set_arr(nt, nt_ref(nt, c2, "arguments"), "arguments", args, 2);
+        nt_node_set_int(nt, c2, "fw_keywords", 1);
+      }
       if (wb) {
-        int cs[2] = { c0, c1 };
-        for (int k = 0; k < 2; k++) {
+        int cs[3] = { c0, c1, c2 };
+        for (int k = 0; k < 2 + keywords; k++) {
           int ba = fw_new_at(nt, "BlockArgumentNode", at);
           nt_node_set_ref(nt, ba, "expression", fw_new_lvar(nt, "_fw_b", at));
           nt_node_set_ref(nt, cs[k], "block", ba);
@@ -7614,6 +7641,16 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
       int el = fw_new_at(nt, "ElseNode", at);
       nt_node_set_ref(nt, el, "statements", fw_new_stmts(nt, c1, at));
       nt_node_set_ref(nt, f, "subsequent", el);
+      if (keywords) {
+        int kf = fw_new_at(nt, "IfNode", at), ke = fw_new_at(nt, "ElseNode", at);
+        int none = fw_new_call(nt, fw_new_lvar(nt, "_fw_k", at), "empty?", -1, 0, at);
+        nt_mark_builtin_call(nt, none);
+        nt_node_set_ref(nt, kf, "predicate", none);
+        nt_node_set_ref(nt, kf, "statements", fw_new_stmts(nt, f, at));
+        nt_node_set_ref(nt, ke, "statements", fw_new_stmts(nt, c2, at));
+        nt_node_set_ref(nt, kf, "subsequent", ke);
+        f = kf;
+      }
       arm[wb] = f;
     }
     if (blk) {
@@ -8270,14 +8307,16 @@ static int fw_try_delegator(Compiler *c, NodeTable *nt, const int *par, int par_
     char *rcopy = sp_xmalloc(rl + 1);
     memcpy(rcopy, r, rl); rcopy[rl] = '\0';
     if (!plural) {
-      int def = fw_build_def(nt, fw_name_given_block(c, par, par_n, names[n - 1], 0), rcopy, rl, names[0], strlen(names[0]),
+      int def = fw_build_def(nt, fw_name_given(c, par, par_n, names[n - 1], 0, 0),
+                             fw_name_given(c, par, par_n, names[n - 1], 1, 0), rcopy, rl, names[0], strlen(names[0]),
                              names[n - 1], strlen(names[n - 1]), single, stmt);
       SP_VEC_ENSURE(*out, *capout, *nout + 1, 16);
       (*out)[(*nout)++] = def;
     } else {
       for (int i = 0; i < n; i++) {
         if (is_forwardable_reserved_name(names[i])) continue;
-        int def = fw_build_def(nt, fw_name_given_block(c, par, par_n, names[i], 0), rcopy, rl, names[i], strlen(names[i]),
+        int def = fw_build_def(nt, fw_name_given(c, par, par_n, names[i], 0, 0),
+                               fw_name_given(c, par, par_n, names[i], 1, 0), rcopy, rl, names[i], strlen(names[i]),
                                names[i], strlen(names[i]), single, stmt);
         SP_VEC_ENSURE(*out, *capout, *nout + 1, 16);
         (*out)[(*nout)++] = def;

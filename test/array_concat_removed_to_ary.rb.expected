@@ -1,0 +1,7 @@
+[0, 1, 2, 3]
+"no implicit conversion of Pair into Array"
+[0]
+[0, 5, 3]
+"no implicit conversion of Child into Array"
+FrozenError
+"no implicit conversion of Required into Array"

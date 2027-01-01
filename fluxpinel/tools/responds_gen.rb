@@ -1,11 +1,12 @@
 # responds_gen.rb -- write the public methods of the builtin classes of
 # CRuby, for respond_to? on a builtin value (src/responds.c).
 #
-# Usage: ruby --disable-gems tools/responds_gen.rb src/fx_tu.c > build/responds.inc
+# Usage: ruby --disable-gems tools/responds_gen.rb ../lib/sp_builtin_classes.h src/fx_tu.c > build/responds.inc
 #
-# The classes are the builtin classes of spinel (fx_builtin_class_names of
-# src/fx_tu.c), each class and module at the top level of CRuby, the
-# nested classes in EXTRA, and each ancestor of them. A row
+# The classes are the numeric-id builtin classes of spinel (SP_BUILTIN_CLASSES
+# in lib/sp_builtin_classes.h plus fx_extra_builtin_names in src/fx_tu.c), each
+# class and module at the top level of CRuby, the nested classes in EXTRA, and
+# each ancestor of them. A row
 # gives the own public instance methods of a class, the own public methods
 # of its singleton class, its own private instance methods, its
 # superclass and its ancestors. src/responds.c
@@ -39,9 +40,13 @@ rescue LoadError
   # a bundled gem, out of reach with --disable-gems
 end
 
-src = File.read(ARGV[0] || abort("usage: ruby tools/responds_gen.rb src/fx_tu.c"))
-list = src[/fx_builtin_class_names\[\] = \{(.*?)\};/m, 1] or abort "responds_gen.rb: no fx_builtin_class_names"
-names = list.scan(/"([^"]+)"/).flatten + Object.constants.map(&:to_s) + EXTRA
+bcls_path = ARGV[0] || abort("usage: ruby tools/responds_gen.rb <sp_builtin_classes.h> <src/fx_tu.c>")
+tu_path = ARGV[1] || abort("usage: ruby tools/responds_gen.rb <sp_builtin_classes.h> <src/fx_tu.c>")
+bcls_src = File.read(bcls_path)
+bcls_macro = bcls_src[/^#define SP_BUILTIN_CLASSES\(X\)(?:[^\n]*\\\n)*[^\n]*/] or abort "responds_gen.rb: no SP_BUILTIN_CLASSES"
+tu_src = File.read(tu_path)
+extras = tu_src[/fx_extra_builtin_names\[\] = \{(.*?)\};/m, 1] or abort "responds_gen.rb: no fx_extra_builtin_names"
+names = bcls_macro.scan(/^\s*X\([^,]+,\s*"([^"]+)",\s*-\d+/).flatten + extras.scan(/"([^"]+)"/).flatten + Object.constants.map(&:to_s) + EXTRA
 
 mods = names.filter_map { |n| Object.const_get(n) rescue nil }.grep(Module)
 mods = mods.flat_map(&:ancestors).uniq.select(&:name).sort_by(&:name)

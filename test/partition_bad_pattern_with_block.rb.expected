@@ -1,0 +1,10 @@
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type nil (expected Regexp)
+TypeError: wrong argument type true (expected Regexp)
+TypeError: wrong argument type Symbol (expected Regexp)
+TypeError: wrong argument type Integer (expected Regexp)
+["a", "-", "b"]
+[[2, 3], [1]]
+TypeError: wrong argument type Integer (expected Regexp)
+4
+3

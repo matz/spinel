@@ -1,0 +1,42 @@
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+[3, 1]
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+[3, 1]
+[3, 1]
+true
+[3, 1]
+[3, 1]
+[3, 1]
+[3, 1]
+[2.5]
+[1.5, 2.5]
+true
+["b"]
+["a", "b"]
+true
+["x", nil]
+[1, "x", nil]
+true
+[]
+[1, 2]
+false
+[1, 2, 3]
+[]
+[]
+["a", 1]
+false
+["a", 1, 2]
+[]

@@ -18,3 +18,17 @@ begin
 rescue TypeError => e
   p e.message
 end
+["", "a\0b", "plain"].each do |source|
+  text = +source
+  error = ExcStr.make(ArgumentError, text)
+  text << "!"
+  p error.message.bytes, error.message.equal?(text)
+end
+text = +""
+error = ExcStr.make(OwnError, text)
+text << "later"
+p error.message
+["abc".freeze, "".freeze, "a\0b".freeze].each do |literal|
+  error = ExcStr.make(ArgumentError, literal)
+  p error.message.bytes, error.message.equal?(literal), error.message.frozen?
+end

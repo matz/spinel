@@ -936,6 +936,8 @@ module Net
   end
 
   class HTTP
+    HTTPVersion = "1.1".freeze
+
     # CRuby builds requests as Net::HTTP::Get.new(path) and friends. Same
     # spelling here, so the same code compiles.
     class Get < HTTPRequest

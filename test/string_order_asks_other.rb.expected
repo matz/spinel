@@ -85,3 +85,5 @@ ArgumentError: comparison of String with 0 failed
 true
 false
 true
+ArgumentError: comparison of String with Growing failed
+nil

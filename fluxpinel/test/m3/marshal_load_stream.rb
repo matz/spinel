@@ -75,3 +75,58 @@ ensure
   r.close
   w.close
 end
+
+class DelegatingStream
+  attr_reader :binmode_called
+  def initialize(data)
+    @bytes = data.bytes
+    @pos = 0
+    @binmode_called = false
+  end
+  def respond_to?(name, include_all = false)
+    name == :getbyte || name == :read || name == :binmode || super
+  end
+  def method_missing(name, *args)
+    case name
+    when :getbyte
+      b = @bytes[@pos]
+      @pos += 1 if b
+      b
+    when :read
+      n = args[0]
+      chunk = @bytes[@pos, n]
+      @pos += chunk.length if chunk
+      chunk && !chunk.empty? ? chunk.pack("C*") : nil
+    when :binmode
+      @binmode_called = true
+      self
+    else
+      super
+    end
+  end
+end
+ds = DelegatingStream.new(Marshal.dump([1, "hi", :ok]))
+p [Marshal.load(ds), ds.binmode_called]
+
+class PrivateStream
+  def initialize(data)
+    @bytes = data.bytes
+    @pos = 0
+  end
+  private
+  def getbyte
+    b = @bytes[@pos]
+    @pos += 1 if b
+    b
+  end
+  def read(n)
+    chunk = @bytes[@pos, n]
+    @pos += chunk.length if chunk
+    chunk && !chunk.empty? ? chunk.pack("C*") : nil
+  end
+end
+begin
+  Marshal.load(PrivateStream.new(Marshal.dump(42)))
+rescue => e
+  puts "#{e.class}: #{e.message}"
+end

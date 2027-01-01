@@ -1,0 +1,95 @@
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+arg 1
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of String into Proc
+TypeError: no implicit conversion of String into Proc
+TypeError: no implicit conversion of String into Proc
+TypeError: no implicit conversion of String into Proc
+TypeError: no implicit conversion of String into Proc
+TypeError: no implicit conversion of Integer into Proc
+3
+=> nil
+q3
+=> nil
+q3
+=> nil
+TypeError: no implicit conversion of Integer into Proc
+m1
+=> nil
+m1
+=> nil
+TypeError: no implicit conversion of String into Proc
+
+=> nil
+arg 1
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+arg 1
+1
+=> 1
+a2
+=> nil
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+end3
+3
+4
+ZeroDivisionError
+ZeroDivisionError
+ZeroDivisionError
+to_a
+no implicit conversion of Integer into Proc
+to_a
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+counted
+A
+to_a
+1
+2
+to_a
+1
+2
+3
+4
+3
+4
+
+6
+6
+to_a
+a78
+{a: 1}
+to_a
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+to_a
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+to_a
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc
+to_a
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc
+divided by 0
+divided by 0
+divided by 0
+1
+[1]
+1
+no implicit conversion of Integer into Proc
+divided by 0
+divided by 0
+divided by 0
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc

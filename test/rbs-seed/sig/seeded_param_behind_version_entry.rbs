@@ -1,0 +1,10 @@
+class SeedEntryLay
+  @free: Array[Integer]
+  def initialize: () -> void
+  def lay: (Integer) -> SeedEntryDeal
+end
+class SeedEntryDeal
+  @dead: Array[Integer]
+  def initialize: (Integer, Array[Integer], Array[Integer], Array[Integer], ?seed: Integer) -> void
+  def call: (Symbol) -> Array[Integer]
+end

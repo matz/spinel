@@ -446,98 +446,194 @@ static int nf_is_read_of(const NodeTable *nt, int n, const char *nm) {
   const char *rn = nt_str(nt, n, "name");
   return rn && sp_streq(rn, nm);
 }
-static int nf_falsy_implies(Compiler *c, int p, const char *nm);
-/* p truthy => local nm is not nil */
-/* `x.is_a?(K)` (kind_of?, instance_of?) is true only for a non-nil x when nil
-   is no instance of K: K names a program class, or a builtin class the
-   program does not reopen (String, Hash), not a module (a module may be
-   mixed into Object), and not NilClass, Object or BasicObject. Any other
-   argument proves nothing, so the read stays may-be-nil. */
-static int nf_class_excludes_nil(Compiler *c, int p) {
-  const NodeTable *nt = c->nt;
-  int a = nt_ref(nt, p, "arguments"), an = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  if (an != 1) return 0;
-  NodeKind ak = nt_kind(nt, av[0]);
-  if (!nt_is_const_ref_kind(ak)) return 0;
-  const char *k = key_name(c, av[0]);
-  if (!k || sp_streq(k, "NilClass") || sp_streq(k, "Object") || sp_streq(k, "BasicObject") ||
-      sp_streq(k, "Kernel")) return 0;
-  /* a builtin class the program does not reopen (String, Hash, Integer):
-     nil is no instance of one, but it is of a builtin module */
-  if (const_node_class_index(c, av[0]) < 0)
-    return ak == NK_ConstantReadNode && is_builtin_class_name(k) && !is_builtin_module_name(k);
-  int ndk = 0; const NodeKind *dk = class_def_module_kinds(&ndk);
-  for (int dh = 0; dh < ndk; dh++)
-    NT_FOREACH_KIND(nt, dk[dh], m) {
-      const char *mn = class_def_is_module(nt, m) ? class_def_key(c, m) : NULL;
-      if (mn && sp_streq(mn, k)) return 0;
-    }
-  return 1;
-}
-static int nf_truthy_implies(Compiler *c, int p, const char *nm) {
-  const NodeTable *nt = c->nt;
-  p = nt_paren_single(nt, p);
-  if (p < 0) return 0;
-  if (nf_is_read_of(nt, p, nm)) return 1;
-  NodeKind k = nt_kind(nt, p);
-  if (k == NK_AndNode)
-    return nf_truthy_implies(c, nt_ref(nt, p, "left"), nm) || nf_truthy_implies(c, nt_ref(nt, p, "right"), nm);
-  if (k == NK_CallNode) {
-    const char *cn = nt_str(nt, p, "name");
-    int r = nt_ref(nt, p, "receiver");
-    if (!cn || r < 0) return 0;
-    if (sp_streq(cn, "!")) return nf_falsy_implies(c, r, nm);
-    if (!nf_is_read_of(nt, r, nm) || nt_kind(nt, nt_paren_single(nt, r)) != NK_LocalVariableReadNode) return 0;
-    if (is_kind_query(cn))
-      return nf_class_excludes_nil(c, p);
-    if (sp_streq(cn, "!=")) {
-      int an; const int *av = nt_call_args(nt, p, &an);
-      return an == 1 && nt_kind(nt, av[0]) == NK_NilNode;
-    }
-  }
-  return 0;
-}
-/* p falsy => local nm is not nil */
-static int nf_falsy_implies(Compiler *c, int p, const char *nm) {
-  const NodeTable *nt = c->nt;
-  p = nt_paren_single(nt, p);
-  if (p < 0) return 0;
-  NodeKind k = nt_kind(nt, p);
-  if (k == NK_OrNode)
-    return nf_falsy_implies(c, nt_ref(nt, p, "left"), nm) || nf_falsy_implies(c, nt_ref(nt, p, "right"), nm);
-  if (k == NK_CallNode) {
-    const char *cn = nt_str(nt, p, "name");
-    int r = nt_ref(nt, p, "receiver");
-    if (!cn || r < 0) return 0;
-    if (sp_streq(cn, "!")) return nf_truthy_implies(c, r, nm);
-    if (!nf_is_read_of(nt, r, nm) || nt_kind(nt, nt_paren_single(nt, r)) != NK_LocalVariableReadNode) return 0;
-    if (sp_streq(cn, "nil?")) return 1;
-    if (sp_streq(cn, "==")) {
-      int an; const int *av = nt_call_args(nt, p, &an);
-      return an == 1 && nt_kind(nt, av[0]) == NK_NilNode;
-    }
-  }
-  return 0;
-}
-/* Does subtree n write local nm (any write, in any nested block)? */
-static int nf_writes_local(const NodeTable *nt, int n, const char *nm, int depth) {
-  if (n < 0 || depth > 512) return 0;
-  switch (nt_kind(nt, n)) {
-  case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
-  case NK_LocalVariableAndWriteNode: case NK_LocalVariableOperatorWriteNode:
-  case NK_LocalVariableTargetNode: {
+/* A closure can run after a guard even if it was created by a parameter
+   default. Nested defs, unlike blocks and lambdas, have their own locals. */
+static int guard_writes_local(const NodeTable *nt, int n, const char *nm, int captured_only, int depth) {
+  if (n < 0) return 0;
+  if (depth > 512) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 0;
+  if (k == NK_BlockNode || k == NK_LambdaNode) captured_only = 0;
+  if (!captured_only && nt_is_lvar_write_kind(k)) {
     const char *wn = nt_str(nt, n, "name");
     if (wn && sp_streq(wn, nm)) return 1;
-    break;
-  }
-  case NK_DefNode: return 0;
-  default: break;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
-    if (nf_writes_local(nt, ch, nm, depth + 1)) return 1;
+    if (guard_writes_local(nt, ch, nm, captured_only, depth + 1)) return 1;
   return 0;
+}
+int an_guard_writes_local(const NodeTable *nt, int n, const char *nm, int captured_only) {
+  return guard_writes_local(nt, n, nm, captured_only, 0);
+}
+/* True iff `id` is a static constant reference (`Foo`, `::Foo`, `A::B::C`)
+   with no arbitrary expression as a ConstantPathNode parent. */
+static int nf_const_path_is_static(const NodeTable *nt, int id) {
+  for (int depth = 0; id >= 0 && depth < 64; depth++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ConstantReadNode) return 1;
+    if (k != NK_ConstantPathNode) return 0;
+    int p = nt_ref(nt, id, "parent");
+    if (p < 0) return 1;
+    id = p;
+  }
+  return 0;
+}
+/* Could calling `cn` on `nil` (or `!` on the boolean result of a nil test)
+   dispatch a user method (defined on NilClass, TrueClass/FalseClass for `!`,
+   Object, Kernel, BasicObject, a mixin on them, or main)? For `!=`, also
+   checks `==` since BasicObject#!= delegates to `==`. */
+int an_nil_pred_reopened(Compiler *c, const char *cn) {
+  if (!cn) return 1;
+  if (elab_reopen_answers(c, "NilClass", cn) || elab_main_answers(c, cn)) return 1;
+  if (sp_streq(cn, "!=") &&
+      (elab_reopen_answers(c, "NilClass", "==") || elab_main_answers(c, "==")))
+    return 1;
+  if (sp_streq(cn, "!") &&
+      (elab_reopen_answers(c, "TrueClass", "!") ||
+       elab_reopen_answers(c, "FalseClass", "!")))
+    return 1;
+  return 0;
+}
+/* `x.is_a?(K)` (kind_of?, instance_of?) is true only for a non-nil x when nil
+   is no instance of K: K is a static constant reference naming a program class,
+   or a builtin class/exception the program does not reopen (String, Hash,
+   StandardError, Errno::ENOENT), not a module (a module may be mixed into
+   Object), and not NilClass, Object, BasicObject, or Kernel. Any other
+   argument proves nothing, so the read stays may-be-nil. */
+static int an_class_excludes_nil(Compiler *c, int p) {
+  const NodeTable *nt = c->nt;
+  int an = 0;
+  const int *av = nt_call_args(nt, p, &an);
+  if (an != 1) return 0;
+  int arg = nt_paren_single(nt, av[0]);
+  if (arg < 0 || !nf_const_path_is_static(nt, arg)) return 0;
+  int ci = const_node_class_index(c, arg);
+  if (ci >= 0) {
+    const ClassInfo *cls = &c->classes[ci];
+    if (comp_class_is_module(c, cls) || comp_basic_standin(c, ci)) return 0;
+    if (cls->core_slot == CORE_NILCLASS || cls->core_slot == CORE_OBJECT ||
+        cls->core_slot == CORE_BASIC_OBJECT || cls->core_slot == CORE_KERNEL) return 0;
+    const char *nm = cls->name;
+    return nm && !sp_streq(nm, "NilClass") && !sp_streq(nm, "Object") &&
+           !sp_streq(nm, "BasicObject") && !sp_streq(nm, "Kernel");
+  }
+  const char *bn = const_node_builtin_name(c, arg);
+  if (!bn) bn = const_node_errno_name(c, arg);
+  if (!bn || sp_streq(bn, "NilClass") || sp_streq(bn, "Object") ||
+      sp_streq(bn, "BasicObject") || sp_streq(bn, "Kernel")) return 0;
+  return (is_builtin_class_name(bn) || is_builtin_exception_name(bn)) &&
+         !is_builtin_module_name(bn);
+}
+/* Classify an atomic non-nil guard test on a local variable:
+     x (or `x = expr` when allow_write != 0) -> +1 (truthy => non-nil)
+     x.nil?                                  -> -1 (falsy  => non-nil)
+     x == nil / nil == x                     -> -1 (falsy  => non-nil)
+     x != nil / nil != x                     -> +1 (truthy => non-nil)
+     x.is_a?(K) / kind_of?(K) / instance_of?(K) (where K excludes nil)
+                                             -> +1 (truthy => non-nil)
+   Rejects calls with blocks, safe-navigation calls (`nil&.nil?` and
+   `nil&.==(nil)` evaluate to nil, i.e. falsy, so falsy does not prove non-nil),
+   and any predicate that NilClass or its ancestors reopen.
+   Returns +1 if truthy proves local *out_var is non-nil, -1 if falsy proves it
+   is non-nil, or 0 otherwise. */
+int an_nil_test_atom(Compiler *c, int node, int allow_write, int *out_var) {
+  const NodeTable *nt = c->nt;
+  node = nt_paren_single(nt, node);
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_LocalVariableReadNode || (allow_write && k == NK_LocalVariableWriteNode)) {
+    if (out_var) *out_var = node;
+    return 1;
+  }
+  if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0 || nt_safe_nav(nt, node)) return 0;
+  const char *cn = nt_str(nt, node, "name");
+  int r = nt_ref(nt, node, "receiver");
+  if (!cn || r < 0) return 0;
+  int rp = nt_paren_single(nt, r);
+  if (rp < 0) return 0;
+  NodeKind rk = nt_kind(nt, rp);
+  int an = 0;
+  const int *av = nt_call_args(nt, node, &an);
+  if (rk == NK_LocalVariableReadNode) {
+    if (sp_streq(cn, "nil?")) {
+      if (an != 0 || nt_ref(nt, node, "arguments") >= 0 || an_nil_pred_reopened(c, cn)) return 0;
+      if (out_var) *out_var = rp;
+      return -1;
+    }
+    if (is_kind_query(cn)) {
+      if (an_nil_pred_reopened(c, cn) || !an_class_excludes_nil(c, node)) return 0;
+      if (out_var) *out_var = rp;
+      return 1;
+    }
+    if (an == 1 && is_eq_or_ne(cn)) {
+      int ap = nt_paren_single(nt, av[0]);
+      if (ap >= 0 && nt_kind(nt, ap) == NK_NilNode && !an_nil_pred_reopened(c, cn)) {
+        if (out_var) *out_var = rp;
+        return sp_streq(cn, "!=") ? 1 : -1;
+      }
+    }
+    return 0;
+  }
+  if (rk == NK_NilNode && an == 1 && is_eq_or_ne(cn)) {
+    int ap = nt_paren_single(nt, av[0]);
+    if (ap >= 0 && nt_kind(nt, ap) == NK_LocalVariableReadNode && !an_nil_pred_reopened(c, cn)) {
+      if (out_var) *out_var = ap;
+      return sp_streq(cn, "!=") ? 1 : -1;
+    }
+  }
+  return 0;
+}
+static int an_pred_implies_nonnil_d(Compiler *c, int p, Scope *scope, const char *nm,
+                                    int when_truthy, int allow_write, int depth) {
+  const NodeTable *nt = c->nt;
+  p = nt_paren_single(nt, p);
+  if (p < 0 || depth > 64) return 0;
+  NodeKind k = nt_kind(nt, p);
+  if (k == NK_AndNode) {
+    int l = nt_ref(nt, p, "left"), r = nt_ref(nt, p, "right");
+    if (when_truthy)
+      return an_pred_implies_nonnil_d(c, r, scope, nm, 1, allow_write, depth + 1) ||
+             (an_pred_implies_nonnil_d(c, l, scope, nm, 1, allow_write, depth + 1) &&
+              !an_guard_writes_local(nt, r, nm, 0));
+    return an_pred_implies_nonnil_d(c, l, scope, nm, 0, allow_write, depth + 1) &&
+           an_pred_implies_nonnil_d(c, r, scope, nm, 0, allow_write, depth + 1);
+  }
+  if (k == NK_OrNode) {
+    int l = nt_ref(nt, p, "left"), r = nt_ref(nt, p, "right");
+    if (!when_truthy)
+      return an_pred_implies_nonnil_d(c, r, scope, nm, 0, allow_write, depth + 1) ||
+             (an_pred_implies_nonnil_d(c, l, scope, nm, 0, allow_write, depth + 1) &&
+              !an_guard_writes_local(nt, r, nm, 0));
+    return an_pred_implies_nonnil_d(c, l, scope, nm, 1, allow_write, depth + 1) &&
+           an_pred_implies_nonnil_d(c, r, scope, nm, 1, allow_write, depth + 1);
+  }
+  if (k == NK_CallNode && nt_ref(nt, p, "block") < 0 && !nt_safe_nav(nt, p)) {
+    const char *cn = nt_str(nt, p, "name");
+    int r = nt_ref(nt, p, "receiver");
+    if (cn && r >= 0 && sp_streq(cn, "!") && nt_ref(nt, p, "arguments") < 0 &&
+        !an_nil_pred_reopened(c, "!"))
+      return an_pred_implies_nonnil_d(c, r, scope, nm, !when_truthy, allow_write, depth + 1);
+  }
+  int var = -1;
+  int pol = an_nil_test_atom(c, p, allow_write, &var);
+  if (pol == 0 || (when_truthy ? pol < 0 : pol > 0)) return 0;
+  const char *vn = nt_str(nt, var, "name");
+  if (!vn || !sp_streq(vn, nm)) return 0;
+  if (scope && comp_scope_of(c, var) != scope) return 0;
+  return 1;
+}
+int an_pred_implies_nonnil(Compiler *c, int pred, Scope *scope, const char *nm,
+                           int when_truthy, int allow_write) {
+  return nm && an_pred_implies_nonnil_d(c, pred, scope, nm, when_truthy, allow_write, 0);
+}
+/* p truthy => local nm is not nil */
+static int nf_truthy_implies(Compiler *c, int p, const char *nm) {
+  return an_pred_implies_nonnil(c, p, NULL, nm, 1, 1);
+}
+/* p falsy => local nm is not nil */
+static int nf_falsy_implies(Compiler *c, int p, const char *nm) {
+  return an_pred_implies_nonnil(c, p, NULL, nm, 0, 1);
 }
 static int nf_region_writes(NF *f, int region, const char *nm) {
   if (f->rg_n * 2 >= f->rg_cap) {
@@ -556,7 +652,7 @@ static int nf_region_writes(NF *f, int region, const char *nm) {
     if (f->rg[j].region == region && sp_streq(f->rg[j].name, nm)) return f->rg[j].w;
     j = (j + 1) & (unsigned)(f->rg_cap - 1);
   }
-  int w = nf_writes_local(f->nt, region, nm, 0);
+  int w = an_guard_writes_local(f->nt, region, nm, 0);
   f->rg[j].region = region; f->rg[j].name = nm; f->rg[j].w = (unsigned char)w;
   f->rg_n++;
   return w;
@@ -1598,11 +1694,8 @@ static int nf_expr_uncached(NF *f, int v) {
   NodeKind vk = nt_kind(nt, v);
   uint32_t vt = nt_kind_traits(vk);
   if (vk == NK_NilNode) return NFW_NIL;
-  if ((vt & (NTK_LITERAL | NTK_JUMP)) ||
-      vk == NK_SelfNode || vk == NK_ArrayNode || vk == NK_HashNode ||
-      vk == NK_InterpolatedStringNode || vk == NK_InterpolatedSymbolNode ||
-      vk == NK_InterpolatedRegularExpressionNode || vk == NK_InterpolatedXStringNode ||
-      vk == NK_RangeNode || vk == NK_LambdaNode || vk == NK_DefNode || vk == NK_XStringNode)
+  if (nt_is_never_nil_expr_kind(vk) || (vt & NTK_JUMP) ||
+      vk == NK_SelfNode || vk == NK_XStringNode || vk == NK_InterpolatedXStringNode)
     return NFW_NONE;
   if ((vt & NTK_PLAIN_W) || ((vt & (NTK_VAR_SLOT | NTK_CONST)) && (vt & NTK_OR_W)))
     return nf_expr(f, nt_ref(nt, v, "value"));

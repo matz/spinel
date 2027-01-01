@@ -19,6 +19,18 @@ begin
 rescue TypeError => e
   puts e.message
 end
+[true, false].each do |v|
+  begin
+    Process.setproctitle(v)
+  rescue TypeError => e
+    puts e.message
+  end
+end
+begin
+  Process.setproctitle("foo\0bar")
+rescue ArgumentError => e
+  puts e.message
+end
 
 # a title longer than the command line is cut to what fits
 long = "x" * 4000

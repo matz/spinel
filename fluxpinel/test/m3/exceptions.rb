@@ -156,3 +156,20 @@ rescue
   -1
 end
 p w
+
+# builtin exception hierarchy driven from lib/sp_exc.c (ClosedQueueError < StopIteration)
+p [:cq_anc, ClosedQueueError.ancestors]
+p [:cq_sub, ClosedQueueError < StopIteration, ClosedQueueError < StandardError, ClosedQueueError < Exception]
+begin
+  raise ClosedQueueError, "closed"
+rescue StopIteration => e
+  p [:cq_caught, e.class, e.is_a?(StandardError), e.message]
+end
+# Dir includes Enumerable; Fluxpinel extra builtins stay distinct from Spinel ids
+p [:dir_anc, Dir.ancestors]
+require "socket"
+require "monitor"
+p [:extra_builtins, Random.name, Monitor.name, Addrinfo.name, Socket::Option.name,
+   ARGF.class.name, File::Stat.ancestors, File.stat(File::NULL).is_a?(File::Stat),
+   File.constants.include?(:Stat), Socket.constants.include?(:Option),
+   Thread.constants.include?(:Mutex)]

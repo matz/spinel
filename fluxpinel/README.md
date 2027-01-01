@@ -202,6 +202,7 @@ The version has four commands. They are one binary:
 |---|---|
 | `xpin init` | Write a `spin.toml` for the project, with the settings as comments. |
 | `xpin add NAME` | Add a package to the project (`--path DIR`, `--git URL`, `--version C`). |
+| `xpin bundle` | Write the file of the groups of the `Gemfile` that `Bundler.require` reads. |
 | `xpin build` | Build the native part that the settings name. |
 | `xpin run [NAME] [-- ARGS]` | Run the program `bin/NAME.rb` the fastest way that is ready. |
 | `xpin check` | Show the step of the project and what stops the next one. |
@@ -311,7 +312,8 @@ irb(main):001> Formula.value("6 * 7")
   spinel compiles, the command fails: such a binary has no interpreter.
 
 Fluxpinel has no RubyGems and no Bundler of its own: CRuby installs the
-gems, and `bundler/setup` reads their lock. A library comes as a package of
+gems, `bundler/setup` reads their lock, and `Bundler.require` reads a file
+that CRuby's Bundler makes of the `Gemfile`. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the
 native code.
 
@@ -548,9 +550,12 @@ These libraries give different results in the interpreter and in
 compiled code. The interpreter has features that the package lacks.
 Compiled code raises `NotImplementedError` for such a feature.
 
-- `erb`: the interpreter has all of ERB. The only Ruby code that
-  compiled code runs in a tag is a name (`<%= name %>`), with
-  `result_with_hash`.
+- `erb`: the interpreter runs any Ruby code in a tag, and has
+  `def_method`, `def_module`, `def_class` and `ERB::DefMethod`. The only
+  Ruby code that compiled code runs in a tag is a name (`<%= name %>`),
+  with `result_with_hash`. Compiled code raises `NoMethodError` for
+  `def_method`, `def_module`, `def_class` and `def_erb_method`. The two
+  have the `trim_mode` values nil and `"-"` only.
 - `yaml` (`psych`): the interpreter loads and dumps values that need a
   tag, such as an object of the program, a Regexp or a Range. Compiled
   code does not. It loads a Time and a Date, and does not dump them.
@@ -608,14 +613,81 @@ first `gems.rb` or `Gemfile` from the current directory upward.
 - A `git:` source with `sparse_checkout:` and a gem with a content
   address in the lock are not found, and
   `BUNDLE_FORCE_RUBY_PLATFORM` is not read.
-- `Bundler.require` and the other methods of Bundler are not there: a call
-  raises a NoMethodError that says so. `require "bundler"` is a LoadError.
+- The methods of Bundler other than `Bundler.require` are not there, with
+  `Bundler.setup` and its groups: a call raises a NoMethodError that says
+  so. `require "bundler"` is a LoadError.
 - `bundler/setup` changes nothing when it finds no Gemfile, or when the
   lock is not there: the one that `BUNDLE_LOCKFILE` names, or without
   that variable the one beside the Gemfile.
 - `xpin compile` does not read the lock, and takes the newest versions. It
   prints a line that says so for a program that requires `bundler/setup`
   where there is a lock. In the binary, `bundler/setup` does nothing.
+
+`Bundler.require` loads the gems of the groups that you name (`:default`
+with none), after `require "bundler/setup"`. Fluxpinel does not evaluate
+the `Gemfile`. Run `xpin bundle` after `bundle install`, and again when the
+`Gemfile` changes:
+
+```console
+$ bundle install
+$ xpin bundle
+/home/me/app/.bundle/spinel.require
+$ fluxpinel -e 'require "bundler/setup"; Bundler.require(:default)'
+```
+
+`xpin bundle` runs the `ruby` of `PATH`, which must be CRuby. CRuby's
+Bundler reads the `Gemfile`, and the command writes the name, the groups
+and the `require:` of each gem to `.bundle/spinel.require` beside it. The
+versions come from the lock. Without that file, with a file that was made
+from another Gemfile, or with a `Gemfile` that is newer than the file,
+`Bundler.require` raises and says to run `xpin bundle`.
+
+A gem with a C extension does not load. When another gem needs it by name
+and a gem in Ruby can take its place, use a second Gemfile
+(`BUNDLE_GEMFILE`) that has that name as a `path:` gem with an empty `lib/`,
+whose gemspec depends on the gem in Ruby.
+
+The differences from CRuby's Bundler:
+
+- The list is that of the time of `xpin bundle`. A gem that `platforms:`
+  or `install_if` leaves out there is not in the file.
+- `xpin bundle` stops, and writes no file, at a form whose gems can change
+  while the `Gemfile` does not: a call of `gemspec`, `eval_gemfile` or
+  Bundler's `env`, and a gem that an environment variable decides. A
+  variable decides a gem when it is read in the condition of a branch or a
+  block with the `gem` call, in a condition ahead of the gem that leaves
+  with `return`, `next` or `break`, or in the name or the `group:`,
+  `platforms:`, `install_if:` or `require:` of the gem. A version or a
+  `path:` from `ENV` does not stop it. An old file that cannot be removed
+  stays; the command says so, and the file has to be deleted by hand.
+- The check of the `Gemfile` is not complete. A value that comes from
+  `ENV` through a method or a Hash, for example, and a branch on
+  `RUBY_ENGINE`, which is `"ruby"` in `xpin bundle`, or on a file or a
+  command, are not found. Run `xpin bundle` again when the outcome
+  changes.
+- `xpin bundle` needs the gem prism in the `ruby` of `PATH`, which CRuby
+  installs with itself.
+- A `Gemfile` put back with an older time, as `cp -p` or `tar` do, is not
+  seen as changed.
+- The file has no mark of an optional group, so a named optional group
+  loads without `BUNDLE_WITH`.
+- `BUNDLE_WITHOUT`, `BUNDLE_ONLY`, `BUNDLE_WITH` and `.bundle/config` are
+  not read. A named group that `bundle install` left out raises
+  `Bundler::GemNotFound`.
+- `.bundle/` is that beside the `Gemfile`, also with `BUNDLE_APP_CONFIG`.
+  Two Gemfiles of one folder share the file, so run `xpin bundle` again
+  after a change of `BUNDLE_GEMFILE`.
+- A gem of a named group that the lock does not have raises
+  `Bundler::GemNotFound`, and `Bundler.require` raises with no lock.
+- A gem of a named group that the lock has and that is not installed
+  raises `Bundler::GemNotFound` at `Bundler.require`, not at
+  `bundler/setup`.
+- A path or git gem loads from its `lib/` alone. For a gem with no `lib/`
+  whose gemspec names other require paths, `Bundler.require` raises
+  `Bundler::GemRequireError`.
+- `Bundler.require` answers the names of the gems.
+- A binary of `xpin compile` has no `Bundler.require`: the call raises a
+  NoMethodError that names it.
 
 The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
 pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version

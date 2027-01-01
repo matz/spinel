@@ -36,3 +36,41 @@ p first.is_a?(Named)
 p first.class
 p first.dup.class
 [first, Holder.new].each { |q| p q.respond_to?(:y) }
+
+# Between two `extend` calls the second module's methods do not show.
+module Early
+  def v = 1
+end
+module Late
+  def v = 2
+end
+mid = Holder.new
+mid.open_y
+mid.y = 7
+mid.extend(Early)
+p mid.v
+mid.extend(Late)
+p mid.y
+p mid.v
+
+# The later of a singleton def and the accessor of its name is the one that
+# answers.
+after = Holder.new
+after.open_y
+after.y = 7
+def after.y = 99
+p after.y
+
+before = Holder.new
+def before.y = 98
+p before.y
+before.open_y
+before.y = 8
+p before.y
+
+# The object stays of the class the program wrote, extended or not.
+seen = Holder.new
+p seen.instance_of?(Holder)
+seen.extend(Named)
+p seen.instance_of?(Holder)
+p seen.class

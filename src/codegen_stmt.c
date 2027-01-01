@@ -18074,7 +18074,7 @@ static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
 }
 /* The mark singleton node `at` leaves on the object recv reads: its class id, and the statement's bit. */
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
-  int last = -1, bit = sg_def_bit(c, ci, (int)nt_int(c->nt, at, "sg_def", 0), &last);
+  int def = (int)nt_int(c->nt, at, "sg_def", 0), last = -1, bit = sg_def_bit(c, ci, def, &last);
   /* (self is of its singleton class from the start: ctor_cls_id) */
   if (c->classes[ci].sg_self == 2) {
     buf_printf(b, "((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
@@ -18082,7 +18082,13 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
     return;
   }
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
-  buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
+  int v = sg_self_variant(c, ci);
+  unsigned replaced = v != ci ? sg_self_replaced(c, ci, def, v) : 0;
+  if (replaced) {
+    buf_printf(b, ")->cls_id = (((sp_%s *)(", c->classes[v].c_name); emit_sg_recv(c, at, recv, b);
+    buf_printf(b, "))->_sp_sgdefs & 0x%xu) ? %d : %d", replaced, ci, v);
+  }
+  else buf_printf(b, ")->cls_id = %d", v);
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);

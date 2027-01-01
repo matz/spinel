@@ -7221,6 +7221,21 @@ int sg_self_variant(Compiler *c, int k) {
   return k;
 }
 
+/* The accessors of class v, a sg_self_variant of link ci, whose name statement def of the link defines, as their
+   bits of _sp_sgdefs: an object that has one of them already takes the plain link, where the def answers. */
+unsigned sg_self_replaced(Compiler *c, int ci, int def, int v) {
+  unsigned mask = 0;
+  for (int s = 1; def > 0 && s < c->nscopes; s++) {
+    const Scope *d = &c->scopes[s];
+    if (d->class_id != ci || d->sg_def != def || d->is_cmethod || d->origin_module_ci) continue;
+    for (int a = 1; a < c->nscopes; a++) {
+      const Scope *o = &c->scopes[a];
+      if (o->class_id == v && o->sg_def > 0 && sp_streq(o->name, d->name)) mask |= 1u << (o->sg_def - 1);
+    }
+  }
+  return mask;
+}
+
 /* The cls_id a fresh instance is stamped with. A synthesized singleton subclass
    starts as its PARENT: the `extend` / `def obj.m` that created the subclass
    has not run yet, and in Ruby the override takes effect from there rather than

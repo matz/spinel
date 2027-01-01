@@ -3304,8 +3304,9 @@ void       const_path_written(const NodeTable *nt, int id, char *out, size_t cap
 /* The class Ruby sees for `ci`: a synthesized singleton subclass reports its
    parent (CRuby hides the singleton class), every other class reports itself. */
 static inline int singleton_visible_ci(Compiler *c, int ci) {
-  if (ci < 0 || ci >= c->nclasses) return ci;
-  return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
+  /* (a loop: a singleton class made for accessors hides behind a link of the chain, itself a singleton class) */
+  while (ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of) ci = c->classes[ci].is_singleton_of - 1;
+  return ci;
 }
 /* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
    (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */

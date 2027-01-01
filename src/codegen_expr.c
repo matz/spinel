@@ -2096,7 +2096,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef), ahead of a send's arms */
   if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   /* --defer-refusals: an identity Set's value checked where it arrives */
-  if (id == g_nsub_cast.node) {
+  if (id >= 0 && id == g_nsub_cast.node) {
     g_nsub_cast.node = -1;
     buf_printf(b, "((%s *)(", g_nsub_cast.type);
     emit_expr_mode(c, id, want_o, b);

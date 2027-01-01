@@ -39171,7 +39171,7 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
    resolve. The SelfNode inherits the call's scope so self infers as the
    instance (mirrors the instance_variable_get rewrite above). Likewise
    Comparable's named methods in a class that includes it. */
-static void desugar_struct_builtin_self_recv(Compiler *c) {
+static int desugar_struct_builtin_self_recv(Compiler *c) {
   /* Data and Struct expose different inherited surfaces: `with` is Data-only,
      while to_a/values/size/length/dig/each_pair are Struct-only. Rewriting a
      name the class does not actually inherit would turn a correct NameError
@@ -39187,7 +39187,8 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
   int *self_ids = NULL, *self_scopes = NULL, *splats = NULL, npend = 0, cap = 0, nsplat = 0;
   for (int id = 0; id < nend; id++) {
     if (nt_kind(ntm, id) != NK_CallNode) continue;
-    if (nt_ref(ntm, id, "receiver") >= 0) continue;
+    if (nt_ref(ntm, id, "receiver") >= 0 || nt_int(ntm, id, "defined_bare", 0)) continue;
+    if (id < c->node_cap && ie_class_of(c, id) >= 0) continue;
     const char *nm = nt_str(ntm, id, "name");
     if (!nm) continue;
     Scope *s = comp_scope_of(c, id);
@@ -39219,6 +39220,7 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
   /* (a splat is spread by the receiver, which the call had none of until now) */
   for (int k = 0; k < nsplat; k++) expand_static_splat_args(c, splats[k], splats[k] + 1);
   free(self_ids); free(self_scopes); free(splats);
+  return npend > 0;
 }
 /* (a growing list, not a fixed 64: a forward past the cap went unrecorded, and its forwarder was inlined with no block to hand on) */
 static void fwd_edge_add(int **from, int **to, int *n, int *cap, int f, int t) {
@@ -40963,6 +40965,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
   FP_MUT(undo_enum_direct_calls, ANPF_NONE),  /* __enum_m(x, a) { } -> x.m(a) { }, x boxed since */
   FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self, ahead of the pass that gives an Enumerable call its self */
+  FP_TREE(desugar_struct_builtin_self_recv),  /* Struct/Data/Comparable builtins on implicit self (incl. after send) -> self.m */
   FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
   FP_TREE(give_native_self_calls_a_receiver),  /* native class: implicit self -> self.m */
   FP_TREE(give_exception_self_calls_a_receiver),  /* exception class: message on implicit self -> self.message */

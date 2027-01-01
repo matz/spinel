@@ -1669,12 +1669,15 @@ int desugar_ie_bare_object_calls(Compiler *c) {
     int ro = nm ? comp_arysub_reopen(c, cls) : -1;
     int enumr = nm && !hit && !is_arysub_kernel_name(nm) && ie_enum_reopen_answers(c, id, cls, nm) &&
                 !cplan_undef_stops(c, id, cls, nm);
-    int own = nm && (comp_arysub_name_is_array(c, id, cls, nm) || enumr ||
+    int comparable = !hit && nm && (sp_streq(nm, "between?") || sp_streq(nm, "clamp")) &&
+                     class_is_comparable(c, cls) && !cplan_undef_stops(c, id, cls, nm) &&
+                     call_target(c, id, cls, nm, 0, NULL) < 0;
+    int own = nm && (comp_arysub_name_is_array(c, id, cls, nm) || enumr || comparable ||
                      (comp_ary_is_str(c, cls) && sp_streq(nm, "dup"))) &&
               !cplan_undef_stops(c, id, cls, nm) &&
               (!is_arysub_kernel_name(nm) || (ro >= 0 && call_target(c, id, ro, nm, CT_OWN, NULL) >= 0));
     if (nm && !own && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
-    int builtin = !hit && nm && (comp_arysub_name_is_array(c, id, cls, nm) || enumr);
+    int builtin = !hit && nm && (comp_arysub_name_is_array(c, id, cls, nm) || enumr || comparable);
     if (!builtin && (!hit || call_target(c, id, cls, nm, 0, NULL) >= 0)) continue;
     int sn = nt_new_node(nt, "SelfNode");
     if (sn < 0) continue;
@@ -14376,6 +14379,44 @@ static int self_lacks_kernel(Compiler *c, int id) {
          !elab_class_includes_kernel(c, sc->class_id);
 }
 
+/* Does the program answer call `id`, a send on self retargeted to operator
+   `name`, by a method of its own, or by a method_missing with no builtin
+   ahead of it? Bare, such a call binds its arguments by that method's
+   parameters, a splat of any length among them; on a written self the splat
+   is spread into the builtin operator's count. */
+static int sent_operator_user_answers(Compiler *c, int id, const char *name) {
+  int k = ie_class_of(c, id), cm = 0;
+  /* (a block's self no class tells yet, or one of several, is not the enclosing method's) */
+  if (k < -1 || (k == -1 && (ie_rebound_node(c, id) || ie_nonobj_node(c, id) || ie_pending_node(c, id)))) return 0;
+  if (k >= 0) { if (send_own_in_chain(c, id, k, name, 0)) return 1; }
+  else {
+    if (send_family_user_answers(c, id, -1, name)) return 1;
+    Scope *s = comp_scope_of(c, id);
+    k = s ? s->class_id : -1;
+    cm = s && s->is_cmethod;
+  }
+  return k >= 0 && !comp_chain_builtin_answers(c, k, name) &&
+         call_target(c, id, k, "method_missing", cm ? CT_CMETHOD : 0, NULL) >= 0;
+}
+
+/* Is self at `node` the singleton class a `class << X` body opens?
+   desugar_singleton_body_self marks the selfs written there, before the
+   fixpoint; one a pass writes out later needs the mark too. */
+static int self_is_sclass_body(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = node, p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_SingletonClassNode) return nt_ref(nt, p, "body") == n;
+    if (k == NK_DefNode || class_def_opens_frame(nt, p)) return 0;
+    if (k == NK_CallNode && nt_ref(nt, p, "block") == n) {
+      const char *nm = nt_str(nt, p, "name");
+      if (nm && (is_eval_exec_family(nm) || sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method"))) return 0;
+    }
+  }
+  return 0;
+}
+
 int desugar_implicit_send(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -14411,9 +14452,9 @@ int desugar_implicit_send(Compiler *c) {
        so codegen raises NoMethodError for a private/protected target */
     int vis_enf = sp_streq(nm, "public_send");
     int base = nt->count;
-    int newargs = nt_new_node(nt, "ArgumentsNode");
-    if (newargs < 0) continue;
-    nt_node_set_arr(nt, newargs, "arguments", rest, nrest);
+    int newargs = nrest ? nt_new_node(nt, "ArgumentsNode") : -1;
+    if (nrest && newargs < 0) continue;
+    if (nrest) nt_node_set_arr(nt, newargs, "arguments", rest, nrest);
     nt_node_set_str(nt, id, "name", namebuf);              /* retarget the call */
     nt_node_set_ref(nt, id, "arguments", newargs);         /* drop the name arg */
     /* a detect that took find's copy is a call of find, by the name it was written with (desugar_public_send_recv) */
@@ -14428,16 +14469,28 @@ int desugar_implicit_send(Compiler *c) {
       if (public_send_kernel_self(c, id, namebuf)) nt_set_kernel_fn_call(nt, id);
     }
     else if (!vis_enf) nt_set_send_blind(nt, id, 1);   /* see desugar_public_send_recv */
-    /* a writer's name with its one value (`send :id=, v`) is `self.id = v`: a
-       receiverless call of it reaches a def's writer and not an attr_writer's
-       (another count keeps the call, whose ArgumentError is CRuby's) */
-    if (nrest == 1 && name_is_plain_setter(namebuf)) {
+    /* A writer (`send :id=, v`) and any operator (`send :==, o`, `send :<, o`,
+       `send :!`, `send :[], i`, ...) have no receiverless syntax in Ruby, so
+       their emitters require an explicit receiver: attach `self` while keeping
+       the visibility stamps (`send_blind` / `vis_enforce`) above. An operator
+       of the program's own keeps a splat whole by staying bare. */
+    if ((nrest == 1 && name_is_plain_setter(namebuf)) ||
+        (!is_identifier_method_name(namebuf) &&
+         (is_binary_operator(namebuf) || is_match_operator(namebuf) ||
+          is_element_access(namebuf) || is_unary_sign(namebuf) ||
+          sp_streq(namebuf, "!") || sp_streq(namebuf, "~")) &&
+         !(nt_argv_has_splat(nt, rest, nrest) && sent_operator_user_answers(c, id, namebuf)))) {
       int sn = nt_new_node(nt, "SelfNode");
-      if (sn >= 0) nt_set_self_receiver(nt, id, sn);
+      if (sn >= 0) {
+        if (ie_class_of(c, id) >= 0) nt_pass_flag_set(nt, sn, NT_PF_IE_SELF);
+        else if (self_is_sclass_body(c, id)) nt_pass_flag_set(nt, sn, NT_PF_SCLASS_VALUE);
+        nt_set_self_receiver(nt, id, sn);
+      }
     }
     comp_stamp_scope_from(c, base, id);
     /* (a builtin subclass's maker, `Row.send(:new, 1)`: as the written call was, by the pass that ran before) */
     an_rewrite_sent_subclass_new(c, id);
+    if (nt_ref(nt, id, "receiver") >= 0) expand_static_splat_args(c, id, id + 1);
     changed = 1;
     if (m_is_send) q--;   /* (an argument fewer each time) */
   }

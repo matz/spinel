@@ -88263,8 +88263,45 @@ static int fsr_builtin_coll_super(Compiler *c, LowerCtx *lc, int owner, int sup)
   return 1;
 }
 
+/* Is super n one whose last argument is `...`? */
+static int fsr_super_forwards(const NodeTable *nt, int n) {
+  int an = 0;
+  const int *av = nt_kind(nt, n) == NK_SuperNode ? nt_call_args(nt, n, &an) : NULL;
+  return an > 0 && nt_kind(nt, av[an - 1]) == NK_ForwardingArgumentsNode && nt_ref(nt, n, "block") < 0;
+}
+/* The `super(...)` and `super(a, ...)` under n, outside any block: u[0] of them, u[1] every `...` and u[2] every def
+   there is; with rest set, each `...` becomes `*rest, &blk` */
+static void fsr_forwarding_supers(NodeTable *nt, int n, int in_block, int *u, const char *rest, const char *blk) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ForwardingArgumentsNode) u[1]++;
+  else if (k == NK_DefNode) u[2]++;
+  if (!in_block && fsr_super_forwards(nt, n)) {
+    u[0]++;
+    if (rest) {
+      int an = 0;
+      nt_call_args(nt, n, &an);
+      int sp = fwd_new_node_like(nt, n, "SplatNode"), rd = fwd_new_node_like(nt, n, "LocalVariableReadNode");
+      int ba = fwd_new_node_like(nt, n, "BlockArgumentNode"), br = fwd_new_node_like(nt, n, "LocalVariableReadNode");
+      nt_node_set_str(nt, rd, "name", rest);
+      nt_node_set_str(nt, br, "name", blk);
+      nt_node_set_ref(nt, sp, "expression", rd);
+      nt_node_set_ref(nt, ba, "expression", br);
+      nt_arr_replace(nt, nt_ref(nt, n, "arguments"), "arguments", an - 1, sp);
+      nt_node_set_ref(nt, n, "block", ba);
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    fsr_forwarding_supers(nt, ch, in_block || nt_is_block_kind(k), u, rest, blk);
+}
+/* `def self.[](...)` with a super in it: Array[] and Hash[], which it reaches, take any count, and the calls of the
+   name `[]` in a program never pass one */
+static int fsr_own_brackets(const NodeTable *nt, int d) {
+  int rv = nt_ref(nt, d, "receiver");
+  return rv >= 0 && nt_kind(nt, rv) == NK_SelfNode && nt_str_is(nt, d, "name", "[]");
+}
 static int fsr_def_matches(const NodeTable *nt, int d) {
-  if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return 0;
+  if (nt_kind(nt, d) != NK_DefNode || (nt_ref(nt, d, "receiver") >= 0 && !fsr_own_brackets(nt, d))) return 0;
   int ps = nt_ref(nt, d, "parameters");
   if (ps < 0) return 0;
   int kwr = nt_ref(nt, ps, "keyword_rest");
@@ -88279,6 +88316,11 @@ static int fsr_def_matches(const NodeTable *nt, int d) {
   int body = nt_ref(nt, d, "body");
   int u[3] = { 0, 0, 0 };
   if (body >= 0) nt_walk_preorder(nt, body, fsr_uses_cb, u);
+  if (fsr_own_brackets(nt, d) && u[1]) {
+    int f[3] = { 0, 0, 0 };
+    fsr_forwarding_supers((NodeTable *)nt, body, 0, f, NULL, NULL);
+    return f[0] == f[1] && !f[2];
+  }
   return u[0] > 0 && !u[1] && !u[2];
 }
 
@@ -88307,6 +88349,10 @@ static int fsr_lower_stmt(Compiler *c, LowerCtx *lc, int id, int dry_run) {
   nt_node_set_str(nt, b, "name", "__fwd_b");
   nt_node_set_int(nt, b, "decl", id);
   nt_node_set_ref(nt, ps, "block", b);
+  if (fsr_own_brackets(nt, id)) {
+    int u[3] = { 0, 0, 0 };
+    fsr_forwarding_supers(nt, nt_ref(nt, id, "body"), 0, u, "__fwd_r", "__fwd_b");
+  }
   return 1;
 }
 

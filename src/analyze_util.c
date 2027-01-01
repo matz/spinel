@@ -1696,11 +1696,18 @@ int const_path_builtin_other(Compiler *c, int id, int k) {
    (a top-level include, Kernel). Object is not one: its constants are the
    top-level ones. Nor is a P the path names lexically: one nested in a
    namespace the path is written in. */
+/* Does builtin PN have a constant NM of its own? */
+static int builtin_has_const(Compiler *c, const char *pn, const char *nm) {
+  char q[192];
+  snprintf(q, sizeof q, "%s::%s", pn, nm);
+  return builtin_const_name(q) || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN;
+}
 /* Does the builtin class P (not a module, not BasicObject) reach NAME as
    every class does, through the modules Object has: one the top level
-   includes, one `class Object` includes or prepends, or Kernel? */
+   includes, one `class Object` includes or prepends, or Kernel, where
+   P has none of its own? */
 static int builtin_class_sees_object_const(Compiler *c, const char *pn, const char *nm) {
-  if (is_builtin_module_name(pn) || sp_streq(pn, "BasicObject")) return 0;
+  if (is_builtin_module_name(pn) || sp_streq(pn, "BasicObject") || builtin_has_const(c, pn, nm)) return 0;
   int sub = -1;
   for (int i = 0; i < c->ntoplevel_includes; i++)
     if (class_may_have_const(c, c->toplevel_includes[i], nm, &sub, 1)) return 1;
@@ -1717,9 +1724,7 @@ static int builtin_class_sees_object_const(Compiler *c, const char *pn, const ch
 static int builtin_mixin_has_const(Compiler *c, const char *pn, const char *nm) {
   int k = comp_class_at_ruby_path(c, pn), sub = -1;
   if (k < 0 || c->classes[k].nincluded_mods + c->classes[k].nprepended_mods == 0) return 0;
-  char q[192];
-  snprintf(q, sizeof q, "%s::%s", pn, nm);
-  if (builtin_const_name(q) || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN) return 0;
+  if (builtin_has_const(c, pn, nm)) return 0;
   for (int i = 0; k >= 0 && i < c->classes[k].nincluded_mods; i++)
     if (class_may_have_const(c, c->classes[k].included_mods[i], nm, &sub, 1)) return 1;
   for (int i = 0; k >= 0 && i < c->classes[k].nprepended_mods; i++)

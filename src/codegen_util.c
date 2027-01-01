@@ -8731,3 +8731,42 @@ void emit_hash_ident_copy(Compiler *c, TyKind dt, int dst, TyKind st, int src, B
   emit_indent(b, ind);
   buf_printf(b, "_t%d->ident = _t%d->ident;\n", dst, src);
 }
+
+/* Is zip's receiver an Array the program wrote, and no Range, Hash or other
+   Enumerable read into one? Only Array#zip leaves a nil argument unasked
+   where there is no row. */
+int zip_recv_is_array(Compiler *c, int recv) {
+  TyKind t = recv < 0 ? TY_UNKNOWN : comp_ntype_unviewed(c, recv);
+  if (!ty_is_array(t) && !ty_is_obj_array(t)) return 0;
+  /* (a to_a the compiler wrote around an Enumerable, or a copy of one, is not
+     the program's Array) */
+  int src = recv;
+  for (int d = 0, from; d < 8 && (from = nt_clone_source(c->nt, src)) >= 0; d++) src = from;
+  const char *nm = src >= c->parsed_nodes && nt_kind(c->nt, src) == NK_CallNode ? nt_str(c->nt, src, "name") : NULL;
+  return !nm || !(sp_streq(nm, "to_a") || sp_streq(nm, "__enum_to_a"));
+}
+
+/* A boxed receiver is viewed as the Array of its elements: the arm that does
+   so says here which C int holds whether it was an Array. */
+static ZipBoxed g_zip_boxed = { -1, 0 };
+ZipBoxed zip_recv_boxed(ZipBoxed next) {
+  ZipBoxed was = g_zip_boxed;
+  g_zip_boxed = next;
+  return was;
+}
+
+/* The C condition for "zip's receiver is an Array": "1", "0", or the int of
+   a boxed receiver, written into buf. */
+const char *zip_recv_array_cond(Compiler *c, int recv, char *buf, size_t cap) {
+  if (recv < 0 || recv != g_zip_boxed.recv) return zip_recv_is_array(c, recv) ? "1" : "0";
+  snprintf(buf, cap, "_t%d", g_zip_boxed.flag);
+  return buf;
+}
+
+/* The helper reading a zip argument: `row` beside an Array receiver. */
+const char *zip_arg_fn(const char *cond, const char *row, const char *plain, char *buf, size_t cap) {
+  if (cond[0] == '1') return row;
+  if (cond[0] == '0') return plain;
+  snprintf(buf, cap, "(%s ? %s : %s)", cond, row, plain);
+  return buf;
+}

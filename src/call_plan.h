@@ -1009,6 +1009,10 @@ int cplan_cv_ctor_class(Compiler *c, int id, CvCtor f, int k);
 /* ...and whether class k is one call id builds: one cplan_cv_ctor_class
    takes that the receiver may hold (poly_cls_value_reaches) */
 int cplan_cv_ctor_builds(Compiler *c, int id, int k);
+/* Does `x[...]` (id) on a boxed value build an instance of class k, an Array
+   or Hash subclass, where x holds k itself? Only where the class fact knows
+   the values of x: an index of a value from anywhere builds none. */
+int cplan_boxed_aref_builds(Compiler *c, int id, int k);
 /* Does call id construct class k, when its receiver holds k, as `new`
    does (the class's initialize or a record's generated constructor taking
    the arguments)? A `new`, and a Class value's `[]` (cplan_cv_ctor) on a
@@ -1819,6 +1823,9 @@ unsigned cplan_targets_drops(void);
    can only raise ArgumentError, and answers nothing. */
 TyKind cplan_poly_operator_ret(Compiler *c, int id);
 int cplan_target_binds(Compiler *c, int id, int mi);
+/* Does a program's comparison operator `name` answer a box or an object, in whichever class? The builtin comparison of
+   a boxed receiver then answers boxed too. */
+int cplan_cmp_answers_box(Compiler *c, int id, const char *name);
 /* Can method mi run with argc plain positional arguments (no keyword hash)?
    A def the program writes says (cplan_target_binds' judgement); anything
    else -- a define_method block, an accessor, a wrapper the compiler made --
@@ -2014,9 +2021,14 @@ typedef struct {
   char *own[2];      /* the classes that have a method of the name: public, and those include_all alone counts */
   int from;          /* the first top-level statement whose queries find it so (exc_order_from) */
 } ExcRespond;
-/* ...for query id. *held is 0 where a body that touches the name may run after the query: NULL then, but for a name
-   builtins/ gives some exceptions. */
-const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held);
+typedef struct {
+  CplanExcArm *arms;   /* freed by the caller */
+  int n, held;
+  const ExcRespond *table;
+} CplanExcRespond;
+/* Does a literal respond_to? use the exception tables instead of version cells?
+   Pass NULL when only the choice of plan is needed. */
+int cplan_exc_respond_plan(Compiler *c, int id, const char *name, int argc, CplanExcRespond *out);
 void exc_order_note(Compiler *c);   /* reads the program as written, ahead of each pass */
 void exc_order_free(Compiler *c);
 void exc_responds_free(Compiler *c);
@@ -4628,6 +4640,9 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
    compared, or -1 when the comparison needs another dispatch. */
 typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
 CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
+int cplan_bsub_singleton_ne_arg(Compiler *c, int id);
+int cplan_bsub_desc_overrides_ne(Compiler *c, int id, TyKind rt);
+int cplan_time_compares(Compiler *c, int id, int cid, const char *name);
 CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
 int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
 /* Do rt and at name classes of one Struct family, one above the other or the same, with a class below the upper that

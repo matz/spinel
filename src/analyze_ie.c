@@ -1542,7 +1542,9 @@ static int ie_name_may_forward(Compiler *c, const char *nm) {
 /* (*rb as ie_forward_target's, for the targets taken) */
 /* A forward to a boxed receiver's instance_eval/exec runs literal blk on the
    one class its self calls pick (ie_poly_self_classes), the proc checked
-   there at run time (emit_ie_proc); -1 when they pick none or several. */
+   there at run time (emit_ie_proc); when they pick none or several, on a
+   self of no one class (-2 - call_id) where the method the call names does
+   nothing else with the block, and so runs it in place, else -1. */
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out) {
   if (t <= IE_FWD_CLASS && t > IE_FWD_POLY) {
     int enc = IE_FWD_CLASS - t;
@@ -1553,7 +1555,13 @@ static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int
   if (t > IE_FWD_POLY) return t;
   int site = (IE_FWD_POLY - t) >> 1, body = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? nt_ref(c->nt, blk, "body") : -1, k[2];
   if (body < 0) return -1;
-  if (ie_poly_self_classes(c, site, nt_str(c->nt, site, "name"), body, k, 2, NULL) != 1) return -1;
+  if (ie_poly_self_classes(c, site, nt_str(c->nt, site, "name"), body, k, 2, NULL) != 1) {
+    const Scope *fs = comp_scope_of(c, site);
+    const char *nm = nt_str(c->nt, call_id, "name");
+    if (!fs || !fs->name || !nm || !sp_streq(fs->name, nm) || !fs->blk_param || !fs->blk_param[0] ||
+        !ie_blk_only_evaled(c, fs->body, fs->blk_param, 0)) return -1;
+    k[0] = -2 - call_id;
+  }
   *rb |= (IE_FWD_POLY - t) & 1;
   return k[0];
 }

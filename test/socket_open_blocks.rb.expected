@@ -1,0 +1,40 @@
+-- Socket.tcp
+a block: [Socket, false, true]
+true
+one that closes it: :closed
+one that raises: RuntimeError: from the block
+true
+true
+one that breaks: 5
+a local host: "127.0.0.1"
+a local address: "127.0.0.1"
+a local port: "127.0.0.1"
+neither: "127.0.0.1"
+a timeout: Socket
+both: Socket
+no limit: Socket
+a String timeout: TypeError: can't convert String into time interval
+a negative one: ArgumentError: time interval must not be negative
+not ours: Errno::EADDRNOTAVAIL: Cannot assign requested address - bind(2) for 192.0.2.1
+another family: SocketError: no appropriate local address
+no such local name: Socket::ResolutionError
+-- Socket.unix
+a block: [Socket, true]
+true
+-- Addrinfo
+connect: [Socket, true]
+true
+connect, timed: Socket
+connect_from: "127.0.0.1"
+connect_to: true
+listen: "127.0.0.1"
+true
+listen, with a backlog: Socket
+bind: "127.0.0.1"
+in an ivar: 2
+at run time: Socket
+Socket#connect: 0
+a nil block: false
+a nil block: false
+a Proc: Socket
+a Proc: Socket

@@ -182,6 +182,8 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
 #define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
+VALUE rb_to_int(VALUE);
+VALUE rb_check_to_int(VALUE);
 int rb_num2int(VALUE);
 VALUE rb_Integer(VALUE);
 #define HAVE_LONG_LONG 1
@@ -415,7 +417,11 @@ VALUE rb_filesystem_str_new_cstr(const char *);
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);
+VALUE rb_str_format(int, const VALUE *, VALUE);
 VALUE rb_sprintf(const char *, ...);
+VALUE rb_vsprintf(const char *, va_list);
+VALUE rb_str_catf(VALUE, const char *, ...);
+VALUE rb_str_vcatf(VALUE, const char *, va_list);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
 VALUE rb_obj_dup(VALUE);
@@ -601,6 +607,10 @@ VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc(void);
+struct timeval;
+int rb_wait_for_single_fd(int, int, struct timeval *);
+int rb_thread_wait_fd(int);
+int rb_thread_fd_writable(int);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);
@@ -742,6 +752,7 @@ void *sp_cext_no_layout(VALUE) SP_CEXT_REFUSED("CRuby object layout is not provi
 #if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
 #include "ruby/spinel_record.h"
 #else
+VALUE rb_eval_string_protect(const char *, int *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
 VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
 #endif
 /* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */

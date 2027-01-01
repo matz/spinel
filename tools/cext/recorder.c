@@ -363,8 +363,15 @@ int rb_const_defined(VALUE value,ID id) {
     Binding *b=binding(rb_cObject,name);
     return b && owner(b->value,"rb_const_defined")->builtin;
 }
+VALUE rb_eval_string_protect(const char *s, int *state) { (void)s;(void)state;DENIED("rb_eval_string_protect"); }
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
+VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
+    (void)argc; (void)argv; (void)fmt; DENIED("rb_str_format");
+}
 VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
+VALUE rb_vsprintf(const char *fmt, va_list ap) { (void)fmt; (void)ap; DENIED("rb_vsprintf"); }
+VALUE rb_str_catf(VALUE v, const char *fmt, ...) { (void)v; (void)fmt; DENIED("rb_str_catf"); }
+VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { (void)v; (void)fmt; (void)ap; DENIED("rb_str_vcatf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
     (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
 }
@@ -427,6 +434,7 @@ void rb_error_frozen(const char *what) { (void)what;DENIED("rb_error_frozen"); }
 VALUE rb_obj_init_copy(VALUE v,VALUE orig) { (void)v;(void)orig;DENIED("rb_obj_init_copy"); }
 void rb_io_check_initialized(rb_io_t *io) { (void)io;DENIED("rb_io_check_initialized"); }
 void rb_io_check_closed(rb_io_t *io) { (void)io;DENIED("rb_io_check_closed"); }
+void rb_io_set_nonblock(rb_io_t *io) { (void)io;DENIED("rb_io_set_nonblock"); }
 VALUE rb_obj_frozen_p(VALUE v) { (void)v;DENIED("rb_obj_frozen_p"); }
 const char *rb_obj_classname(VALUE v) { (void)v;DENIED("rb_obj_classname"); }
 VALUE rb_obj_is_instance_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_instance_of"); }
@@ -530,6 +538,9 @@ void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }
 void rb_fd_set(int fd,rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_set"); }
 int rb_fd_isset(int fd,const rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_isset"); }
+int rb_wait_for_single_fd(int fd,int events,struct timeval *tv) { (void)fd;(void)events;(void)tv;DENIED("rb_wait_for_single_fd"); }
+int rb_thread_wait_fd(int fd) { (void)fd;DENIED("rb_thread_wait_fd"); }
+int rb_thread_fd_writable(int fd) { (void)fd;DENIED("rb_thread_fd_writable"); }
 int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct timeval *t) { (void)n;(void)r;(void)w;(void)e;(void)t;DENIED("rb_thread_fd_select"); }
 void *rb_alloc_tmp_buffer(volatile VALUE *v,long n) { (void)v;(void)n;DENIED("rb_alloc_tmp_buffer"); }
 void *rb_alloc_tmp_buffer_with_count(volatile VALUE *v,size_t n,size_t c) { (void)v;(void)n;(void)c;DENIED("rb_alloc_tmp_buffer_with_count"); }
@@ -543,6 +554,8 @@ int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
 VALUE rb_hash_new_capa(long n) { (void)n;DENIED("rb_hash_new_capa"); }
 VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k;(void)v;DENIED("rb_hash_aset"); }
 void rb_hash_bulk_insert(long n,const VALUE *v,VALUE h) { (void)n;(void)v;(void)h;DENIED("rb_hash_bulk_insert"); }
+VALUE rb_to_int(VALUE v) { (void)v;DENIED("rb_to_int"); }
+VALUE rb_check_to_int(VALUE v) { (void)v;DENIED("rb_check_to_int"); }
 int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }
 long rb_num2long(VALUE v) { (void)v;DENIED("NUM2LONG"); }
 VALUE rb_obj_id(VALUE v) { (void)v;DENIED("rb_obj_id"); }

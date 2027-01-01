@@ -7491,6 +7491,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   dst->super_of = src->super_of;
   /* (a copy of a method the compiler wrote is one the program did not write either) */
   dst->unwritten = src->unwritten;
+  dst->else_super = src->else_super;
   dst->alias_of = src->alias_of ? sp_xstrdup(src->alias_of) : NULL;
   /* A copied &block has the same Proc-or-NULL ABI as the original. It is
      outside pnames, so copying the positional/keyword locals does not
@@ -11769,6 +11770,68 @@ void register_ffi_decls(Compiler *c) {
   ffi_order_sources(c);
   ffi_resolve_struct_specs(c);
   bare_c_func_calls(c);
+}
+
+/* Does module `mod` bind `name` to C: a function, a buffer, or an accessor? */
+static int ffi_module_binds(Compiler *c, const char *mod, const char *name) {
+  int si, fi;
+  return comp_native_find(c, mod, name) >= 0 || ffi_find_func(c, mod, name) >= 0 || ffi_find_buf(c, mod, name) >= 0 ||
+         ffi_find_reader(c, mod, name) >= 0 || ffi_find_writer(c, mod, name) >= 0 ||
+         ffi_struct_method(c, mod, name, &si, &fi) != FFI_SM_NONE;
+}
+
+/* `D = C; D.strlen(p)`: a binding is found by the name of the module that
+   declares it, so a call on another constant holding that module reads the
+   module itself. */
+void rewrite_ffi_alias_calls(Compiler *c) {
+  if (c->n_ffi_funcs + c->n_ffi_bufs + c->n_ffi_readers + c->n_ffi_writers + c->n_ffi_structs + c->n_native_funcs == 0) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  /* The aliases are read against the tree as it is: every new node would
+     have the index of constant writes built again. */
+  int *at = NULL, *to = NULL, n = 0, cap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    const char *key = const_key_at(c, recv);
+    if (!key || ffi_module_binds(c, key, name)) continue;
+    int ci = -1;
+    for (int d = 0; key && ci < 0 && d <= c->nconsts; d++) {
+      ci = resolve_class_alias_id(c, key);
+      key = const_alias_source(c, key);
+    }
+    if (ci < 0 || !c->classes[ci].name || !ffi_module_binds(c, c->classes[ci].name, name)) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 16;
+      at = sp_xrealloc(at, sizeof *at * (size_t)cap);
+      to = sp_xrealloc(to, sizeof *to * (size_t)cap);
+    }
+    at[n] = id; to[n++] = ci;
+  }
+  for (int i = 0; i < n; i++) {
+    int recv = ast_const_read(nt, c->classes[to[i]].name);
+    comp_node_set_class(c, recv, to[i]);
+    int id = at[i], alias = nt_ref(nt, id, "receiver");
+    if (!an_const_read_may_raise(c, alias)) {
+      nt_node_set_ref(nt, id, "receiver", recv);
+      continue;
+    }
+    /* an alias not yet assigned is a NameError ahead of the arguments:
+       `(D; C.strlen(p))` */
+    int call = nt_clone_node(nt, id);
+    nt_node_set_ref(nt, call, "receiver", recv);
+    int body[2] = { alias, call };
+    int stmts = ast_stmts(nt, body, 2);
+    nt_node_set_type(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    comp_stamp_scope_from(c, recv, id);
+  }
+  free(at); free(to);
 }
 
 /* Determine whether any ffi_callback is active in the program: every callback
@@ -19709,6 +19772,8 @@ void specialize_inherited_cls_new(Compiler *c) {
           sp_streq(c->scopes[d].name, src->name) &&
           is_descendant(c, c->scopes[d].class_id, src->class_id)) { specialized = 1; break; }
     if (!specialized) continue;
+    /* (a guarded mixin's copy stays: its entry runs it by no call node of the program's) */
+    if (src->mixin_guarded) continue;
     /* keep it if some <Class>.<name> call still resolves HERE: the defining
        class itself, or a subclass that got no specialized copy of its own
        (`Sub2.describe` when only Sub needed one) -- that call is emitted

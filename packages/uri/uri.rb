@@ -107,15 +107,17 @@ module URI
       u = nil
       pw = nil
       if v.is_a?(Array)
+        raise ArgumentError, "wrong number of arguments (given #{v.size}, expected 1..2)" if v.empty? || v.size > 2
         u = v[0]
         pw = v[1]
+        u, pw = URI.split_userinfo(u) unless pw
       else
         u, pw = URI.split_userinfo(v)
       end
       check_user(u)
       check_password(pw, u)
       set_userinfo(URI.join_userinfo(u, pw))
-      v
+      [u, pw]
     end
 
     # The user, a ":" in it splitting off the password, as CRuby's #user=
@@ -2047,7 +2049,7 @@ module URI
 
   # The user and the password either side of a userinfo's first ":".
   def self.split_userinfo(ui)
-    return [nil, nil] if ui.nil? || ui.empty?
+    return [nil, nil] if !ui || ui.empty?
     parts = ui.split(":", 2)
     [parts[0], parts[1]]
   end

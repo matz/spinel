@@ -1,0 +1,46 @@
+Hash
+{a: 1, "b" => 2}
+{c: 3}
+{d: 4}
+{1 => 2, 3 => 4}
+Names
+{a: 1, "b" => 2}
+{c: 3}
+{d: 4}
+{1 => 2, 3 => 4}
+Row
+[:row, 1]
+[[1, 2]]
+Wide
+[:row, 1]
+[[1, 2]]
+[1, 2]
+["x", nil]
+[]
+[{a: 1}]
+[1, 2]
+["x", nil]
+[]
+[{a: 1}]
+{a: 1}
+{b: 2, a: 1}
+{a: 1}
+{b: 2, a: 1}
+[[{a: 1}], [{a: 1}], []]
+noisy
+[1]
+noisy
+[1]
+[0]
+[:own, [0], {}]
+#<struct Pair a=0, b=nil>
+[0]
+7
+:zero
+"s"
+Row
+Array
+[:own, [1, 2], {}]
+[2, 3]
+[1]
+undefined method '[]' for class Object

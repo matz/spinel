@@ -9243,6 +9243,8 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
          takes its class-side one below; the maker tests the slot's class at run time (emit_method_obj_target) */
       if (k < 0 && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode && infer_type(c, recv) == TY_CLASS)
         k = class_ivar_static_ci(c, recv);
+      /* `self.class.instance_method(:m)` in an instance method of a class nothing inherits from: that class's */
+      if (k < 0) k = self_class_of_instance_ci(c, recv);
       goto found;
     }
   }
@@ -12744,7 +12746,7 @@ int ext_param_ty_checked(TyKind t) {
   switch (t) {
   case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_POLY:
   case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
-  case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY:
+  case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY: case TY_STR_ARRAY_ARRAY:
   case TY_SYM_POLY_HASH: case TY_STR_POLY_HASH: case TY_POLY_POLY_HASH:
     return 1;
   default:
@@ -16526,4 +16528,27 @@ int re_lit_node(Compiler *c, int nid) {
 const char *re_lit_src(Compiler *c, int nid) {
   nid = re_lit_node(c, nid);
   return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
+}
+
+int an_local_block(NodeTable *nt, int id) {
+  const int *parent = nt_parents(nt);
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k)) break;
+    if (nt_is_block_kind(k)) return p;
+  }
+  return -1;
+}
+
+/* A block-local is fresh on each invocation, so closures created in
+   different iterations can keep different values. */
+void an_add_block_local(NodeTable *nt, int block, const char *name) {
+  if (block < 0 || nt_scope_has_local(nt, block, name)) return;
+  int n = 0;
+  const char *const *locals = nt_scope_locals(nt, block, &n);
+  const char **names = sp_xmalloc(((size_t)n + 1) * sizeof *names);
+  for (int i = 0; i < n; i++) names[i] = locals[i];
+  names[n] = name;
+  nt_scope_locals_set(nt, block, names, n + 1);
+  free(names);
 }

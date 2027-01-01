@@ -2372,17 +2372,19 @@ static void emit_sock_pair(Compiler *c, int dom, int type, int proto, int is_uni
              tf, ta, tf, is_unix, ta, tb, tf, is_unix, tb, tp, tp, tp, ta, tp, tb, tp);
 }
 
-/* TCPSocket.new(host, port[, local_host[, local_port]], connect_timeout: t):
-   the connect that gives up after t seconds, or starts from a local address.
+/* TCPSocket.new(host, port[, local_host[, local_port]], connect_timeout: t),
+   and Socket.tcp of the same (`socket`), which answers a Socket: the connect that gives up after t seconds, or starts from a local address.
    The arguments are evaluated once each, in order. t goes through its box:
    nil is no limit, and anything else converts as a time interval does (a
    negative number, or a value that is not a number, raises as CRuby's does).
    Returns 0 for a call with neither, which emits nothing. */
-int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b) {
+int emit_tcp_connect_from(Compiler *c, int socket, int argc, const int *argv, Buf *b) {
   int kwh = argc >= 3 ? nt_argv_kwh(c->nt, argv, argc) : -1;
   int tv = kwh >= 0 ? struct_kwarg_value(c, kwh, "connect_timeout") : -1;
-  int npos = argc - (kwh >= 0);
+  int npos = argc - (kwh >= 0), nkw = 0;
   if (tv < 0 && npos < 3) return 0;
+  if (kwh >= 0) nt_arr(c->nt, kwh, "elements", &nkw);
+  if (socket && (npos < 2 || npos > 4 || nkw != (tv >= 0) || nt_argv_has_splat(c->nt, argv, argc))) return 0;
   int th = ++g_tmp, tp = ++g_tmp, tn = ++g_tmp, tt = ++g_tmp, tl[2];
   buf_puts(b, "({ ");
   emit_root_boxed_node(c, argv[0], th, " ", b);
@@ -2395,8 +2397,8 @@ int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b) {
   if (tv >= 0) emit_root_boxed_node(c, tv, tt, " ", b);
   else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tt);
   emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
-  buf_printf(b, "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg_tcp(_t%d), _t%d, _t%d, _t%d); })",
-             tn, tp, tl[0], tl[1], tt);
+  buf_printf(b, "sp_sock_tcp_%s_from(_t%d, sp_sock_port_arg_tcp(_t%d), _t%d, _t%d, _t%d); })",
+             socket ? "socket" : "connect", tn, tp, tl[0], tl[1], tt);
   return 1;
 }
 
@@ -2640,10 +2642,11 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
   switch (arm->op) {
   case SOCKOP_CONNECT: {
     int tcp = arm->flag;
+    if (tcp && nt_ref(nt, id, "block") < 0 && emit_tcp_connect_from(c, 1, argc, argv, b)) return 1;
     if (argc != (tcp ? 2 : 1) || nt_ref(nt, id, "block") >= 0) {
-      unsupported_feature(c, id, tcp ? "Socket.tcp with a block, a local address or options; "
+      unsupported_feature(c, id, tcp ? "Socket.tcp with a computed block, or options other than connect_timeout:; "
                                         "use TCPSocket.new(host, port)"
-                                      : "Socket.unix with a block; use UNIXSocket.new(path)");
+                                      : "Socket.unix with a computed block; use UNIXSocket.new(path)");
       buf_puts(b, "NULL");
       return 1;
     }
@@ -2671,8 +2674,8 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
     return 1;
   }
   case SOCKOP_TCP_SERVER_SOCKETS:
-    if (nt_ref(nt, id, "block") >= 0)
-      unsupported_feature(c, id, "Socket.tcp_server_sockets with a block is not supported: call it without one and close the Sockets in an ensure");
+    if (nt_ref(nt, id, "block") >= 0)   /* (one the analysis did not lower: a program with a Socket of its own) */
+      unsupported_feature(c, id, "Socket.tcp_server_sockets with a block is not supported here: call it without one and close the Sockets in an ensure");
     {
       int th, tp;
       buf_puts(b, "({ "); emit_sock_host_port(c, argc == 2 ? argv[0] : -1, argv[argc - 1], "_tcp", &th, &tp, b);
@@ -2978,7 +2981,9 @@ static int emit_thread_cmethod(Compiler *c, int id, const NodeTable *nt, const c
       buf_printf(b, ", _t%d)", bt);
       return 1;
     }
-    return 0;
+    buf_puts(b, "({ (void)"); emit_boxed(c, argv[0], b);
+    buf_puts(b, "; sp_raise_cls(\"ArgumentError\", \"block is needed.\"); sp_box_nil(); })");
+    return 1;
   case THROP_PENDING_INTERRUPT:
     if (argc == 0) { buf_puts(b, "sp_Thread_pending_interrupt_p(0, sp_box_nil())"); return 1; }
     buf_puts(b, "sp_Thread_pending_interrupt_p(1, "); emit_boxed(c, argv[0], b); buf_puts(b, ")");

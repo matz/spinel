@@ -238,7 +238,7 @@ static sp_bool fx_value_eql(sp_RbVal x, sp_RbVal y) {
     sp_sym eq = sp_sym_intern("eql?");
     const FxClass *xk = fx_lookup_class(x);
     /* (a class that undefines eql? sends it too: NoMethodError, or its method_missing) */
-    if (fx_find_method(xk, eq) || fx_undef_in(xk, eq, 0)) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
+    if (fx_find_method(xk, eq) || fx_undef_in(xk, eq, 0) || fx_is_numeric_obj(x)) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
   }
   int ax = x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id);
   int ay = y.tag == SP_TAG_OBJ && y.v.p && sp_poly_is_array_kind(y.cls_id);
@@ -982,7 +982,7 @@ static sp_bool fx_hook_eql(int cls_id, void *a, void *b) {
     return other.tag != SP_TAG_NIL && fx_is_ostruct(other) &&
            sp_OpenStruct_eql((sp_OpenStruct *)held.v.p, (sp_OpenStruct *)other.v.p);
   }
-  if (!m && fx_record_of(fx_class_of(x))) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
+  if (!m && (fx_record_of(fx_class_of(x)) || fx_is_numeric_obj(x))) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
   if (!m) return FALSE;
   return sp_poly_truthy(fx_invoke(m, x, 1, &y)) ? TRUE : FALSE;
 }

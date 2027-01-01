@@ -1,0 +1,40 @@
+:plain
+[:plain, 1, 2]
+[:plain, {x: 1}]
+[:plain, [1, 2]]
+[:plain, [{x: 1}]]
+:plain
+:other
+[:other, 1, 2]
+[:other, {x: 1}]
+[:other, [1, 2]]
+[:other, [{x: 1}]]
+:other
+:other
+[:other, 1, 2]
+[:other, {x: 1}]
+[:other, [1, 2]]
+[:other, [{x: 1}]]
+:other
+:other
+[:other, 1, 2]
+[:other, {x: 1}]
+[:other, [1, 2]]
+[:other, [{x: 1}]]
+:other
+:other
+[:other, 1, 2]
+[:other, {x: 1}]
+[:other, [1, 2]]
+[:other, [{x: 1}]]
+:other
+:other
+[:other, {y: 2}]
+:plain
+[:other, {x: 1}]
+1
+1
+5
+2
+6
+2

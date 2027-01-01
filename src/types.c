@@ -285,6 +285,7 @@ const char *ty_name(TyKind t) {
     case TY_POLY_ARRAY:  return "poly_array";
     case TY_INT_ARRAY_ARRAY: return "int_array_array";
     case TY_FLOAT_ARRAY_ARRAY: return "float_array_array";
+    case TY_STR_ARRAY_ARRAY: return "str_array_array";
     case TY_STR_INT_HASH: return "str_int_hash";
     case TY_STR_STR_HASH: return "str_str_hash";
     case TY_INT_INT_HASH: return "int_int_hash";
@@ -396,8 +397,7 @@ const char *ty_slot_check_fn(TyKind t) {
 }
 int ty_is_array(TyKind t) {
   return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY ||
-         t == TY_STR_ARRAY || t == TY_POLY_ARRAY || t == TY_INT_ARRAY_ARRAY ||
-         t == TY_FLOAT_ARRAY_ARRAY;
+         t == TY_STR_ARRAY || t == TY_POLY_ARRAY || ty_is_row_table(t);
 }
 int array_new_copies(TyKind t) {
   return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY || t == TY_POLY_ARRAY;
@@ -425,6 +425,7 @@ TyKind ty_array_elem(TyKind arr) {
     case TY_STR_ARRAY:       return TY_STRING;
     case TY_INT_ARRAY_ARRAY: return TY_INT_ARRAY;
     case TY_FLOAT_ARRAY_ARRAY: return TY_FLOAT_ARRAY;
+    case TY_STR_ARRAY_ARRAY: return TY_STR_ARRAY;
     default:
       /* a narrowed object array holds one class, unboxed (#4846) */
       if (ty_is_obj_array(arr)) return ty_object(ty_obj_array_class(arr));
@@ -908,7 +909,7 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
   }
   /* flatten's generic-fallback row below is BOPR_SELF (the receiver's own
      kind) -- right for a plain or Hash receiver (K-034), but WRONG for a
-     nested array receiver (TY_INT_ARRAY_ARRAY/TY_FLOAT_ARRAY_ARRAY):
+     nested array receiver (ty_is_row_table):
      flattening one level produces the ELEMENT kind (ty_array_elem), not
      the still-nested receiver kind. Confirmed against spinel's own direct
      (non-yield) call, which already answers mk.flatten(1) correctly where
@@ -919,7 +920,7 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
      but a value flowing in from a method's own post-fixpoint narrowed
      return can still carry it to a yield site, so this is answered
      explicitly ahead of the generic fallback rather than trusted to it. */
-  if (!strcmp(name, "flatten") && (recv == TY_INT_ARRAY_ARRAY || recv == TY_FLOAT_ARRAY_ARRAY)) {
+  if (!strcmp(name, "flatten") && ty_is_row_table(recv)) {
     *out = ty_array_elem(recv);
     return 1;
   }

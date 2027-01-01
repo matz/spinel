@@ -1,0 +1,146 @@
+#<Method: Module(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Module
+Module
+#<Method: #<Class:Reads>(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Module
+Module
+#<Method: #<Class:Own>(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Module
+Module
+#<Method: #<Class:Kind>(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Class
+Class
+#<Method: Module(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Module
+Module
+#<Method: #<Class:String>(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Class
+Class
+#<Method: Integer(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Integer
+Integer
+#<Method: Float(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Float
+Float
+#<Method: Integer(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Integer
+Integer
+#<Method: Symbol(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Symbol
+Symbol
+#<Method: String(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+String
+String
+#<Method: NilClass(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+NilClass
+NilClass
+#<Method: TrueClass(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+TrueClass
+TrueClass
+#<Method: FalseClass(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+FalseClass
+FalseClass
+#<Method: Array(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Array
+Array
+#<Method: Hash(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Hash
+Hash
+#<Method: Range(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Range
+Range
+#<Method: Rational(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Rational
+Rational
+#<Method: Kind(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Kind
+Kind
+#<Method: Below(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Below
+Below
+#<Method: Row(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Row
+Row
+#<Method: Word(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Word
+Word
+#<Method: Fault(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Fault
+Fault
+#<Method: Encoding(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+Encoding
+Encoding
+#<Method: IO(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+IO
+IO
+#<Method: Object#who()>
+#<UnboundMethod: Object#who()>
+true
+Object
+Object
+#<Method: Object#who()>
+#<UnboundMethod: Object#who()>
+true
+Object
+Object
+#<Method: #<Class:Reads>(Object)#who()>
+[]
+"w"
+#<Fault: f>
+#<Encoding:UTF-8>
+#<Method: Row(Object)#who()>
+#<Method: Word(Object)#who()>
+#<Method: Fault(Object)#who()>
+#<Method: Encoding(Object)#who()>
+#<Method: Below(Object)#who()>
+#<Method: NilClass(Object)#who()>

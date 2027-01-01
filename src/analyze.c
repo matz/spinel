@@ -35645,6 +35645,26 @@ static void desugar_not_equal(Compiler *c) {
   comp_grow_node_arrays(c);
 }
 
+/* Mark each module the source opens the singleton class of (`class << self`, `class << M`), ahead of the passes that
+   take the block apart: "opens_sclass" on its ModuleNodes, which bare_module reads. */
+static void note_module_singletons(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int body = nt_ref(nt, m, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, st[i]) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, st[i], "expression")) == NK_SelfNode) nt_node_set_int(nt, m, "opens_sclass", 1);
+  }
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, s) {
+    int e = nt_ref(nt, s, "expression");
+    const char *nm = e >= 0 && nt_is_const_ref_kind(nt_kind(nt, e)) ? nt_str(nt, e, "name") : NULL;
+    if (!nm) continue;
+    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+      const char *mn = class_def_bare_name(nt, m);
+      if (mn && sp_streq(mn, nm)) nt_node_set_int(nt, m, "opens_sclass", 1);
+    }
+  }
+}
 static void an_phase_desugar_register(Compiler *c) {
   ct_table_each_memo_reset();
   comp_poly_candidates_reset();
@@ -35654,6 +35674,7 @@ static void an_phase_desugar_register(Compiler *c) {
   Scope *top = comp_scope_new(c, NULL, -1);
   { top->body = nt_ref(c->nt, c->nt->root_id, "statements"); comp_touch_scope(top->idx); }
   prog_file_scopes(c);   /* and each required file's */
+  note_module_singletons(c);
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);

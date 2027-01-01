@@ -9311,6 +9311,27 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
         return cp;
       }
     }
+    /* (Object's own in a block or lambda, whose place in the load the record does not tell, on main or on an object
+       of the program's whose class answers nothing ahead of it) */
+    int oc = mi < 0 && (mst < 0 || mst == EMC_UNSURE) ? comp_core_class(c, CORE_OBJECT) : -1;
+    if (oc >= 0 && !self_is_main_raw(c, node)) {
+      const Scope *bs = comp_scope_of(c, node);
+      int ie = ie_class_of(c, node), sc = ie >= 0 ? ie : ie == -1 && bs ? bs->class_id : -1;
+      if (sc >= 0 && ie < 0 && bs->is_cmethod) {
+        /* (self is the class: no Method here takes one as its self, so only a capture an `unbind` reads) */
+        int pn, up = -1;
+        const char *slot = NULL;
+        const int *par = elab_node_parents(c, &pn);
+        if (par && node < pn) up = par[node];
+        if (up < 0 || nt_kind(nt, up) != NK_CallNode || nt_ref(nt, up, "receiver") != node || !sp_streq(nt_str(nt, up, "name"), "unbind") ||
+            call_target(c, node, sc, sym, CT_CAPTURE | CT_CMETHOD, NULL) >= 0 || comp_class_self_inst_mi(c, node, sc, sym) >= 0 ||
+            cplan_sg_accessor(c, node, sc, sym, &slot) != CP_SG_NONE || cplan_undefined(c, sc, 1, sym) ||
+            call_target(c, node, sc, "method_missing", CT_CMETHOD, NULL) >= 0) oc = -1;
+      }
+      else if (sc < 0 || comp_class_is_module(c, &c->classes[sc]) || class_is_blank_slate(c, sc) || call_target(c, node, sc, sym, CT_CAPTURE, NULL) >= 0 ||
+               call_attr_target(c, node, sc, sym, 0, NULL) || cplan_missing_method(c, node, sc) || cplan_undefined(c, sc, 0, sym)) oc = -1;
+    }
+    if (oc >= 0 && !cplan_undefined(c, oc, 0, sym) && call_target(c, node, oc, sym, CT_CAPTURE | CT_OWN, NULL) >= 0) { k = oc, side = 0; goto found; }
     if (mi < 0) return cplan_capture_missing(c, node);
     k = c->scopes[mi].class_id, side = k >= 0 && c->scopes[mi].is_cmethod;
     if (k < 0) {

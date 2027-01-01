@@ -468,7 +468,7 @@ static char *method_desc_run_marks(Compiler *c, const char *text, int sgci) {
   free(o.p);
   return r;
 }
-typedef struct { int mn, from; const char *sym; int unbound; } DescFact;
+typedef struct { int mn, from; const char *sym; int unbound; const char *from_name; } DescFact;
 static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud);
 /* The line of kernel.rb a public Kernel method CRuby 4.0.10 writes in Ruby is at, which its Method's rendering ends
    with (`<internal:kernel>:18`), or 0 */
@@ -481,7 +481,7 @@ static int kernel_rb_line(const char *name) {
   return 0;
 }
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
-  DescFact x = { mn, from, sym, unbound };
+  DescFact x = { mn, from, sym, unbound, NULL };
   emit_def_fact(c, mi, method_desc_fact, &x, b);
 }
 static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
@@ -618,13 +618,18 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
   else if (ali && !unbound && rc >= 0 && rc != owci && (!m->is_cmethod || alias_orig_replaced(c, m, owci, orig)))
     buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
   /* ...and so does a bound Method of a def its receiver's class inherits (`K(B)#x`; a class method's `K(B).x`) */
-  else if (!unbound && rc >= 0 && owci >= 0 && rc != owci && is_descendant(c, rc, owci))
+  else if (!unbound && rc >= 0 && owci >= 0 && rc != owci &&
+           (is_descendant(c, rc, owci) || (owci == comp_core_class(c, CORE_OBJECT) && !comp_class_is_module(c, &c->classes[rc]))) &&
+           !(owci == comp_core_class(c, CORE_OBJECT) && sp_streq(method_desc_inspect_name(c, rc), ow)))
     buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
   /* ...as does one bound to a subclass instance of the owner its wrapper
      stands for (`S(String)`; the receiver's own class alone when it is the
      owner's) */
   else if (bam && !unbound && rc >= 0 && (owci < 0 || rc != owci))
     buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
+  /* ...and one of Object's bound to a builtin's value or a class (`Integer(Object)`, `#<Class:K>(Object)`) */
+  else if (x->from_name && !unbound && from < 0 && owci >= 0 && owci == comp_core_class(c, CORE_OBJECT))
+    buf_printf(&d, "%s(%s)", x->from_name, ow);
   else buf_puts(&d, owci >= 0 ? method_desc_inspect_name(c, owci) : ow);
   buf_printf(&d, "%c%s", sep, nm);
   /* a Method named apart from its def (an alias's) writes the def's name
@@ -1705,6 +1710,7 @@ typedef struct {
   int unbound;
   int source;   /* bind and unbind carry the original source position */
   int recv, desc;  /* held receiver and rendering, zero for either one absent */
+  const char *from_name;   /* bind's: the class of a value that is no object of the program's, or NULL */
 } MethodDescArgs;
 
 static void source_file_fact(Compiler *c, int mi, Buf *b, void *ud) {
@@ -1724,7 +1730,10 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
   int tbr = args.recv, unbound = args.unbound, source = args.source;
   if (args.desc) buf_printf(b, "_t%d", args.desc);
   else if (tbr > 0) emit_method_desc_by_recv(c, mn, mi, sym, unbound, tbr, b);
-  else emit_method_desc_literal(c, mn, mi, from, sym, unbound, b);
+  else {
+    DescFact x = { mn, from, sym, unbound, args.from_name };
+    emit_def_fact(c, mi, method_desc_fact, &x, b);
+  }
   buf_puts(b, ", ");
   if (tbr > 0) emit_method_params_by_recv(c, mi, sym, tbr, b);
   else emit_method_params_literal(c, mi, b);
@@ -2477,6 +2486,39 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* Is node `on` (-1: self at `at`) class or module ci? */
+static int names_class_body(Compiler *c, int on, int at, int ci) {
+  if (on < 0 || nt_kind(c->nt, on) == NK_SelfNode) return self_class_body(c, on < 0 ? at : on) == ci;
+  return class_recv_static_ci(c, on) == ci;
+}
+/* Is ci a module with no singleton class: none of its own methods, no `class << self`, no `extend`? */
+static int bare_module(Compiler *c, int ci) {
+  static const char *const makes[] = { "extend", "singleton_class", "define_singleton_method", NULL };
+  const NodeTable *nt = c->nt;
+  if (!comp_class_is_module(c, &c->classes[ci])) return 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    const char *mn = class_def_bare_name(nt, m);
+    if (nt_int(nt, m, "opens_sclass", 0) && mn && sp_streq(mn, const_key_leaf(c->classes[ci].name))) return 0;
+  }
+  for (int i = 0; i < c->nscopes; i++) if (c->scopes[i].class_id == ci && c->scopes[i].is_cmethod) return 0;
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, id) if (names_class_body(c, nt_ref(nt, id, "expression"), id, ci)) return 0;
+  for (int i = 0; makes[i]; i++)
+    for (int id = an_calls_named_first(c, makes[i]); id >= 0; id = an_calls_named_next(id))
+      if (names_class_body(c, nt_ref(nt, id, "receiver"), id, ci)) return 0;
+  return 1;
+}
+/* The text of a method of Object bound to the boxed value `box`: the value's class stands ahead of the owner. */
+static void emit_bind_desc_of(Compiler *c, int mn, int mi, const char *sym, const char *box, Buf *b) {
+  DescFact x = { mn, -1, sym, 0, "" };
+  buf_printf(b, "({ sp_RbVal _bv = %s; const char *_bl = ", box);
+  emit_def_fact(c, mi, method_desc_fact, &x, b);
+  buf_puts(b, ", *_bk; if (_bv.tag == SP_TAG_CLASS) { sp_Class _bc = sp_unbox_class(_bv); "
+              "_bk = sp_poly_inspect(_bv); "
+              "_bk = !strcmp(_bk, \"Comparable\") || !strcmp(_bk, \"Enumerable\")");
+  for (int k = 0; k < c->nclasses; k++) if (bare_module(c, k)) buf_printf(b, " || _bc.cls_id == %d", k);
+  buf_puts(b, " ? SPL(\"Module\") : sp_sprintf(\"#<Class:%s>\", _bk); } else _bk = sp_poly_class_name(_bv); SP_GC_ROOT_STR(_bk); "
+              "_bl[10] != '(' ? _bl : !strcmp(_bk, \"Object\") ? sp_sprintf(\"#<Method: Object%s\", _bl + 18) : sp_sprintf(\"#<Method: %s%s\", _bk, _bl + 10); })");
+}
 /* Is argument arg a boxed value of any kind? */
 static int rr0_boxed(Compiler *c, int arg) { Repr r = repr_of(c, arg); return r.kind == RK_BOXED && r.as_ty == TY_POLY; }
 /* UnboundMethod#bind(obj): the same target with obj as self. */
@@ -2586,7 +2628,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      as it declined every non-object before. */
   Repr rr = repr_of(c, argv[0]);
   const char *self_kind = "SP_BM_SELF_NONE";
-  char self_kind_expr[320];
+  char self_kind_expr[400];
   int self_is_str = 0, self_rooted = 0, poly_self = 0;
   /* (the box a #receiver read back out of a container boxes the self by) */
   TyKind self_box_ty = TY_UNKNOWN;
@@ -2601,14 +2643,17 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   int strbuf_self = !bam_poly && (method_call_param_shift(c, x->id, t2) ?
     repr_of_slot(c, scope_local(&c->scopes[t2], c->scopes[t2].pnames[0])).handle :
     repr_self_handle(c, t2));
-  /* A builtin value the self slot has no kind for (a bignum, a Rational, a Range, a Float, a Time), bound to a method
+  /* A builtin value the self slot has no kind for (a bignum, a Rational, a Range, a Float, a Time, nil, an Integer that may be nil), bound to a method
      that takes its self boxed (Object's, Numeric's): the Method keeps the whole box, as a boxed Float's is kept */
   int tc2 = c->scopes[t2].class_id;
+  /* (an instance of a class of the program's below Array, Hash, String or an exception too: its pointer alone does not say its class) */
+  int below_builtin = ty_is_object(ot) && (comp_ary_root(c, ty_object_class(ot)) >= 0 || class_is_string_sub(c, ty_object_class(ot)) ||
+                                           class_is_exc_subclass(c, ty_object_class(ot)));
   int cell_self = !unproven && !bam_poly && !strbuf_self && tc2 >= 0 && c->classes[tc2].is_builtin_const &&
                   !method_call_param_shift(c, x->id, t2) && infer_builtin_self(c, tc2) == TY_POLY &&
-                  rr.as_ty != TY_STRING && !ty_is_object(ot) && !ty_is_array(rr.as_ty) && !ty_is_hash(rr.as_ty) &&
-                  rr.as_ty != TY_NIL && rr.as_ty != TY_POLY && rr.as_ty != TY_UNKNOWN &&
-                  (rr.kind == RK_BOXED || (rr.as_ty != TY_BOOL && rr.as_ty != TY_SYMBOL && rr.as_ty != TY_INT));
+                  rr.as_ty != TY_STRING && (!ty_is_object(ot) || below_builtin) && !ty_is_array(rr.as_ty) && !ty_is_hash(rr.as_ty) &&
+                  rr.as_ty != TY_POLY && rr.as_ty != TY_UNKNOWN &&
+                  (rr.kind == RK_BOXED || rr.may_nil || (rr.as_ty != TY_BOOL && rr.as_ty != TY_SYMBOL && rr.as_ty != TY_INT));
   if (unproven && !bam_poly) {
     /* the boxed obj answers the instance test; the self it keeps is the
        same value in the ABI's own form -- a scalar kind's payload, an
@@ -2633,10 +2678,10 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1;
     if (ty_is_array(rr.as_ty) || ty_is_hash(rr.as_ty)) self_box_ty = rr.as_ty;
   }
+  else if (cell_self) self_kind = "SP_BM_SELF_RBVAL";
   else if (rr.as_ty == TY_BOOL && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_BOOL";
   else if (rr.as_ty == TY_SYMBOL && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_SYM";
   else if (rr.as_ty == TY_INT && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_INT";
-  else if (cell_self) self_kind = "SP_BM_SELF_RBVAL";
   else return 0;
   /* The constructor allocates: hold the fresh `obj` (`...bind(C.new)`)
      in a rooted C temporary across it, or the only reference can be
@@ -2685,8 +2730,8 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
        Integer bound into an Object reopening keeps SP_BM_SELF_INT, a
        class value its class record (self_cls below carries its id) */
     snprintf(self_kind_expr, sizeof self_kind_expr,
-      "(_t%d.tag == SP_TAG_INT ? SP_BM_SELF_INT : _t%d.tag == SP_TAG_BOOL ? SP_BM_SELF_BOOL : _t%d.tag == SP_TAG_SYM ? SP_BM_SELF_SYM : _t%d.tag == SP_TAG_CLASS ? SP_BM_SELF_CLASS : _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT ? SP_BM_SELF_RBVAL : SP_BM_SELF_OBJ)",
-      tchk, tchk, tchk, tchk, tchk, tchk);
+      "(_t%d.tag == SP_TAG_INT ? SP_BM_SELF_INT : _t%d.tag == SP_TAG_BOOL ? SP_BM_SELF_BOOL : _t%d.tag == SP_TAG_SYM ? SP_BM_SELF_SYM : _t%d.tag == SP_TAG_CLASS ? SP_BM_SELF_CLASS : _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT || _t%d.tag == SP_TAG_ENCODING ? SP_BM_SELF_RBVAL : SP_BM_SELF_OBJ)",
+      tchk, tchk, tchk, tchk, tchk, tchk, tchk);
     self_kind = self_kind_expr;
   }
   if (bam_poly) {
@@ -2710,10 +2755,10 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
          word in the self slot carries a double, nor a bignum's tag. The constructor's own alloc may
          collect, so the cell rides a rooted temp across it. */
       tcell = ++g_tmp;
-      buf_printf(b, "void *_t%d = _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT ? sp_bm_rbval_cell(_t%d) : (void *)NULL; SP_GC_ROOT(_t%d); ",
-                 tcell, tchk, tchk, tchk, tcell);
+      buf_printf(b, "void *_t%d = _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT || _t%d.tag == SP_TAG_ENCODING ? sp_bm_rbval_cell(_t%d) : (void *)NULL; SP_GC_ROOT(_t%d); ",
+                 tcell, tchk, tchk, tchk, tchk, tcell);
     }
-    buf_printf(b, "void *_t%d = (void *)(", bt);
+    buf_printf(b, "void *_t%d = (void *)%s(", bt, tchk < 0 && ot == TY_BOOL ? "(sp_int)" : "");
     if (tchk >= 0) {
       char _rn[24]; snprintf(_rn, sizeof _rn, "_t%d", tchk);
       if (poly_self)
@@ -2722,8 +2767,8 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
            the SP_BM_SELF_CLASS convention (a name where only the name
            identifies it, NULL under the class id self_cls carries); a
            nil NULL, as a nil self reads as nil */
-        buf_printf(b, "(_t%d.tag == SP_TAG_BOOL ? (void *)(sp_int)_t%d.v.b : _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_SYM ? (void *)_t%d.v.i : _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT ? _t%d : _t%d.tag == SP_TAG_CLASS ? (_t%d.cls_id == SP_CLASS_BY_NAME ? (void *)_t%d.v.s : (void *)NULL) : _t%d.tag == SP_TAG_NIL ? (void *)NULL : (void *)_t%d.v.p)",
-                   tchk, tchk, tchk, tchk, tchk, tchk, tchk, tcell, tchk, tchk, tchk, tchk, tchk);
+        buf_printf(b, "(_t%d.tag == SP_TAG_BOOL ? (void *)(sp_int)_t%d.v.b : _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_SYM ? (void *)_t%d.v.i : _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT || _t%d.tag == SP_TAG_ENCODING ? _t%d : _t%d.tag == SP_TAG_CLASS ? (_t%d.cls_id == SP_CLASS_BY_NAME ? (void *)_t%d.v.s : (void *)NULL) : _t%d.tag == SP_TAG_NIL ? (void *)NULL : (void *)_t%d.v.p)",
+                   tchk, tchk, tchk, tchk, tchk, tchk, tchk, tchk, tcell, tchk, tchk, tchk, tchk, tchk);
       else
         emit_unbox_repr(c, repr_rendered(c, ot_self, ot_self_handle), _rn, b);
     }
@@ -2779,8 +2824,44 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     }
     free(arms.p); free(base.p);
   }
+  char from_name[256] = "";
+  int from_cls = ot == TY_CLASS ? class_recv_static_ci(c, argv[0]) : -1;
+  if (from_cls < 0 && ot == TY_CLASS && nt_kind(nt, argv[0]) == NK_SelfNode) from_cls = self_class_body(c, argv[0]);
+  const Scope *bsc = from_cls < 0 && ot == TY_CLASS && nt_kind(nt, argv[0]) == NK_SelfNode ? comp_scope_of(c, argv[0]) : NULL;
+  if (bsc && bsc->is_cmethod && bsc->class_id >= 0 && !class_has_subclass(c, bsc->class_id)) from_cls = bsc->class_id;
+  const char *from_bn = from_cls < 0 && ot == TY_CLASS ? const_node_builtin_name(c, argv[0]) : NULL;
+  if (from_cls >= 0 && bare_module(c, from_cls)) snprintf(from_name, sizeof from_name, "Module");
+  else if (from_cls >= 0) snprintf(from_name, sizeof from_name, "#<Class:%s>", method_desc_class_name(c, from_cls));
+  else if (from_bn && (sp_streq(from_bn, "Comparable") || sp_streq(from_bn, "Enumerable"))) snprintf(from_name, sizeof from_name, "Module");
+  else if (from_bn) snprintf(from_name, sizeof from_name, "#<Class:%s>", from_bn);
+  else if (nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode)
+    snprintf(from_name, sizeof from_name, "%s", nt_kind(nt, argv[0]) == NK_TrueNode ? "TrueClass" : "FalseClass");
+  else if (ot != TY_CLASS && gcls && !rr.may_nil && !sp_streq(gcls, "Object")) snprintf(from_name, sizeof from_name, "%s", gcls);
+  /* (a method of Object bound to a value whose class the run knows: the text takes the class from the value) */
+  if (!bind_mod && !bam_poly && c->scopes[t2].class_id >= 0 && c->scopes[t2].class_id == comp_core_class(c, CORE_OBJECT) &&
+      !bam_builtin_sym(c, t2, NULL) && !nt_int(nt, x->id, "bsm_bind", 0)) {
+    char box[96] = "";
+    int pointer = self_rooted && tchk < 0 && !cell_self;
+    if (tchk >= 0) snprintf(box, sizeof box, "_t%d", tchk);
+    else if (cell_self) snprintf(box, sizeof box, "*(sp_RbVal *)_t%d", bt);
+    else if (bind_from >= 0 && pointer && (rr.may_nil || class_has_subclass(c, bind_from))) snprintf(box, sizeof box, "sp_box_nullable_obj_dyn(_t%d, 0)", bt);
+    else if (bind_from < 0 && pointer && rr.may_nil) snprintf(box, sizeof box, "sp_box_nil()");
+    else if (rr.as_ty == TY_BOOL && !from_name[0]) snprintf(box, sizeof box, "sp_box_bool((sp_bool)(uintptr_t)_t%d)", bt);
+    if (box[0]) {
+      ddesc = ++g_tmp;
+      buf_printf(b, "const char *_t%d = ", ddesc);
+      if (bind_from < 0 && pointer) {
+        DescFact typed = { mn2, -1, osym, 0, gcls };
+        buf_printf(b, "_t%d ? ", bt);
+        emit_def_fact(c, t2, method_desc_fact, &typed, b);
+        buf_puts(b, " : ");
+      }
+      emit_bind_desc_of(c, mn2, t2, osym, box, b);
+      buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", ddesc);
+    }
+  }
   if (set_cls) buf_puts(b, "sp_bm_set_self_cls(");
-  MethodOrigin origin = { .cls = bind_from, .object = !bam_poly && bind_from >= 0 ? bt : 0, .boxed = tchk };
+  MethodOrigin origin = { .cls = bind_from, .object = !bam_poly && !cell_self && bind_from >= 0 ? bt : 0, .boxed = tchk };
   int definition = emit_method_definition(c, t2, source, origin, b);
   if (ident) buf_puts(b, "sp_bm_set_group(");
   if (held) buf_puts(b, "sp_bm_set_held(");
@@ -2792,7 +2873,8 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   emit_str_literal(b, osym);
   emit_scope_arity_arg(c, t2, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, mn2, t2, bind_from, osym, (MethodDescArgs){ .source = source, .desc = ddesc }, b);
+  emit_method_desc_args(c, mn2, t2, bind_from, osym,
+                        (MethodDescArgs){ .source = source, .desc = ddesc, .from_name = from_name[0] ? from_name : NULL }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, t2, 1, _s, sizeof _s, &_fx, &_rs, &_rt);

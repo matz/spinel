@@ -8530,6 +8530,12 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
 }
 /* a pattern that is an object taken as a String: a String subclass's instance, or one with a to_str */
 int pattern_is_str_obj(Compiler *c, int node) { return obj_tree_has_to_str(c, node, repr_as_ty(c, node)); }
+/* Is a String's index (`s[x]`, slice, slice!) text to look for: a String or a String subclass's instance? (One that
+   only has a to_str is read as a number, as CRuby reads it.) */
+int str_index_is_text(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  return ty_is_string(t) || (ty_is_object(t) && class_is_string_sub(c, ty_object_class(t)));
+}
 void emit_scan_begin(int t, int th, Buf *b) {
   buf_printf(b, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d); SP_GC_ROOT_STR(_t%d.snap);", t, t, th, t);
 }
@@ -9066,7 +9072,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     else buf_printf(b, "sp_str_sub_range(%s, %s, %s)", r, ab[0].p ? ab[0].p : "0", ab[1].p ? ab[1].p : "0");
     for (int i = 0; i < 2; i++) { free(hp[i].p); free(ab[i].p); }
   }
-  else if (ty_is_string(index)) {
+  else if (is_slice_alias(name) && argc == 1 && str_index_is_text(c, argv[0])) {
     /* s["sub"] -> the substring if present, else nil */
     int tsub = ++g_tmp;
     buf_printf(b, "({ const char *_t%d = ", tsub); emit_str_expr(c, argv[0], b);

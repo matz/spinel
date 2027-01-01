@@ -350,8 +350,10 @@ typedef struct {
      maps a growth replaced, which a caller may still be reading, until the
      next ask. par is NULL until the first ask and after an edit it cannot
      follow. par_ahead is the lowest id past the count a slot names (0:
-     none), which the map counts once the node is made. */
-  int *par, *par_nref, par_cap, par_ahead, par_live;
+     none), which the map counts once the node is made. par_prev[ch] is
+     the holder par[ch] replaced (-1: none): the one an unlink from par[ch]
+     falls back to when its slot is the one left. */
+  int *par, *par_nref, *par_prev, par_cap, par_ahead, par_live;
   int **par_old, npar_old, cpar_old;
   /* Long-identifier bounded-name table (nt_name_bounded / nt_name_written),
      owned by this NodeTable and freed in nt_free. */

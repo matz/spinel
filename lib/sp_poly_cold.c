@@ -6998,6 +6998,7 @@ int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   sp_RbVal hh = sp_obj_to_h_fn(recv);
   if (!(hh.tag == SP_TAG_OBJ && hh.cls_id == SP_BUILTIN_SYM_POLY_HASH)) return 0;
   sp_SymPolyHash *sh = (sp_SymPolyHash *)hh.v.p;
+  SP_GC_ROOT(sh);
   idx = sp_struct_key_off(idx);
   if (idx.tag == SP_TAG_SYM || sp_rbval_is_string(idx)) {
     const char *nm = idx.tag == SP_TAG_SYM ? NULL : sp_rbval_string_bytes(idx);
@@ -7221,6 +7222,7 @@ sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_re
     /* ...and one that has none is CRuby's NoMethodError, which `r[k] ||= v`
        raises before it stores: the reads below answered nil, and the store
        ran. A Struct's or a Data's members are read below. */
+    SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);   /* (the member table is allocated) */
     if (!(sp_obj_to_h_fn && sp_obj_to_h_fn(recv).tag == SP_TAG_OBJ))
       sp_raise_nomethod(sp_nomethod_msg_args("[]", recv, 1, &idx));
   }

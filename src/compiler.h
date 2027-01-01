@@ -709,6 +709,7 @@ typedef struct {
      named as a core one, `take`): ret_unread's looser half */
   unsigned char ret_unheld;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
+  struct VerArms *entry_arms;   /* version targets and cell tests, in dispatch order */
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments
                                here as one of the methods it may reach
@@ -1088,9 +1089,8 @@ typedef struct {
                             per-round re-assert restores (#4444). */
   int *ivar_oa_seed;            /* an --rbs seed asked for one of the unboxed
                                    pointer arrays: 1 + the class index for
-                                   `Array[Class]`, or SEED_OA_INT_TABLE /
-                                   SEED_OA_FLT_TABLE for `Array[Array[Integer]]`
-                                   / `Array[Array[Float]]`. It is not a type pin:
+                                   `Array[Class]`, or a negative table sentinel
+                                   for Integer, Float or String rows. It is not a type pin:
                                    the narrowing pass decides from the uses, and
                                    a request it could not honour is reported
                                    after the fixpoint (#4444). Pinning a nested
@@ -1103,6 +1103,7 @@ typedef struct {
                                    is a contradiction (#4484). */
 #define SEED_OA_INT_TABLE (-1)
 #define SEED_OA_FLT_TABLE (-2)
+#define SEED_OA_STR_TABLE (-3)
   unsigned char *ivar_oa_conflict;  /* a nested-array seed met a row of another
                                        kind in narrow_object_arrays: the
                                        signature and the program disagree,

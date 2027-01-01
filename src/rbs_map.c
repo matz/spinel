@@ -178,15 +178,11 @@ static const char *array_tag_for_elem(const char *elem) {
     if (strcmp(elem, "float") == 0)  return "float_array";
     if (strcmp(elem, "string") == 0) return "str_array";
     if (strcmp(elem, "symbol") == 0) return "sym_array";
-    /* Array[Array[Integer]] / Array[Array[Float]]: map_type has already
-     * reduced the element, so the nested case is the element tag being an
-     * array tag itself. Without these two the pair fell to poly_array, and
-     * because a poly_array seed PINS the ivar it stopped the very pass that
-     * produces the unboxed table -- so writing the accurate signature made
-     * the program slower, with nothing said. Only these two nest: the other
-     * array kinds have no table form to ask for. */
+    /* Preserve the row kind for tables that narrow_object_arrays can
+     * specialize. A poly_array seed would pin the ivar and skip that pass. */
     if (strcmp(elem, "int_array") == 0)   return "int_array_array";
     if (strcmp(elem, "float_array") == 0) return "float_array_array";
+    if (strcmp(elem, "str_array") == 0)   return "str_array_array";
     {
         size_t l = strlen(elem);
         int is_obj_arr = l >= 10 && strcmp(elem + l - 10, "_ptr_array") == 0;

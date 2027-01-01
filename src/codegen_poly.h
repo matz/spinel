@@ -90,6 +90,7 @@ typedef struct {
   int lengthlike, empty, class_named, class_reflect, cls_members, pred, ostruct, io_rewind,
       poly_to_a, poly_to_h;
   int class_reflect_cls_only;   /* the class arm skips a module value */
+  int own;                      /* no arm of a builtin at all (cplan_poly_own_only): the flags above are off */
   int ncand, ncall_arm;
 } PolySpecials0;
 void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s);
@@ -103,6 +104,7 @@ typedef struct {
   int index, fetch, pdelete, pdig, pvalues_at, pfirstn, include, intersect, arr_index, push, unshift, strdel, strpart, strsetop_n, pstore, straset, strsplit, pred, strencode, strftime, pmerge, pjoin, ppack, unpack1, cover, gcdlcm, ctryconv;
   int has_splat_arg, kwh, pos_argc, kw_ds, kw_strkey, kw_pos, ncand;
   PolyStringArm str_arm;
+  int own;                      /* no arm of a builtin at all (cplan_poly_own_only): the first row's flags are off */
 } PolySpecialsN;
 void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int *argv, PolySpecialsN *s);
 void poly_specials_n_splat(Compiler *c, const int *argv, PolySpecialsN *s, int *splat_a, int *splat_last);

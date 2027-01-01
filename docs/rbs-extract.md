@@ -238,6 +238,7 @@ the field layouts coincide by construction.
 | `Array[Foo]`                           | `obj_Foo_ptr_array`                   |
 | `Array[Array[Integer]]`                | `int_array_array`                     |
 | `Array[Array[Float]]`                  | `float_array_array`                   |
+| `Array[Array[String]]`                 | `str_array_array`                     |
 | `Array[Time]`, `Array[Regexp]`, `Array[MatchData]`, other builtin runtime elements | `poly_array` |
 | `Array[<other>]`                       | `poly_array`                          |
 | `Hash[String, Integer]`                | `str_int_hash`                        |
@@ -292,10 +293,10 @@ A record is the Hash its fields make: Symbol-keyed for `name:` and
 boxed whatever the field types say, as `Hash[Symbol, V]` is. A record
 with keys of another class, or of both, maps to `poly`.
 
-### `Array[Array[Integer]]` and `Array[Array[Float]]` on an instance variable
+### Nested Integer, Float and String arrays on an instance variable
 
-These are the two nested element types with an unboxed table form (`sp_PtrArray`
-of `sp_IntArray*` / `sp_FloatArray*`). The seed **supplies the row kind**, the
+Tables of Integer, Float or String rows use an `sp_PtrArray` of
+`sp_IntArray*`, `sp_FloatArray*` or `sp_StrArray*`, respectively. The seed **supplies the row kind**, the
 way `Array[Float]` supplies the element kind of a flat array: both are
 performance declarations, and a table whose rows are all empty literals
 has no element kind of its own to be read from the code.
@@ -346,8 +347,15 @@ r = @columns[i]
 @columns[0], @columns[1] = @columns[1], @columns[0]
 ```
 
-Every other nesting stays `poly_array`: there is no table of string arrays,
-symbol arrays, object arrays, or of tables.
+A row that can reach a C extension stays boxed so the extension can
+mutate it in place.
+
+For method parameters, returns and instance variables, `--strict-rbs` checks that the value is
+an Array. Inference still chooses the layout. The check does not inspect
+individual rows or their elements.
+
+Other nested arrays, including rows of symbols or objects and tables of
+tables, stay `poly_array`.
 
 ### `Array[Foo]` on an instance variable
 

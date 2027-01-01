@@ -262,7 +262,7 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_printf(b, "sp_poly_recur_pop(_t%d); }\n", tm);
     free(ab.p);
   }
-  else if (t == TY_INT_ARRAY_ARRAY || t == TY_FLOAT_ARRAY_ARRAY) {
+  else if (ty_is_row_table(t)) {
     /* a table of rows, boxed by reference with what its rows are, which
        sp_poly_puts prints one per line (#4486). Rooted for the call: a
        method's fresh table is held nowhere else, and a Float row's render

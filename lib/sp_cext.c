@@ -185,6 +185,7 @@ static void pin(sp_cext_handle *h) {
     }
     arena[arena_n++] = h; handle_pin(h);
 }
+static VALUE handle_of(sp_RbVal);
 VALUE sp_cext_value(sp_RbVal v) {
     if (v.tag == SP_TAG_NIL) return Qnil;
     if (v.tag == SP_TAG_BOOL) return v.v.b ? Qtrue : Qfalse;
@@ -194,6 +195,16 @@ VALUE sp_cext_value(sp_RbVal v) {
     ensure_hooks();
     if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id >= 0 && sp_cext_data_class_fn && sp_cext_data_class_fn(v.cls_id))
         v.cls_id = (int)((sp_cext_data *)v.v.p)->cls_id;
+    return handle_of(v);
+}
+/* INTEGER_PACK_FORCE_BIGNUM with a value that fits an sp_int: an Integer's
+ * handle with a class id, which rb_type reads and sp_cext_rbval takes off. */
+VALUE sp_cext_small_bignum(sp_int n) {
+    ensure_hooks();
+    sp_RbVal v = sp_box_int(n); v.cls_id = 1;
+    return handle_of(v);
+}
+static VALUE handle_of(sp_RbVal v) {
     if (!capacity) rehash(32);
     if ((count + 1) * 2 >= capacity) rehash(capacity * 2);
     size_t i = slot(v);
@@ -208,7 +219,7 @@ VALUE sp_cext_value(sp_RbVal v) {
     pin(table[i]);
     return (VALUE)(uintptr_t)table[i];
 }
-sp_RbVal sp_cext_rbval(VALUE v) {
+sp_RbVal sp_cext_held_value(VALUE v) {
     sp_RbVal r = {0};
     if (v == Qnil) r.tag = SP_TAG_NIL;
     else if (v == Qtrue || v == Qfalse) { r.tag = SP_TAG_BOOL; r.v.b = v == Qtrue; }
@@ -216,6 +227,11 @@ sp_RbVal sp_cext_rbval(VALUE v) {
     else if (SYMBOL_P(v)) { r.tag = SP_TAG_SYM; r.v.i = SYM2ID(v); }
     else if (v == Qundef) { fputs("spinel: Qundef is not a Ruby value\n", stderr); abort(); }
     else r = ((sp_cext_handle *)(uintptr_t)v)->u.value;
+    return r;
+}
+sp_RbVal sp_cext_rbval(VALUE v) {
+    sp_RbVal r = sp_cext_held_value(v);
+    if (r.tag == SP_TAG_INT) r.cls_id = 0;
     return r;
 }
 sp_cext_arena_mark sp_cext_arena_enter(void) {

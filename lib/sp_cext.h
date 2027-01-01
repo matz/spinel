@@ -102,6 +102,8 @@ extern void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
 
 VALUE sp_cext_value(sp_RbVal value);
 sp_RbVal sp_cext_rbval(VALUE value);
+sp_RbVal sp_cext_held_value(VALUE value);
+VALUE sp_cext_small_bignum(sp_int n);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
 /* Restore depth but leave handles pinned for the enclosing C call. */
 #define SP_CEXT_KEEP_PINS ((size_t)-1)

@@ -606,7 +606,7 @@ VALUE rb_uint2big(uintptr_t n) {
 }
 VALUE rb_big_norm(VALUE v) {
     sp_RbVal number=integer(v);
-    return number.tag==SP_TAG_BIGINT ? sp_cext_value(sp_box_bigint(number.v.p)) : v;
+    return sp_cext_value(number.tag==SP_TAG_BIGINT ? sp_box_bigint(number.v.p) : number);
 }
 VALUE rb_dbl2big(double d) { return sp_cext_value(sp_cext_double_to_integer(d)); }
 unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(integer_part(value),"unsigned long"); }
@@ -756,7 +756,8 @@ VALUE rb_integer_unpack(const void *words,size_t numwords,size_t wordsize,size_t
         if(!negative)return ULL2NUM(low);
         if(low<=((uint64_t)1<<63))return LL2NUM((int64_t)(0-low));
     }
-    return sp_cext_value(sp_box_bigint(sp_bigint_from_le_bytes(negative!=0,bytes,n)));
+    sp_RbVal number=sp_box_bigint(sp_bigint_from_le_bytes(negative!=0,bytes,n));
+    return number.tag==SP_TAG_INT && flags&INTEGER_PACK_FORCE_BIGNUM ? sp_cext_small_bignum(number.v.i) : sp_cext_value(number);
 }
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
     sp_RbVal number=sp_cext_rbval(value);
@@ -1078,7 +1079,8 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     return argc;
 }
 int rb_type(VALUE value) {
-    sp_RbVal v = sp_cext_rbval(value);
+    sp_RbVal v = sp_cext_held_value(value);
+    if (v.tag == SP_TAG_INT && v.cls_id) return T_BIGNUM;
     if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cext_package_data_fn && sp_cext_package_data_fn(v.cls_id))
         return T_DATA;
     return sp_cext_type(v, sp_cext_data_class_fn);

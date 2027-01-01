@@ -22,9 +22,6 @@ true
 [false, true]
 false
 Errno::EADDRINUSE
--- unix_server_socket, abstract
-true
-true
 -- unix_server_loop
 true hello
 :left

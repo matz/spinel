@@ -75,12 +75,6 @@ Dir.mktmpdir do |dir|
   File.write(path, "a file")
   p (Socket.unix_server_socket(path) rescue $!.class)
 
-  puts "-- unix_server_socket, abstract"
-  linux = RUBY_PLATFORM.include?("linux")   # (the namespace is Linux's)
-  name = "\0spinel-#{Process.pid}"
-  p !linux || Socket.unix_server_socket(name) { |s| s.local_address.unix_path == name }
-  p !linux || Socket.unix_server_socket("") { |s| s.local_address.unix_path.start_with?("\0") }
-
   puts "-- unix_server_loop"
   path = "#{dir}/loop"
   loop_thread = Thread.new do

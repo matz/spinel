@@ -195,6 +195,9 @@ int new_recv_classes(Compiler *c, int recv, int *out, int cap) {
     for_each_value_position(nt, recv, VPS_ALL, new_recv_arm, &a);
     return a.ok ? a.n : 0;
   }
+  /* `self.class` in a method of a class none inherits from */
+  int own = self_class_static_ci(c, recv);
+  if (own >= 0) { out[0] = own; return 1; }
   /* `[A, B][i]`: every element of the literal */
   if (rk == NK_CallNode && nt_name_is(nt, recv, SYM_AREF)) {
     int ar = nt_ref(nt, recv, "receiver");

@@ -588,6 +588,15 @@ int sp_cext_type(sp_RbVal v, int (*data_class)(int)) { v = sp_arr_res(v);
   default: return T_OBJECT;
   }
 }
+int sp_cext_hash_has_default_proc(sp_RbVal hash) {
+  if(hash.tag != SP_TAG_OBJ || !hash.v.p) return 0;
+  switch(hash.cls_id) {
+    case SP_BUILTIN_POLY_POLY_HASH: return ((sp_PolyPolyHash *)hash.v.p)->dproc != NULL;
+    case SP_BUILTIN_STR_POLY_HASH: return ((sp_StrPolyHash *)hash.v.p)->dproc != NULL;
+    case SP_BUILTIN_SYM_POLY_HASH: return ((sp_SymPolyHash *)hash.v.p)->dproc != NULL;
+    default: return 0;
+  }
+}
 /* hash[key], with the Hash's default or default proc for a missing key */
 sp_RbVal sp_cext_hash_get(sp_RbVal hash, sp_RbVal key) {
   if(hash.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(hash.cls_id))
@@ -4332,9 +4341,18 @@ sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc
   }
 }
 
-/* A case/in that no arm took, or a rightward `expr => pat` that failed:
-   NoMatchingPatternError with the subject's inspect. A single pattern also
-   says why it failed (`detail`), as CRuby does: "[1, 2]: [1, 2] length
+/* A case/in of several arms that none took: CRuby hands the subject itself to
+   the error, as `raise NoMatchingPatternError, subj` does, so the message is
+   its to_s, a String the object itself, and nil's the class's name. */
+void sp_pm_raise_unmatched(sp_RbVal subj) {
+  SP_GC_ROOT_RBVAL(subj);
+  if (subj.tag == SP_TAG_OBJ && subj.cls_id == SP_BUILTIN_STRBUF && subj.v.p)
+    sp_raise_cls_handle("NoMatchingPatternError", (sp_String *)subj.v.p);
+  sp_raise_cls("NoMatchingPatternError", subj.tag == SP_TAG_NIL ? "NoMatchingPatternError" : sp_exc_msg_of(subj));
+}
+/* A case/in whose one arm did not take the subject, or a rightward `expr =>
+   pat` that failed: NoMatchingPatternError with the subject's inspect, and
+   why it failed (`detail`), as CRuby has it: "[1, 2]: [1, 2] length
    mismatch (given 2, expected 1)". A key the hash lacks is the
    NoMatchingPatternKeyError subclass. */
 void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err) {

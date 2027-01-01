@@ -2451,6 +2451,9 @@ static int to_h_recv_boxed(Compiler *c, int id, int recv) {
   int base = nt->count, box = ast_call(nt, -1, "__enum#boxed", ast_args(nt, &recv, 1));
   if (box < 0) return 0;
   nt_node_set_ref(nt, box, "block", -1);
+  /* (the box holds that value: a method_missing pass reads its classes) */
+  long long like = nt_int(nt, recv, "fact_like", 0);
+  nt_node_set_int(nt, box, "fact_like", like ? like : recv + 1);
   nt_node_set_ref(nt, id, "receiver", box);
   comp_stamp_scope_from(c, base, id);
   return 1;

@@ -60,6 +60,8 @@ typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
 
+enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2 };
+
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
@@ -78,7 +80,11 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_exc_arm(frame);
 #endif
     sp_RbVal result;
-    if (raw) {
+    if (kind == CEXT_OBJECT_TO_INT) {
+        result = sp_box_int(sp_cext_object_to_int(receiver));
+    } else if (kind == CEXT_HASH_GET) {
+        result = sp_cext_hash_get(receiver, args[0]);
+    } else if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
         if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ)
             sp_cext_yield_last(block,_sp_proc_poly_args[argc-1].cls_id);
@@ -139,10 +145,16 @@ VALUE rb_mod_name(VALUE klass) {
     if(!sp_cext_mod_name_fn) sp_raise_cls("RuntimeError","C extension class name hook is missing");
     return sp_cext_value(sp_box_nullable_str_new(sp_cext_mod_name_fn(sp_unbox_class(value))));
 }
-static VALUE lookup(const char *name) {
+static sp_RbVal find_class(const char *name) {
     if (!sp_cext_class_lookup_fn) sp_raise_cls("RuntimeError", "C extension class hook is missing");
-    return sp_cext_value(sp_cext_class_lookup_fn(name));
+    return sp_cext_class_lookup_fn(name);
 }
+sp_RbVal sp_cext_class_lookup(const char *name) {
+    sp_RbVal klass = find_class(name);
+    if (klass.tag == SP_TAG_NIL) sp_raise_cls("NameError", "unknown C extension class");
+    return klass;
+}
+static VALUE lookup(const char *name) { return sp_cext_value(sp_cext_class_lookup(name)); }
 /* Paths the running Init has defined, so rb_const_defined answers as the
  * recorder did: from the extension's own definitions and the builtins it
  * knows, never from the program's Ruby state. */
@@ -443,7 +455,8 @@ long rb_num2long(VALUE value) {
         }
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
     }
-    if(number.tag==SP_TAG_OBJ && number.cls_id>=0)return (long)sp_cext_object_to_int(number);
+    if(number.tag==SP_TAG_OBJ && number.cls_id>=0)
+        return (long)call_ruby_unlocked(CEXT_OBJECT_TO_INT, NULL, number, 0, NULL, NULL, NULL).v.i;
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion from nil to integer");
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",number.v.b?"true":"false");
     rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",rb_class2name(rb_obj_class(value)));
@@ -653,6 +666,18 @@ struct timespec rb_time_timespec_interval(VALUE v) { return time_parts(v, 1); }
 struct timeval rb_time_timeval(VALUE v) { return as_timeval(time_parts(v, 0)); }
 struct timeval rb_time_interval(VALUE v) { return as_timeval(time_parts(v, 1)); }
 
+extern double sp_poly_Float(sp_RbVal);
+VALUE rb_Float(VALUE v) {
+    if(RB_TYPE_P(v,T_OBJECT) && rb_obj_respond_to(v,rb_intern("to_f"),1)) {
+        VALUE result=rb_funcall(v,rb_intern("to_f"),0);
+        if(RB_TYPE_P(result,T_FLOAT))return result;
+        const char *name=rb_obj_classname(v);
+        rb_raise(rb_eTypeError,"can't convert %s to Float (%s#to_f gives %s)",name,name,rb_obj_classname(result));
+    }
+    return DBL2NUM(sp_poly_Float(sp_cext_rbval(v)));
+}
+double rb_big2dbl(VALUE v) { return rb_num2dbl(v); }
+double rb_float_value(VALUE v) { return rb_num2dbl(v); }
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_cext_rbval(v))); }
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }
@@ -855,7 +880,12 @@ void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
 }
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
-VALUE rb_path2class(const char *path) { return lookup(path); }
+VALUE rb_path2class(const char *path) {
+    VALUE klass = sp_cext_value(find_class(path));
+    if (NIL_P(klass)) rb_raise(rb_eArgError, "undefined class/module %s", path);
+    return klass;
+}
+VALUE rb_path_to_class(VALUE path) { return rb_path2class(StringValueCStr(path)); }
 VALUE rb_ary_each(VALUE ary) {
     if(!rb_block_given_p())return rb_funcall(ary,rb_intern("each"),0);
     for(long i=0;i<RARRAY_LEN(ary);i++)rb_yield(rb_ary_entry(ary,i));
@@ -1791,7 +1821,12 @@ VALUE rb_ary_replace(VALUE a,VALUE b) {
     sp_PolyArray_replace_from(array(a),sp_cext_rbval(b));
     return a;
 }
-VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
+VALUE rb_hash_aref(VALUE hash,VALUE key) {
+    sp_RbVal h=sp_cext_rbval(hash), k=sp_cext_rbval(key);
+    if(sp_cext_hash_has_default_proc(h))
+        return sp_cext_value(call_ruby_unlocked(CEXT_HASH_GET, NULL, h, 1, &k, NULL, NULL));
+    return sp_cext_value(sp_cext_hash_get(h,k));
+}
 extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal,sp_RbVal);
 extern sp_RbVal sp_poly_slice_or_call(sp_RbVal,sp_RbVal,sp_RbVal);
 VALUE rb_ary_aref(int argc,const VALUE *argv,VALUE v) {
@@ -1803,6 +1838,13 @@ VALUE rb_ary_aref(int argc,const VALUE *argv,VALUE v) {
 }
 VALUE rb_ary_entry(VALUE v,long i) { return sp_cext_value(sp_cext_ary_get(sp_cext_rbval(v),i)); }
 long sp_cext_array_len(VALUE v) { return (long)sp_cext_ary_len(sp_cext_rbval(v)); }
+const VALUE *rb_array_const_ptr(VALUE v) {
+    long n=RARRAY_LEN(v);
+    VALUE handle;
+    VALUE *items=sp_cext_allocv(&handle,sizeof(*items),(size_t)n);
+    for(long i=0;i<n;i++)items[i]=rb_ary_entry(v,i);
+    return items;
+}
 ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);

@@ -101,7 +101,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
-               rb_path2class rb_str_append rb_str_buf_append
+               rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_to_symbol
                rb_range_values
                rb_ary_each].freeze
@@ -126,7 +126,7 @@ module CextRecord
   # reaches Ruby only through the extension's own calls, which are on the
   # lists.
   HOST_CLOSED_API = %w[
-    rb_absint_size rb_apply rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_absint_size rb_apply rb_array_const_ptr rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
     rb_ary_cat rb_hash_bulk_insert
     rb_any_to_s
     rb_absint_numwords
@@ -153,10 +153,11 @@ module CextRecord
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
-    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
+    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
+    rb_Float rb_big2dbl rb_float_value
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
@@ -213,7 +214,7 @@ module CextRecord
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
     sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
-    sp_cext_struct_get sp_cext_to_str sp_st_murmur_finish sp_st_murmur_step
+    sp_cext_struct_get sp_cext_to_str sp_st_bucket sp_st_murmur_finish sp_st_murmur_step sp_st_rebuild
   ].freeze
   # Each hands back a value the closed host does not hold: a constant or a
   # class by a name (rb_const_get and rb_path2class are closed for a literal
@@ -223,8 +224,9 @@ module CextRecord
   # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
-    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
+    rb_define_class_id
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
   HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
@@ -298,6 +300,9 @@ module CextRecord
       when "rb_ary_each"
         names << "each"
         arities << 0
+      when "rb_Float"
+        names.concat(%w[respond_to? to_f])
+        arities.concat([0, 2])
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true

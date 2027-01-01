@@ -110,3 +110,24 @@ nil
 "invalid byte sequence in US-ASCII"
 "invalid byte sequence in US-ASCII"
 "invalid byte sequence in UTF-8"
+[65, 120]
+false
+false
+true
+[0]
+true
+#<Encoding:UTF-8>
+false
+false
+[195, 169]
+false
+#<Encoding:UTF-8>
+[195, 169]
+false
+#<Encoding:UTF-8>
+"invalid byte sequence in UTF-8"
+[65, 120, 121]
+false
+false
+[195, 169]
+#<Encoding:UTF-8>

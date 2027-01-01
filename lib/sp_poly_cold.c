@@ -227,7 +227,7 @@ void sp_strbuf_concat_list(sp_String *s, sp_int argc, const sp_RbVal *args, int 
   }
   sp_strbuf_enc_check(s, parts->data, (size_t)parts->len);
   if (prepend) sp_String_splice_bytes(s, 0, 0, parts->data, 0, parts->len, 0);
-  else sp_String_append_n(s, parts->data, (size_t)parts->len);
+  else sp_String_append_bin(s, parts->data);
 }
 
 /* Builtin String#<< on a boxed String handle (without subclass/reopen hooks):

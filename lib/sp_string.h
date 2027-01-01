@@ -331,6 +331,9 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
 }
 static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a7){
   int keep_a7=t_a7&&(s->len==0||sp_fd_is_ascii7(s));
+  /* Both the inline write and growth publish a fresh payload state. */
+  int keep_valid=!keep_a7 && SP_ATOMIC_LOAD(&s->valid_nonascii, __ATOMIC_RELAXED) &&
+                 (t_a7 || sp_str_ascii_only(t));
   if(SP_EXPECT(t_a7&&tl<(size_t)(s->cap-s->len),1)){
     /* An ASCII append that fits preserves the encoding. t may alias s. */
     memmove(s->data+s->len,t,tl);
@@ -342,6 +345,7 @@ static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a
     sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   }
   if(keep_a7)sp_fd_mark_ascii7(s);
+  else if(keep_valid)sp_str_set_valid_nonascii(s, 1);
 }
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
@@ -376,6 +380,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   if (sp_String_is_immutable(s)) { sp_raise_frozen_str(s->data); return; }
   int64_t orig_len = s->len;
   int orig_a7 = (orig_len == 0) || sp_fd_is_ascii7(s);
+  int orig_valid = !orig_a7 && SP_ATOMIC_LOAD(&s->valid_nonascii, __ATOMIC_RELAXED);
   int bin = (int)s->binary, high = 0;   /* high: an argument before brought high bytes */
   int all_a7 = 1, has_self = 0;
   size_t total_len = 0;
@@ -437,6 +442,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   }
   sp_fd_publish(s);
   if (orig_a7 && all_a7) sp_fd_mark_ascii7(s);
+  else if (orig_valid && !high) sp_str_set_valid_nonascii(s, 1);
 }
 /* Handle wrap for CODEGEN-emitted sources only: every spinel-emitted string
    carries a marker byte at s[-1], so the frozen state (0xf1: an explicit

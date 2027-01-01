@@ -2509,8 +2509,11 @@ static SP_INLINE const char *sp_tr_one_to_one(const char *s, size_t bl, const ui
   if (!any) {
     if (sp_str_is_ascii7(s)) sp_str_mark_ascii7(r);
     else sp_str_born_owner(r)->valid_nonascii = sp_str_valid_nonascii(s);
-  } else if (observed >= 128) sp_str_born_owner(r)->valid_nonascii = 1;
-  else if (!squeeze || !rbin || n == 0) sp_str_mark_ascii7(r);
+  } else if (observed >= 128) {
+    /* Associating a different encoding clears a non-seven-bit coderange. */
+    if (rbin != sbin) sp_str_retag(sp_str_born_owner(r), rbin, sbin, 0);
+    else sp_str_born_owner(r)->valid_nonascii = 1;
+  } else if (!squeeze || !rbin || n == 0) sp_str_mark_ascii7(r);
   return r;
 }
 /* When tr_s changes encoding, even an unmatched byte counts as a
@@ -2535,7 +2538,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   int output_bin = sp_str_cat_binary(s, to);
   int bin = input_bin == output_bin ? input_bin : sp_str_cat_binary(from, to);
   int s_a7 = sp_str_ascii_only(s);
-  int byte_input = (squeeze || !tbl) ? (input_bin || sp_bytes_all_ascii(s, bl)) : (bin || s_a7);
+  int byte_input = (squeeze || !tbl) ? ((input_bin && bin) || sp_bytes_all_ascii(s, bl)) : (bin || s_a7);
   if (!sbin) sp_str_check_valid(s);
   /* an ASCII pair over one-byte characters: the kept tables (no BINARY
      replacement then, so nothing counts as a change ahead) */
@@ -2581,7 +2584,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   }
   /* This path decodes characters. A remembered coderange is insufficient
      to validate the byte stream after a complemented translation. */
-  if (s_a7 || sp_str_valid_nonascii(s)) {
+  if (!input_bin && (s_a7 || sp_str_valid_nonascii(s))) {
     sp_int chars;
     int ascii;
     if (!sp_utf8_validate_count((const unsigned char *)s, bl, &chars, &ascii)) {
@@ -2609,7 +2612,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   int last_translated = 0;   /* squeeze only a translated character after an equal one */
   while (p < pe) {
     uint32_t cp;
-    int cn = sp_utf8_decode(p, &cp);
+    int cn = sp_str_cp_at(p, &cp, input_bin);
     int in_set;
     uint32_t rep = 0;
     if (cp < 256) {
@@ -2642,6 +2645,10 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
           sp_raise_cls("RangeError", sp_sprintf("%u out of char range", (unsigned)cp));
         }
         buf[n++] = (char)cp;
+      } else if (input_bin && tn && cp >= 128) {
+        /* An unmatched binary byte can expand when copied into UTF-8. */
+        n += (size_t)sp_utf8_encode(cp, buf + n);
+        any = 1;
       } else {
         memcpy(buf + n, p, (size_t)cn);
         n += (size_t)cn;

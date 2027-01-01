@@ -198,3 +198,39 @@ begin
 rescue ArgumentError => e
   p e.message
 end
+
+# An ASCII append preserves a known non-ASCII coderange even across growth.
+a = "b".tr("^a", "é").tr("^a", "A")
+a << "x"
+p a.bytes, a.ascii_only?
+a << ("z" * 90)
+p a.ascii_only?
+a.setbyte(0, 66)
+p a.ascii_only?
+
+# Switching from binary to UTF-8 clears a non-ASCII result's coderange.
+b = "b".tr("^a", "é").b
+r = b.tr("^a", "Ā")
+p r.bytes, r.ascii_only?, r.encoding
+r = b.tr("^a", "é")
+p r.ascii_only?, r.valid_encoding?
+
+# Unmatched binary bytes are characters to re-encode in the new encoding.
+r = b.tr("a", "é")
+p r.bytes, r.ascii_only?, r.encoding
+r = b.tr_s("a", "é")
+p r.bytes, r.ascii_only?, r.encoding
+begin
+  p b.tr("é", "é").bytes
+rescue ArgumentError => e
+  p e.message
+end
+
+# concat gathers its operands before appending them to the receiver.
+a = "b".tr("^a", "é").tr("^a", "A")
+a.concat("x", "y")
+p a.bytes, a.ascii_only?
+a.concat("z" * 90)
+p a.ascii_only?
+b = "b".tr("^a", "é").b
+p b.tr!("a", "é").bytes, b.encoding

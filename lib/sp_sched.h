@@ -297,6 +297,7 @@ void sp_sched_finish(void (*fn)(void *), void *arg);
 void sp_native_enter(void);
 #ifdef SP_CEXT
 int sp_cext_native_register(void (*)(void *), void *, int);
+int sp_cext_native_restore(void (*)(void *), void *, int);
 void sp_cext_native_unregister(void);
 #endif
 void sp_native_leave(void);

@@ -1,0 +1,24 @@
+"app Fatal"
+"std ArgumentError"
+"exc"
+"no"
+"app AppError"
+"exc"
+:text
+:num
+"String"
+Integer
+{a: Integer, b: String}
+false
+1
+"s"
+1
+"String"
+true
+false
+"Integer"
+false
+String
+String
+"Integer"
+"String"

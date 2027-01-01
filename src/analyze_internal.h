@@ -1352,6 +1352,14 @@ int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
 int desugar_own_allocate_super(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
+int desugar_outside_removals(Compiler *c);
+int desugar_outside_defs(Compiler *c);
+void odf_deepen(NodeTable *nt, int node, int lv);   /* node, moved into a block: the locals of a scope lv or more levels out of it stand one deeper */
+int desugar_class_eval_mixed(Compiler *c);
+int desugar_clone_rest(Compiler *c);
+int desugar_removals_over_enumerable(Compiler *c);
+int desugar_hash_subclass_patterns(Compiler *c);
+int desugar_own_vis_word_defs(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
@@ -1799,6 +1807,7 @@ int desugar_vis_word_args(Compiler *c);
 int desugar_module_method_vis_words(Compiler *c);
 int an_class_owns_send(Compiler *c, int id, int ci, const char *name);
 int desugar_implicit_send(Compiler *c);
+int desugar_send_block_top_def(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);
 int desugar_class_value_class_eval(Compiler *c);
@@ -1836,6 +1845,8 @@ int desugar_method_call_runtime_name(Compiler *c);
 int desugar_send_splat_name(Compiler *c);
 int desugar_later_undefs(Compiler *c, int cond);   /* analyze_desugar.c (cond: the bodies under a condition, else the others) */
 int desugar_builtin_method_defined_conds(Compiler *c);
+int desugar_hash_own_to_a_splat(Compiler *c);
+int desugar_core_remove_method(Compiler *c);
 int desugar_engine_branches(Compiler *c);
 int desugar_const_later_alias(Compiler *c);
 void analyze_cond_def_groups(Compiler *c);
@@ -2034,6 +2045,7 @@ int desugar_index_value_block_pass(Compiler *c);
 int desugar_display_port(Compiler *c);
 int desugar_value_form_drop_block(Compiler *c);
 int desugar_iter_splat_args(Compiler *c);
+int desugar_class_value_iters(Compiler *c);
 int desugar_missing_splat_args(Compiler *c);
 /* Does a class of the program define method_missing, for its instances or for itself? */
 int iter_program_missing(Compiler *c);
@@ -2073,6 +2085,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop);
 int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it was before the shaping, once the hop is unwrapped */
 int sym_proc_poly_pair_view(Compiler *c, int id);
 int desugar_to_h_block(Compiler *c);
+int to_h_block_walked(const NodeTable *nt, int id);
 int desugar_ffi_library_functions(Compiler *c);
 int desugar_native_func_defs(Compiler *c);
 int comp_ffi_library_module(const NodeTable *nt, const char *mn);
@@ -2123,6 +2136,9 @@ int desugar_record_to_h_super(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_class_new_self_super(Compiler *c);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
+int desugar_cls_side_helpers(Compiler *c);
+int cls_value_block_waits(Compiler *c, int id);
+int desugar_cls_value_blocks(Compiler *c);
 int desugar_include_math_methods(Compiler *c, HostStep *h);
 int desugar_delegate_class_superclass(Compiler *c, HostStep *h);   /* class X < DelegateClass(C) -> a Delegator subclass of C's delegating methods ahead of it */
 #define SUPERCLASS_CALL_WHAT "a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)"

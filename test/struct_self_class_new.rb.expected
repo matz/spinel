@@ -1,0 +1,23 @@
+#<struct Pair a=4, b=6>
+6
+#<struct Pair a="x", b=6>
+nil
+#<struct Pair a=4, b=nil>
+nil
+6
+#<struct Named name="ab", size=6>
+"ab"
+6
+#<struct Sub a=:s, b=2>
+2.5
+#<data Point x=4, size=6>
+6
+#<data Point x="y", size=6>
+nil
+#<struct Key k="z", v=nil>
+nil
+#<struct Base a="b">
+#<struct Kid a=nil>
+#<struct Kid a=[3]>
+struct size differs
+#<struct Three a=nil, b=nil>

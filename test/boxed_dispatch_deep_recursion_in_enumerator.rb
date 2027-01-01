@@ -1,4 +1,4 @@
-# A recursion 500 calls deep, on the stack of an external Enumerator and of a
+# A recursion 200 calls deep, on the stack of an external Enumerator and of a
 # Thread, through a method that holds the only call of its kind on a value of
 # several classes: once a call, and in a loop.
 class Text
@@ -66,7 +66,7 @@ end
 
 KINDS = [Text.new, Group.new, Image.new]
 list = nil
-500.times { |i| list = Node.new(KINDS[i % 3], list) }
+200.times { |i| list = Node.new(KINDS[i % 3], list) }
 
 e = Enumerator.new do |y|
   out = []

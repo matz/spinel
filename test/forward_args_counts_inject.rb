@@ -1,5 +1,4 @@
-# super(...) into Array#inject with differing counts: refused.
-# spinel: reject-unsupported: unsupported expression
+# super(...) into Array#inject passes the arguments and the block each call gave.
 class K < Array
   def inject(...) = super(...)
 end

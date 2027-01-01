@@ -11,7 +11,8 @@ int sp_cext_frozen(sp_RbVal);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
-void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
+void sp_hash_transform_remove(sp_RbVal, sp_RbVal);
+int sp_cext_hash_step(sp_RbVal, int, sp_RbVal *, sp_RbVal *);
 int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
 sp_RbVal sp_cext_hash_fetch(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_hash_delete(sp_RbVal, sp_RbVal);
@@ -39,9 +40,12 @@ sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
 void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
 sp_int sp_cext_ary_len(sp_RbVal);
 sp_RbVal sp_cext_ary_get(sp_RbVal, sp_int);
-sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal, int *);
 sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
 sp_RbVal sp_cext_rational(sp_RbVal, sp_RbVal);
+void sp_cext_ary_store(sp_RbVal, long, sp_RbVal);
+void sp_cext_ary_push(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_ary_pop(sp_RbVal);
 double sp_cext_num2dbl(sp_RbVal);
 sp_RbVal sp_cext_rational_num(sp_RbVal);
 sp_RbVal sp_cext_rational_den(sp_RbVal);
@@ -94,6 +98,7 @@ extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 sp_RbVal sp_cext_class_lookup(const char *);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+extern sp_int (*sp_cext_builtin_id_fn)(const char *);
 extern int (*sp_cext_package_data_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */
@@ -133,6 +138,7 @@ int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *ty
 void sp_cext_exceptions_init(void);
 /* Installed by the future compiler bridge for exception classes carrying
  * Ruby ivars. It must allocate the complete generated struct and scan it. */
+extern void (*sp_cext_warn_fn)(const char *);
 extern sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *);
 
 

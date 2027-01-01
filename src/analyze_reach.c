@@ -415,7 +415,8 @@ static void cr_live_add(CrLive *lv, int s, int kind, const char *nm, const char 
 /* A send's Symbol or String names the method it calls, and `method(:m)`'s the one it
    takes */
 static const char *cr_live_call_name(const NodeTable *nt, int id) {
-  const char *call = nt_str(nt, id, "name");
+  const char *call = nt_str(nt, id, "name"), *side = cls_side_name(call);
+  if (side) return side;
   if (call && (is_send_family(call) ||
                sp_streq(call, "method") || sp_streq(call, "public_method") || sp_streq(call, "singleton_method"))) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
@@ -2738,7 +2739,7 @@ void compute_instantiated(Compiler *c, int early) {
       continue;
     }
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *name = nt_str(nt, id, "name");
+    const char *name = call_node_own_name(nt, id);
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
     /* Marshal.load / Marshal.restore -> any class can be minted. Only from a

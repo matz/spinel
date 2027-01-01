@@ -272,10 +272,15 @@ static int masgn_to_ary_nested(Compiler *c, NodeTable *nt, int id, int value) {
   for (int side = 0; side < 2; side++) {
     const int *ts = nt_arr(nt, id, side ? "rights" : "lefts", side ? &rn : &ln);
     for (int j = 0, n = side ? rn : ln; j < n; j++) {
-      int e = side ? (rest && en - rn + j >= ln ? en - rn + j : -1) : j, tp, hold = 0;
+      int e = side ? (rest ? (en - rn > ln ? en - rn : ln) + j : -1) : j;
+      int tp, hold = 0, boxed = 0;
       els = nt_arr(nt, value, "elements", &en);
       int mi = e < 0 || e >= en || nt_kind(nt, ts[j]) != NK_MultiTargetNode ? -1
-             : cplan_typed_to_ary_held(c, infer_type(c, els[e]), ts[j], NTI_YIELDED, NULL, &hold);
+             : cplan_typed_to_ary_held(c, infer_type(c, els[e]), ts[j], NTI_YIELDED, &boxed, &hold);
+      /* Converting one element here would run before later expressions
+         and before earlier stores, including the rest target. Leave
+         conversion to the targets. A kept result still needs its temps. */
+      if ((en > 1 || side) && (mi >= 0 || boxed)) return !an_node_dropped(c, id);
       if (mi < 0 || hold || (masgn_nests(nt, ts[j]) && masgn_element_may_convert(c, id, ty_array_elem(c->scopes[mi].ret))) ||
           (tp = masgn_to_ary_call(nt, els[e])) < 0) continue;
       int *nels = sp_xmalloc(sizeof(int) * (size_t)en);

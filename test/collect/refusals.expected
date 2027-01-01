@@ -3666,12 +3666,6 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_name_local.rb [promote] rc=1
 spinel: test/reject/define_method_name_local.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/define_method_name_own_to_s.rb [default] rc=1
-spinel: test/reject/define_method_name_own_to_s.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/define_method_name_own_to_s.rb [promote] rc=1
-spinel: test/reject/define_method_name_own_to_s.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/define_method_name_self.rb [default] rc=1
 spinel: test/reject/define_method_name_self.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

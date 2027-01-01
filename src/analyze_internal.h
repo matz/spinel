@@ -2688,7 +2688,6 @@ typedef struct AnMainCaches {
 AnMainCaches *an_main_get(Compiler *c);
 int an_prog_string_name(const char *nm);
 int an_prog_symbol_name(const char *nm);
-int an_core_method_redefined(Compiler *c, const char *cls, const char *name);   /* the program gives core class cls its own #name (analyze_desugar_sce.c) */
 int prog_defines_method_named(const NodeTable *nt, const char *nm);
 int qc_written_before(const NodeTable *nt, int a, int b);
 

@@ -2358,6 +2358,11 @@ static int dmu_own_definer(const NodeTable *nt, const char *nm) {
   }
   return 0;
 }
+/* Does a define_singleton_method in a loop stay as written: the program has its own, which is given the String, or
+   its own Integer#to_s or Symbol#to_s, which may spell the name otherwise? */
+static int dmu_dsm_left(const NodeTable *nt) {
+  return dmu_own_definer(nt, "define_singleton_method") || core_method_redefined(nt, "Integer", "to_s") || core_method_redefined(nt, "Symbol", "to_s");
+}
 /* How many define_methods and define_singleton_methods node calls (outside a method of the body), each
    a name and a block literal, the form a literal name makes a method of,
    and const_sets of a name and a value, the form a literal name sets a
@@ -2389,13 +2394,11 @@ static int dmu_defines(const NodeTable *nt, int node, int want) {
       if (an != 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
       if (want & DMU_DEFINES) n = 1;
     }
-    else if (nm && sp_streq(nm, "define_singleton_method") && (want & DMU_DEFINES) && !dmu_own_definer(nt, nm)) {
+    else if (nm && sp_streq(nm, "define_singleton_method") && (want & DMU_DEFINES) && !dmu_dsm_left(nt)) {
       /* (the frame's own class method: `define_singleton_method("from_#{u}") { }`) */
       int an = 0, recv = nt_ref(nt, node, "receiver"), blk = nt_ref(nt, node, "block");
       (void)nt_call_args(nt, node, &an);
-      /* (a name that the program's own to_s spells is not known here) */
-      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
-          !core_method_redefined(nt, "Integer", "to_s") && !core_method_redefined(nt, "Symbol", "to_s")) n = 1;
+      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) n = 1;
     }
     else if (nm && sp_streq(nm, "alias_method") && (want & DMU_DEFINES)) {
       /* (the frame's own: `alias_method("convert_#{i}".to_sym, :convert_em)`) */
@@ -2578,7 +2581,7 @@ static void dmu_fold_names(Compiler *c, int node) {
   const char *fn = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   int fr = fn ? nt_ref(nt, node, "receiver") : -1;
   if (fn && ((sp_streq(fn, "define_method") && fr < 0) || sp_streq(fn, "const_set") ||
-             (sp_streq(fn, "define_singleton_method") && (fr < 0 || nt_kind(nt, fr) == NK_SelfNode) && !dmu_own_definer(nt, fn)))) {
+             (sp_streq(fn, "define_singleton_method") && (fr < 0 || nt_kind(nt, fr) == NK_SelfNode) && !dmu_dsm_left(nt)))) {
     int args = nt_ref(nt, node, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     NodeKind k = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
@@ -4483,12 +4486,6 @@ static int core_method_redefined(const NodeTable *nt, const char *cls, const cha
     if (sce_defines_in(nt, nt_ref(nt, k, "body"), name)) return 1;
   }
   return core_class_prepended(nt, cls);
-}
-int an_core_method_redefined(Compiler *c, const char *cls, const char *name) {
-  Compiler *was = sce_enter(c);
-  int r = core_method_redefined(c->nt, cls, name);
-  g_sce_c = was;
-  return r;
 }
 /* attr_each_expand's end: `call` takes a copy of each of the table's en names
    and stands in body before statement i, which keeps the loop's value r (in

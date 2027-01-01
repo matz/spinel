@@ -3007,6 +3007,8 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   if (nt->nodes[a].kind != nt->nodes[b].kind) {
     nki_retyped(nt, a, (NodeKind)nt->nodes[b].kind);
     nki_retyped(nt, b, (NodeKind)nt->nodes[a].kind);
+  } else if (nt->kind_gen && nt->nodes[a].kind >= 0 && nt->nodes[a].kind < NK__COUNT) {
+    nt->kind_gen[nt->nodes[a].kind]++;   /* (the list stands; what two of its ids hold was exchanged) */
   }
 }
 

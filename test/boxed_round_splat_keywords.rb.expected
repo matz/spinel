@@ -1,0 +1,37 @@
+3
+2
+0
+2.5
+25
+25
+20
+25
+3
+2
+0
+(5/2)
+[:r, [], {}]
+[:r, [], {half: :even}]
+[:r, [-1], {half: :down}]
+[:r, [1], {}]
+[:e, 0, nil]
+[:e, 0, :even]
+[:e, -1, :down]
+[:e, 1, nil]
+4
+{half: 1}
+ArgumentError
+wrong number of arguments (given 2, expected 1)
+ArgumentError
+wrong number of arguments (given 0, expected 1)
+ArgumentError
+wrong number of arguments (given 2, expected 0..1)
+ArgumentError
+invalid rounding mode: bad
+NoMethodError
+undefined method 'round' for an instance of String
+NoMethodError
+undefined method 'round' for nil
+3
+2
+4

@@ -25839,6 +25839,8 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   NodeTable *nt = (NodeTable *)c->nt;
   Scope *sc = comp_scope_of(c, P->id);
   int id = P->id, argc = P->argc, sp_at = P->sp_at;
+  /* (the type of the receiver as written, ahead of its hold: asked only where keywords of the builtin's own wait on it) */
+  TyKind rt = P->recv >= 0 && P->cnm && builtin_name_takes_keywords(P->cnm) && nt_argv_kwh(nt, argv, argc) >= 0 ? infer_type(c, P->recv) : TY_VOID;
   int last_run = -1;
   for (int k = 0; k < argc; k++)
     if (k == sp_at ? !P->ex_local : !splat_leaf_node(nt, argv[k]) && !kwsplat_hash_locals(c, argv[k])) last_run = k;
@@ -25896,8 +25898,12 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   P->trow = has_kwh ? kwt_arm_row(c, id, P->cnm) : -1;
   /* (File.open's and File.new's keywords stay keywords: a Hash after the path would be the mode) */
   int file_kw = P->const_own && is_open_constructor(P->cnm) && nt_str_is(nt, nt_ref(nt, id, "receiver"), "name", "File");
-  if (!P->ukw && P->trow < 0 && !file_kw && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
-      argc > 1 && has_kwh) {
+  /* (nor those of `round(*a, **k)` on a value that may be a builtin, which takes them: a method of the program's gets
+     them as the Hash any call hands it) */
+  int own_kw = builtin_name_takes_keywords(P->cnm) && !is_new_name(P->cnm) &&
+               (nt_int(nt, id, "spl_recv_typed", 0) || rt == TY_POLY || rt == TY_UNKNOWN);
+  if (!P->ukw && P->trow < 0 && !file_kw && !own_kw &&
+      (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) && argc > 1 && has_kwh) {
     snprintf(P->knm, sizeof P->knm, "__splk%s", comp_node_tag(c, id));
     int ar = splat_operand_read(c, nt, P->anm, P->adepth, P->aview);
     int kv = nt_clone_subtree(nt, fargs[argc - 1]);
@@ -26189,11 +26195,17 @@ int splat_name_aliased(const Compiler *c, const char *nm) {
      target.equal?(Own) || target.is_a?(Bag) ? target.any?(*args, &block) : target.any?(*args, &block)
 
    the second marked to be split by its count (splat_disp_widen_user_scopes), and answered. -1 if not split. */
+/* Does call id to nm bring `**` keywords the builtin of the name takes (`round(*a, **k)`), for each count's call to hand
+   on? Written ones behind the lone splat are the boxed dispatch's own (spread_written_keywords). */
+static int splat_hands_keywords(const NodeTable *nt, int id, const char *nm) {
+  return nm && builtin_name_takes_keywords(nm) && spread_written_keywords(nt, id) < 0;
+}
 #define SPLAT_REST_OWNERS 16
 static int splat_rest_owner_split(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), kw = splat_sole_kwrest(c, id);
   const char *nm = nt_str(nt, id, "name");
+  if (kw != -2 && splat_hands_keywords(nt, id, nm)) kw = -2;
   if (kw == -1) return -1;
   /* (a dynamic send's arm is met before its receiver is typed) */
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
@@ -26361,7 +26373,7 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
     return 1;
   }
   int whole = !splat_disp_widen_user_scopes(c, &P);
-  if (whole || (P.npass && splat_sole_kwrest(c, id) != -2)) {
+  if (whole || (P.npass && splat_sole_kwrest(c, id) != -2 && !splat_hands_keywords(nt, id, P.cnm))) {
     if (whole) {
       /* (only where the call would then be split) */
       SplatDispPlan Q;
@@ -26757,10 +26769,12 @@ int nt_recv_self_class(const NodeTable *nt, int r) {
 static void splat_wait_typed(Compiler *c, int id, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
-  /* (a call whose keywords may be none is parted by them first, but for the names of splat_builtin_arity) */
+  /* (a call whose keywords may be none is parted by them first, but for the names of splat_builtin_arity and a name whose
+     builtin takes keywords itself, `round(half: :even)`, which each count's call hands on) */
   int kwh = nt_argv_kwh(nt, argv, argc);
   if (nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) && !nt_int(nt, id, "spl_typed_wait", 0) &&
-      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && (kwh < 0 || nt_int(nt, id, "spl_kw_kept", 0) || kwh_never_empty(nt, kwh)))))
+      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && (kwh < 0 || nt_int(nt, id, "spl_kw_kept", 0) || kwh_never_empty(nt, kwh) ||
+                                                                                builtin_name_takes_keywords(name)))))
     nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? SPL_WAIT_BUILTIN : SPL_WAIT_CONCRETE_BUILTIN);
 }
 

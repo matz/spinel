@@ -386,6 +386,29 @@ static int ct_cvar_set_here(const CtEnv *e, const char *name) {
   for (int i = 0; i < e->ncvs; i++) if (!strcmp(e->cvs[i], name)) return 1;
   return 0;
 }
+/* Is value v an instance of the core class or module that constant node cn names (*exact: of that class itself)? -1
+   where the run does not know. */
+static int ct_is_instance(const NodeTable *nt, CtEnv *e, Mv v, int cn, int eqq, int *exact) {
+  static const char *const CLASSES[] = { "Array", "FalseClass", "Float", "Hash", "Integer", "Module", "NilClass", "Numeric", "Proc",
+    "Range", "Regexp", "String", "Symbol", "Class", "TrueClass", NULL };
+  const char *of = ct_class_of(v), *n = cn >= 0 && nt_kind(nt, cn) == NK_ConstantReadNode ? nt_str(nt, cn, "name") : NULL;
+  if (!of || !n || !e->self_core_class || !e->self_core_class(e->host, cn, eqq)) return -1;
+  /* (the run gave the class a constant of the name: `const_set(k, 1)`, k the name, or a text that holds it) */
+  for (int i = 0; i < e->nfx; i++)
+    if ((e->fx[i].k == CT_FX_CONST_SET && !strcmp(e->fx[i].name, n)) || (e->fx[i].k == CT_FX_EVAL && strstr(e->fx[i].name, n))) return -1;
+  *exact = !strcmp(n, of);
+  if (*exact || !strcmp(n, "Object") || !strcmp(n, "BasicObject")) return 1;
+  if (!strcmp(n, "Numeric")) return v.k == MV_INT || v.k == MV_FLT;
+  if (!strcmp(n, "Enumerable")) return v.k == MV_ARR || v.k == MV_HASH ? 1 : -1;   /* (a reopened class may include it) */
+  if (!strcmp(n, "Comparable")) return v.k == MV_INT || v.k == MV_FLT || v.k == MV_STR || v.k == MV_SYM ? 1 : -1;
+  for (int i = 0; CLASSES[i]; i++) if (!strcmp(n, CLASSES[i])) return 0;
+  return -1;
+}
+/* the class whose === a core class's or module's constant node cn runs */
+static const char *ct_eqq_owner(const NodeTable *nt, int cn) {
+  const char *n = nt_str(nt, cn, "name");
+  return n && (!strcmp(n, "Comparable") || !strcmp(n, "Enumerable")) ? "Module" : "Class";
+}
 /* the class variable name argument node spells, or NULL */
 static const char *ct_cvar_name(const NodeTable *nt, CtEnv *e, int node, Mv *m) {
   if (!ct_value(nt, e, node, m) || (m->k != MV_STR && m->k != MV_SYM) || strlen(m->s) != m->slen ||
@@ -687,6 +710,29 @@ int ct_fx_may_define(const NodeTable *nt, CtEnv *e, const CtFx *f) {
   return f->k != CT_FX_RESIDUAL || !(ct_store_only(nt, e, f->site) || ct_output_only(nt, e, f->site));
 }
 
+/* `__method__`, and what tells a value's class: `v.is_a?(Symbol)`, `Symbol === v`. -1 for another call. */
+static int ct_class_value(const NodeTable *nt, CtEnv *e, int call, const char *name, int rv, int argc, const int *av, CtVal *out) {
+  int self = rv < 0 || nt_kind(nt, rv) == NK_SelfNode;
+  if (rv < 0 && argc == 0 && !strcmp(name, "__method__")) {   /* the macro's own name, an alias's call too */
+    const char *dn = e->depth > 0 && e->frames[e->frame].def >= 0 ? nt_str(nt, e->frames[e->frame].def, "name") : NULL;
+    if (!dn || !ct_self_core(nt, e, call, name)) return 0;
+    memset(out, 0, sizeof *out);
+    out->mv = mv_str(dn, strlen(dn), MV_SYM);
+    return 1;
+  }
+  if (self) return -1;
+  int isa = !strcmp(name, "is_a?") || !strcmp(name, "kind_of?"), inst = !strcmp(name, "instance_of?");
+  int eqq = !strcmp(name, "===") && nt_kind(nt, rv) == NK_ConstantReadNode;
+  if (argc == 1 && (isa || inst || eqq)) {
+    Mv v;
+    int exact = 0, is = ct_value(nt, e, eqq ? av[0] : rv, &v) ? ct_is_instance(nt, e, v, eqq ? rv : av[0], eqq, &exact) : -1;
+    if (is < 0) return eqq ? -1 : 0;
+    ct_env_ran(e, eqq ? ct_eqq_owner(nt, rv) : ct_class_of(v), name);
+    return ct_truth(out, inst ? exact : is);
+  }
+  return -1;
+}
+
 static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
   const char *name = nt_str(nt, call, "name");
   int rv = nt_ref(nt, call, "receiver"), argc = 0;
@@ -697,6 +743,10 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
       ct_env_relied(e, name);
       return ct_macro_value(nt, e, call, def, out);
     }
+  }
+  if (name && nt_ref(nt, call, "block") < 0) {
+    int k = ct_class_value(nt, e, call, name, rv, argc, av, out);
+    if (k >= 0) return k;
   }
   if (e->more && name) {
     int k = ct_more_value(nt, e, call, name, rv, argc, av, out);
@@ -711,7 +761,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     for (int i = e->nfx - 1; i >= 0; i--) {
       const CtFx *f = &e->fx[i];
       if (f->k == CT_FX_DEFINE_METHOD && f->sg && !strcmp(f->name, m.s)) return ct_truth(out, 1);
-      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names) ||
+      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names && !f->nfold) ||
           (f->k == CT_FX_ATTR && f->sg)) return 0;
     }
     int r = e->self_responds(e->host, m.s);
@@ -724,7 +774,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     if (!ct_value(nt, e, av[0], &m) || (m.k != MV_SYM && m.k != MV_STR)) return 0;
     for (int i = e->nfx - 1; i >= 0; i--) {
       const CtFx *f = &e->fx[i];
-      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names)) return 0;
+      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names && !f->nfold)) return 0;
       if (f->under) return 0;
       if (f->sg || (f->k != CT_FX_DEFINE_METHOD && f->k != CT_FX_ATTR)) continue;
       /* (a name a visibility word or an alias takes: not told here) */
@@ -1004,6 +1054,8 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
 
 /* does `when` value w match v */
 static int ct_when_matches(const NodeTable *nt, CtEnv *e, int w, Mv v, int *hit) {
+  int exact, is = ct_is_instance(nt, e, v, w, 1, &exact);
+  if (is >= 0) { ct_env_ran(e, ct_eqq_owner(nt, w), "==="); *hit = is; return 1; }
   if (mv_holds_float(v)) return 0;
   if (nt_kind(nt, w) == NK_RangeNode) {
     Mv lo, hi;
@@ -1014,7 +1066,7 @@ static int ct_when_matches(const NodeTable *nt, CtEnv *e, int w, Mv v, int *hit)
     return 1;
   }
   Mv wv;
-  if (!ct_value(nt, e, w, &wv) || (wv.k != MV_INT && wv.k != MV_STR && wv.k != MV_SYM)) return 0;
+  if (!ct_value(nt, e, w, &wv) || (wv.k != MV_INT && wv.k != MV_STR && wv.k != MV_SYM && wv.k != MV_NIL)) return 0;
   ct_env_ran(e, ct_class_of(wv), "===");
   *hit = mv_eq(v, wv);
   return 1;
@@ -2351,6 +2403,17 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
       f->val = v;
       ct_fold_name(f, ct_args(nt, nt_ref(nt, n, "value"), &argc)[0], mn.s);
       ct_fx_snap(e, f);
+      return ct_env_write(e, nm, v, n);
+    }
+    /* (in a loop's block, `old = instance_method(n)`: each round takes a method of its own, which a hidden local holds) */
+    if (e->more && e->blk && nt_int(nt, n, "depth", 0) == 0 && ct_self_instance_method(nt, e, nt_ref(nt, n, "value"), &mn)) {
+      CtFx *f = ct_fx(e, CT_FX_CODE, n);
+      int argc = 0;
+      f->block = nt_ref(nt, n, "value");
+      f->cls = ++e->ntmp;
+      ct_fold_name(f, ct_args(nt, f->block, &argc)[0], mn.s);
+      memset(&v, 0, sizeof v);
+      v.mv = mv_nil(); v.mv.k = MV_REF; v.mv.i = -(long long)f->cls;
       return ct_env_write(e, nm, v, n);
     }
     /* (the call's block, under another name: `conv ||= ->(v) { v }` moves the parameter to a local of its own) */

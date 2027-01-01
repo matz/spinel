@@ -52311,7 +52311,8 @@ static int bx_ver_def(const NodeTable *nt, int v) {
    nested reopen whose anchor (xanchor) is `top`, at its place in the body.
    `class Integer; class ::Integer; def m = 1; end; def m = 2; end` makes
    the inner `m`, then the outer one, and the outer one is the method. */
-typedef struct { int *def, *cls, n, cap; unsigned char *file_done; int nfile; const char **home; } BxSeq;
+typedef struct { const char *name; int shadowed; } BxHome;
+typedef struct { int *def, *cls, n, cap; unsigned char *file_done; int nfile; BxHome *home; } BxSeq;
 static void bx_seq_push(BxSeq *q, int def, int cls) {
   if (q->n >= q->cap) {
     q->cap = q->cap > 0 ? q->cap * 2 : 16;
@@ -52319,7 +52320,7 @@ static void bx_seq_push(BxSeq *q, int def, int cls) {
     q->cls = (int *)sp_xrealloc(q->cls, sizeof(int) * (size_t)q->cap);
     q->home = sp_xrealloc(q->home, sizeof(*q->home) * (size_t)q->cap);
   }
-  q->def[q->n] = def; q->cls[q->n] = cls; q->home[q->n++] = NULL;
+  q->def[q->n] = def; q->cls[q->n] = cls; q->home[q->n++] = (BxHome){0};
 }
 static void bx_seq_walk(const NodeTable *nt, const int *xanchor, int xcount, int top, int own_top,
                         int n, int cur, BxSeq *q) {
@@ -52363,23 +52364,27 @@ static void bx_seq_walk(const NodeTable *nt, const int *xanchor, int xcount, int
 
 /* Can a copy outside the defining body account for each bare constant?
    For an included method, keep the direct writes preceding the def. */
-static int bx_const_reads_ok(const NodeTable *nt, int id, const ANameHash *writes) {
+static int bx_const_reads_ok(const NodeTable *nt, int id, const ANameHash *writes, const char *home) {
   if (id < 0 || id >= nt->count) return 1;
   if (nt_kind(nt, id) == NK_ConstantReadNode)
-    return writes && !nt_int(nt, id, "root_anchored", 0) && anh_has(writes, nt_str(nt, id, "name"));
+    return (home && sp_streq(home, nt_str(nt, id, "name"))) ||
+           (writes && !nt_int(nt, id, "root_anchored", 0) && anh_has(writes, nt_str(nt, id, "name")));
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
-    if (!bx_const_reads_ok(nt, ch, writes)) return 0;
+    if (!bx_const_reads_ok(nt, ch, writes, home)) return 0;
   return 1;
 }
 
-static void bx_qualify_consts(NodeTable *nt, int clone, const char *home) {
+static void bx_qualify_consts(NodeTable *nt, int clone, BxHome home) {
   int n = 0;
   int *ids = nt_subtree_ids(nt, &clone, 1, &n);
   for (int i = 0; i < n; i++) {
     int id = ids[i];
     if (nt_kind(nt, id) != NK_ConstantReadNode) continue;
-    int path = incl_const_path_node(nt, id, home);
+    /* A top-level module can name itself to call its module functions.
+       Only constants defined inside it need the lexical prefix. */
+    if ((!home.shadowed || nt_int(nt, id, "root_anchored", 0)) && sp_streq(home.name, nt_str(nt, id, "name"))) continue;
+    int path = incl_const_path_node(nt, id, home.name);
     nt_node_set_type(nt, id, "ConstantPathNode");
     nt_node_set_ref(nt, id, "parent", path);
     nt_node_set_int(nt, id, "lexical_read", 1);
@@ -52657,8 +52662,8 @@ static void bx_group_defs(const NodeTable *nt, const int *parent, const ScgQual 
       }
       if (nt_kind(nt, bb[k]) == NK_DefNode) {
         bx_seq_push(out, bb[k], cls);
-        if (writes.n && incl_const_path_ok(q->qn[x]) && bx_const_reads_ok(nt, bb[k], &writes))
-          out->home[out->n - 1] = q->qn[x];
+        if (incl_const_path_ok(q->qn[x]) && bx_const_reads_ok(nt, bb[k], &writes, q->qn[x]))
+          out->home[out->n - 1] = (BxHome){q->qn[x], anh_has(&writes, q->qn[x])};
         continue;
       }
       int *arms = NULL, na = 0;
@@ -52686,7 +52691,7 @@ static void bx_include_defs(NodeTable *nt, int cls, const int *bb, int bn, ScgQu
 }
 
 static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def, int ocls,
-                                  int xcount, const unsigned char *xnest, int included, const char *home) {
+                                  int xcount, const unsigned char *xnest, int included, BxHome home) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ocp = nt_ref(nt, ocls, "constant_path");
   const char *mn = ocp >= 0 ? key_name(c, ocp) : nt_str(nt, ocls, "name");
@@ -52717,7 +52722,7 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
      `module Scope; TOKEN = :nested; class ::Integer; def token = TOKEN` reads
      Scope::TOKEN, and the copy would read the top-level TOKEN. It stands the
      name down as below, and a call on a Bignum is refused. */
-  if (!home && (included || (ocls < xcount && xnest[ocls])) && !bx_const_reads_ok(nt, def, NULL)) shape_ok = 0;
+  if (!home.name && (included || (ocls < xcount && xnest[ocls])) && !bx_const_reads_ok(nt, def, NULL, NULL)) shape_ok = 0;
   if (included && (nt_subtree_has_kind(nt, def, NK_SuperNode) ||
                    nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode))) shape_ok = 0;
   /* An included method becomes available after both its definition
@@ -52749,7 +52754,7 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
   }
   int clone = nt_clone_subtree(nt, def);
   if (clone < 0) return 0;
-  if (home) bx_qualify_consts(nt, clone, home);
+  if (home.name) bx_qualify_consts(nt, clone, home);
   /* (the def it copies, which stands at a point of the program:
      desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
   nt_node_set_int(nt, clone, "bx_orig_def", origin + 1);

@@ -118,3 +118,23 @@ def write_f(h, k)
 end
 t { write_f({ 1 => 2 }, 1) }
 t { write_f({ 1 => 9 }, 1) }
+
+# the left side of an `&&` is the value when it is false or nil
+def and_f(h, k, f) = h.fetch(k) { f && raise("and") }
+def and_w(h, k, f) = h.fetch(k) { f and raise("and") }
+def and_n(h, k, f) = h.fetch(k) { f ? (f && nil && raise("n")) : (f && raise("m")) }
+def and_a(a, i, f) = a.fetch(i) { f && raise("arr") }
+def and_s(h, k, f) = h.fetch(k) { f && raise("str") }
+def and_r(h, k, f) = h.fetch(k) { f && (return 77) }
+def or_f(h, k, f) = h.fetch(k) { f || raise("or") }
+[false, nil, true].each do |f|
+  [1, 9].each do |k|
+    t { and_f({ 1 => 2 }, k, f) }
+    t { and_w({ 1 => 2 }, k, f) }
+    t { and_n({ 1 => 2 }, k, f) }
+    t { and_a([4, 5], k, f) }
+    t { and_s({ 1 => "a" }, k, f) }
+    t { and_r({ 1 => 2 }, k, f) }
+    t { or_f({ 1 => 2 }, k, f) }
+  end
+end

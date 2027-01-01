@@ -590,7 +590,7 @@ int miss_block_gives_no_value(Compiler *c, int blk) {
   int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
   if (body < 0 || nt_subtree_has_kind(nt, body, NK_NextNode) || nt_subtree_has_kind(nt, body, NK_BreakNode)) return 0;
   ValueComes v = { c, nt_is_block_kind(nt_kind(nt, for_frame_of(nt, comp_parent_map(c), blk))) };
-  return !for_each_value_position(nt, body, VPS_ALL, value_comes_leaf, &v);
+  return !for_each_value_position(nt, body, VP_AND_LEFT | VPS_ALL, value_comes_leaf, &v);
 }
 
 /* The value a merge / merge! / update call's conflict block answers (its

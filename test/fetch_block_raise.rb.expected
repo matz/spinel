@@ -58,3 +58,45 @@ RuntimeError: inner
 RuntimeError: deep
 2
 "str"
+2
+2
+2
+5
+"a"
+2
+2
+false
+false
+false
+false
+false
+false
+RuntimeError: or
+2
+2
+2
+5
+"a"
+2
+2
+nil
+nil
+nil
+nil
+nil
+nil
+RuntimeError: or
+2
+2
+2
+5
+"a"
+2
+2
+RuntimeError: and
+RuntimeError: and
+nil
+RuntimeError: arr
+RuntimeError: str
+77
+true

@@ -9176,10 +9176,9 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
    that local's poly-array C expression into `buf` and 1, or 0 if `splat` is not
    an anonymous forward. */
 int emit_anon_rest_ref(Compiler *c, int splat, Buf *buf) {
-  if (nt_ref(c->nt, splat, "expression") >= 0) return 0;
-  Scope *sc = comp_scope_of(c, splat);
-  if (!sc || sc->rest_idx < 0 || sc->rest_idx >= sc->nparams) return 0;
-  buf_printf(buf, "lv_%s", rename_local(sc->pnames[sc->rest_idx]));
+  const char *nm = anon_rest_param_name(c, splat);
+  if (!nm) return 0;
+  buf_printf(buf, "lv_%s", rename_local(nm));
   return 1;
 }
 
@@ -9199,183 +9198,9 @@ static TyKind anon_kwrest_type(Compiler *c, int node) {
   return kwrest_any_key(c, comp_scope_of(c, node)) ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
 }
 
-static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh);
-
-/* Set while inference asks for a layout (arg_layout_untyped): it types the
-   parameters from it, so their types are not settled and are not asked. */
-static int layout_untyped;
-
-/* The parameter index a collapsed keyword hash fills, or -1 when none does.
-   Ruby passes a braceless `f(k: 1)` as one more positional argument when the
-   callee declares no keyword parameter that takes a key -- `def f(opts)` and
-   `def f(opts = {})` alike -- so it lands where that argument binds: a
-   required parameter after the optionals before any optional (#4877). The slot has to be able to hold
-   a hash, so a concretely-typed one (an int param bound elsewhere) declines
-   and the rest takes it instead. Inference, which gives the slot its type,
-   asks without it (arg_layout_untyped).
-
-   The poly dispatch asked none of this: its arms matched keywords by name
-   only, so an optional positional silently kept its default and a required one
-   made the arm look like an arity mismatch, dropping it from the switch
-   entirely (#4030). */
-int kwh_positional_slot(Compiler *c, Scope *m, int kwh, int pos_argc) {
-  if (kwh < 0 || !m || m->kwrest_idx >= 0) return -1;
-  if (kwh_consumed_by_kwparam(c, m, kwh)) return -1;
-  int slot = kwh_arg_param(c, m, pos_argc);
-  if (slot < 0 || slot == m->rest_idx) return -1;
-  const char *pn = m->pnames ? m->pnames[slot] : NULL;
-  if (!pn || callee_param_is_declared_kwarg(c, m, pn)) return -1;
-  LocalVar *p = scope_local(m, pn);
-  TyKind pt = p ? p->type : TY_UNKNOWN;
-  if (!layout_untyped && !ty_is_hash(pt) && pt != TY_POLY) return -1;
-  return slot;
-}
-
-/* The parameter a keyword hash binds as one more positional argument after
-   `pos_argc` others, or -1. It is the last of pos_argc + 1 arguments, bound the
-   way arg_slot_for_param binds any argument: the required parameters are
-   funded first, so with a leading optional `def h(a = {}, c); h(k: 9)` binds
-   `c` and leaves `a` at its default. Answering parameter pos_argc gave `a` the
-   hash and `c` nothing. Blind to parameter types: kwh_positional_slot adds
-   whether the parameter can hold the hash, and inference asks here to type it.
-   Past a *rest the last argument is the last post's however many came before
-   it: `def f(*r, z); f(1, k: 9)` binds z the hash and r `[1]`, where asking
-   arg_slot_for_param -- which leaves the posts to its callers -- gave the hash
-   to the rest and z the 1. */
-int kwh_arg_param(Compiler *c, Scope *m, int pos_argc) {
-  if (m && m->rest_idx >= 0 && m->npost_rest > 0 && pos_argc >= 0)
-    return m->rest_idx + m->npost_rest;
-  if (!m || pos_argc < 0 || pos_argc >= m->nparams) return -1;
-  for (int i = 0; i < m->nparams; i++)
-    if (arg_slot_for_param(c, m, i, pos_argc + 1) == pos_argc) return i;
-  return -1;
-}
-
-/* Ruby packs a keyword hash no parameter consumed into the *rest as one
-   positional hash. Returns the hash node to append, or -1: -1 when there is no
-   keyword hash, when a **kwrest will take it, or when some declared keyword
-   parameter binds one of its keys.
-
-   One function because the rule had to be written three times before it was
-   right in all of them -- #3503 was it missing from the dispatch path after
-   the direct one had it, and #3528 was it missing from the poly-dispatch arm
-   after both. A call path that packs a rest asks here rather than
-   reimplementing the test. */
-int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
-  /* A callee taking keywords takes the hash as keywords whatever its keys,
-     a `**h` (named or anonymous) included, which has none to find by name;
-     a `**nil` one binds it nowhere. */
-  if (kwh < 0 || !m || kwh_consumed_by_kwparam(c, m, kwh)) return -1;
-  /* a `...` forwarder binds a key by name to the parameter synthesized for it */
-  for (int i = 0; i < m->nparams; i++)
-    if (m->pnames[i] && callee_has_kwarg(c, m, m->pnames[i]) &&
-        kwh_lookup(c->nt, kwh, m->pnames[i]) >= 0) return -1;
-  /* Ruby funds POSITIONAL parameters before the rest, so a hash that collapses
-     into an unfilled positional slot never reaches the rest as well. Both took
-     it: `def f(condition = nil, *args); f(k: 1)` gave args `[{k: 1}]` where
-     Ruby leaves it empty (found while fixing #4030). */
-  if (kwh_positional_slot(c, m, kwh, pos_argc) >= 0) return -1;
-  return kwh;
-}
-
-/* Is a parameter's name the compiler's own, `__...`? The program's
-   anonymous `*` and `**` are named `__anon_...` (collect_def_params), and
-   they are its parameters, judged as the named ones are. */
-static int param_synthesized(const char *name) {
-  /* (`def m((a, b))`: the list `__destr_N` stands for is one positional of the program's, as a name is) */
-  return name[0] == '_' && name[1] == '_' && strncmp(name, "__anon_", 7) != 0 && strncmp(name, "__destr_", 8) != 0;
-}
-/* See codegen_internal.h. */
-int node_from_source(Compiler *c, int id) {
-  for (int hop = 0; id >= c->parsed_nodes && hop < 64; hop++) id = nt_clone_source(c->nt, id);
-  return id >= 0 && id < c->parsed_nodes;
-}
-int scope_param_synthesized(Compiler *c, const Scope *m, int i) {
-  static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
-  if (!param_synthesized(m->pnames[i])) return 0;
-  int pn = scope_params_node(c, (int)(m - c->scopes));
-  for (int l = 0; pn >= 0 && l < 4; l++) {
-    int n = 0;
-    const int *ps = nt_arr(c->nt, pn, lists[l], &n);
-    for (int k = 0; k < n; k++) {
-      const char *nm = nt_str(c->nt, ps[k], "name");
-      if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, ps[k]);
-    }
-  }
-  for (int l = 0; pn >= 0 && l < 2; l++) {
-    int r = nt_ref(c->nt, pn, l ? "keyword_rest" : "rest");
-    const char *nm = r >= 0 ? nt_str(c->nt, r, "name") : NULL;
-    if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, r);
-  }
-  return 1;
-}
-
-/* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
-   `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
-   callers' arguments (arity_unjudged). */
-static int arity_recv_slot(Compiler *c, const Scope *m);
-int params_synthesized(Compiler *c, const Scope *m) {
-  /* (a def a run-time condition chooses is called through its dispatcher, whose `__cond0, ...` are the callers'
-     positionals, passed on to whichever def the condition picked: disp_def_build) */
-  if (m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_DISPATCH)) return 0;
-  /* (an Enumerable copy's receiver slot is the call's receiver, judged as a
-     required positional: arity_recv_slot) */
-  int rs = arity_recv_slot(c, m);
-  for (int i = rs; i < m->nparams && !m->super_behind; i++)
-    if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || scope_param_synthesized(c, m, i))) return 1;
-  return 0;
-}
-/* The arguments a *rest and its posts are laid out over: the positionals,
-   and the keyword hash too when it binds as the last post, which in argv it
-   follows at argv[pos_argc]. The rest stops npost_rest short of this and
-   each post counts back from it. */
-int rest_bind_argc(Compiler *c, Scope *m, int kwh, int pos_argc) {
-  int slot = kwh_positional_slot(c, m, kwh, pos_argc);
-  return pos_argc + (m && m->rest_idx >= 0 && slot > m->rest_idx);
-}
-
-/* A keyword hash of `**` spreads alone that binds positionally is one
-   argument when the run time finds it non-empty and none when it is empty:
-   `f(1, **h)` is `f(1)` for an empty h, so `def f(a, b = nil)` keeps b's
-   default, `def g(a, b)` is short an argument and `def p(*r, z)` gives z
-   the 1. Its parameters bind by a count only the run time knows, from all
-   the arguments gathered (emit_splat_gather), for a parameter list with
-   none synthesized. `def hh(a = 5, c)` and `def pd(a, b = a)` bind from it
-   too: `hh(1, **h)` is `[5, 1]` and `pd(1, **h)` `[1, 1]` for an empty h,
-   where they kept the old binding and took the `{}`. So does one no
-   parameter is left for, which the gather's count refuses when it holds a
-   key (`g(1, 2, **h)` on `def g(a, b)`), and one after a splat, whose count
-   is the run time's too (`f(*[], 1, **h)` on `def f(a = nil, b)` binds b
-   the hash). The rest alone takes such a hash at its tail (rest_kwh_tail),
-   which tests the length itself, unless a splat spreads ahead of it. */
-int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
-  if (!m || !kwh_only_spreads(c->nt, kwh) || m->cs_synth) return 0;
-  if (kwh_positional_slot(c, m, kwh, pos_argc) < 0) {
-    int spl = nt_argv_has_splat(c->nt, argv, pos_argc);
-    if (kwh_consumed_by_kwparam(c, m, kwh) ||
-        !(spl || (m->rest_idx < 0 && kwh_arg_param(c, m, pos_argc) < 0))) return 0;
-  }
-  if (params_synthesized(c, m)) return 0;
-  return 1;
-}
-
-/* Did a declared keyword parameter take one of this hash's keys? If so the
-   hash was keywords, not a positional argument, and handing it to a poly or
-   hash-typed positional binds it a second time (#3525). One function because
-   the options-hash collapse is written in two call paths. */
-static KwhRole kw_role(Compiler *c, const Scope *m, int kwh, int declares);
-static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh) {
-  if (kwh < 0 || !m) return 0;
-  /* What the hash is, is the plan's (kw_plan): keywords for a callee that
-     takes any -- a `**kwrest` takes every one, so `def f(a = nil, **kw);
-     f(k: 1)` bound the hash to `a` as well (#3808), and a declared keyword
-     takes a `**h` with no key to match by name, which bound `f(1, **h)`
-     against `def f(a, b = 5, k: 1)` to b as well -- and nothing a `**nil`
-     callee binds: holding a key the call is refused. */
-  KwhRole role = kw_role(c, m, kwh, callee_declares_kwargs(c, m));
-  return role == KWH_KEYWORDS || role == KWH_REFUSED;
-}
+/* kwh_positional_slot, kwh_arg_param, rest_kwh_tail, node_from_source,
+   scope_param_synthesized, params_synthesized, rest_bind_argc, kwh_gathers
+   are defined in param_layout.c. */
 
 /* Pack argv[from..pos_argc) into a rest Array, with `kwh` (an unconsumed
    keyword hash that degrades to one positional hash argument) as the
@@ -9886,87 +9711,14 @@ int emit_kwh_spread_arg(Compiler *c, int kwh, Buf *b) {
   return any;
 }
 
-/* The class a `**` operand of the settled kind `t` names in CRuby's
-   TypeError, or NULL when it may convert: a Hash is itself, nil carries no
-   keywords, an object that defines #to_hash was already rewritten to call
-   it (desugar_to_hash_splat) and one with method_missing may still answer
-   it, and a boxed value is only known at run time. true and false raise
-   too, but CRuby names the value, which only their boxed check knows
-   (kw_splat_checked_boxed). */
-static const char *kw_splat_bad_cls(Compiler *c, TyKind t) {
-  if (ty_is_hash(t) || t == TY_NIL) return NULL;
-  if (t == TY_BOOL) return "true or false";
-  /* a Class or Module value has no #to_hash; it may be nil, which its
-     boxed check tells apart (kw_splat_operand_nilable) and which names a
-     Module as one */
-  if (t == TY_CLASS) return "Class";
-  /* conv_cls_name_of leaves these to the numeric slots, which convert them */
-  if (t == TY_RATIONAL) return "Rational";
-  if (t == TY_COMPLEX) return "Complex";
-  if (ty_is_object(t) && (ty_object_class(t) < 0 ||
-      comp_name_responder(c, ty_object_class(t), "method_missing", 0) >= 0)) return NULL;
-  return conv_cls_name_of(c, t);
-}
-
-/* May a boxed user object the conversion finds no #to_hash for answer one
-   anyway? Only when some class of the program defines method_missing;
-   otherwise its conversion is a TypeError as surely as a builtin's. A
-   class's own #to_hash is called through the bridge (sp_kw_splat_conv). */
-int kw_splat_user_may_convert(Compiler *c) {
-  return comp_name_answered(c, "method_missing", 0);
-}
-
 /* Either hook in sp_kw_splat_conv can replace even a borrowed operand
    with a fresh Hash. Use the same class hook test as the dispatcher. */
 static int kw_splat_user_to_hash(Compiler *c) {
   return comp_name_answered(c, "to_hash", 0) || prog_has_cls_user_display(c, "to_hash");
 }
 
-/* Can the `**` operand `node`, of the settled kind `t`, be nil at run time? */
-static int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {
-  switch (nt_kind(c->nt, node)) {
-    case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
-    case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode:
-    case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_ArrayNode:
-    case NK_HashNode: case NK_RangeNode: case NK_RegularExpressionNode: case NK_LambdaNode:
-    case NK_TrueNode: case NK_FalseNode:
-      return 0;   /* a literal is never nil */
-    case NK_CallNode: {
-      /* nor is the object `Foo.new` builds, short of a `def self.new` */
-      const char *cn = nt_str(c->nt, node, "name");
-      int rcv = nt_ref(c->nt, node, "receiver");
-      if (cn && is_new_name(cn) && rcv >= 0 &&
-          (nt_is_const_ref_kind(nt_kind(c->nt, rcv)))) {
-        int ci = const_node_class_index(c, rcv);
-        if (ci >= 0 && cplan_user_new(c, node, ci) < 0) return 0;
-      }
-      break;
-    }
-    default: break;
-  }
-  /* the reading emit_boxed boxes a scalar by: its nil beside the value
-     where the value is nilable */
-  if (t == TY_INT)
-    return repr_has_opt(c, node) || box_nullable_arg(c, node) ||
-           nt_kind(c->nt, node) == NK_InstanceVariableReadNode;
-  if (t == TY_FLOAT) return repr_has_opt(c, node) || box_nullable_arg(c, node);
-  /* a Class value holds nil as SP_CLASS_NIL (`BasicObject.superclass`),
-     which it boxes as nil (sp_box_class) */
-  if (t == TY_CLASS) return 1;
-  return needs_root(t);   /* a pointer-backed kind holds nil as NULL */
-}
-
-/* See codegen_internal.h. */
-int kw_splat_checked_boxed(Compiler *c, int node) {
-  TyKind t = repr_as_ty(c, node);
-  return t == TY_BOOL || (kw_splat_bad_cls(c, t) && kw_splat_operand_nilable(c, node, t));
-}
-
-/* See codegen_internal.h. */
-int kw_splat_raises(Compiler *c, int node) {
-  TyKind t = repr_as_ty(c, node);
-  return t == TY_BOOL || (kw_splat_bad_cls(c, t) && !kw_splat_operand_nilable(c, node, t));
-}
+/* kw_splat_operand_nilable, kw_splat_checked_boxed, and kw_splat_raises are
+   defined in call_plan.c. */
 
 /* A `**` operand of a kind kw_splat_bad_cls names, evaluated into g_pre where
    it stands: the TypeError raised outright, or, when the operand may be nil
@@ -10032,63 +9784,7 @@ void emit_kw_splat_operand_inline(Compiler *c, int node, Buf *b) {
   if (cn) buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Hash\"); ", cn);
 }
 
-/* A keyword key that is an expression (`f(key(1) => v)`), not a literal
-   Symbol or String: what it names is known only when it has run. */
-static int kw_key_computed(const NodeTable *nt, int key) {
-  return nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode;
-}
-
-/* A quoted keyword can contain a NUL. Compare the same bytes the
-   symbol emitter interns, including those after the first NUL. */
-static int kw_same_literal(const NodeTable *nt, int a, int b, const char *field) {
-  if (!field || nt_kind(nt, a) != nt_kind(nt, b)) return 0;
-  const char *x = nt_str(nt, a, field), *y = nt_str(nt, b, field);
-  size_t len = nt_str_len(nt, a, field);
-  return x && y && nt_str_len(nt, b, field) == len && !memcmp(x, y, len);
-}
-
-/* See codegen_internal.h. */
-int kwh_sources_overlap(const NodeTable *nt, int kwh) {
-  if (kwh < 0) return 0;
-  int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
-  /* a computed key's name is the run time's: it may name any keyword, so
-     every source binds from one hash built in order -- wherever it stands,
-     a String key ahead of it included */
-  for (int e = 0; e < en; e++)
-    if (nt_kind(nt, el[e]) == NK_AssocNode && kw_key_computed(nt, nt_ref(nt, el[e], "key"))) return 1;
-  int nsplat = 0, lit = 0, merge = 0;
-  for (int e = 0; e < en; e++) {
-    if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
-      if (nsplat++ || lit) merge = 1;
-      continue;
-    }
-    /* a String key is a literal too: ahead of a `**` it lets a Symbol key
-       beside it be overridden (`k1: 3, "s" => 4, **{k1: 5}` binds k1 5,
-       where giving up on the String bound the 3) */
-    int key = nt_ref(nt, el[e], "key");
-    if (key < 0) return 0;
-    lit = 1;
-    /* a String key's text is its "content"; a key of neither kind has no
-       text to compare */
-    const char *field = nt_kind(nt, key) == NK_SymbolNode ? "value" :
-                        nt_kind(nt, key) == NK_StringNode ? "content" : NULL;
-    for (int e2 = 0; e2 < e && !merge && field; e2++)
-      if (nt_kind(nt, el[e2]) == NK_AssocNode && kw_same_literal(nt, key, nt_ref(nt, el[e2], "key"), field)) merge = 1;
-  }
-  return merge;
-}
-
-/* See codegen_internal.h. */
-int kwh_elem_dropped(const NodeTable *nt, int kwh, int e) {
-  if (kwh < 0 || nt_kind(nt, kwh) != NK_KeywordHashNode) return 0;
-  int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
-  for (int i = 0; i < en; i++)
-    if (nt_kind(nt, el[i]) != NK_AssocNode || nt_kind(nt, nt_ref(nt, el[i], "key")) != NK_SymbolNode) return 0;
-  int key = nt_ref(nt, el[e], "key");
-  for (int i = e + 1; i < en; i++)
-    if (kw_same_literal(nt, key, nt_ref(nt, el[i], "key"), "value")) return 1;
-  return 0;
-}
+/* kw_key_computed, kw_same_literal, kwh_sources_overlap, kwh_elem_dropped are defined in param_layout.c. */
 
 /* See codegen_internal.h. */
 void emit_dropped_value(Compiler *c, int v, Buf *b) {
@@ -10100,10 +9796,7 @@ void emit_dropped_value(Compiler *c, int v, Buf *b) {
   free(vb.p);
 }
 
-/* See codegen_internal.h. */
-int kwh_merged(Compiler *c, Scope *m, int kwh) {
-  return (callee_declares_kwargs(c, m) || (m && m->kwrest_idx >= 0)) && kwh_sources_overlap(c->nt, kwh);
-}
+/* kwh_merged is defined in param_layout.c. */
 
 /* See codegen_internal.h. */
 int kwh_runs_ahead(Compiler *c, Scope *m, int kwh) {
@@ -10428,68 +10121,13 @@ int hold_and_bind_pre(Compiler *c, int node, int root) {
   return held.temp;
 }
 
-/* The walk of read_rebound_by and read_code_rebound_by. `bound`: a node
-   bound to a temp the binder marked as run first (view_ran_first) reads
-   that temp, which nothing after it rebinds. */
-static int rebound_walk(Compiler *c, int x, int after, int bound) {
-  const NodeTable *nt = c->nt;
-  if (after < 0 || (bound && view_ran_first(x))) return 0;
-  switch (nt_kind(nt, x)) {
-    case NK_LocalVariableReadNode: {
-      const char *nm = nt_str(nt, x, "name");
-      if (!nm) return 0;
-      if (subtree_writes_var(c, after, nm, VW_LOCAL)) return 1;
-      /* A proc that assigns the local through its cell rebinds it wherever
-         it is called from: `m2(v, la.call)` for `la = -> { v = 0; 5 }` read
-         v beside the call, in C's order, and bound the 0. Anything that
-         may run code of the program's may call such a proc
-         (subtree_may_run_proc); a builtin over plain values cannot, and a
-         local no proc assigns keeps its read in place. */
-      LocalVar *lv = scope_local(comp_scope_of(c, x), nm);
-      return lv && lv->is_cell && lv->proc_rebinds && subtree_may_run_proc(c, after);
-    }
-    case NK_InstanceVariableReadNode: {
-      /* nothing that runs no code and stores nothing can: arithmetic, typed-
-         array reads and plain field reads (`Ctx.new(@buf, @opts.threads)`) */
-      if (!subtree_may_reassign_state(c, after)) return 0;
-      /* a later argument written in the same method, where self is the
-         method's own (not a block run under another self), that calls no
-         method of self's that assigns it cannot change it: `m(@head,
-         tick)` reads @head in place when tick only counts */
-      const char *iv = nt_str(nt, x, "name");
-      Scope *xs = comp_scope_of(c, x);
-      if (iv && xs && !xs->is_cmethod && xs->class_id >= 0 && xs == comp_scope_of(c, after) &&
-          g_cg.self.self && sp_streq(g_cg.self.self, "self"))
-        return subtree_may_write_ivar(c, after, iv, xs->class_id, 0);
-      return subtree_has_side_effect(c, after);
-    }
-    case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode:
-      return subtree_may_reassign_state(c, after) && subtree_has_side_effect(c, after);
-    /* a constant an argument assigns (`C.m(C = 2)`) is read before it, as
-       CRuby evaluates the receiver first. The walk reads the whole argument,
-       a proc body written in it included (`C.m(proc { C = 2 }.call)`); a
-       proc defined elsewhere and a method called from it are not followed,
-       and a method's body may assign one (`Object.const_set(:C, v)` with a
-       literal name is a constant write there) */
-    case NK_ConstantReadNode: {
-      const char *nm = nt_str(nt, x, "name");
-      return nm && subtree_writes_var(c, after, nm, VW_CONST);
-    }
-    /* a block's body reads when it runs, not where it is written */
-    case NK_BlockNode: case NK_LambdaNode: return 0;
-    default: {
-      /* a value built of reads reads each where it is written: `m(*[x, 2],
-         k: (x = 3))` spread the Array built after the keyword ran */
-      if (x < 0) return 0;
-      int ch;
-      for (NtChildIter ci = nt_children(nt, x); nt_child_next(nt, &ci, &ch); )
-        if (rebound_walk(c, ch, after, bound)) return 1;
-      return 0;
-    }
-  }
+/* Shared walk lives in param_layout.c (read_rebound_by_core). */
+int read_rebound_by(Compiler *c, int x, int after) {
+  return read_rebound_by_core(c, x, after, g_cg.self.self && sp_streq(g_cg.self.self, "self"), view_ran_first);
 }
-int read_rebound_by(Compiler *c, int x, int after) { return rebound_walk(c, x, after, 1); }
-int read_code_rebound_by(Compiler *c, int x, int after) { return rebound_walk(c, x, after, 0); }
+int read_code_rebound_by(Compiler *c, int x, int after) {
+  return read_rebound_by_core(c, x, after, g_cg.self.self && sp_streq(g_cg.self.self, "self"), NULL);
+}
 
 /* The argument `v` of a call binding in parameter order, evaluated ahead of
    the binding into a rooted temp its uses read (emit_arg_temp). A value with no C type -- nil -- is evaluated for its effect
@@ -10658,21 +10296,7 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
   return matters;
 }
 
-/* The defaults a call into `m` may fill at its site, where the binding
-   renders them in their parameters' slots: each optional's, and each
-   keyword's no literal key of `kwh` names. Leave one extra slot for a
-   block operand. The caller frees the array. */
-static int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
-  int *d = sp_xmalloc(sizeof(int) * (size_t)((m ? m->nparams : 0) + 1)), nd = 0;
-  for (int i = 0; m && m->pdefault && i < m->nparams; i++) {
-    if (m->pdefault[i] < 0) continue;
-    if (kwh >= 0 && m->pnames[i] && callee_has_kwarg(c, m, m->pnames[i]) &&
-        kwh_lookup(c->nt, kwh, m->pnames[i]) >= 0) continue;
-    d[nd++] = m->pdefault[i];
-  }
-  *n = nd;
-  return d;
-}
+/* call_site_defaults is defined in param_layout.c. */
 
 /* A nil &expression runs after supplied arguments and before parameter
    binding. Reads may be changed by either the block operand or a default.
@@ -11669,25 +11293,7 @@ void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]) {
   }
 }
 
-/* True if some parameter's default expression references an EARLIER parameter
-   (reads or assigns it: `b = (a = 4)`). Ruby evaluates defaults left-to-right in the callee where earlier params are
-   already bound; spinel fills defaults at the call site, where those bindings
-   are absent, so such a default needs the sibling-binding path below. */
-int default_refs_earlier_param_at(Compiler *c, Scope *m, int i) {
-  if (!m->pnames || !m->pdefault || m->pdefault[i] < 0) return 0;
-  for (int j = 0; j < i; j++)
-    if (m->pnames[j] && (subtree_reads_local(c->nt, m->pdefault[i], m->pnames[j]) ||
-                         subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
-      return 1;
-  return 0;
-}
-
-int default_refs_earlier_param(Compiler *c, Scope *m) {
-  if (!m->pnames) return 0;
-  for (int i = 1; i < m->nparams; i++)
-    if (default_refs_earlier_param_at(c, m, i)) return 1;
-  return 0;
-}
+/* default_refs_earlier_param_at and default_refs_earlier_param are defined in param_layout.c. */
 
 static void emit_argument_error(const char *msg);
 /* Convert ** where it stands. Both the keyword Hash and any parameter
@@ -11844,103 +11450,7 @@ static void emit_argument_error(const char *msg) {
    unknown_el is read up to nunknown), so only their first byte is cleared:
    a layout is asked for every call into every candidate, and clearing the
    whole of both lists every time was most of what a plain call cost. */
-static void kw_plan_clear(KwPlan *P, int kwh) {
-  P->kwh = kwh; P->role = KWH_NONE; P->count = KWC_NONE;
-  P->literal = P->spread = P->computed = 0;
-  P->nmissing = P->nunknown = 0;
-  P->missing[0] = P->unknown[0] = P->first_sym[0] = '\0';
-  P->args_first = 0;
-}
-/* What the keyword hash kwh is to callee m (KwPlan.role), which declares keywords or not, whatever keys it holds */
-static KwhRole kw_role(Compiler *c, const Scope *m, int kwh, int declares) {
-  if (kwh < 0) return KWH_NONE;
-  if (scope_refuses_keywords(c, m)) return KWH_REFUSED;
-  return declares || m->kwrest_idx >= 0 ? KWH_KEYWORDS : KWH_POSITIONAL;
-}
-void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
-  const NodeTable *nt = c->nt;
-  kw_plan_clear(P, kwh);
-  if (!m) return;
-  int en = 0; const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
-  for (int e = 0; e < en; e++) {
-    if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
-      P->spread = 1;
-      /* a `**` whose conversion may refuse it: `**true`, or a value only the
-         run time knows */
-      int v = nt_ref(nt, el[e], "value");
-      Repr vr = repr_of(c, v);
-      TyKind t = vr.as_ty;
-      if (v >= 0 && (vr.kind == RK_BOXED || kw_splat_bad_cls(c, t))) P->args_first = 1;
-      continue;
-    }
-    P->literal = 1;
-    int key = nt_ref(nt, el[e], "key");
-    if (key >= 0 && nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode) P->computed = 1;
-  }
-  scope_param_shape(c, m);
-  int pn = m->ps_pn;
-  int declares = callee_declares_kwargs(c, m);
-  /* CRuby runs every argument before it converts a `**` or judges a
-     keyword: when the run time does either, the arguments run first, in
-     source order, and the check reads what they left (emit_ds_kwarg_check
-     ran ahead of the positionals and the literal values after the `**`) */
-  if (P->spread && declares) P->args_first = 1;
-  P->role = kw_role(c, m, kwh, declares);
-  if (P->role == KWH_POSITIONAL) P->count = P->literal ? KWC_ONE : KWC_NONEMPTY;
-  if (!declares) return;
-  int kn = 0; const int *kws = nt_arr(nt, pn, "keywords", &kn);
-  /* a `**` or a computed key may name any keyword: which are missing is
-     the run time's (emit_ds_kwarg_check, on the hash they merge into) */
-  for (int i = 0; i < kn && !P->spread && !P->computed; i++) {
-    NodeKind kk = nt_kind(nt, kws[i]);
-    const char *kpn = nt_str(nt, kws[i], "name");
-    if (kk != NK_RequiredKeywordParameterNode || !kpn || kwh_lookup(nt, kwh, kpn) >= 0) continue;
-    char iv[300];
-    kw_key_inspect(kpn, 1, iv, sizeof iv);
-    kw_names_add(P->missing, sizeof P->missing, &P->nmissing, iv);
-  }
-  if (m->kwrest_idx >= 0) return;
-  for (int e = 0; e < en; e++) {
-    int key = nt_ref(nt, el[e], "key");
-    int is_sym = key >= 0 && nt_kind(nt, key) == NK_SymbolNode;
-    int is_str = key >= 0 && nt_kind(nt, key) == NK_StringNode;
-    const char *kn = is_sym ? nt_str(nt, key, "value") : is_str ? nt_str(nt, key, "content") : NULL;
-    if (!kn) continue;
-    /* a key names a keyword parameter or nothing: a positional parameter of
-       the same name does not take it (`def f(x, k: 1)` called `f(1, x: 2)`
-       is "unknown keyword: :x") */
-    if (is_sym && callee_param_is_declared_kwarg(c, m, kn)) continue;
-    int dup = 0;
-    for (int e2 = 0; e2 < e && !dup; e2++) {
-      int k2 = nt_ref(nt, el[e2], "key");
-      const char *n2 = k2 >= 0 && nt_kind(nt, k2) == nt_kind(nt, key)
-                         ? nt_str(nt, k2, is_sym ? "value" : "content") : NULL;
-      dup = n2 && sp_streq(n2, kn);
-    }
-    if (dup) continue;
-    char iv[300];
-    kw_key_inspect(kn, is_sym, iv, sizeof iv);
-    if (is_sym && !P->first_sym[0]) snprintf(P->first_sym, sizeof P->first_sym, "%s", iv);
-    if (P->nunknown < 32) P->unknown_el[P->nunknown] = e;
-    kw_names_add(P->unknown, sizeof P->unknown, &P->nunknown, iv);
-  }
-}
-
-/* The keyword error a plan finds here, in CRuby's order -- a missing
-   keyword ahead of an unknown one -- into `msg`; 0 when it finds none. A
-   literal key no keyword takes beside a `**` is the run time's to name, with
-   the keys the `**` brings (emit_ds_kwarg_check). */
-int kw_plan_error(const KwPlan *P, char *msg, size_t n) {
-  if (P->nmissing) {
-    kw_error_message(msg, n, "missing", P->nmissing, P->missing);
-    return 1;
-  }
-  if (!P->nunknown || P->spread) return 0;
-  if (!P->computed) kw_error_message(msg, n, "unknown", P->nunknown, P->unknown);
-  else if (P->first_sym[0]) kw_error_message(msg, n, "unknown", 1, P->first_sym);
-  else return 0;
-  return 1;
-}
+/* kw_plan and kw_plan_error are defined in param_layout.c. */
 
 /* The `unknown keyword` raise for a call's keyword hash, the last of its
    arguments `argv`, into `m`, once those have run: the plan's (kw_plan). A
@@ -11969,87 +11479,10 @@ int emit_unknown_kwarg_raise(Compiler *c, Scope *m, const int *argv, int argc) {
    required positional, and left out of the count CRuby reports, which is
    the method's own: `[5].pick(*[])` against `def pick(i, j = 0)` is
    "given 0, expected 1..2". */
-static int arity_recv_slot(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 &&
-         (nt_int(c->nt, m->def_node, "enum_bi", -1) >= 0 || nt_int(c->nt, m->def_node, "bx_own", 0)) &&
-         m->nparams > 0 && is_reopen_self_name(m->pnames[0]);
-}
-
-/* 1 when m is the method `define_method(:m, :sym.to_proc)` (or `&:sym`)
-   defines, as a call or the def desugar_define_method_keywords makes of it
-   (sym_proc_method): its parameters are the proc's, `|recv, *args|` or
-   `|_spx|`, and its call is judged as the proc's, refusing no argument by
-   saying no receiver was given (emit_lambda_arity_check's words) */
-static int method_is_sym_proc(Compiler *c, const Scope *m) {
-  const NodeTable *nt = c->nt;
-  int d = m ? m->def_node : -1;
-  if (d < 0) return 0;
-  int b = nt_kind(nt, d) == NK_CallNode ? nt_ref(nt, d, "block") : -1;
-  return nt_int(nt, d, "sym_proc_method", 0) ||
-         (nt_kind(nt, b) == NK_BlockNode && nt_pass_flag(nt, b, NT_PF_SYM_PROC_BLOCK));
-}
-
-/* The positional count a rest-parameter method requires, when a call that
-   supplies fewer is judged: the parameters without a default, the rest and
-   any keyword left out. -1 when it is not judged -- no rest, a keyword or
-   keyword-rest parameter (those bind by other rules), a synthesized
-   parameter (but a Symbol's proc's, method_is_sym_proc) or scope. One rule
-   for the raise in emit_args_filled and for a dispatch that lists
-   candidates by what the call's count allows, so a candidate the raise
-   would refuse is never emitted as an arm (#3520). */
-static int rest_shortfall_required(Compiler *c, Scope *m) {
-  if (m->rest_idx < 0 || m->kwrest_idx >= 0 || m->cs_synth) return -1;
-  int rs = arity_recv_slot(c, m), nreq = rs, sp = method_is_sym_proc(c, m);
-  for (int i = rs; i < m->nparams; i++) {
-    if (i == m->rest_idx) continue;
-    if (!m->pnames[i] || (!sp && scope_param_synthesized(c, m, i)) ||
-        callee_has_kwarg(c, m, m->pnames[i])) return -1;
-    if (!m->pdefault || m->pdefault[i] < 0) nreq++;
-  }
-  return nreq;
-}
-
-/* The positional count a rest target requires of a call, or -1 when it is
-   not judged: rest_shortfall_required, and for a callee taking keywords,
-   whose hash is never a positional (kw_plan), its positionals without a
-   default -- where the keyword parameters stood the check down. */
-static int rest_required_for(Compiler *c, Scope *m) {
-  int r = rest_shortfall_required(c, m);
-  if (r >= 0 || m->rest_idx < 0 || m->cs_synth) return r;
-  if (!callee_declares_kwargs(c, m) && m->kwrest_idx < 0) return -1;
-  for (int i = 0; i < m->nparams; i++)
-    if (!m->pnames[i] || scope_param_synthesized(c, m, i)) return -1;
-  int req = 0, tot = 0;
-  positional_arity(c, m, &req, &tot);
-  return req;
-}
-
-/* Conditional dispatchers forward real arguments, but can still answer
-   no method. */
-static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_LONE_DISP);
-}
-
-/* Does m take its call's arguments one for one, its synthesized parameter
-   names notwithstanding: a version entry, which forwards them to versions
-   that all take the same count; a conditional dispatcher; the method behind
-   a guard's copies (Scope.super_behind), which takes the builtin's
-   parameters as CRuby lists them; a Symbol's proc's method. One rule for the
-   static count (arity_unjudged) and a dispatch's (dispatch_count_judged). */
-static int params_are_call_args(Compiler *c, const Scope *m) {
-  return m->entry || m->super_behind || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m);
-}
-
-/* A method only the run time tells is there -- a conditional dispatcher, by
-   its selector, or a version entry, by its versions' cells and what its
-   else arm finds (emit_count_guard_test) -- raises a count error only where
-   the call reaches a method, as CRuby finds the method before it counts
-   the arguments; otherwise its missing-method arm runs instead, as a
-   private face twin's arm of a private version does. Prefix only the check, after
-   argument evaluation: putting the binding inside this guard would leave its
-   held argument temps out of scope. Whether it guarded the check: the call
-   after it then still runs where no method is live. A check of no program
-   method (m NULL: a super into a builtin's) is never guarded. */
+/* arity_recv_slot, method_is_sym_proc, rest_shortfall_required, rest_required_for,
+   params_are_call_args, bam_variadic_kernel, arity_unjudged, splat_operand_is_scalar,
+   arity_count_error, call_arity_may_raise, call_static_arity_error, arg_layout*,
+   arm_arg_*, gather_lead_placed, zsuper_param_source are defined in param_layout.c. */
 static int emit_arity_presence(Compiler *c, const Scope *m) {
   Buf live = {0};
   int guarded = m && emit_count_guard_test(c, (int)(m - c->scopes), &live);
@@ -12058,23 +11491,14 @@ static int emit_arity_presence(Compiler *c, const Scope *m) {
   return guarded;
 }
 
-/* The count check of a call whose positional count only the run time knows
-   (a splat, a gather), the C expression `given`, against `m`'s positional
-   parameters -- keywords apart, and named in the message as CRuby names
-   them. */
-static int bam_variadic_kernel(const Compiler *c, const Scope *m);
 static void emit_positional_count_check(Compiler *c, Scope *m, const char *given) {
   int pos_required = 0, pos_params = 0;
   positional_arity(c, m, &pos_required, &pos_params);
   char kw[256];
   scope_arity_kw_suffix(c, m, kw, sizeof kw);
   emit_indent(g_pre, g_indent);
-  /* no upper bound where the static count has none: a rest, or a Kernel
-     wrapper whose builtin takes any count (bam_variadic_kernel) */
   int unbounded = m && (m->rest_idx >= 0 || bam_variadic_kernel(c, m));
   emit_arity_presence(c, m);
-  /* (an Enumerable copy's receiver slot is in `given` and in the
-     parameters, and out of the count CRuby reports) */
   int rs = arity_recv_slot(c, m);
   char gs[SP_NAMES_BUF];
   snprintf(gs, sizeof gs, rs ? "(%s) - 1" : "%s", given);
@@ -12084,64 +11508,6 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
   buf_puts(g_pre, ";\n");
 }
 
-/* True when `m` is a synthesized receiverless Kernel wrapper
-   (`method(:puts)`) whose builtin takes a variable or optional count. The
-   wrapper declares as many parameters as its call sites agree on (one when
-   they do not: analyze_method_obj.c, bam_call_argc), so it cannot express the
-   builtin's real arity; a call with more arguments than that is truncated
-   rather than raising ArgumentError, matching the behavior before #4395;
-   the UB fix (a zero-argument call reads an undefined register) still raises
-   on the shortfall. */
-static int bam_variadic_kernel(const Compiler *c, const Scope *m) {
-  const NodeTable *nt = c->nt;
-  if (!bam_kernel_wrapper(c, m->idx) || m->body < 0) return 0;
-  int bn = 0;
-  const int *bb = nt_arr(nt, m->body, "body", &bn);
-  if (bn < 1 || !bb || nt_kind(nt, bb[0]) != NK_CallNode) return 0;
-  if (nt_ref(nt, bb[0], "receiver") >= 0) return 0;   /* (Kernel's own call, where the program defines the name) */
-  const char *nm = nt_str(nt, bb[0], "name");
-  if (!nm) return 0;
-  return is_puts_name(nm) || sp_streq(nm, "print") || sp_streq(nm, "p") ||
-         sp_streq(nm, "pp") || sp_streq(nm, "Rational") || sp_streq(nm, "Complex");
-}
-
-/* Does `m` take parameters that are not the call's arguments one for one,
-   so no count of them can be judged: a synthesized scope, a `(...)`
-   forwarder (it takes whatever its call passes on, through the parameters
-   synthesized for its call sites), or any other synthesized (__-prefixed)
-   parameter. A __bam_ wrapper's parameters are real call arguments here: a
-   receiverless Kernel wrapper (`method(:String)`) has one, and only it
-   reaches the binders that ask -- a receiver-bound wrapper's Method call
-   goes through the object-bound path, whose self slot carries param[0], and
-   the dispatch stands its own check down for it. Counting a receiverless
-   wrapper's parameter as compiler plumbing skipped the arity check, so
-   `method(:String).call` invoked it with a filled-in 0 instead of raising
-   ArgumentError. One rule for the static count (emit_call_arity_check) and
-   the counts a splat leaves to the run time (emit_splat_given_count,
-   emit_unreached_splat_count), which judged such a scope's synthesized
-   slots as if they were arguments. The synthesized parameters of a method
-   that takes its call's arguments one for one (params_are_call_args) are
-   judged. */
-static int arity_unjudged(Compiler *c, Scope *m) {
-  if (params_are_call_args(c, m)) return 0;
-  if (m->cs_synth) return 1;
-  for (int i = arity_recv_slot(c, m); i < m->nparams; i++)
-    if (m->pnames[i] && scope_param_synthesized(c, m, i) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
-  int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1;
-  int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
-  return kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode;
-}
-
-/* A splat operand of a type that is no Array: nil, a number, or any object that converts by no to_a of its own (one
-   that has one is an Array by now, desugar_splat_to_a). The runtime's splat makes its list, `[v]`, or [] for nil. */
-int splat_operand_is_scalar(TyKind t) {
-  return !ty_is_untyped(t) && t != TY_VOID && !ty_is_array(t) && !ty_is_hash(t);
-}
-
-/* The positional count of a call with a splat among its positionals, as
-   the run time measures it, into `b`: each splat's length, one for each
-   other positional, and the one a keyword hash adds that is a positional
-   Hash with a literal key (kw_plan). */
 static void emit_rt_positional_count(Compiler *c, const int *argv, int pos_argc, const KwPlan *P,
                                      Buf *b) {
   const NodeTable *nt = c->nt;
@@ -12164,16 +11530,9 @@ static void emit_rt_positional_count(Compiler *c, const int *argv, int pos_argc,
   buf_printf(b, "%d)", fixed);
 }
 
-/* A splat past every parameter of a callee without a rest binds nowhere,
-   and no binder measured it: `def m(a)` called `m(1, *x)` ran with x's
-   elements dropped, and `def n` called `n(*[], k: 1)` with the positional
-   Hash too. Its count is judged here, the keyword hash counted as the plan
-   says, once the arguments have run. */
 void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc, int pos_argc,
                                 const KwPlan *P) {
   if (arity_unjudged(c, m)) return;
-  /* arguments the plan already ran first are not run again: a key or value
-     that found no override slot free would repeat its effect */
   if (!P->args_first) emit_args_in_source_order(c, argv, argc, g_pre);
   Buf gb; memset(&gb, 0, sizeof gb);
   emit_rt_positional_count(c, argv, pos_argc, P, &gb);
@@ -12181,79 +11540,13 @@ void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc
   free(gb.p);
 }
 
-/* See codegen_internal.h. */
-int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
-  if (arity_unjudged(c, m)) return 0;
-  int nfixed = 0, nreq = 0;
-  for (int i = 0; i < m->nparams; i++) {
-    /* Keyword parameters share pnames[] with the positional ones but are
-       no positional slot: counting them let `def m(x, k: 1)` take `m(3, 4)`
-       and bind the 4 nowhere. The rest is no slot either. */
-    if (i == m->kwrest_idx || i == m->rest_idx || callee_param_is_declared_kwarg(c, m, m->pnames[i])) continue;
-    nfixed++;
-    if (!m->pdefault || m->pdefault[i] < 0) nreq++;
-  }
-  /* With a rest there is no upper bound: `def f(a, *r)` called bare ran the
-     body with a padded a. */
-  int over = m->rest_idx < 0 && given > nfixed && !bam_variadic_kernel(c, m);
-  if (!over && given >= nreq) return 0;
-  /* a Data's `new` hands its positionals to its own initialize as keywords
-     (data_new_kw_class), and counts them against the members: more than
-     that is Data's own count error */
-  int dk = m->name && !m->is_cmethod && m->class_id >= 0 && is_initialize_name(m->name)
-           ? data_new_kw_class(c, m->class_id, (int)(m - c->scopes), given) : -1;
-  if (dk >= 0 && given > c->classes[dk].nmembers) {
-    arity_message(msg, n, given, 0, c->classes[dk].nmembers, NULL);
-    return 1;
-  }
-  if (given == 0 && method_is_sym_proc(c, m)) {
-    snprintf(msg, n, "no receiver given");
-    return 1;
-  }
-  /* CRuby names the callee's required keywords in every count error:
-     `def h(x, k:)` called `h(k: 3)` is "(given 0, expected 1; required
-     keyword: k)" */
-  char kwsuf[256];
-  scope_arity_kw_suffix(c, m, kwsuf, sizeof kwsuf);
-  int rs = arity_recv_slot(c, m);
-  arity_message(msg, n, given - rs, nreq - rs, m->rest_idx >= 0 ? -1 : nfixed - rs, kwsuf);
-  return 1;
-}
-
-/* Arity / keyword validation, in CRuby's words, raised at RUNTIME just
-   before the call would run (dead code stays silent, matching CRuby;
-   the argument slots keep their compat pads), once every argument has run.
-   CRuby's order: a `**nil` callee refuses keywords, then the positional
-   count, then a missing keyword, then an unknown one. What the keyword hash
-   is, what it adds to the count and which keywords the call gets wrong are
-   the plan's (kw_plan). The count is judged here when it is known here: no
-   splat among the positionals, and a hash that counts nothing or one; a
-   synthesized scope or synthesized (__-prefixed, e.g. forwarding) params
-   skip. A rest target has only its shortfall judged. A keyword error the plan finds after a splat is raised
-   once the run time has judged the count, which CRuby judges first:
-   `def m(k:)` called `m(*[])` is missing k, called `m(*[1])` given 1.
-   One rule for the direct call (emit_args_filled), the instance dispatch
-   (emit_dispatch) and the inlined yield path (emit_inline_call_x): the
-   dispatch kept its own count, which took keyword parameters for positional
-   slots and skipped every keyword hash, so `obj.m(3, 4)` against
-   `def m(x, k: 1)` bound silently where `m(3, 4)` raised.
-   call_arity_may_raise asks the same without emitting. 1 where the call
-   surely raises; a count error guarded by the method's presence
-   (emit_arity_presence) answers 0, as the call still runs where it is not. */
 int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
-  int kwh = -1;
-  int pos_argc = argc;
-  if (nt_argv_kwh(nt, argv, argc) >= 0) {
-    kwh = argv[argc - 1];
-    pos_argc = argc - 1;
-  }
+  int pos_argc = 0;
+  int kwh = nt_argv_split_kwh(nt, argv, argc, &pos_argc);
   int has_splat = nt_argv_has_splat(nt, argv, pos_argc);
   KwPlan P;
   kw_plan(c, m, kwh, &P);
-  /* A `**nil` method refuses a keyword before it counts anything: a literal
-     key here, `**` spreads when the run time finds a key in them. Either way
-     the hash binds nowhere (kwh_consumed_by_kwparam). */
   if (P.role == KWH_REFUSED) {
     if (P.literal) { args_raise(c, argv, argc, "no keywords accepted"); return 1; }
     Buf kb; memset(&kb, 0, sizeof kb);
@@ -12267,8 +11560,6 @@ int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
   }
   char msg[512];
   if (!has_splat && P.count != KWC_NONEMPTY) {
-    /* A keyword hash that is keywords is no positional, `**` spreads among
-       them too: `def r(a, k:)` called `r(**{k: 5})` is given 0. */
     if (arity_count_error(c, m, pos_argc + P.count, msg, sizeof msg)) {
       emit_args_run(c, argv, argc);
       int guarded = emit_arity_presence(c, m);
@@ -12279,8 +11570,6 @@ int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
   if (arity_unjudged(c, m)) return 0;
   if (!kw_plan_error(&P, msg, sizeof msg)) return 0;
   if (has_splat) {
-    /* the count first, as the run time measures it, once the arguments
-       have run */
     emit_args_run(c, argv, argc);
     Buf gb; memset(&gb, 0, sizeof gb);
     emit_rt_positional_count(c, argv, pos_argc, &P, &gb);
@@ -12291,676 +11580,6 @@ int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
   }
   args_raise(c, argv, argc, "%s", msg);
   return 1;
-}
-
-/* Does emit_call_arity_check raise for these arguments into `m`? Its
-   questions in its order, asked without emitting: a `**nil` method given a
-   keyword (a `**` spread's when the run time finds a key in it), a count it
-   judges here, or a keyword error (after a splat, once the run time has
-   judged the count). A positional count only the run time knows, past a
-   splat or a `**` spread that may count, is not asked: emit_call_arity_check
-   does not judge it either. A change to one is a change to the other. */
-static int call_arity_may_raise(Compiler *c, Scope *m, int argc, const int *argv) {
-  const NodeTable *nt = c->nt;
-  int kwh = nt_argv_kwh(nt, argv, argc) >= 0 ? argv[argc - 1] : -1, pos_argc = kwh >= 0 ? argc - 1 : argc;
-  KwPlan P;
-  kw_plan(c, m, kwh, &P);
-  if (P.role == KWH_REFUSED) return 1;
-  char msg[512];
-  if (!nt_argv_has_splat(nt, argv, pos_argc) && P.count != KWC_NONEMPTY &&
-      arity_count_error(c, m, pos_argc + P.count, msg, sizeof msg)) return 1;
-  return !arity_unjudged(c, m) && kw_plan_error(&P, msg, sizeof msg);
-}
-
-static int fwd_slot_base(Compiler *c, Scope *encl);
-
-/* True when every non-forwarding call site naming `encl`'s user name passes
-   the exact same positional count `fwd_base + nfwd` with no splat, so an
-   excess forwarded count cannot come from a wider sibling call site. */
-static int fwd_all_calls_exact(Compiler *c, const Scope *encl, int fwd_base, int nfwd) {
-  const char *enm = encl ? comp_scope_user_name(encl) : NULL;
-  if (!enm || !enm[0]) return 0;
-  const NodeTable *nt = c->nt;
-  int seen = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !sp_streq(cn, enm)) continue;
-    int ac = 0;
-    const int *av = call_args(nt, id, &ac);
-    if (nt_argv_only_forwarding(nt, av, ac)) continue;
-    int pos = nt_argv_kwh(nt, av, ac) >= 0 ? ac - 1 : ac;
-    if (nt_argv_has_splat(nt, av, pos)) return 0;
-    if (pos - fwd_base != nfwd) return 0;
-    seen = 1;
-  }
-  return seen;
-}
-
-/* Arity error for a forwarding-only call `callee(...)` from `encl` into `m`,
-   measured against `encl`'s forwarded positional slots. A shortfall
-   (`nfwd < required`) can never be satisfied at run time; an excess raises
-   only when every call site passes that exact count so a wider sibling call
-   cannot reject a valid shorter one. */
-static int fwd_arity_count_error(Compiler *c, Scope *m, int fwd_arg, char *msg, size_t n) {
-  Scope *encl = comp_scope_of(c, fwd_arg);
-  if (!m || !encl) return 0;
-  int fwd_base = fwd_slot_base(c, encl);
-  int pn = encl->def_node >= 0 ? nt_ref(c->nt, encl->def_node, "parameters") : -1;
-  int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
-  int nfwd = 0;
-  if (kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode) {
-    for (int i = fwd_base; i < encl->nparams; i++)
-      if (encl->pnames[i] && strncmp(encl->pnames[i], "__fwd_", 6) == 0) nfwd++;
-  }
-  else {
-    nfwd = encl->nparams - fwd_base;
-  }
-  int nreq = 0, ntot = 0;
-  positional_arity(c, m, &nreq, &ntot);
-  int rs = arity_recv_slot(c, m);
-  if (nfwd < nreq - rs) return arity_count_error(c, m, nfwd + rs, msg, n);
-  if (m->rest_idx < 0 && nfwd > ntot - rs && fwd_all_calls_exact(c, encl, fwd_base, nfwd))
-    return arity_count_error(c, m, nfwd + rs, msg, n);
-  return 0;
-}
-
-/* See codegen_internal.h. Matches emit_call_arity_check's rules and order for
-   errors known before run time; splats and `**` spreads that may fail
-   conversion, refuse keywords at run time (KWH_REFUSED without a literal key),
-   or count conditionally (KWC_NONEMPTY) leave the check to the selected arm's
-   runtime path. A forwarding-only `...` call is judged against the enclosing
-   scope's forwarded positional slots (fwd_arity_count_error). */
-int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n) {
-  const NodeTable *nt = c->nt;
-  if (!m) return 0;
-  if (nt_argv_only_forwarding(nt, argv, argc))
-    return fwd_arity_count_error(c, m, argv[0], msg, n);
-  int kwh = nt_argv_kwh(nt, argv, argc) >= 0 ? argv[argc - 1] : -1;
-  int pos_argc = kwh >= 0 ? argc - 1 : argc;
-  int has_splat = nt_argv_has_splat(nt, argv, pos_argc);
-  KwPlan P;
-  kw_plan(c, m, kwh, &P);
-  if (P.role == KWH_REFUSED) {
-    if (!P.literal || P.args_first) return 0;
-    snprintf(msg, n, "no keywords accepted");
-    return 1;
-  }
-  if (!has_splat && !P.args_first && P.count != KWC_NONEMPTY &&
-      arity_count_error(c, m, pos_argc + P.count, msg, n))
-    return 1;
-  if (!has_splat && !P.args_first && !arity_unjudged(c, m) && kw_plan_error(&P, msg, n))
-    return 1;
-  return 0;
-}
-
-/* The positional layout of one call into one callee: which argument, splat
-   element or gathered element each positional parameter takes, decided once
-   and read by every binder that walks the parameters (emit_args_filled,
-   emit_dispatch, the inlined yielding method and initialize). Each of them
-   decided it on its own, and a fix to one left the others binding the old
-   way. Keyword parameters bind by name and are the binders' own business;
-   the layout only marks them.
-
-   The layout is static when the count ahead of every positional parameter
-   is known here: the arguments fund the parameters as arg_slot_for_param
-   says, the posts from the end (rest_bind_argc), and a trailing splat
-   spreads in place, element by element, over the parameters from its own
-   index. It gathers when that count is the run time's (arg_layout_gathers):
-   every positional argument goes into one array (emit_splat_gather) and
-   each parameter binds from it by the count the array holds. */
-
-/* Can the gather carry the keyword hash as its last positional? A literal
-   one into a callee that takes no keywords is always one more argument, and
-   after a splat the parameter it lands in is the run time's, so each one it
-   may reach (gather_reaches, which inference types by) has to be able to
-   hold it: a Hash or a boxed slot. The rest always can. Where one of them
-   cannot, the call keeps the static layout it had. Asking every parameter
-   from the first splat argument's index on missed a post funded from the
-   end: `m(1, 1, *v, k: 3)` on `def m(*r, q)` bound the hash into an Integer
-   q. */
-static int kwh_rides_gather(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
-  const NodeTable *nt = c->nt;
-  if (kwh < 0 || kwh_only_spreads(nt, kwh) || kwh_consumed_by_kwparam(c, m, kwh)) return 0;
-  int fk = -1;
-  for (int k = 0; k < pos_argc && fk < 0; k++)
-    if (nt_kind(nt, argv[k]) == NK_SplatNode) fk = k;
-  if (fk < 0) return 0;   /* the static layout places it (kwh_positional_slot) */
-  for (int i = 0; i < m->nparams && !layout_untyped; i++) {
-    if (i == m->rest_idx || !gather_reaches(c, m, argv, pos_argc, 2, pos_argc, i)) continue;
-    LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-    TyKind pt = p ? p->type : TY_UNKNOWN;
-    if (!ty_is_hash(pt) && pt != TY_POLY) return 0;
-  }
-  return 1;
-}
-
-/* Does the call bind by a count only the run time knows? A splat with a
-   positional argument after it (`f(*a, 3)`, or `f(*a, k: 1)` whose hash is
-   one more positional) ahead of a positional parameter: which parameter the
-   3 fills depends on a's length. The static layout assumed the splat filled
-   exactly the gap, so `m(*[], 1)` on `def m(a, *r)` bound a nil and r [1],
-   and `f(*[1, 2], 3)` on `def f(a, b)` raised nothing. A trailing splat
-   gathers too where the layout funds a parameter from the end -- a rest's
-   posts, the requireds after a leading optional -- or a default reads an
-   earlier parameter, and a `**` hash that may be no argument (kwh_gathers)
-   always does. An inlined call has no in-place spread, so any splat gathers
-   there. Not for a synthesized parameter list (params_synthesized), nor a keyword hash the gather
-   cannot carry (kwh_rides_gather) and no keyword parameter takes. A rest or a
-   `**kwrest` beside them no longer keeps the static layout: the gather
-   funds a rest (emit_gathered_param), and a `**kwrest` binds by name. */
-static int arg_layout_gathers(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh,
-                              int inlined) {
-  const NodeTable *nt = c->nt;
-  if (!m || !argv || m->cs_synth) return 0;
-  if (params_synthesized(c, m)) return 0;
-  if (kwh_gathers(c, m, kwh, argv, pos_argc)) return 1;
-  int rides = kwh_rides_gather(c, m, kwh, argv, pos_argc);
-  int lead = m->rest_idx >= 0 ? m->rest_idx : m->nparams;
-  int nspl = 0, sk = -1, dyn = 0;
-  for (int k = 0; k < pos_argc; k++) {
-    if (nt_kind(nt, argv[k]) != NK_SplatNode) continue;
-    nspl++; sk = k;
-    /* an argument after it: a later positional, or the hash as one */
-    int after = rides;
-    for (int j = k + 1; j < pos_argc && !after; j++)
-      if (nt_kind(nt, argv[j]) != NK_BlockArgumentNode) after = 1;
-    if (after && k < lead) dyn = 1;
-  }
-  if (nspl == 0) return 0;
-  if (!dyn && !inlined && !opt_before_required(c, m) && !default_refs_earlier_param(c, m) &&
-      !(m->rest_idx >= 0 && m->npost_rest > 0 && sk >= pos_argc - m->npost_rest))
-    return 0;
-  /* a literal hash is keywords, or the gather carries it */
-  if (kwh >= 0 && !rides && !kwh_consumed_by_kwparam(c, m, kwh)) return 0;
-  return 1;
-}
-
-/* Does a splat have an array form to spread in place: an array, a boxed
-   operand the splat's own lowering normalizes, a nil or scalar one, or an
-   anonymous `*`? Inference, which types the parameters from the operand's
-   elements, takes any. */
-static int splat_spreads_in_place(Compiler *c, int splat) {
-  int inner = nt_ref(c->nt, splat, "expression");
-  if (layout_untyped) return 1;
-  if (inner < 0) {
-    Buf anon; memset(&anon, 0, sizeof anon);
-    int ok = emit_anon_rest_ref(c, splat, &anon);
-    free(anon.p);
-    return ok;
-  }
-  TyKind at = repr_as_ty(c, inner);
-  return ty_is_untyped(at) || splat_operand_is_scalar(at) || ty_is_array(at) ||
-         at == TY_POLY_ARRAY;
-}
-
-/* The Data class whose members name a call's positionals, and nothing
-   else, as keywords of initialize m (data_new_kw_class), where inference
-   asks: a Data's `new` and `[]` hand them on so, and no positional
-   parameter of m could take them. The call is not given, so any other
-   positional call into such an initialize is paired the same: a `super(1)`
-   or a direct `initialize(1)`, for which CRuby raises ArgumentError, and
-   a `new` on a receiver that folds to one class, which is Data's `new`
-   too. Only the keywords' inferred types follow. NULL for any other
-   method or arguments. */
-static const ClassInfo *layout_data_members(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh) {
-  if (!layout_untyped || !argv || kwh >= 0 || !m->name || m->is_cmethod || m->class_id < 0 ||
-      !is_initialize_name(m->name)) return NULL;
-  if (nt_argv_has(c->nt, argv, pos_argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return NULL;
-  int dk = data_new_kw_class(c, m->class_id, (int)(m - c->scopes), pos_argc);
-  return dk >= 0 ? &c->classes[dk] : NULL;
-}
-
-/* `argv` may be NULL for `pos_argc` plain arguments that are no nodes (a
-   bare `super`'s forwarded parameters): ARG_NODE then names their index. */
-void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, int inlined,
-                ArgLayout *L) {
-  const NodeTable *nt = c->nt;
-  memset(L, 0, offsetof(ArgLayout, kw));
-  kw_plan_clear(&L->kw, kwh);   /* as zeroed: kw_plan sets it for a callee */
-  L->kwh = kwh; L->pos_argc = pos_argc; L->splat = -1; L->rest_kwh = -1;
-  L->n = m ? m->nparams : 0;
-  if (L->n == 0) {
-    L->from = NULL;
-    L->arg = NULL;
-  } else if (L->n <= ARG_LAYOUT_INLINE) {
-    L->from = L->from_inline;
-    L->arg = L->arg_inline;
-  } else {
-    L->from = sp_xcalloc((size_t)L->n, sizeof *L->from);
-    L->arg = sp_xcalloc((size_t)L->n, sizeof *L->arg);
-  }
-  if (!m) return;
-  scope_param_shape(c, m);
-  int has_splat = 0;
-  for (int k = 0; argv && k < pos_argc; k++)
-    if (nt_kind(nt, argv[k]) == NK_SplatNode) { has_splat = 1; break; }
-  /* Fast path for plain positional calls: no keyword hash, no *rest / **kwrest,
-     no declared keywords, no splat, and no optional before required. */
-  if (kwh < 0 && !has_splat && m->rest_idx < 0 && m->kwrest_idx < 0 &&
-      m->ps_nkw == 0 && !opt_before_required(c, m)) {
-    L->kwh_slot = -1;
-    L->bind_argc = pos_argc;
-    L->rest_argc = pos_argc;
-    for (int i = 0; i < L->n; i++) {
-      if (i < pos_argc) { L->from[i] = ARG_NODE; L->arg[i] = i; }
-      else { L->from[i] = ARG_DEFAULT; L->arg[i] = -1; }
-    }
-    return;
-  }
-  L->kwh_slot = kwh_positional_slot(c, m, kwh, pos_argc);
-  L->bind_argc = pos_argc + (L->kwh_slot >= 0 ? 1 : 0);
-  L->rest_argc = rest_bind_argc(c, m, kwh, pos_argc);
-  L->rest_kwh = rest_kwh_tail(c, m, kwh, pos_argc);
-  if (kwh >= 0 || m->ps_nkw > 0) kw_plan(c, m, kwh, &L->kw);
-  /* a splat leaves the count to the run time, which judges it before the
-     keywords, their values run */
-  if (kwh >= 0 && has_splat) L->kw.args_first = 1;
-  /* ... which matters only where another argument than a lone `**` operand
-     has an effect to run out of place, and not for a hash merged in source
-     order (kwh_merged), whose positionals already run first
-     (kwh_runs_ahead) and whose sources merge converting each in turn */
-  if (L->kw.args_first && kwh_merged(c, m, kwh)) L->kw.args_first = 0;
-  if (L->kw.args_first) {
-    int neff = 0, spread_eff = 0;
-    for (int k = 0; argv && k < pos_argc; k++) {
-      int v = nt_kind(nt, argv[k]) == NK_SplatNode ? nt_ref(nt, argv[k], "expression") : argv[k];
-      if (v >= 0 && nt_kind(nt, v) != NK_BlockArgumentNode && subtree_has_side_effect(c, v)) neff++;
-    }
-    int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
-    for (int e = 0; e < en; e++) {
-      int v = nt_ref(nt, el[e], "value"), key = nt_ref(nt, el[e], "key");
-      if (key >= 0 && subtree_has_side_effect(c, key)) neff++;
-      if (v < 0 || !subtree_has_side_effect(c, v)) continue;
-      neff++;
-      if (nt_kind(nt, el[e]) == NK_AssocSplatNode) spread_eff++;
-    }
-    if (neff == 0 || (neff == 1 && spread_eff == 1)) L->kw.args_first = 0;
-  }
-  L->gather = (has_splat || kwh >= 0) ? arg_layout_gathers(c, m, argv, pos_argc, kwh, inlined) : 0;
-  if (L->gather) {
-    if (kwh_gathers(c, m, kwh, argv, pos_argc)) L->gather_kwh = 1;
-    else if (kwh_rides_gather(c, m, kwh, argv, pos_argc)) L->gather_kwh = 2;
-  }
-  /* A plain gather funds the parameters from its front, element i for
-     parameter i, as a trailing splat spreads; one that counts from the end
-     (a rest's posts, the requireds after a leading optional) or may hold a
-     `**` that is nothing binds each through emit_gathered_param. */
-  int counted = inlined || L->gather_kwh == 1 || opt_before_required(c, m) || m->rest_idx >= 0;
-  /* the splat a static layout spreads in place: the first, when it reaches a
-     positional parameter. An inlined call has no in-place spread: a splat it
-     cannot gather binds as written. */
-  if (has_splat && !L->gather && !inlined)
-    for (int k = 0; argv && k < pos_argc; k++) {
-      if (nt_kind(nt, argv[k]) != NK_SplatNode) continue;
-      int reaches = m->rest_idx >= 0 ? k < m->rest_idx : k < m->nparams;
-      if (reaches && splat_spreads_in_place(c, argv[k])) L->splat = k;
-      break;
-    }
-  int ntrail = L->splat >= 0 ? pos_argc - L->splat - 1 : 0;
-  int trail_from = m->nparams - ntrail;
-  const ClassInfo *dm = m->ps_nkw > 0 ? layout_data_members(c, m, argv, pos_argc, kwh) : NULL;
-  int has_declkw = m->ps_nkw > 0;
-  int has_anykw = m->ps_nkw > 0 || m->ps_fwd;
-  for (int i = 0; i < m->nparams; i++) {
-    const char *pn = m->pnames[i];
-    int declkw = has_declkw && pn && callee_param_is_declared_kwarg(c, m, pn);
-    int kwp = has_anykw && pn && callee_has_kwarg(c, m, pn);
-    int is_post = m->rest_idx >= 0 && i > m->rest_idx && i <= m->rest_idx + m->npost_rest;
-    L->arg[i] = -1;
-    /* (a keyword of a Data's initialize: the positional its member names) */
-    int da = dm && declkw ? data_member_arg(dm, pn, pos_argc) : -1;
-    if (da >= 0) { L->from[i] = ARG_NODE; L->arg[i] = da; continue; }
-    if (i == m->kwrest_idx || declkw) { L->from[i] = ARG_BY_NAME; continue; }
-    if (L->gather) {
-      L->from[i] = counted ? ARG_GATHERED : ARG_ELEM;
-      L->arg[i] = i;
-      continue;
-    }
-    if (i == m->rest_idx) { L->from[i] = ARG_REST; continue; }
-    if (is_post) {
-      int aidx = L->rest_argc - m->npost_rest + (i - m->rest_idx - 1);
-      if (aidx >= 0 && aidx < L->rest_argc) { L->from[i] = ARG_NODE; L->arg[i] = aidx; }
-      else L->from[i] = ARG_DEFAULT;
-      continue;
-    }
-    /* anything past the rest that is not a post binds by name */
-    if (m->rest_idx >= 0 && i > m->rest_idx) { L->from[i] = ARG_BY_NAME; continue; }
-    if (L->splat >= 0 && i >= L->splat && !kwp) {
-      /* a positional after a mid-list splat the layout could not gather
-         (`g(1, *m, 4)`) takes the tail parameters */
-      if (ntrail > 0 && i >= trail_from && trail_from > L->splat) {
-        int aidx = L->splat + 1 + (i - trail_from);
-        if (aidx < pos_argc) { L->from[i] = ARG_NODE; L->arg[i] = aidx; }
-        else L->from[i] = ARG_DEFAULT;
-      }
-      else { L->from[i] = ARG_ELEM; L->arg[i] = i - L->splat; }
-      continue;
-    }
-    int slot = arg_slot_for_param(c, m, i, L->bind_argc);
-    /* ahead of a rest, only the arguments before the posts */
-    int lim = m->rest_idx >= 0 ? L->rest_argc - m->npost_rest : pos_argc;
-    if (slot >= 0 && slot < lim) { L->from[i] = ARG_NODE; L->arg[i] = slot; }
-    else if (i == L->kwh_slot && !kwp) L->from[i] = ARG_KWH;
-    else L->from[i] = ARG_DEFAULT;
-  }
-}
-
-/* The layout inference types a call's parameters from. It is asked before
-   they have the types it gives them, so it asks none: a parameter the
-   keyword hash may bind as a positional takes it (kwh_positional_slot), the
-   gather carries it (kwh_rides_gather), and each splat spreads in place.
-   Codegen then finds each such parameter able to hold what reaches it. The
-   inlined layout differs only in gathering more, which moves no value to
-   another parameter. */
-void arg_layout_untyped(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh,
-                        ArgLayout *L) {
-  layout_untyped = 1;
-  arg_layout(c, m, argv, pos_argc, kwh, 0, L);
-  layout_untyped = 0;
-}
-
-/* arg_layout_free is defined in analyze_util.c. */
-
-static int positional_layout_is_identity(Compiler *c, Scope *m) {
-  scope_param_shape(c, m);
-  return m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m);
-}
-
-/* The argument parameter i takes among `pos_argc` plain positional ones, by
-   the layout (arg_layout), or -1 when none reaches it: what inference reads
-   to type a parameter from a bare `super`'s forwarded positionals. */
-int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i) {
-  if (!m || i < 0 || i >= m->nparams) return -1;
-  if (positional_layout_is_identity(c, m)) return i < pos_argc ? i : -1;
-  ArgLayout L;
-  arg_layout(c, m, NULL, pos_argc, -1, 0, &L);
-  int a = i < L.n && L.from[i] == ARG_NODE ? L.arg[i] : -1;
-  arg_layout_free(&L);
-  return a;
-}
-
-/* The inverse query for a call with one positional operand. A post
-   parameter may follow many defaults. Build that layout only once. */
-int arm_arg_param(Compiler *c, Scope *m) {
-  if (!m || m->nparams == 0) return -1;
-  if (positional_layout_is_identity(c, m)) return 0;
-  ArgLayout L;
-  arg_layout(c, m, NULL, 1, -1, 0, &L);
-  int pi = -1;
-  for (int i = 0; i < L.n; i++)
-    if (L.from[i] == ARG_NODE && L.arg[i] == 0) { pi = i; break; }
-  arg_layout_free(&L);
-  return pi;
-}
-
-LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index) {
-  int pi = arm_arg_param(c, m);
-  if (index) *index = pi;
-  return pi >= 0 && m->pnames[pi] ? scope_local(m, m->pnames[pi]) : NULL;
-}
-
-/* Does parameter i of m take the argument written at index i, ahead of the
-   first splat, however many values the splats hold? A required leading
-   positional always does. An optional one does when the arguments written
-   outside the splats cover every required positional, leading and after
-   the rest, and the optionals up to i: the run time fills the required
-   ones first, so with fewer a short splat moves the argument onto a later
-   parameter (`def g(a = nil, *r, z)` called `g(s, *e)` binds s to z when e
-   is empty). `argv` holds all `argc` arguments, the keyword hash included. */
-int gather_lead_placed(Compiler *c, Scope *m, const int *argv, int argc, int i) {
-  const NodeTable *nt = c->nt;
-  int kwh = nt_argv_kwh(nt, argv, argc);
-  int pos_argc = kwh >= 0 ? argc - 1 : argc;
-  if (!argv || i < 0 || i >= pos_argc || i >= m->nparams) return 0;
-  int nopt = 0;
-  for (int k = 0; k <= i; k++) {
-    NodeKind ak = nt_kind(nt, argv[k]);
-    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode || !m->pnames[k] ||
-        k == m->rest_idx || k == m->kwrest_idx || callee_param_is_declared_kwarg(c, m, m->pnames[k])) return 0;
-    if (nt_kind(nt, argv[k]) == NK_ForwardingArgumentsNode) return 0;
-    if (m->pdefault && m->pdefault[k] >= 0) nopt++;
-  }
-  if (!nopt) return 1;
-  int written = 0, nreq = 0;
-  for (int k = 0; k < pos_argc; k++) {
-    NodeKind ak = nt_kind(nt, argv[k]);
-    if (ak != NK_SplatNode && ak != NK_BlockArgumentNode) written++;
-  }
-  for (int k = 0; k < m->nparams; k++)
-    if (m->pnames[k] && k != m->rest_idx && k != m->kwrest_idx && !(m->pdefault && m->pdefault[k] >= 0) &&
-        !callee_param_is_declared_kwarg(c, m, m->pnames[k])) nreq++;
-  return written - nreq >= nopt;
-}
-
-/* The argument parameter i of m takes out of a gather whatever the splats
-   hold, or -1: the gather keeps the arguments in order, and the leading
-   positionals take its first elements, so one ahead of the first splat
-   that the splats cannot move (gather_lead_placed) is the argument written
-   at its index. The binders fund it from the gather all the same; what
-   the analysis that follows a String into it (arg_layout_param_node) reads
-   it here, and only for an argument
-   nothing after it can give another value: the gather ran every argument,
-   and the call fills the defaults, before the callee reads what was lent,
-   so `grow(s, *xs, (s = +"q"; 9))` would bind the new String where CRuby
-   binds the one read first -- lent the slot, or, followed by the analysis,
-   the local's shared handle the assignment overwrites. A local changes by
-   an assignment written after it (a block's or a branch's too), or, when a
-   proc captures it, by any later effect, which may call one; an ivar by
-   any later effect (read_rebound_by for the rest). `argv` holds all `argc`
-   arguments, the keyword hash included. */
-static int gather_lead_arg(Compiler *c, Scope *m, const int *argv, int argc, int i) {
-  const NodeTable *nt = c->nt;
-  int kwh = nt_argv_kwh(nt, argv, argc);
-  if (!gather_lead_placed(c, m, argv, argc, i)) return -1;
-  int x = argv[i];
-  NodeKind xk = nt_kind(nt, x);
-  const char *vn = xk == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
-  LocalVar *lv = vn ? scope_local(comp_scope_of(c, x), vn) : NULL;
-  int nd = 0, *dfl = call_site_defaults(c, m, kwh, &nd), rebound = 0;
-  for (int j = i + 1; j < argc + nd && !rebound; j++) {
-    int after = j < argc ? argv[j] : dfl[j - argc];
-    if (vn) rebound = subtree_writes_var(c, after, vn, VW_LOCAL) ||
-                      (lv && lv->is_cell && subtree_has_side_effect(c, after));
-    else if (xk == NK_InstanceVariableReadNode) rebound = subtree_has_side_effect(c, after);
-    else rebound = read_rebound_by(c, x, after);
-  }
-  free(dfl);
-  return rebound ? -1 : i;
-}
-
-/* The argument list of a call as the binders see it, worked out once for
-   every parameter of the method it is bound to: the keyword hash and the
-   splats it holds, and the layout (arg_layout) a static binding follows.
-   `state` is 0 when no parameter has an argument node (a `...` forwarded),
-   1 for plain arguments into required positionals alone, whose layout is
-   the argument at the parameter's index, and 2 when `L` holds the layout. */
-typedef struct {
-  const int *argv;
-  int argc, kwh, pos_argc, nsplat, splat, state;
-  ArgLayout L;
-} ArgBind;
-
-static void arg_bind_begin(Compiler *c, Scope *m, const int *argv, int argc, ArgBind *B) {
-  const NodeTable *nt = c->nt;
-  /* the layout is left as it lies: arg_layout sets every field of it when
-     a binding takes it (state 2), and nothing reads it otherwise. Zeroing
-     its keyword plan (1.4 KB) per parameter ask was 4% of a sampled window
-     of the former String sharing pass on a Rails program. */
-  B->argv = argv; B->argc = argc; B->pos_argc = argc; B->kwh = -1; B->splat = -1;
-  B->nsplat = 0; B->state = 0;
-  if (!m) return;
-  if (nt_argv_kwh(nt, argv, argc) >= 0) { B->kwh = argv[argc - 1]; B->pos_argc--; }
-  for (int k = 0; k < B->pos_argc; k++) {
-    NodeKind ak = nt_kind(nt, argv[k]);
-    if (ak == NK_ForwardingArgumentsNode) return;
-    if (ak == NK_SplatNode) { B->nsplat++; B->splat = argv[k]; }
-  }
-  /* plain arguments into required positionals alone: the one layout there is */
-  if (B->kwh < 0 && !B->nsplat && m->rest_idx < 0 && m->kwrest_idx < 0) {
-    int plain = 1;
-    for (int k = 0; k < m->nparams && plain; k++)
-      if ((m->pdefault && m->pdefault[k] >= 0) ||
-          (m->pnames[k] && callee_param_is_declared_kwarg(c, m, m->pnames[k]))) plain = 0;
-    if (plain) { B->state = 1; return; }
-  }
-  arg_layout(c, m, argv, B->pos_argc, B->kwh, 0, &B->L);
-  B->state = 2;
-}
-static void arg_bind_end(ArgBind *B) {
-  if (B->state == 2) arg_layout_free(&B->L);
-}
-
-/* The argument node parameter i of m is bound to by `B`, or -1: see
-   arg_layout_param_node. */
-static int arg_bind_param(Compiler *c, Scope *m, ArgBind *B, int i, int *spread) {
-  const NodeTable *nt = c->nt;
-  const int *argv = B->argv;
-  int argc = B->argc, kwh = B->kwh, pos_argc = B->pos_argc, nsplat = B->nsplat, splat = B->splat;
-  if (spread) *spread = -1;
-  if (!m || i < 0 || i >= m->nparams || B->state == 0) return -1;
-  if (B->state == 1) return i < argc ? argv[i] : -1;
-  ArgLayout *L = &B->L;
-  int a = -1;
-  const char *pn = m->pnames[i];
-  int lead = L->gather ? gather_lead_arg(c, m, argv, argc, i) : -1;
-  if (L->from[i] == ARG_NODE) a = argv[L->arg[i]];
-  /* A braceless Hash bound as a positional is the container itself.
-     The sharing source walk must reach its original element stores. */
-  else if (L->from[i] == ARG_KWH) a = kwh;
-  else if (lead >= 0) a = argv[lead];
-  else if (L->from[i] == ARG_ELEM || L->from[i] == ARG_GATHERED) {
-    if (nsplat == 1 && spread) *spread = nt_ref(nt, splat, "expression");
-    /* Splats of array literals alone (`m(*[], s)`, `m(*[s])`) have a count
-       the program states: the arguments they spread are the elements, laid
-       out as if written in their place. */
-    int flat_n = 0, ok = 1;
-    for (int k = 0; k < pos_argc && ok; k++) {
-      if (nt_kind(nt, argv[k]) != NK_SplatNode) { flat_n++; continue; }
-      int lit = nt_ref(nt, argv[k], "expression");
-      int en = 0; const int *el = lit >= 0 && nt_kind(nt, lit) == NK_ArrayNode ? nt_arr(nt, lit, "elements", &en) : NULL;
-      if (!el && !(lit >= 0 && nt_kind(nt, lit) == NK_ArrayNode)) { ok = 0; break; }
-      for (int e = 0; e < en; e++) if (nt_kind(nt, el[e]) == NK_SplatNode) ok = 0;
-      flat_n += en;
-    }
-    if (ok) {
-      int *flat = sp_xmalloc(sizeof(int) * (size_t)(flat_n + 1)), f = 0;
-      for (int k = 0; k < pos_argc; k++) {
-        if (nt_kind(nt, argv[k]) != NK_SplatNode) { flat[f++] = argv[k]; continue; }
-        int en = 0; const int *el = nt_arr(nt, nt_ref(nt, argv[k], "expression"), "elements", &en);
-        for (int e = 0; e < en; e++) flat[f++] = el[e];
-      }
-      if (kwh >= 0) flat[f] = kwh;
-      ArgLayout F;
-      arg_layout(c, m, flat, flat_n, kwh, 0, &F);
-      if (F.from[i] == ARG_NODE) a = flat[F.arg[i]];
-      arg_layout_free(&F);
-      free(flat);
-    }
-  }
-  else if (L->from[i] == ARG_BY_NAME && i != m->kwrest_idx && pn &&
-           callee_has_kwarg(c, m, pn)) {
-    int en = 0; const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
-    int nds = 0, ds = -1;
-    for (int e = 0; e < en; e++)
-      if (nt_kind(nt, el[e]) == NK_AssocSplatNode) { nds++; ds = el[e]; }
-    if (!kwh_merged(c, m, kwh)) {
-      a = kwh_lookup(nt, kwh, pn);
-    }
-    if (a < 0 && nds == 1 && spread) *spread = nt_ref(nt, ds, "value");
-  }
-  return a;
-}
-
-static const int *call_arg_list(Compiler *c, int call, int *argc) {
-  int args = nt_ref(c->nt, call, "arguments");
-  *argc = 0;
-  return args >= 0 ? nt_arr(c->nt, args, "arguments", argc) : NULL;
-}
-
-static int arg_bind_one(Compiler *c, Scope *m, const int *argv, int argc, int i, int *spread) {
-  if (spread) *spread = -1;
-  if (!m || i < 0 || i >= m->nparams) return -1;
-  ArgBind B;
-  arg_bind_begin(c, m, argv, argc, &B);
-  int a = arg_bind_param(c, m, &B, i, spread);
-  arg_bind_end(&B);
-  return a;
-}
-
-/* The argument node call `call` binds parameter i of m to, by the layout the
-   binders follow: the positional placed there, or the value of the keyword
-   naming it (the last one written). -1 when no one node is the parameter's
-   value -- a default, a splat's element, a value out of a `**` or a merged
-   hash; `*spread` (when asked) then names the splat's or the `**`'s operand
-   the value comes out of, or -1. What the analysis reads to follow a String
-   into the parameter that mutates it: indexing the call's arguments by the
-   parameter's position read a keyword hash, or the argument beside a rest,
-   for a keyword or a post. */
-int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread) {
-  int argc = 0;
-  const int *argv = call_arg_list(c, call, &argc);
-  return arg_bind_one(c, m, argv, argc, i, spread);
-}
-/* Every parameter of m at once, for an argument list that is not necessarily
-   a call's own (`bind_call`'s, after its receiver; `argv` holds all `argc`
-   arguments, the keyword hash included): out[j] is arg_layout_param_node's
-   answer for parameter j, the layout worked out once for the list instead of
-   once per parameter. `out` holds m->nparams entries. */
-/* How far from the end of the positionals parameter j of m takes its value,
-   whatever their count: a post (behind a rest or an optional) the one as far
-   from the last, and any positional of a method that takes a fixed count.
-   0 when the count decides. */
-static int positional_offset_from_end(Compiler *c, Scope *m, int j) {
-  int end = 0, fixed = m->rest_idx < 0;
-  while (end < m->nparams && end != m->kwrest_idx &&
-         !callee_param_is_declared_kwarg(c, m, m->pnames[end])) {
-    if (m->pdefault && m->pdefault[end] >= 0) fixed = 0;
-    end++;
-  }
-  if (j < 0 || j >= end || j == m->rest_idx) return 0;
-  return fixed || j >= end - m->npost_rest ? end - j : 0;
-}
-
-/* The parameter of s whose value a bare `super` in s hands parameter j of pm,
-   or -1: a keyword the like-named keyword, a positional by the layout of s's
-   positionals over pm's (as zsuper_begin lays them), and around s's rest,
-   where the gather holds them in order, the one at j when pm takes element j
-   there, or s's post as far from the gather's end as pm's parameter j takes
-   it. What the analysis follows through a bare super. */
-int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j) {
-  if (!s || !pm || j < 0 || j >= pm->nparams || !pm->pnames[j] || j == pm->kwrest_idx) return -1;
-  if (callee_param_is_declared_kwarg(c, pm, pm->pnames[j])) {
-    if (!callee_param_is_declared_kwarg(c, s, pm->pnames[j])) return -1;
-    for (int k = 0; k < s->nparams; k++)
-      if (s->pnames[k] && sp_streq(s->pnames[k], pm->pnames[j])) return k;
-    return -1;
-  }
-  int npos = 0;
-  while (npos < s->nparams && npos != s->rest_idx && npos != s->kwrest_idx &&
-         !callee_param_is_declared_kwarg(c, s, s->pnames[npos])) npos++;
-  if (s->rest_idx >= 0) {
-    /* A parameter of pm ahead of its first optional takes element j
-       whatever the count, also where Ruby funds pm's posts ahead of its
-       optionals: `def m(a, b = 1, c)` binds a the first element. */
-    int lead = j;
-    if (pm->rest_idx < 0 && opt_before_required(c, pm))
-      for (int k = 0; k <= j && lead >= 0; k++)
-        if (pm->pdefault && pm->pdefault[k] >= 0) lead = -1;
-    if (j < npos && j != pm->rest_idx && !(pm->rest_idx >= 0 && j > pm->rest_idx) && lead >= 0)
-      return j;
-    /* The gather ends with s's posts, and a parameter of pm taking an
-       element as far from the end is one of them: `def m(a, *r, last) =
-       super` into a parent's `m(a, *r, last)`. Not when s's keywords would
-       ride at the gather's end, as the hash of a parent that takes none. */
-    int off = positional_offset_from_end(c, pm, j);
-    int s_kw = s->kwrest_idx >= 0;
-    for (int k = npos; k < s->nparams && !s_kw; k++)
-      if (k != s->rest_idx && callee_param_is_declared_kwarg(c, s, s->pnames[k])) s_kw = 1;
-    if (off < 1 || off > s->npost_rest || !s->pnames[s->rest_idx] ||
-        (s_kw && !callee_declares_kwargs(c, pm) && pm->kwrest_idx < 0)) return -1;
-    return s->rest_idx + s->npost_rest + 1 - off;
-  }
-  return arg_layout_plain_arg(c, pm, npos, j);
 }
 
 /* Gather a call's positionals, the splat spread in place, into one rooted
@@ -13412,26 +12031,7 @@ static void emit_strict_args(Compiler *c, int mi, const int *argv, int pos_argc,
   }
 }
 
-/* The first parameter of the enclosing method a `callee(...)` forwards: a
-   leading concrete param before `...` (`def f(a, ...)`) is NOT forwarded,
-   the forward carries only the __fwd_ slots (and synthesized keyword
-   params), so the forward starts at the first __fwd_ slot. A `def f(a, ...)`
-   whose `...` is empty at every call site has no such slot, and forwards
-   NOTHING: starting at 0 there handed `a` on -- `method_missing(symbol, ...)`
-   calling `public_send(symbol, ...)` bound the name symbol to the arm's rest
-   parameter. A scope that is no `(...)` def (a block's, a clone's) keeps
-   forwarding all of its parameters. */
-static int fwd_slot_base(Compiler *c, Scope *encl) {
-  int fwd_base = 0;
-  while (fwd_base < encl->nparams &&
-         (!encl->pnames[fwd_base] ||
-          strncmp(encl->pnames[fwd_base], "__fwd_", 6) != 0)) fwd_base++;
-  if (fwd_base < encl->nparams) return fwd_base;
-  int pn = encl->def_node >= 0 ? nt_ref(c->nt, encl->def_node, "parameters") : -1;
-  int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
-  if (kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode) return encl->nparams;
-  return 0;   /* no __fwd_ slot and no `...` of its own: forward all */
-}
+/* fwd_slot_base is defined in param_layout.c. */
 
 /* A rest takes the middle arguments, stopping before the posts. The
    ordered binder roots the result itself. A call that takes it directly
@@ -13982,61 +12582,7 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
    the clone for the poly dispatch). -1 when neither exists. */
 /* dispatch_arm_scope and arm_takes_blk are defined in call_plan.c / call_plan.h. */
 
-/* The method the shared temps of a dispatch on cid are laid out for when
-   cid's chain has none: the first arm's, which every arm takes alike
-   (dispatch_arms_disagree). NULL for none. */
-static Scope *dispatch_first_arm(Compiler *c, int call, int cid, const char *name) {
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!is_descendant(c, k, cid)) continue;
-    int kmi = cplan_method_target(c, call, k, name, 0, NULL);
-    if (kmi >= 0 && scope_has_callable_symbol(c, kmi)) return &c->scopes[kmi];
-  }
-  return NULL;
-}
-
-/* Is the count of a call's arguments judged ahead of a dispatch's switch,
-   against pm? Not when an argument is forwarded or a block argument, nor
-   when a parameter is synthesized (every __-prefixed one, a __bam_
-   wrapper's too: a receiver-bound wrapper's first one is its receiver, not
-   an argument), except where they are the call's (params_are_call_args):
-   then the count check is guarded by the method's presence
-   (emit_arity_presence). */
-static int dispatch_count_judged(Compiler *c, const Scope *pm, const int *argv, int argc) {
-  const NodeTable *nt = c->nt;
-  if (!pm || (!argv && argc)) return 0;
-  for (int k = 0; k < argc; k++) {
-    NodeKind ak = nt_kind(nt, argv[k]);
-    if (ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode) return 0;
-  }
-  if (params_are_call_args(c, pm)) return 1;
-  for (int i = 0; i < pm->nparams; i++)
-    if (pm->pnames[i] && scope_param_synthesized(c, pm, i)) return 0;
-  return 1;
-}
-
-/* Does a descendant of cid answer `name` through an attr reader or writer,
-   which has no scope to be an arm of its own? */
-static int dispatch_accessor_answers(Compiler *c, int call, int cid, const char *name) {
-  const char *wbase = NULL;
-  int is_wr = (wbase = setter_base(name)) != NULL;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!is_descendant(c, k, cid) || dispatch_arm_scope(c, cplan_method_target(c, call, k, name, 0, NULL)) >= 0) continue;
-    if (call_attr_target(c, -1, k, name, CT_ATTR, NULL) || (is_wr && call_attr_target(c, -1, k, wbase, CT_ATTR | CT_WRITER, NULL))) return 1;
-  }
-  return 0;
-}
-
-/* See codegen_internal.h. */
-int dispatch_count_misfits(Compiler *c, int call, int cid, const char *name) {
-  const NodeTable *nt = c->nt;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !sp_streq(nt_str(nt, call, "name"), name) ||
-      cplan_dispatch_miss(c, call, cid) == CM_NONE || dispatch_accessor_answers(c, call, cid, name))
-    return 0;
-  Scope *pm = dispatch_first_arm(c, call, cid, name);
-  int argc = 0;
-  const int *argv = call_args(nt, call, &argc);
-  return dispatch_count_judged(c, pm, argv, argc) && call_arity_may_raise(c, pm, argc, argv);
-}
+/* dispatch_first_arm, dispatch_count_judged, dispatch_count_misfits are defined in param_layout.c. */
 
 
 /* the temps of arguments an enclosing emission bound that the dispatch

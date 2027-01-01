@@ -1743,6 +1743,13 @@ static inline int nt_socket_recv_list(const NodeTable *nt, const char *name, con
   if (!name || (!nb && strcmp(name, "recv") != 0 && strcmp(name, "recvfrom") != 0)) return 0;
   return nt_argv_has_splat(nt, argv, argc) || argc - (nt_argv_kwh(nt, argv, argc) >= 0) > (nb ? 1 : 2);
 }
+/* Split trailing KeywordHashNode (if any) from positional arguments; writes
+   positional count to *pos_argc and returns the kwh node id or -1. */
+static inline int nt_argv_split_kwh(const NodeTable *nt, const int *argv, int argc, int *pos_argc) {
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (pos_argc) *pos_argc = kwh >= 0 ? argc - 1 : argc;
+  return kwh;
+}
 /* Value node for keyword `kname` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);

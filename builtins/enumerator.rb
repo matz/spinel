@@ -61,6 +61,12 @@ def __enumw_sum1(recv, init)
   __enum_sum_result(acc)
 end
 
+# (sum(*a), whose count only the run tells)
+def __enumw_sum_splat(recv, init = 0, *more)
+  raise ArgumentError, "wrong number of arguments (given #{more.size + 1}, expected 0..1)" unless more.empty?
+  __enumw_sum1(recv, init) { |x| yield x }
+end
+
 # (uniq's and sort_by's block take each value as it is made, ahead of the next;
 # uniq's takes the values of a step as map's does, and the step is kept whole)
 def __enumw_uniq(recv)

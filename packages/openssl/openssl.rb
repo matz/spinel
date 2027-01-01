@@ -965,6 +965,7 @@ module OpenSSL
         raise ArgumentError, "wrong number of arguments (given #{contexts.size + 1}, expected 1..2)" if contexts.size > 1
         @io = io
         @custom_io = !io.is_a?(IO)
+        @event_writes = nil
         if @custom_io
           AlpnCallback.sp_ssl_set_io_dispatcher(SSL.method(:io_dispatch))
         end
@@ -1373,7 +1374,13 @@ module OpenSSL
               raise TypeError, "read_nonblock must return a String, nil, :wait_readable, or :wait_writable"
             end
           elsif size < 0
-            written = @io.write_nonblock(NativeTLS.io_bytes(slot), exception: false)
+            bytes = NativeTLS.io_bytes(slot)
+            if @event_writes
+              @event_writes << bytes
+              NativeTLS.io_result(slot, bytes.bytesize, "")
+              return
+            end
+            written = @io.write_nonblock(bytes, exception: false)
             if written.is_a?(Integer)
               if written < 0 || written > -size
                 raise TypeError, "write_nonblock wrote too much data"
@@ -1494,8 +1501,8 @@ module OpenSSL
 
       # A retransmission or a discarded datagram can wake a waiter without
       # advancing the operation. The caller keeps one deadline across retries.
-      def wait_for_io(want, deadline)
-        dtls = @context.proto_dtls
+      def wait_for_io(want, deadline, service_timer = true)
+        dtls = service_timer && @context.proto_dtls
         wait = dtls ? NativeTLS.event_timeout(@handle) : -1.0
         if deadline >= 0.0
           left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -1518,7 +1525,38 @@ module OpenSSL
           direction = want == 1 ? "readable" : "writable"
           raise IO::TimeoutError, "Timed out while waiting to become #{direction}!"
         end
-        drive_events if dtls
+        if dtls
+          @custom_io ? send_retransmissions(deadline) : drive_events
+        end
+        nil
+      end
+
+      # SSL_handle_events can succeed even if the BIO couldn't send a
+      # retransmission. Collect its datagrams during a blocking operation
+      # and flush them outside libssl, without starting another timer.
+      # A caller driving #handle_events itself must never block here.
+      def send_retransmissions(deadline)
+        packets = []
+        @event_writes = packets
+        begin
+          drive_events
+        ensure
+          @event_writes = nil
+        end
+        packets.each do |packet|
+          loop do
+            n = @io.write_nonblock(packet, exception: false)
+            if n == :wait_writable
+              wait_for_io(2, deadline, false)
+            elsif n == :wait_readable
+              wait_for_io(1, deadline, false)
+            elsif n.is_a?(Integer) && n == packet.bytesize
+              break
+            else
+              raise TypeError, "write_nonblock must write one complete datagram"
+            end
+          end
+        end
         nil
       end
 

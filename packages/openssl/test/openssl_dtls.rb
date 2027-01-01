@@ -59,6 +59,7 @@ end
 # string of the same size can instead complete the old record.
 def check_tls_timeout
   a, b = UNIXSocket.pair
+  a.setsockopt(Socket::SOL_SOCKET, Socket::SO_SNDBUF, 4096)
   server_ctx = OpenSSL::SSL::SSLContext.new
   server_ctx.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
   client_ctx = OpenSSL::SSL::SSLContext.new
@@ -244,9 +245,39 @@ class PacketTransport
   def closed? = @socket.closed?
 end
 
+# Lose the first ClientHello and block its retransmission once. The
+# client must retry the same datagram when writable, before another read.
+class LossyTransport < PacketTransport
+  attr_reader :retried
+
+  def write_nonblock(bytes, exception: true)
+    if !@lost
+      @lost = true
+      return bytes.bytesize
+    elsif !@blocked
+      @blocked = bytes.dup
+      return :wait_writable
+    elsif !@retried
+      raise "wrong retry" unless @ready && bytes == @blocked
+      @retried = true
+    end
+    super(bytes, exception: exception)
+  end
+
+  def wait_readable(seconds)
+    raise "lost retransmission" if @blocked && !@retried
+    super(seconds)
+  end
+
+  def wait_writable(seconds)
+    @ready = true
+    super(seconds)
+  end
+end
+
 def check_io
   socket_pair do |a, b|
-    left = PacketTransport.new(a)
+    left = defined?(OpenSSL::NativeTLS) ? LossyTransport.new(a) : PacketTransport.new(a)
     right = PacketTransport.new(b)
     ctx = OpenSSL::SSL::SSLContext.dtls
     ctx.max_version = :DTLS1_2
@@ -262,6 +293,7 @@ def check_io
     client.connect(timeout: 5)
     t.value
     raise "callback" if left.sent == 0 || right.reads == 0
+    raise "no retry" if defined?(OpenSSL::NativeTLS) && !left.retried
     raise "nonblock" unless server.read_nonblock(100, exception: false) == :wait_readable
     client.syswrite("a\0b")
     client.syswrite("def")

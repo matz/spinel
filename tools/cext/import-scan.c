@@ -23,6 +23,7 @@
 #include <mach-o/dyld.h>
 #else
 #include <elf.h>
+#include <link.h>
 #endif
 
 typedef struct { uintptr_t at, size; char *name; } Sym;
@@ -217,19 +218,16 @@ static int library_code(uintptr_t at, const Dl_info *info) {
     return 0;
 }
 #else
-#include <link.h>
-static int segment_code(struct dl_phdr_info *in, size_t size, void *ctx) {
-    (void)size;
-    uintptr_t at = *(uintptr_t *)ctx;
-    for (int i = 0; i < in->dlpi_phnum; i++) {
-        const ElfW(Phdr) *h = &in->dlpi_phdr[i];
-        if (h->p_type == PT_LOAD && at - in->dlpi_addr >= h->p_vaddr && at - in->dlpi_addr < h->p_vaddr + h->p_memsz)
-            return (h->p_flags & PF_X) ? 2 : 1;
-    }
-    return 0;
-}
 static int library_code(uintptr_t at, const Dl_info *info) {
-    return (uintptr_t)info->dli_saddr == at && dl_iterate_phdr(segment_code, &at) == 2;
+#ifdef __GLIBC__
+    /* (a variable may share a segment with the code: its symbol's type tells them apart) */
+    Dl_info same; const ElfW(Sym) *sym = NULL;
+    if ((uintptr_t)info->dli_saddr != at || !dladdr1((void *)at, &same, (void **)&sym, RTLD_DL_SYMENT) || !sym) return 0;
+    return ELF64_ST_TYPE(sym->st_info) == STT_FUNC || ELF64_ST_TYPE(sym->st_info) == STT_GNU_IFUNC;
+#else
+    (void)at; (void)info;
+    return 0;   /* (not told apart with this C library: refused) */
+#endif
 }
 #endif
 

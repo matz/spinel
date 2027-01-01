@@ -665,7 +665,12 @@ module CextRecord
         # Data is no call the recorder could stand in for: Init reads it where the linked archive defines it. A name the
         # sources never call may also be a function, and one of a shared library is not the archive's: both refuse.
         data=unknown-callable
-        check_imported_data(dir,[*compiler,File.join(dir,'import-probe.c'),*links],data,init_imports,darwin) unless data.empty?
+        # The functions Init may not call are left out of the recorder's link, which may then take the data from another
+        # library than the program's: it is checked as each of the two finds it.
+        [unknown,data|(unknown&init_imports)].uniq.each do |names|
+          link_imports(compiler,dir,names,links)
+          check_imported_data(dir,[*compiler,File.join(dir,'import-probe.c'),*links],data,init_imports,darwin)
+        end unless data.empty?
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports-data).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }

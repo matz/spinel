@@ -329,7 +329,37 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
     leads.call("const linked_T native_linked={5,0};\n")
     File.write(shared_source,"extern const int native_linked;\nint native_size(void){return native_linked;}\n")
     CextRecord.command('cc','-shared','-fPIC',shared_source,'-o',shared_library)
-    CextBuild.build(data_recipe.merge('libs'=>[library_archive,shared_library]),cache:cache)
+    # (the extension calls nothing of the library's, which the linker would leave out)
+    CextBuild.build(data_recipe.merge('libs'=>[library_archive,'-Wl,--no-as-needed',shared_library]),cache:cache)
+    # A library's variable is no function where it shares a segment with the code
+    File.write(shared_source,"extern const int native_shared;\nconst int native_shared=9;\n")
+    CextRecord.command('cc','-shared','-fPIC','-Wl,-z,noseparate-code',shared_source,'-o',shared_library)
+    leads.call("extern const int native_shared;\nconst linked_T native_linked={5,&native_shared};\n",['-fPIC'])
+    [[],['native_shared']].each do |listed|
+      refused.call('leads to native_shared','libs'=>[library_archive,shared_library],'init_imports'=>listed)
+    end
+    # Where a library defines the name as well, Init must read the archive's, with the functions it may not call left out
+    File.write(source, <<~C)
+      #include <ruby.h>
+      extern const int native_linked;
+      extern int native_runtime(void);
+      static VALUE runtime(VALUE self) { (void)self; return INT2FIX(native_runtime()); }
+      void Init_sample(void) {
+        VALUE m=rb_define_module("BuildSample");
+        rb_define_const(m,"SIZE",INT2FIX(native_linked));
+        rb_define_singleton_method(m,"runtime",runtime,0);
+      }
+    C
+    File.write(shared_source,"extern const int native_linked;\nconst int native_linked=9;\n")
+    CextRecord.command('cc','-shared','-fPIC',shared_source,'-o',shared_library)
+    leads.call("const linked_T native_linked={5,0};\nint native_runtime(void){return 1;}\n")
+    refused.call('imported native data','libs'=>[shared_library,library_archive])
+    File.write(source, <<~C)
+      #include <ruby.h>
+      typedef struct { int size; const void *next; } linked_T;
+      extern const linked_T native_linked;
+      void Init_sample(void) { rb_define_const(rb_define_module("BuildSample"),"SIZE",INT2FIX(native_linked.size)); }
+    C
   end
   # A function whose C name starts with an underscore is listed by that name, and by no other
   File.write(shared_source,"int _native_read(void){return 3;}\n")

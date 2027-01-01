@@ -14114,7 +14114,8 @@ sp_RbVal sp_str_aset_box_key3(sp_String *h, sp_RbVal key, sp_RbVal n, sp_RbVal v
 }
 
 sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
-  const char *nm = op == 0 ? "count" : op == 1 ? "delete" : "squeeze";
+  static const char *const nms[] = { "count", "delete", "squeeze", "strip", "lstrip", "rstrip" };
+  const char *nm = nms[op];
   if (sp_rbval_is_string(v)) {
     /* the operands arrive in the call site's rooted temps; only the
        receiver needs a root of its own across the helper's allocations */
@@ -14135,7 +14136,8 @@ sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
     sp_RbVal r;
     if (op == 0) r = sp_box_int(sp_str_count_n(s, sets, n));
     else if (op == 1) r = sp_box_str_new(sp_str_delete_n(s, sets, n));
-    else r = sp_box_str_new(sp_str_squeeze_n(s, sets, n));
+    else if (op == 2) r = sp_box_str_new(sp_str_squeeze_n(s, sets, n));
+    else r = sp_box_str_new(op == 3 ? sp_str_strip_n(s, sets, n) : op == 4 ? sp_str_lstrip_n(s, sets, n) : sp_str_rstrip_n(s, sets, n));
     return r;
   }
   sp_raise_nomethod(sp_nomethod_msg_args(nm, v, n, args));

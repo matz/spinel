@@ -543,9 +543,9 @@ void sp_cext_hash_empty(sp_RbVal hash) { sp_cext_hash_check(hash); sp_poly_clear
 sp_int sp_cext_object_to_int(sp_RbVal object) {
   return sp_poly_arg_int_obj(object);
 }
-/* a Rational or a Complex as its to_int answers, an Integer that fits the word
-   in it; any other value as it is */
+/* The integer part of a Float, Rational or Complex, retaining large values. */
 sp_RbVal sp_cext_integer_part(sp_RbVal v) {
+  if (v.tag == SP_TAG_FLT) return sp_box_f_to_int(v.v.f);
   if (v.tag != SP_TAG_OBJ || !v.v.p) return v;
   if (v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex c = *(sp_Complex *)v.v.p;
@@ -23402,6 +23402,7 @@ SP_INSP_PTR(sp_insp_strs, sp_StrArray *, sp_StrArray_inspect(v))
 SP_INSP_PTR(sp_insp_polys, sp_PolyArray *, sp_PolyArray_inspect(v))
 SP_INSP_PTR(sp_insp_int_rows, sp_PtrArray *, sp_IntArrayPtrArray_inspect(v))
 SP_INSP_PTR(sp_insp_float_rows, sp_PtrArray *, sp_FloatArrayPtrArray_inspect(v))
+SP_INSP_PTR(sp_insp_str_rows, sp_PtrArray *, sp_StrArrayPtrArray_inspect(v))
 SP_INSP_PTR(sp_insp_str_int, sp_StrIntHash *, sp_StrIntHash_inspect(v))
 SP_INSP_PTR(sp_insp_str_str, sp_StrStrHash *, sp_StrStrHash_inspect(v))
 SP_INSP_PTR(sp_insp_int_int, sp_IntIntHash *, sp_IntIntHash_inspect(v))

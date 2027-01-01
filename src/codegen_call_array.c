@@ -2030,7 +2030,7 @@ static void emit_concat_hold(Compiler *c, int node, TyKind type, int boxed, int 
    argument effects upstream. Capture each operand before later callbacks
    and append only when all conversions succeed. bulk admits the single
    Integer block append; it does not change capture policy. */
-/* concat on a narrowed pointer array (an Array of Integer or Float rows,
+/* concat on a narrowed pointer array (an Array of typed rows,
    narrow_object_arrays): each operand is a table of the same kind, its row
    pointers appended in order. Every operand runs first, then a frozen
    receiver raises; an operand that is the receiver is copied before the
@@ -3845,6 +3845,12 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(c->nt, id, "receiver");
   TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
   if (emit_strsub_self_class(c, id, recv, rt, b)) return 1;
+  /* A singleton method's test of self, sg_body_else_super. */
+  if (nt_int(c->nt, id, "sg_has", 0)) {
+    buf_printf(b, "sp_class_le((sp_Class){%s%scls_id}, (sp_Class){%d})", g_cg.self.self, g_cg.self.self_deref,
+               comp_scope_of(c, id)->class_id);
+    return 1;
+  }
   /* the view below retypes the call as the Array's own: a name that answers
      its oint there (last, pop, ...) is plain to the consumer outside the
      view, which sees the subclass receiver, so the answer is unwrapped */

@@ -1,0 +1,6 @@
+class StrictNestedTables
+  @rows: Array[Array[String]]
+  def self.strings: (Array[Array[String]]) -> Array[Array[String]]
+  def self.integers: (Array[Array[Integer]]) -> Array[Array[Integer]]
+  def self.floats: (Array[Array[Float]]) -> Array[Array[Float]]
+end

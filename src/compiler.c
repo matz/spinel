@@ -999,6 +999,7 @@ void comp_free(Compiler *c) {
     free(sc->lidx);
     free_str_vec(sc->pnames, sc->nparams);
     free(sc->pdefault);
+    free(sc->entry_arms);
   }
   free(c->scopes);
   free(c->scope_super_facts);
@@ -4593,6 +4594,13 @@ int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   if (sp_streq(n, "!=")) {
     MethodLookup eq = { .def_class = -1 };
     if (call_target(c, id, cid, "==", 0, &eq) >= 0 && (ro < 0 || eq.def_class != ro)) return 0;
+    int nd = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    for (int i = 0; i < nd; i++) {
+      MethodLookup dl = { .def_class = -1 };
+      if (call_target(c, id, ds[i], "!=", CT_METHODS, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+      if (call_target(c, id, ds[i], "==", CT_OWN, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+    }
   }
   /* Time's comparisons come from Comparable, which asks <=>: a Time
      subclass defining its own <=> answers them with it */

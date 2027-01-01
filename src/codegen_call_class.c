@@ -1967,7 +1967,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
      asking a Time for acts_like_time? read false). A root class's
      method (a `class Object` reopening) is every value's. */
   buf_printf(b, "sp_int _k%d = ", tv);
-  emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, qm), b);
+  emit_poly_dispatch_key_now(c, tv, 1, 1, poly_exc_cand(c, qm), b);
   buf_puts(b, "; ");
   /* Bignum calls use separate copies of Integer methods, but the
      presence query uses Integer's visibility and definition order. */
@@ -2109,7 +2109,8 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
     else {
       /* a singleton class's own method answers once its def has run:
          the box keeps the static id, the object carries the parent's
-         until then (and in a #dup) */
+         until then (and in a #dup). Builtin subclasses key _k off
+         sp_bsub_cls_fn above, so _k already holds the current class. */
       MethodLookup dl = { .def_class = -1 };
       int dk = cplan_method_target(c, -1, k, qm, CT_METHODS, &dl) >= 0 ? dl.def_class : -1;
       /* (one its class answers publicly too is answered whatever has run) */
@@ -2122,8 +2123,13 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
         Buf run = {0};
         snprintf(obj, sizeof obj, "_t%d.v.p", tv);
         int bits = emit_sg_name_run(c, k, qm, obj, &run);
-        buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d})%s%s)",
-                   first ? "" : " || ", tv, k, tv, dk, bits ? " && " : "", bits ? run.p : "");
+        if (comp_ary_root(c, k) >= 0) {
+          if (bits) buf_printf(b, "%s(_k%d == %d && %s)", first ? "" : " || ", tv, k, run.p);
+          else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
+        }
+        else
+          buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d})%s%s)",
+                     first ? "" : " || ", tv, k, tv, dk, bits ? " && " : "", bits ? run.p : "");
         free(run.p);
       }
       else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
@@ -2349,8 +2355,8 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
      one visibility. inherit=false restricts the lookup to own definitions. */
   int md_mask = method_defined_vis_mask(name), md_family = md_mask != 0;
   /* an object whose class defines the name itself (an options object's
-     accessor) answers through that method, as its const_get does */
-  if (!md_family || (recv >= 0 && obj_defines_own(c, id, recv, name))) return 0;
+     accessor) answers through that method, as its const_get does; so does one of several classes that all do */
+  if (!md_family || (recv >= 0 && (obj_defines_own(c, id, recv, name) || cplan_recv_all_own(c, id, name)))) return 0;
   /* bare or `self.` method_defined? in a class body: respect any singleton override */
   int md_body = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? self_class_body(c, id) : -1;
   if (md_family && md_body >= 0 && elab_method_at(c, md_body, name, 1, elab_point_of(c, id), NULL) != ELAB_NO)

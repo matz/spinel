@@ -1564,6 +1564,9 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* The initial visibility of an inherited method before a conditional
+   override, or -1 without a proven initial visibility word. */
+int elab_initial_word_vis(Compiler *c, const ElabVersion *ev);
 /* Does another version, an undef or a removal end the version of cls's method `name` that node makes? *end is its point. */
 int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass
@@ -2600,6 +2603,7 @@ int an_program_names_path_exc(Compiler *c);   /* the program names LoadError, Sy
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
 const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);
+int an_program_reads_enum_block_shape(Compiler *c);
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_enum_each_source(Compiler *c, int recv);   /* the Enumerator an `each { }` on recv walks, or -1 */
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */

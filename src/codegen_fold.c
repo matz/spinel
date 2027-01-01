@@ -1637,38 +1637,40 @@ void emit_autosplat_params(Compiler *c, int block, int np, int elem_temp, int in
   emit_splat_params(c, block, np, splat_poly_elem, src, g_pre, indent);
 }
 
-/* A row of a table of Integer or Float rows, held in `_t<tr>`, of element kind et */
+/* A row of a table of Integer, Float or String rows, held in `_t<tr>`, of element kind et */
 typedef struct { TyKind et; int tr; } TableRow;
 /* Element j of that row, nil past the row's end or for a nil row. A parameter
    of another kind takes the element boxed, as the poly auto-splat hands it. */
 static void splat_table_elem(Compiler *c, const LocalVar *lvp, int j, const void *src, Buf *out) {
   const TableRow *row = src;
-  const char *k = row->et == TY_INT ? "Int" : "Float";
+  const char *k = row->et == TY_INT ? "Int" : row->et == TY_FLOAT ? "Float" : "Str";
   int oint = slot_is_oint(lvp);
   Repr r = repr_of_slot(c, lvp);
   /* (a parameter of the row's kind whose slot is boxed, `|x, i| i << 2.5`, takes the element boxed) */
   int same = lvp->type == row->et && r.kind != RK_BOXED;
   char rd[96];
-  snprintf(rd, sizeof rd, "sp_%sArray_%s(_t%d, %d)", k, same && !oint ? "get" : "oget", row->tr, j);
+  int str = row->et == TY_STRING;   /* (its nil is NULL, and its element the handle a handle slot keeps) */
+  snprintf(rd, sizeof rd, "sp_%sArray_%s(_t%d, %d)", k,
+           str ? (!same || r.handle ? "get_e" : "get") : same && !oint ? "get" : "oget", row->tr, j);
   if (same) { buf_puts(out, rd); return; }
-  char boxed[128]; snprintf(boxed, sizeof boxed, "%s(%s)", oint_box(row->et), rd);
+  char boxed[128]; snprintf(boxed, sizeof boxed, "%s(%s)", str ? "SP_SEBOX" : oint_box(row->et), rd);
   Buf cv; memset(&cv, 0, sizeof cv); flatmap_coerce_from_poly(r.as_ty, r.handle, oint, boxed, &cv);
   buf_puts(out, cv.p ? cv.p : boxed); free(cv.p);
 }
 
-/* A table of Integer or Float rows walked by a block that takes each row
+/* A table of Integer, Float or String rows walked by a block that takes each row
    apart (`cells.each { |x, y| }`): parameter j takes element j of the row
-   `row` (C text of the sp_IntArray * / sp_FloatArray *), as CRuby's
+   `row` (C text of the sp_IntArray * / sp_FloatArray * / sp_StrArray *), as CRuby's
    auto-splat binds it. Answers 0, having emitted nothing, for another
    receiver or another kind of block: one parameter takes the row itself. */
 int emit_table_row_params(Compiler *c, int block, TyKind rt, const char *row, Buf *out, int indent) {
-  if (rt != TY_INT_ARRAY_ARRAY && rt != TY_FLOAT_ARRAY_ARRAY) return 0;
+  if (!ty_is_row_table(rt)) return 0;
   if (!block_lead_only(c, block) || block_rest_marker(c, block) || block_keyword_name(c, block, 0) ||
       !block_param_name(c, block, 1)) return 0;
   for (int pj = 0; block_param_name(c, block, pj); pj++)
     if (block_param_is_multi(c, block, pj)) return 0;
   TableRow tr = { ty_array_elem(ty_array_elem(rt)), ++g_tmp };
-  const char *k = tr.et == TY_INT ? "Int" : "Float";
+  const char *k = tr.et == TY_INT ? "Int" : tr.et == TY_FLOAT ? "Float" : "Str";
   emit_indent(out, indent);
   buf_printf(out, "sp_%sArray *_t%d = (sp_%sArray *)(%s);\n", k, tr.tr, k, row);
   emit_splat_params(c, block, -1, splat_table_elem, &tr, out, indent);

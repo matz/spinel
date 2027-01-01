@@ -10096,6 +10096,9 @@ static int copy_hook_moves(Compiler *c, int cls, int mi) {
 /* Object's initialize_dup and initialize_clone delegate to initialize_copy.
    No block is passed, including when a copy is nested in another default. */
 int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls) {
+  /* The builtin subclass's dup has already lost its singleton class. */
+  if (specific && sp_streq(specific, "initialize_dup") && comp_ary_root(c, cls) >= 0)
+    cls = singleton_visible_ci(c, cls);
   MethodLookup ml = { .def_class = -1 };
   int mi = specific ? cplan_hook_target(c, id, cls, specific, &ml) : -1;
   if (mi < 0) {
@@ -18669,6 +18672,18 @@ int cplan_cv_ctor_builds(Compiler *c, int id, int k) {
   return cplan_cv_ctor_class(c, id, cplan_cv_ctor(c, id), k) && poly_cls_value_reaches(c, id, k);
 }
 
+int cplan_boxed_aref_builds(Compiler *c, int id, int k) {
+  const NodeTable *nt = c->nt;
+  if (!c->has_arysub || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_AREF)) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || cplan_held_type(c, recv) != TY_POLY) return 0;
+  if (cls_fact_idx(c, recv) < 0 || cls_fact_unbounded(c, recv) || cls_fact_excludes_class_value(c, recv, k)) return 0;
+  const int *argv = call_args(nt, id, &argc);
+  return !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+         cplan_cv_ctor_class(c, id, CVC_AREF, k) && call_target(c, id, k, "[]", CT_CMETHOD, NULL) < 0 &&
+         poly_cls_value_reaches(c, id, k);
+}
+
 int cplan_as_new(Compiler *c, int id, int k) {
   if (nt_kind(c->nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(c->nt, id, "name");
@@ -26107,6 +26122,22 @@ static int ct_resolve(Compiler *c, int id, int *out) {
   return n;
 }
 
+/* See call_plan.h. */
+int cplan_cmp_answers_box(Compiler *c, int id, const char *name) {
+  /* (the classes whose chain answers the name, or every class while
+     the chain memo cannot be trusted) */
+  int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
+  for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+    if (rp) k = rp[2 * i];
+    if (c->classes[k].is_native_class) continue;
+    int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
+    if (mi < 0 || mi >= c->nscopes) continue;
+    TyKind ur = (TyKind)c->scopes[mi].ret;
+    if (ty_is_object(ur) || ur == TY_POLY) return 1;
+  }
+  return 0;
+}
+
 /* A poly protocol keeps each class's own operator arm ahead of the
    builtin delegation. Those arms may answer values other than Boolean. */
 TyKind cplan_poly_operator_ret(Compiler *c, int id) {
@@ -26128,6 +26159,8 @@ TyKind cplan_poly_operator_ret(Compiler *c, int id) {
   /* the builtin #=== beside them is a Proc's or a Method's call for those
      receivers, which answers any value (`->(x) { x * 128 } === 2` is 256) */
   if (found && sp_streq(name, "===")) return TY_POLY;
+  /* and the builtin comparison beside them may run another class's operator, through its coerce */
+  if (found && is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) return TY_POLY;
   return found ? TY_BOOL : TY_UNKNOWN;
 }
 
@@ -26198,6 +26231,8 @@ CplanClassSwitch cplan_class_switch(Compiler *c, int id, int obj, int cid, const
      receiver to class-value dispatch, including its missing-method arm. */
   if (nil_fact_node(c, obj)) return p;
   if (cid < 0 || cid >= c->nclasses || !name) return p;
+  /* (a `class` of the program's own answers any class: the call is on the value it gives) */
+  if (comp_own_class_method_below(c, nt_ref(c->nt, id, "receiver"), cid)) return p;
   int base = call_target(c, id, cid, name, CT_CMETHOD, NULL);
   if (base < 0) return p;
   int nd = 0;
@@ -46854,6 +46889,67 @@ CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {
         (!eq && cplan_implied_target(c, id, -1, k, "!=", 0, NULL) >= 0)) return CNE_OBJECT;
   }
   return CNE_BUILTIN;
+}
+
+/* self != other (including a super into BasicObject#!=) may run on
+   either the original or its dup. Return the operand when == needs
+   the current singleton class, -1 for ordinary dispatch. */
+int cplan_bsub_singleton_ne_arg(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!c->has_arysub || !nt_name_is(nt, id, SYM_NEQ)) return -1;
+  int recv = nt_ref(nt, id, "receiver"), n;
+  const int *args = nt_call_args(nt, id, &n);
+  if (nt_kind(nt, recv) != NK_SelfNode || n != 1 || nt_kind(nt, args[0]) == NK_SplatNode) return -1;
+  TyKind rt = repr_as_ty(c, recv), base;
+  if (!comp_arysub_call(c, id, rt, &base)) return -1;
+  int cls = ty_object_class(rt), nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  if (!cplan_builtin_call(c, id)) {
+    for (int i = -1; i < nd; i++) {
+      int k = i < 0 ? cls : ds[i];
+      if (call_target(c, id, k, "!=", CT_METHODS, NULL) >= 0) return -1;
+    }
+  }
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if (c->classes[k].is_singleton_of && call_target(c, id, k, "==", CT_OWN, NULL) >= 0) return args[0];
+  }
+  return -1;
+}
+
+/* Does a descendant (subclass or singleton) of a builtin subclass override != or ==? */
+int cplan_bsub_desc_overrides_ne(Compiler *c, int id, TyKind rt) {
+  if (!ty_is_object(rt)) return 0;
+  int cls = ty_object_class(rt);
+  if (comp_ary_root(c, cls) < 0) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  for (int i = 0; i < nd; i++)
+    if (call_target(c, id, ds[i], "!=", CT_METHODS, NULL) >= 0 ||
+        call_target(c, id, ds[i], "==", CT_OWN, NULL) >= 0) return 1;
+  return 0;
+}
+
+/* Does a method of the program's answer `name` on an object of Time subclass cid, or an operator name calls:
+   its own, a descendant's, or one of Time, Object, Kernel, Comparable or BasicObject, however it was given
+   (a def, an alias, define_method, a module)? Without one the comparison is the Time's. */
+int cplan_time_compares(Compiler *c, int id, int cid, const char *name) {
+  static const char *const above[] = { "Time", "Object", "Kernel", "Comparable", "BasicObject", NULL };
+  /* (`!=` is `==` negated, `===` is `==`, and Comparable's `==` is `<=>`) */
+  const char *ops[3] = { name, "==", "<=>" };
+  int n = sp_streq(name, "<=>") ? 1 : 3;
+  for (int i = 0; i < n; i++) {
+    if (call_target(c, id, cid, ops[i], CT_METHODS, NULL) >= 0) return 1;
+    int nd = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    for (int d = 0; d < nd; d++)
+      if (call_target(c, id, ds[d], ops[i], CT_METHODS, NULL) >= 0) return 1;
+    for (int k = 0; above[k]; k++) {
+      int a = comp_builtin_class_named(c, above[k]);
+      if (a >= 0 && call_target(c, id, a, ops[i], CT_METHODS, NULL) >= 0) return 1;
+    }
+  }
+  return 0;
 }
 
 /* Does a class below cls define name itself? */

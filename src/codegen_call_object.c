@@ -2022,59 +2022,113 @@ void emit_arysub_copy_freeze(Compiler *c, int cid, const char *cond, const char 
   if (o) buf_printf(b, ary ? " && %s->ary.frozen" : " && sp_gc_is_frozen(%s)", o);
   buf_printf(b, ary ? ") %s->ary.frozen = 1;" : comp_ary_is_range(c, cid) ? ") sp_rangesub_set_frozen(&%s->ary, 1);" : ") sp_gc_freeze(%s);", d);
 }
-/* dup/clone of an Array or Hash subclass instance (sp_X__dup + initialize_copy hook). */
+static void emit_arysub_init_copy_arg(Compiler *c, int id, uint8_t fdm, TyKind rt, int freeze_mode,
+                                      int ic, int defcls, int t, int d, Buf *b) {
+  Scope *m = &c->scopes[ic];
+  int pi;
+  LocalVar *original = arm_arg_local(c, m, &pi);
+  TyKind ictp = original ? original->type : TY_UNKNOWN;
+  if (!ty_is_object(ictp) && ictp != TY_POLY) {
+    unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
+                               "is not typed as the class is not supported yet");
+    return;
+  }
+  char copyself[64];
+  snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
+  Buf a0; memset(&a0, 0, sizeof a0);
+  if (ictp == TY_POLY) {
+    buf_printf(&a0, "sp_box_obj(_t%d, ", t);
+    arysub_box_id(c, rt, &a0);
+    buf_puts(&a0, ")");
+  }
+  else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
+  emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
+  free(a0.p);
+}
+
+/* dup/clone of a builtin subclass instance (sp_X__dup + copy hook). */
 static void emit_fd_arysub_copy(Compiler *c, int id, int recv, uint8_t fdm,
                                 TyKind rt, int freeze_mode, Buf *b) {
+  typedef struct { int mi; int dc; } SgCopyLink;
   int cid = ty_object_class(rt), t = ++g_tmp, d = ++g_tmp;
   const char *cn = c->classes[cid].c_name;
-  int defcls = -1;
+  int vis = singleton_visible_ci(c, cid);
+  int defcls = -1, vis_ic = -1, vis_defcls = -1;
   const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
   int ic = cplan_copy_hook_fn(c, id, cid, hook, &defcls);
-  int staged = ic >= 0 && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid));
-  /* (a hook writes the copy, which is frozen after it) */
-  int mode = staged ? -1 : fdm == FDM_DUP ? 0 : ic >= 0 ? 2 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
+  int sg_hook = fdm == FDM_CLONE && ic >= 0 && defcls >= 0 && c->classes[defcls].is_singleton_of;
+  SgCopyLink *links = NULL;
+  int nlinks = 0, cap = 0;
+  if (sg_hook) {
+    for (int cur = cid; cur >= 0 && cur != vis && c->classes[cur].is_singleton_of; ) {
+      int dc = -1, mi = cplan_copy_hook_fn(c, id, cur, hook, &dc);
+      if (mi < 0 || dc < 0 || !c->classes[dc].is_singleton_of) break;
+      if (nlinks == cap) {
+        cap = cap ? cap * 2 : 4;
+        links = sp_xrealloc(links, (size_t)cap * sizeof *links);
+      }
+      links[nlinks++] = (SgCopyLink){ mi, dc };
+      cur = c->classes[dc].parent;
+    }
+    vis_ic = cplan_copy_hook_fn(c, id, vis, hook, &vis_defcls);
+  }
+  int staged = ic >= 0, vis_staged = sg_hook && vis_ic >= 0;
+  int plain_mode = fdm == FDM_DUP ? 0 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
+  int sg_on = -1;
   buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
   emit_expr(c, recv, b);
   buf_puts(b, "; "); emit_gc_root_tmp(c, rt, t, b);
+  if (sg_hook) {
+    sg_on = ++g_tmp;
+    buf_printf(b, " int _t%d = _t%d && sp_class_le((sp_Class){_t%d->cls_id}, (sp_Class){%d});",
+               sg_on, t, t, links[nlinks - 1].dc);
+  }
+  char mode_expr[64];
+  if (sg_hook && !vis_staged)
+    snprintf(mode_expr, sizeof mode_expr, "(_t%d ? -2 : %d)", sg_on, plain_mode);
+  else
+    snprintf(mode_expr, sizeof mode_expr, "%d", fdm == FDM_DUP ? (staged ? -1 : 0) : staged ? -2 : plain_mode);
   buf_printf(b, " sp_%s *_t%d = !_t%d ? NULL : ", cn, d, t);
   for (int k = 0; k < c->nclasses; k++)
     if (k != cid && is_descendant(c, k, cid) && c->classes[k].instantiated)
-      buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %d) : ",
-                 t, k, cn, c->classes[k].c_name, t, mode);
-  buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %d); ", cn, cn, t, mode);
+      buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %s) : ",
+                 t, k, cn, c->classes[k].c_name, t, mode_expr);
+  buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %s); ", cn, cn, t, mode_expr);
   emit_gc_root_tmp(c, rt, d, b); buf_puts(b, " ");
   /* the original handed as the parameter's class, or boxed -- as its
      Array or Hash, its class read back off its scan -- to a parameter
      the program also hands other values; the other parameters take
      their defaults (emit_init_copy_call) */
-  Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
-  int pi;
-  LocalVar *original = arm_arg_local(c, m, &pi);
-  TyKind ictp = original ? original->type : TY_UNKNOWN;
-  if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
-    unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
-                               "is not typed as the class is not supported yet");
-  else if (ic >= 0) {
-    char copyself[64];
-    snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
-    Buf a0; memset(&a0, 0, sizeof a0);
-    if (ictp == TY_POLY) {
-      buf_printf(&a0, "sp_box_obj(_t%d, ", t);
-      arysub_box_id(c, rt, &a0);
-      buf_puts(&a0, ")");
+  if (sg_hook) {
+    buf_printf(b, "if (_t%d) { ", d);
+    for (int i = 0; i < nlinks; i++) {
+      buf_printf(b, "%sif (sp_class_le((sp_Class){_t%d->cls_id}, (sp_Class){%d})) { ",
+                 i ? "else " : "", t, links[i].dc);
+      emit_arysub_init_copy_arg(c, id, fdm, rt, freeze_mode, links[i].mi, links[i].dc, t, d, b);
+      buf_puts(b, "} ");
     }
-    else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
-    buf_printf(b, "if (_t%d) ", d);
-    emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
-    free(a0.p);
+    if (vis_ic >= 0) {
+      buf_puts(b, "else { ");
+      emit_arysub_init_copy_arg(c, id, fdm, rt, freeze_mode, vis_ic, vis_defcls, t, d, b);
+      buf_puts(b, "} ");
+    }
+    buf_puts(b, "} ");
   }
-  if (ic >= 0 && fdm == FDM_CLONE && freeze_mode != 0) {
-    char tn[16], dn[16];
+  else if (ic >= 0) {
+    buf_printf(b, "if (_t%d) { ", d);
+    emit_arysub_init_copy_arg(c, id, fdm, rt, freeze_mode, ic, defcls, t, d, b);
+    buf_puts(b, "} ");
+  }
+  if (staged && fdm == FDM_CLONE && freeze_mode != 0) {
+    char tn[16], dn[16], cond[48];
     snprintf(tn, sizeof tn, "_t%d", t);
     snprintf(dn, sizeof dn, "_t%d", d);
-    emit_arysub_copy_freeze(c, cid, dn, freeze_mode < 0 ? tn : NULL, dn, b);
+    if (sg_hook && !vis_staged) snprintf(cond, sizeof cond, "_t%d && _t%d", d, sg_on);
+    else snprintf(cond, sizeof cond, "_t%d", d);
+    emit_arysub_copy_freeze(c, cid, cond, freeze_mode < 0 ? tn : NULL, dn, b);
     buf_puts(b, " ");
   }
+  free(links);
   buf_printf(b, "_t%d; })", d);
 }
 

@@ -2156,6 +2156,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
   sp_RbVal a = sp_box_poly_array(w.acc);
   SP_GC_ROOT_RBVAL(a);
+  if (FX_IS("zip") && fx_zip_empty(w.acc->len, argc, argv, blk, out)) return 1;
   /* (an Enumerator of these would be over the Array, not over r) */
   if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
   /* each_with_index { } and its kin answer the receiver, as CRuby does;
@@ -2661,6 +2662,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = av;
     return 1;
   }
+  if (FX_IS("zip") && fx_zip_empty(sp_poly_length(av), argc, argv, blk, out)) return 1;
   *out = fx_send_b(av, name, argc, argv, blk);
   return 1;
 }

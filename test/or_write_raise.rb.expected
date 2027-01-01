@@ -1,0 +1,38 @@
+2
+RuntimeError: no 1
+nil
+4
+ArgumentError: a
+ArgumentError: k
+[1, 2]
+5
+RuntimeError: no n
+RuntimeError: no missing
+[:@n, :@pool]
+RuntimeError: not connected
+[1, 2, 3]
+say {1 => 2}
+say 1
+2
+say {1 => 2}
+say 5
+KeyError: miss
+{1 => 2}
+8
+IndexError: hole
+read
+RuntimeError: unset
+write
+read
+3
+nil
+1
+why
+RuntimeError: no x
+:thrown
+"own q"
+"own q"
+"assignment"
+1
+[nil, 3, 3]
+"assignment"

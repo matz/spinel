@@ -58,8 +58,21 @@ module CextBuild
       init_imports = doc.array_text(doc.get(table, 'init_imports')).split("\n")
       feature = doc.get(table, 'require')
       feature = name if feature.empty?
+      # the stubs of a name the C computes, in a file of their own the program
+      # requires when it sends one (each reaches every method of the program)
+      computed_sends = doc.get(table, 'computed_sends')
+      # the names a computed send of an arity can carry ("2:_reduce_*"), where
+      # the extension's own logic bounds them: that arity's stub sends only the
+      # program's methods the glob matches, not every method
+      computed_names = doc.array_text(doc.get(table, 'computed_names')).split("\n")
+      computed_names.each do |spec|
+        raise Refusal, "#{table}: computed_names entries are [ARITY:]GLOB" unless spec.match?(/\A(?:[0-9]+:)?[A-Za-z_0-9*?]+\z/)
+      end
+      raise Refusal, "#{table}: computed_sends must be a relative feature path" if !computed_sends.empty? && (computed_sends.start_with?('/') || computed_sends.split('/').any? { |p| p.empty? || p == '.' || p == '..' })
       raise Refusal, "#{table}: require must be a relative feature path" if feature.start_with?('/') || feature.split('/').any? { |p| p.empty? || p == '.' || p == '..' } || feature.include?("\n")
-      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => libs, 'require' => feature, 'init_imports' => init_imports}
+      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => libs, 'require' => feature, 'init_imports' => init_imports,
+       'computed_sends' => (computed_sends unless computed_sends.empty?),
+       'computed_names' => (computed_names unless computed_names.empty?)}.compact
     end
   end
 
@@ -174,6 +187,23 @@ module CextBuild
         lib.start_with?('-l') || lib.match?(/\A-Wl,-U,_[A-Za-z_][A-Za-z_0-9]*\z/)
       end.map { |lib| lib.delete_prefix('-l') }.join(';')
       text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.so.rb'))
+      (recipe['computed_names'] || []).each do |spec|
+        arity, glob = spec.include?(':') ? spec.split(':', 2) : [nil, spec]
+        text = text.gsub(/^__cext_stub\(5, "", ([0-9]+)\)$/) { |line| arity.nil? || arity == $1 ? "__cext_stub(5, #{glob.dump}, #{$1})" : line }
+      end
+      if (computed = recipe['computed_sends'])
+        # a computed name's stubs (kinds 5 and 7) go to their own file, which
+        # continues the extension's declarations where a program requires it
+        lines = text.lines
+        sends = lines.select { |l| l.start_with?('__cext_stub(5,', '__cext_stub(7,') }
+        text = (lines - sends).join
+        extra = File.join(root, computed + '.rb')
+        FileUtils.mkdir_p(File.dirname(extra))
+        File.write(extra, "# Generated C extension declarations: the sends of a name the C computes,\n" \
+                          "# which reach every method of the program (required on their own).\n" \
+                          "require #{recipe.fetch('require').dump}\n" \
+                          "__cext_extension_continue(#{name.dump})\n" + sends.join + (sends.empty? ? "nil\n" : ""))
+      end
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)
     end

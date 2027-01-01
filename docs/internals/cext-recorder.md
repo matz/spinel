@@ -184,6 +184,24 @@ Added for nokogiri (its C extension over libxml2, libxslt and libexslt):
   ID the scan cannot follow (`open_arities`) takes a stub for every literal
   name, as every arity did. A spread send of a literal name
   (`rb_obj_call_init`'s `initialize`) takes that name's spread stub alone
-  (`spread_names`). nokogiri's stubs went from 535 to under 180.
+  (`spread_names`). nokogiri's stubs went from 535 to 131.
+- **IDs by function and file.** A variable a function declares (`ID name`,
+  `char *name`, a parameter) is that function's, and a file's `static`
+  variable is that file's, so another function's or file's variable of the
+  name does not leave a send open; a member (`cur->parent = x`) is no
+  variable. A count a macro parenthesizes (`rb_class_new_instance`'s
+  `(argc)`) is a literal's. Computed-name stubs are made for the open
+  arities alone.
+- **`computed_sends`** (a recipe key: a feature path): the stubs of a name
+  the C computes go to that file, which continues the extension's
+  declarations (`__cext_extension_continue`) where a program requires it;
+  the compiler takes such files after the extension's own. nokogiri's XPath
+  function handlers are `nokogiri/xml/xpath_handlers`.
+- **`computed_names`** (a recipe key: `[ARITY:]GLOB` entries): a computed
+  send of that arity carries only names the glob matches, so its stub is a
+  `case` over the program's methods of those names (the `def`s of the
+  program, and those of a String it evaluates: a racc parser's
+  `module_eval` of each `_reduce_N`), and the dispatch takes it only for a
+  name the glob matches. racc's reduces are `2:_reduce_*` and `3:_reduce_*`.
 - nokogiri is built where pkg-config finds libxml2 2.13 or later, libxslt
   and libexslt (`LIBXML2_AVAILABLE`).

@@ -34555,6 +34555,10 @@ static void emit_cext_dispatch(Compiler *c, Buf *b) {
   for (int i = 0; i < c->n_cext_stubs; i++)
     if (c->cext_stubs[i].kind == 9) { alloc = 1; break; }
   if (alloc) buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal);\n");
+  buf_puts(b, "static int _sp_cext_glob(const char *g, const char *s) {\n"
+              "  if (!*g) return !*s;\n"
+              "  if (*g == '*') return _sp_cext_glob(g + 1, s) || (*s && _sp_cext_glob(g, s + 1));\n"
+              "  return *s && (*g == '?' || *g == *s) && _sp_cext_glob(g + 1, s + 1);\n}\n");
   buf_puts(b, "static sp_RbVal _sp_cext_dispatch(int kind, const char *key, sp_RbVal r, int argc, const sp_RbVal *argv, sp_Proc *block) {\n");
   if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
   /* Literal names first; a computed name the literal table does not hold
@@ -34563,7 +34567,14 @@ static void emit_cext_dispatch(Compiler *c, Buf *b) {
   for (int mi = 1; mi < c->nscopes; mi++) {
     CextStub *stub = scope_stub(c, mi);
     if (!stub || stub->kind != 5) continue;
-    buf_printf(b, "if (kind == 0 && argc == %d) return %s(r, sp_box_sym(sp_sym_intern(key))", stub->argc, mc_method(c, &c->scopes[mi]));
+    /* (a stub a recipe's glob bounds takes only the names it matches: another
+       extension's computed send of the arity goes on to its own) */
+    if (stub->key[0]) {
+      buf_printf(b, "if (kind == 0 && argc == %d && _sp_cext_glob(", stub->argc);
+      emit_str_literal(b, stub->key); buf_puts(b, ", key)) return ");
+    }
+    else buf_printf(b, "if (kind == 0 && argc == %d) return ", stub->argc);
+    buf_printf(b, "%s(r, sp_box_sym(sp_sym_intern(key))", mc_method(c, &c->scopes[mi]));
     for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
     buf_puts(b, ", block);\n");
   }

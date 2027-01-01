@@ -4096,6 +4096,7 @@ const char *core_ancestor_step(const char *p, size_t *len);   /* builtin_names.c
 int        core_ancestry_contains(const char *ancestors, const char *name);   /* builtin_names.c */
 int        core_vis_of_bit(int bit);   /* builtin_names.c: SP_VIS_* of a core_method_vis bit */
 int        core_bit_of_vis(int vis);   /* ...and the bit of an SP_VIS_* */
+int        core_enum_sub_own_vis(int i, const char *m);   /* builtin_names.c: the bit CRuby's own table of Enumerator's subclass i (ArithmeticSequence, Chain, Product) gives m, whatever the program reopens; 0 none, -1 undefined there */
 int        core_method_undefined(const char *cls, const char *m);   /* builtin_names.c: does core class cls undefine an ancestor's m itself (Complex#round)? */
 void       core_enum_subs_hide(int on);   /* builtin_names.c: hide the Enumerator subclasses' rows (a program that changes their methods) */
 int        comp_is_writer(ClassInfo *ci, const char *name);

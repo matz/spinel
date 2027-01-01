@@ -4636,6 +4636,13 @@ int core_method_vis(const char *cls, const char *m, int inherit, const char **ow
   return 0;
 }
 
+/* See compiler.h. */
+int core_enum_sub_own_vis(int i, const char *m) {
+  static const char *const subs[] = { "Enumerator::ArithmeticSequence", "Enumerator::Chain", "Enumerator::Product" };
+  int v = core_own_vis(subs[i], strlen(subs[i]), m, NULL);
+  return v == CORE_VIS_UNDEF ? -1 : v;
+}
+
 /* The SP_VIS_* of a core_method_vis bit (1 public, 2 protected, 4
    private); -1 for none (0 or -1) */
 int core_vis_of_bit(int bit) {

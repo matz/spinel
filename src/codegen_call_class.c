@@ -1849,10 +1849,11 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
 
 /* An Enumerator slot that may hold one of Enumerator's own subclasses, where they answer qm otherwise than
    Enumerator does: the answer read from the value's flags (cplan_respond_to_enum_split). */
-static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv,
                                          const CplanRespondTo *rto, int boxed, Buf *b) {
   int ans[5];
-  if (recv < 0 || rto->nil_obj || rto->by_cls >= 0 || rto->exc || !cplan_respond_to_enum_split(c, rt, qm, argc, rto->ans, ans))
+  if (argc == 2 && nt_kind(c->nt, argv[1]) == NK_FalseNode) argc = 1;
+  if (recv < 0 || rto->nil_obj || rto->by_cls >= 0 || rto->exc || !cplan_respond_to_enum_split(c, id, rt, qm, argc, rto->ans, ans))
     return 0;
   int t = ++g_tmp;
   if (boxed) buf_puts(b, "sp_box_bool(");
@@ -2227,7 +2228,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   if (emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
 
   CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
-  if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, &rto, boxed, b)) return 1;
+  if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
   if (emit_respond_to_builtin(c, id, recv, rt, qm, argc, argv, rto.split_flag, b)) return 1;

@@ -22974,11 +22974,27 @@ static int mixin_reopen_bits(Compiler *c, int id, int cid, const char *qm) {
   if (!cplan_mixin_name(c, cid, qm)) return -1;
   return builtin_ancestor_word_bits(c, id, -1, name_is_enumerable_module_method(qm) ? "Enumerable" : "Comparable", qm);
 }
-/* ...and a value of builtin type rt */
-static int cplan_builtin_value_word_bits(Compiler *c, int id, TyKind rt, const char *m) {
+/* Where the program's word leaves Enumerator's m not public (bits), does one of Enumerator's own subclasses, whose
+   table defines or undefines m itself (ArithmeticSequence#first, Chain's next), answer respond_to?(m, include_all)
+   otherwise? ans[] gets the three answers. */
+static int enum_sub_word_differs(const char *m, int bits, int include_all, int ans[3]) {
+  int base = bits && include_all, differs = 0;
+  for (int i = 0; i < 3; i++) {
+    int own = core_enum_sub_own_vis(i, m);
+    ans[i] = !own ? base : own > 0 && (own == 1 || include_all);
+    differs |= ans[i] != base;
+  }
+  return differs;
+}
+/* ...and a value of builtin type rt, asked with include_all: -1 too for an Enumerator slot whose value's own class
+   decides (cplan_respond_to_enum_split). */
+static int cplan_builtin_value_word_bits(Compiler *c, int id, TyKind rt, const char *m, int include_all) {
   /* (an exception's own class is the run's to tell) */
-  int core = rt != TY_EXCEPTION ? core_of_type(rt) : -1;
-  return core < 0 ? -1 : builtin_ancestor_word_bits(c, id, comp_core_class(c, core), core_class_name(core), m);
+  int core = rt != TY_EXCEPTION ? core_of_type(rt) : -1, subs[3];
+  if (core < 0) return -1;
+  int bits = builtin_ancestor_word_bits(c, id, comp_core_class(c, core), core_class_name(core), m);
+  if (rt == TY_ENUMERATOR && bits >= 0 && bits != 1 && enum_sub_word_differs(m, bits, include_all, subs)) return -1;
+  return bits;
 }
 /* See call_plan.h. */
 int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, const char *m, int inherit, int own) {
@@ -45377,7 +45393,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
   }
   /* (or a reopened ancestor of the builtin's, `module Enumerable; private :m; end` of a Hash) */
   if (!resolved && recv >= 0 && foldable && !ty_is_object(rt) && !ty_is_untyped(rt) && rt != TY_CLASS && rt != TY_BOOL) {
-    int bits = cplan_builtin_value_word_bits(c, id, rt, qm);
+    int bits = cplan_builtin_value_word_bits(c, id, rt, qm, include_all);
     if (bits >= 0 && bits != 1) { resolved = 1; yes = bits && include_all; }
   }
   if (!resolved) {
@@ -45690,11 +45706,20 @@ int cplan_enum_subs_hide(Compiler *c) {
    flags tell apart (as #class reads them): where one of them answers qm (a public method of its own, such as
    ArithmeticSequence#begin) and Enumerator does not, the answer is the flags'. ans[] gets the answers for a nil
    slot, an ArithmeticSequence, a Chain, a Product and a plain Enumerator. base is Enumerator's static answer.
-   A program that gives any method the name, has its own respond_to? or respond_to_missing?, or changes those
+   Where a word of the program's hides Enumerator's qm, a subclass with its own still answers by that.
+   Else a program that gives any method the name, has its own respond_to? or respond_to_missing?, or changes those
    classes' methods keeps the static answer. */
-int cplan_respond_to_enum_split(Compiler *c, TyKind rt, const char *qm, int argc, int base, int ans[5]) {
+int cplan_respond_to_enum_split(Compiler *c, int id, TyKind rt, const char *qm, int argc, int base, int ans[5]) {
   static const char *const subs[] = { "Enumerator::ArithmeticSequence", "Enumerator::Chain", "Enumerator::Product" };
   if (rt != TY_ENUMERATOR || argc != 1 || base < 0 || !qm) return 0;
+  /* (a word of the program's that hides Enumerator's qm leaves a subclass its own) */
+  if (cplan_enum_subs_edited(c) && !an_prog_own_touches_method(c, "respond_to?") &&
+      !an_prog_own_touches_method(c, "respond_to_missing?")) {
+    int bits = builtin_ancestor_word_bits(c, id, comp_core_class(c, CORE_ENUMERATOR), "Enumerator", qm);
+    ans[0] = core_method_vis("NilClass", qm, 1, NULL) == 1;
+    ans[4] = 0;
+    if (bits >= 0 && bits != 1 && enum_sub_word_differs(qm, bits, 0, ans + 1)) return 1;
+  }
   if (an_prog_touches_method(c, qm) || an_prog_touches_method(c, "respond_to?") ||
       an_prog_touches_method(c, "respond_to_missing?") || cplan_enum_subs_edited(c))
     return 0;
@@ -45741,8 +45766,8 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   CplanRespondTo rto = cplan_respond_to_static(c, pred, recv, rt, qm, ac, av, -1);
   /* (a value of one of Enumerator's own subclasses answers by its flags, read at run time) */
-  int esplit[5];
-  if (recv >= 0 && !rto.nil_obj && rto.by_cls < 0 && !rto.exc && cplan_respond_to_enum_split(c, rt, qm, ac, rto.ans, esplit))
+  int esplit[5], sc = ac == 2 && nt_kind(nt, av[1]) == NK_FalseNode ? 1 : ac;
+  if (recv >= 0 && !rto.nil_obj && rto.by_cls < 0 && !rto.exc && cplan_respond_to_enum_split(c, pred, rt, qm, sc, rto.ans, esplit))
     return -1;
   int nil_prog = 0, nil_too = cplan_nil_responds_static(c, pred, qm, ac, av, &nil_prog);
   /* (an exception's class is the run's: a method the program gives some exception classes is asked of the value) */

@@ -121,7 +121,7 @@ typedef struct AnDesugarCaches {
   /* Errno namespace walk */
   struct { const NodeTable *nt; int count, n; const char *names[192]; AdNameList owners, bodies; } ew_walk;
   /* Enumerable reopening & site specialization */
-  struct { AdNameList names; int late; } enum_reopen;
+  struct { AdNameList names, builtin; int late; } enum_reopen;   /* builtin: of a name Enumerable has (a generic copy) */
   AdNameList enum_alias_bare;
   AdNameList cls_side;   /* desugar_cls_side_helpers */
   int *site_seq;
@@ -46334,6 +46334,8 @@ int desugar_builtins(Compiler *c) {
   /* the own methods join the builtins' names; a later reopening's
      definition of a name replaces an earlier one's, as in Ruby */
   int nbuiltin = sp_builtin_enum_names_n, own_lo = nt->count;
+  for (int k = 0; k < nbuiltin; k++)
+    if (gdef[k] >= 0 && nt_pass_flag(nt, gdef[k], NT_PF_ENUM_PROG_DEF)) ad_namelist_add(&ad->enum_reopen.builtin, sp_builtin_enum_names[k]);
   for (int k = 0; k < nown; k++) {
     int d = fwd_body_def(nt, own[k]);
     const char *name = nt_str(nt, d, "name");
@@ -55051,6 +55053,258 @@ int desugar_zip_splat_args(Compiler *c) {
     Scope *s = comp_scope_of(c, id);
     scope_local_intern(s, rn);
     scope_local_intern(s, sn);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
+/* `a.zip(b).sum { |x, y| x * y }` builds an array of pairs to read each once. Over two Arrays of numbers, with a block
+   that only computes with numbers, it is a walk of the indexes, which builds none and keeps the elements' types:
+     (r = a; o = b; 0...(nil.equal?(r) && nil.zip(o); r.size)).sum { |i| x = r[i]; y = o[i]; x * y }
+   (nil's zip is its NoMethodError) and so for the others of ZIP_WALKS, which hand the block the pair and nothing
+   else. */
+static const char *const ZIP_WALKS[] = { "sum", "map", "collect", "filter_map", "count", "any?", "all?", "none?", "one?", NULL };
+typedef struct { const char *x, *y; int blk; } ZipPair;
+static int ty_is_number(TyKind t) { return t == TY_INT || t == TY_FLOAT; }
+/* Is method nm of builtin class cls the builtin's wherever the program runs, public and neither undefined nor removed?
+   (A method's body may run before and after a prepend.) */
+static int builtin_method_kept(Compiler *c, int site, const char *cls, const char *nm) {
+  int vis = cplan_capture_builtin_vis(c, site, cls, nm);
+  return !cplan_builtin_overridden(c, cls, nm) && cplan_builtin_reopen_def(c, site, cls, nm, NULL) == -1 &&
+         !elab_name_may_be_gone(c, nm) && (vis < 0 || vis == SP_VIS_PUBLIC);
+}
+/* Is operator nm the builtin's of a number and of the nil a shorter Array pads the pair with, whose method_missing would
+   take it? */
+static int number_method_kept(Compiler *c, int site, const char *nm) {
+  static const char *const CLS[] = { "Integer", "Float", "NilClass" };
+  for (int i = 0; i < 3; i++)
+    if (cplan_builtin_overridden(c, CLS[i], nm) || cplan_builtin_reopen_def(c, site, CLS[i], nm, NULL) != -1 ||
+        cplan_builtin_reopen_def(c, site, CLS[i], "method_missing", NULL) != -1) return 0;
+  return !elab_name_may_be_gone(c, nm);
+}
+/* What node n of the block gives, where it runs no code of the program's and changes no Array: ZV_NUM a number (or the
+   nil of a missing element), ZV_ANY a value to answer or to test and not to compute with, ZV_NO any other node. */
+typedef enum { ZV_NO, ZV_ANY, ZV_NUM } ZipValue;
+static ZipValue zip_block_value(Compiler *c, int n, const ZipPair *pr);
+static ZipValue zip_either(ZipValue a, ZipValue b) { return a < b ? a : b; }
+static ZipValue zip_block_call(Compiler *c, int n, const ZipPair *pr) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, n, "receiver"), an = 0;
+  const int *av = nt_call_args(nt, n, &an);
+  const char *nm = nt_str(nt, n, "name");
+  if (recv < 0 || !nm || nt_ref(nt, n, "block") >= 0 || nt_safe_nav(nt, n)) return ZV_NO;
+  ZipValue v = ZV_NUM;
+  CplanScalarOp op = cplan_scalar_op_kind(nm, an);
+  switch (op) {
+    case CSOP_ADD: case CSOP_SUB: case CSOP_MUL: case CSOP_NEG: break;
+    case CSOP_EQ: case CSOP_NE: case CSOP_LT: case CSOP_LE: case CSOP_GT: case CSOP_GE: v = ZV_ANY; break;
+    /* (by a literal alone: a nil there is another message, and a power may be a Complex) */
+    case CSOP_DIV: case CSOP_MOD: case CSOP_POW:
+      if (op == CSOP_DIV && nt_kind(nt, av[0]) == NK_FloatNode) break;
+      if (nt_kind(nt, av[0]) != NK_IntegerNode || nt_int(nt, av[0], "value", 0) <= 0) return ZV_NO;
+      break;
+    case CSOP_NONE: if (an == 0 && sp_streq(nm, "abs")) break; return ZV_NO;
+    default: return ZV_NO;   /* (nil has an &, a | and a ^ of its own) */
+  }
+  if (!number_method_kept(c, n, nm) || (op == CSOP_NE && !number_method_kept(c, n, "=="))) return ZV_NO;
+  return zip_block_value(c, recv, pr) == ZV_NUM && (an == 0 || zip_block_value(c, av[0], pr) == ZV_NUM) ? v : ZV_NO;
+}
+static ZipValue zip_block_value(Compiler *c, int n, const ZipPair *pr) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return ZV_ANY;
+  switch (nt_kind(nt, n)) {
+    case NK_IntegerNode: case NK_FloatNode: return ZV_NUM;
+    case NK_TrueNode: case NK_FalseNode: case NK_NilNode: return ZV_ANY;
+    case NK_LocalVariableReadNode: {
+      const char *nm = nt_str(nt, n, "name");
+      /* (a local of the block's own holds what the block writes to it, a number below, or nil) */
+      if (nm && (sp_streq(nm, pr->x) || sp_streq(nm, pr->y) || nt_scope_has_local(nt, pr->blk, nm))) return ZV_NUM;
+      TyKind t = infer_type(c, n);
+      return ty_is_number(t) ? ZV_NUM : t == TY_BOOL ? ZV_ANY : ZV_NO;
+    }
+    case NK_InstanceVariableReadNode: return ty_is_number(infer_type(c, n)) ? ZV_NUM : ZV_NO;
+    case NK_LocalVariableWriteNode: {
+      const char *nm = nt_str(nt, n, "name");
+      if (!nm || sp_streq(nm, pr->x) || sp_streq(nm, pr->y)) return ZV_NO;
+      ZipValue v = zip_block_value(c, nt_ref(nt, n, "value"), pr);
+      return v == ZV_ANY && nt_scope_has_local(nt, pr->blk, nm) ? ZV_NO : v;
+    }
+    case NK_ParenthesesNode: return zip_block_value(c, nt_ref(nt, n, "body"), pr);
+    case NK_ElseNode: return zip_block_value(c, nt_ref(nt, n, "statements"), pr);
+    case NK_StatementsNode: {
+      int m = 0;
+      const int *st = nt_arr(nt, n, "body", &m);
+      ZipValue v = ZV_ANY;
+      for (int i = 0; i < m; i++) if ((v = zip_block_value(c, st[i], pr)) == ZV_NO) return ZV_NO;
+      return v;
+    }
+    case NK_AndNode: case NK_OrNode:
+      return zip_either(zip_block_value(c, nt_ref(nt, n, "left"), pr), zip_block_value(c, nt_ref(nt, n, "right"), pr));
+    case NK_IfNode: case NK_UnlessNode: {
+      int other = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
+      if (zip_block_value(c, nt_ref(nt, n, "predicate"), pr) == ZV_NO) return ZV_NO;
+      return zip_either(zip_block_value(c, nt_ref(nt, n, "statements"), pr), zip_block_value(c, other, pr));
+    }
+    case NK_CallNode: return zip_block_call(c, n, pr);
+    default: return ZV_NO;
+  }
+}
+/* Are r and o still Arrays of numbers, and the block's body one that only computes with them? */
+static int zip_walk_holds(Compiler *c, int r, int o, int body, const ZipPair *pr) {
+  TyKind rt = infer_type(c, r), ot = infer_type(c, o);
+  return ty_is_array(rt) && ty_is_array(ot) && ty_is_number(ty_array_elem(rt)) && ty_is_number(ty_array_elem(ot)) &&
+         zip_block_value(c, body, pr) != ZV_NO;
+}
+/* Is `walk`, by way of each, the builtin's on an Array and on a Range alike, and `zip` an Array's? */
+static int zip_walk_is_builtin(Compiler *c, int walk, int zip) {
+  static const char *const CLS[] = { "Array", "Range" };
+  const char *nm = nt_str(c->nt, walk, "name");
+  /* (an Array's own count does not ask Enumerable, a Range does) */
+  if (an_enum_prog_call(c, walk, nm) || (c->an_desugar && ad_namelist_has(&c->an_desugar->enum_reopen.builtin, nm))) return 0;
+  for (int i = 0; i < 2; i++)
+    if (!builtin_method_kept(c, walk, CLS[i], nm) || !builtin_method_kept(c, walk, CLS[i], "each")) return 0;
+  return builtin_method_kept(c, zip, "Array", "zip");
+}
+/* Does node n sit in a block or a lambda that may run later, or on its own: a closure's facts are of the locals it had? */
+static int zip_walk_in_closure(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par[n]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_LambdaNode) return 1;
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+    /* (an iterator of a builtin value runs its block there and then) */
+    if (k == NK_BlockNode) {
+      int call = par[p], r = call >= 0 ? nt_ref(nt, call, "receiver") : -1;
+      TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+      /* (so does Array.new, which a class of the program's named Array is not: it makes no Array) */
+      if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_array_new(nt_str(nt, r, "name"), nt_str(nt, call, "name"))) {
+        TyKind made = infer_type(c, call);
+        if (ty_is_array(made) || ty_is_ptr_array(made)) continue;
+        return 1;
+      }
+      if (rt != TY_INT && rt != TY_RANGE && !ty_is_array(rt) && !ty_is_ptr_array(rt) && !ty_is_hash(rt)) return 1;
+    }
+  }
+  return 0;
+}
+/* A walk of the indexes whose Arrays have since widened, as a parameter's do when a later round finds another call, or
+   whose block now meets an object: the call as it was written again, for good. It is read back from the walk itself, as a
+   copy of the method holds one too. */
+static int undo_zip_walk(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, m = 0, blk = nt_ref(nt, id, "block");
+  const int *st = nt_arr(nt, nt_ref(nt, nt_ref(nt, id, "receiver"), "body"), "body", &n);
+  const int *own = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &m);
+  ZipPair pr = { nt_str(nt, id, "zip_walk_x"), nt_str(nt, id, "zip_walk_y"), blk };
+  if (n != 3 || m < 1 || !pr.x || !pr.y) return 0;
+  int r = nt_ref(nt, st[0], "value"), o = nt_ref(nt, st[1], "value"), body = nt_ref(nt, own[m - 1], "body");
+  if (zip_walk_holds(c, r, o, body, &pr)) return 0;
+  int base = nt->count, px[2];
+  BsB b = { nt, 1, -1 };
+  for (int k = 0; k < 2; k++) {
+    px[k] = bs_new(&b, "RequiredParameterNode");
+    if (px[k] < 0) break;
+    nt_node_set_str(nt, px[k], "name", k ? pr.y : pr.x);
+    for (int j = 0; j < m - 1; j++)
+      if (nt_str_is(nt, own[j], "name", k ? pr.y : pr.x)) nt_local_facts_from(nt, px[k], own[j]);
+  }
+  nt_node_set_ref(nt, st[0], "value", -1);
+  nt_node_set_ref(nt, st[1], "value", -1);
+  int zip = bs_call(&b, r, "zip", &o, 1);
+  if (!b.ok) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  nt_node_set_arr(nt, nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters"), "requireds", px, 2);
+  nt_node_set_ref(nt, blk, "body", body);
+  nt_node_set_ref(nt, id, "receiver", zip);
+  nt_node_set_int(nt, id, "zip_walk", -1);
+  nt_clear_builtin_call(nt, id);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+/* The two parameters of a block that takes a pair apart and nothing else */
+static int zip_block_params(const NodeTable *nt, int blk, int *params, ZipPair *pr) {
+  int bp = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1, n = 0, m = 0;
+  if (bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  nt_arr(nt, bp, "locals", &m);
+  int pn = nt_ref(nt, bp, "parameters");
+  if (m || pn < 0) return 0;
+  static const char *const LISTS[] = { "optionals", "posts", "keywords" };
+  for (int i = 0; i < 3; i++) { nt_arr(nt, pn, LISTS[i], &m); if (m) return 0; }
+  if (nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return 0;
+  const int *rq = nt_arr(nt, pn, "requireds", &n);
+  if (n != 2 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode || nt_kind(nt, rq[1]) != NK_RequiredParameterNode) return 0;
+  pr->x = nt_str(nt, rq[0], "name");
+  pr->y = nt_str(nt, rq[1], "name");
+  pr->blk = blk;
+  *params = pn;
+  return pr->x && pr->y && !sp_streq(pr->x, pr->y);
+}
+int desugar_zip_walk(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  int *calls, ncalls = an_calls_named_any(c, ZIP_WALKS, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], an = 0, pn;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    long long walks = nt_int(nt, id, "zip_walk", 0);
+    if (walks > 0) changed |= undo_zip_walk(c, id);
+    if (walks) continue;
+    int zip = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (zip < 0 || blk < 0 || nt_kind(nt, zip) != NK_CallNode || !nt_str_is(nt, zip, "name", "zip") || nt_ref(nt, zip, "block") >= 0 ||
+        nt_safe_nav(nt, zip) || nt_safe_nav(nt, id) || nt_ref(nt, id, "arguments") >= 0) continue;
+    ZipPair pr;
+    int body = nt_ref(nt, blk, "body");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode || !zip_block_params(nt, blk, &pn, &pr)) continue;
+    int r = nt_ref(nt, zip, "receiver");
+    const int *av = nt_call_args(nt, zip, &an);
+    if (r < 0 || an != 1 || !zip_walk_holds(c, r, av[0], body, &pr) || !zip_walk_is_builtin(c, id, zip) || zip_walk_in_closure(c, id)) continue;
+    const int *rq = nt_arr(nt, pn, "requireds", &an);
+    int o = av[0], px = rq[0], py = rq[1], base = nt->count;
+    char rn[96], on[96], in[96];
+    snprintf(rn, sizeof rn, "__zw_%s_r", comp_node_tag(c, id));
+    snprintf(on, sizeof on, "__zw_%s_o", comp_node_tag(c, id));
+    snprintf(in, sizeof in, "__zw_%s_i", comp_node_tag(c, id));
+    BsB b = { nt, 1, -1 };
+    nt_node_set_ref(nt, zip, "receiver", -1);
+    nt_node_set_ref(nt, zip, "arguments", -1);
+    int other = bs_read(&b, on), rr = bs_read(&b, rn), none = bs_bcall(&b, bs_new(&b, "NilNode"), "equal?", &rr, 1);
+    int miss = bs_call(&b, bs_new(&b, "NilNode"), "zip", &other, 1);
+    int both = bs_new(&b, "AndNode");
+    nt_node_set_ref(nt, both, "left", none);
+    nt_node_set_ref(nt, both, "right", miss);
+    int end[2] = { both, bs_bcall(&b, bs_read(&b, rn), "size", NULL, 0) };
+    int range = bs_new(&b, "RangeNode");
+    nt_node_set_ref(nt, range, "left", bs_int(&b, 0));
+    nt_node_set_ref(nt, range, "right", ast_paren(nt, bs_stmts(&b, end, 2)));
+    nt_node_set_int(nt, range, "flags", NT_RANGE_EXCLUDE_END);
+    int st[3] = { bs_write(&b, rn, r), bs_write(&b, on, o), range };
+    int recv = ast_paren(nt, bs_stmts(&b, st, 3));
+    int ix = bs_new(&b, "RequiredParameterNode");
+    nt_node_set_str(nt, ix, "name", in);
+    /* (one the block never reads has no variable to write) */
+    int own[3], no = 0;
+    for (int k = 0; k < 2; k++) {
+      if (!an_tree_reads_local(nt, body, k ? pr.y : pr.x)) continue;
+      int i = bs_read(&b, in);
+      own[no++] = bs_write_of(&b, k ? py : px, bs_bcall(&b, bs_read(&b, k ? on : rn), "[]", &i, 1));
+    }
+    own[no++] = ast_paren(nt, body);
+    int nb = bs_stmts(&b, own, no);
+    if (!b.ok || recv < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    nt_node_set_arr(nt, pn, "requireds", &ix, 1);
+    nt_node_set_ref(nt, blk, "body", nb);
+    nt_node_set_ref(nt, id, "receiver", recv);
+    nt_node_set_int(nt, id, "zip_walk", 1);
+    nt_mark_builtin_call(nt, id);   /* (the program calls it on an Array, not on a Range) */
+    nt_node_set_str(nt, id, "zip_walk_x", pr.x);
+    nt_node_set_str(nt, id, "zip_walk_y", pr.y);
+    comp_stamp_scope_from(c, base, id);
+    Scope *s = comp_scope_of(c, id);
+    scope_local_intern(s, rn);
+    scope_local_intern(s, on);
+    LocalVar *iv = scope_local_intern(comp_scope_of(c, body), in);
+    if (iv) iv->is_block_param = 1;
     changed = 1;
   }
   free(calls);
@@ -90788,6 +91042,7 @@ void analyze_desugar_caches_free(Compiler *c) {
   ad_namelist_clear(&ad->ew_walk.owners);
   ad_namelist_clear(&ad->ew_walk.bodies);
   ad_namelist_clear(&ad->enum_reopen.names);
+  ad_namelist_clear(&ad->enum_reopen.builtin);
   ad_namelist_clear(&ad->enum_alias_bare);
   ad_namelist_clear(&ad->cls_side);
   free(ad->site_seq);

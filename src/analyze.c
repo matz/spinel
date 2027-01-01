@@ -41033,6 +41033,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_multi_yield_map_param, ANPF_NONE),  /* multi-yield each: map's |x| takes the 1st */
   FP_MUT(desugar_ewi_pack_values, ANPF_NONE),  /* multi-yield each: each_with_index packs */
   FP_MUT(desugar_zip_splat_args, ANPF_NONE),  /* zip(*a) { } -> a.length > 0 ? zip(*a) { } : zip { } */
+  FP_MUT(desugar_zip_walk, ANPF_NONE),  /* a.zip(b).sum { |x, y| } -> (0...a.size).sum { |i| x = a[i]; y = b[i]; } */
   FP_MUT(desugar_enum_walk_calls, ANPF_NONE),  /* enum.map { break } -> __enumw_map(enum) { } */
   FP_MUT(desugar_quant_callable_pattern, ANPF_NONE),  /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */

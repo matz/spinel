@@ -1611,6 +1611,8 @@ part_3c() {
   grep -q 'if ((lv_w.v > 2LL))' "$tmp/nnr.c" && grep -q 'if ((lv_v > lv_k))' "$tmp/nnr.c" || { echo "infer-test: FAIL (a read a guard or an in-bounds index proves non-nil still tests for nil)"; ok=0; };
   grep -q '_t[0-9]*_r = lv_best.v; _t[0-9]* > _t[0-9]*_r; })' "$tmp/nnr.c" && grep -q '_t[0-9]*_r = lv_lo.v; _t[0-9]* < _t[0-9]*_r; })' "$tmp/nnr.c" || { echo "infer-test: FAIL (a narrowed read of a nilable local does not keep the other operand's half of the test)"; ok=0; };
   grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_gv, ">"), _t[0-9]*_r = 0LL;' "$tmp/nnr.c" || { echo "infer-test: FAIL (an in-bounds read of an array a write past the end can leave a nil in lost its test)"; ok=0; };
+  compile_c test/infer/zip_walk_keeps_numbers.rb zwk.c || return 1
+  grep -q 'sp_int sp_dot(' "$tmp/zwk.c" && grep -q 'sp_int sp_same(' "$tmp/zwk.c" && grep -q 'sp_int sp_Vec__star(' "$tmp/zwk.c" && ! grep -q 'sp_IntArray_box_elem' "$tmp/zwk.c" || { echo "infer-test: FAIL (\`a.zip(b).sum { |x, y| ... }\` over two Arrays of numbers built its pairs)"; ok=0; };
   compile_c test/infer/nil_narrowing_operands.rb nno.c
   grep -q 'lv_s = (lv_a.v > 1LL);' "$tmp/nno.c" || { echo "infer-test: FAIL (a local an Integer operator took still tests for nil)"; ok=0; };
   grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_b, ">"), _t[0-9]*_r = 1LL;' "$tmp/nno.c" || { echo "infer-test: FAIL (a local after == lost its nil test)"; ok=0; };

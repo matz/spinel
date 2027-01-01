@@ -16013,8 +16013,11 @@ static int cla_layout_arg(Compiler *c, int call, int si, Scope *sc, const int *a
    asked afresh at each read, as the walk past the list asks every call: the
    list stopped at the first such call before, and every read of the
    parameter walked the rest of the name's calls again. `loose` is set once
-   the list has passed one. */
-typedef struct { int si, next, n, cap, loose; int *call; } ClpEntry;
+   the list has passed one. `from` holds cla_layout_arg's answer for each of
+   the np parameters at each call (CLP_UNASKED: not asked yet): it stands as
+   long as the list does, and most steps of a walk read it alone. */
+typedef struct { int si, next, n, cap, loose, np; int *call, *from; } ClpEntry;
+enum { CLP_UNASKED = -2 };
 static ClpEntry *clp_tab; static int clp_cap, clp_n;
 static const NodeTable *clp_nt; static unsigned clp_ver, clp_gen, clp_drops; static int clp_count, clp_nscopes;
 static unsigned clp_epoch;   /* bumped by each reset: a walk's entry is gone past one */
@@ -16036,7 +16039,7 @@ static const char *clp_call_name(const Scope *sc) { return sp_streq(sc->name, "i
 static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
   const NodeTable *nt = c->nt;
   if (!clp_holds(c)) {
-    for (int i = 0; i < clp_cap; i++) free(clp_tab[i].call);
+    for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].from); }
     if (clp_tab) memset(clp_tab, 0, sizeof *clp_tab * (size_t)clp_cap);
     clp_n = 0; clp_epoch++;
     clp_nt = nt; clp_ver = nt->version; clp_count = nt->count; clp_gen = comp_scope_index_gen();
@@ -16059,8 +16062,9 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
     h = (h + 1) & (unsigned)(clp_cap - 1);
   }
   ClpEntry *e = &clp_tab[h];
-  e->si = si; e->n = 0; e->cap = 4; e->loose = 0;
+  e->si = si; e->n = 0; e->cap = 4; e->loose = 0; e->np = sc->nparams;
   e->call = sp_xmalloc(sizeof(int) * (size_t)e->cap);
+  e->from = sp_xmalloc(sizeof(int) * (size_t)e->cap * (size_t)(e->np + 1));
   e->next = an_calls_named_first(c, clp_call_name(sc));
   clp_n++;
   return e;
@@ -16086,7 +16090,9 @@ static int clp_extend(Compiler *c, int si, unsigned ep) {
   if (e->n == e->cap) {
     e->cap *= 2;
     e->call = sp_xrealloc(e->call, sizeof(int) * (size_t)e->cap);
+    e->from = sp_xrealloc(e->from, sizeof(int) * (size_t)e->cap * (size_t)(e->np + 1));
   }
+  for (int i = 0; i < e->np; i++) e->from[e->n * e->np + i] = CLP_UNASKED;
   e->call[e->n++] = call;
   return 1;
 }
@@ -16315,9 +16321,13 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
         int raw = e->call[q];
         if (raw == INT_MIN) continue;
         int call = raw < 0 ? ~raw : raw;
-        int an = 0;
+        int from = pi < e->np ? e->from[q * e->np + pi] : CLP_UNASKED, an = 0;
+        if (from == -1) continue;   /* (the call hands the parameter no argument, and nothing was asked) */
         const int *av = nt_call_args(nt, call, &an);
-        int from = cla_layout_arg(c, call, si, sc, av, an, pi);
+        if (from == CLP_UNASKED) {
+          from = cla_layout_arg(c, call, si, sc, av, an, pi);
+          if (clp_epoch == ep && (e = clp_find(si)) && pi < e->np) e->from[q * e->np + pi] = from;
+        }
         int hit = from >= 0 && from < an;
         if (!hit) ;   /* (a layout may ask a `**` value's type, whose walk may grow the table: e is read again below) */
         else if (raw < 0) {   /* (asked afresh, as the walk past the list asks each call) */
@@ -44857,7 +44867,7 @@ void analyze_pass_caches_free(Compiler *c) {
   free(cla_tab); cla_tab = NULL;
   cla_cap = cla_n = 0; cla_nt = NULL; cla_ver = cla_gen = 0; cla_count = cla_nscopes = 0;
 
-  for (int i = 0; i < clp_cap; i++) free(clp_tab[i].call);
+  for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].from); }
   free(clp_tab); clp_tab = NULL;
   clp_cap = clp_n = 0; clp_nt = NULL; clp_ver = clp_gen = clp_drops = 0; clp_count = clp_nscopes = 0;
 

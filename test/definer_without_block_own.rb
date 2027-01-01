@@ -25,3 +25,15 @@ class Beside
     puts "Beside: #{e.message}"
   end
 end
+# ...also where a class written by another name is the one that has it
+class Answers
+  def self.define_singleton_method(n) = "own #{n}"
+end
+::Alias = Answers
+class Alias
+  p define_singleton_method(:x)
+end
+Object.const_set(:Named2, Answers)
+class Named2
+  p define_singleton_method(:y)
+end

@@ -37528,6 +37528,7 @@ static void hwi_write_params(Compiler *c, int blk) {
   for (int j = base; j < nt->count; j++) c->nscope[j] = bscope;
 }
 
+static int od_top_const(NodeTable *nt, const char *name);
 static int od_no_body(NodeTable *nt, int id, const char *cnt, int want);
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` (or
    define_singleton_method's) in a class or module body, where <proc> is a
@@ -37672,7 +37673,15 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
     int base = nt->count;
     int rd = in_def ? ast_lvar_read(nt, g) : nt_new_node(nt, "GlobalVariableReadNode");
     if (!in_def) nt_node_set_str(nt, rd, "name", g);
-    pre[npre++] = mm_if_call(nt, id, rd, nt_new_node(nt, "NilNode"), od_no_body(nt, id, NULL, 0), NULL);
+    /* (false is no block either, and a TypeError) */
+    int isnil = fwd_new_call(nt, nt_clone_subtree(nt, rd), "nil?", -1), ty = fwd_new_call(nt, -1, "raise", -1);
+    int ta[2] = { od_top_const(nt, "TypeError"), ast_str(nt, "no implicit conversion of FalseClass into Proc") };
+    nt_node_set_ref(nt, ty, "arguments", ast_args(nt, ta, 2));
+    nt_node_set_int(nt, ty, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, ty);
+    nt_mark_builtin_call(nt, isnil);
+    int none = mm_if_call(nt, id, isnil, od_no_body(nt, id, NULL, 0), ty, NULL);
+    pre[npre++] = mm_if_call(nt, id, rd, nt_new_node(nt, "NilNode"), none, NULL);
     for (int j = base; j < nt->count; j++) nt_copy_loc(nt, j, id);
   }
   comp_grow_node_arrays(c);
@@ -71881,9 +71890,20 @@ static int od_def_elsewhere(const NodeTable *nt, const int *par, int n0, int d, 
   for (int i = 0; above[i]; i++) if (sp_streq(dn, above[i])) return 0;
   NT_FOREACH_KIND(nt, NK_ClassNode, k)
     if (k < n0 && nt_ref(nt, k, "superclass") >= 0 && sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), cn)) return 0;
-  /* (`K = Class.new(A)`, opened again) */
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, k)
-    if (k < n0 && sp_streq(nt_str(nt, k, "name"), cn)) return 0;
+  /* (`K = Class.new(A)`, `::K = A` or `const_set(:K, A)`, opened again) */
+  for (int k = 0; k < n0; k++) {
+    NodeKind kk = nt_kind(nt, k);
+    const char *w = NULL;
+    if (kk == NK_ConstantWriteNode || kk == NK_ConstantOrWriteNode || kk == NK_ConstantTargetNode || kk == NK_ConstantPathTargetNode)
+      w = nt_str(nt, k, "name");
+    else if (kk == NK_ConstantPathWriteNode || kk == NK_ConstantPathOrWriteNode) w = nt_str(nt, nt_ref(nt, k, "target"), "name");
+    else if (kk == NK_CallNode && sp_streq(nt_str(nt, k, "name"), "const_set")) {
+      int an = 0; const int *av = nt_call_args(nt, k, &an);
+      w = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (!w) return 0;
+    }
+    if (w && sp_streq(w, cn)) return 0;
+  }
   return 1;
 }
 /* Has the program a method of this name of its own: a def, an alias, or an alias_method, define_method or

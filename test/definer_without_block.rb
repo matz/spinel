@@ -46,3 +46,31 @@ T.try { T.late }
 T.try { T.late_own }
 T.try { T.define_singleton_method(:l) }
 p T.new.respond_to?(:a), T.respond_to?(:b), T.new.respond_to?(:d)
+# a value given as the block: nil raises as no block does, and false is a TypeError
+class Given
+  def self.take(b) = define_method(:f, &b)
+  def self.take_single(b) = define_singleton_method(:g, &b)
+  begin
+    take(false)
+  rescue ArgumentError, TypeError => e
+    puts "#{e.class}: #{e.message}"
+  end
+  begin
+    take(nil)
+  rescue ArgumentError, TypeError => e
+    puts "#{e.class}: #{e.message}"
+  end
+  begin
+    take_single(false)
+  rescue ArgumentError, TypeError => e
+    puts "#{e.class}: #{e.message}"
+  end
+  begin
+    take_single(nil)
+  rescue ArgumentError, TypeError => e
+    puts "#{e.class}: #{e.message}"
+  end
+  take(proc { 3 })
+  take_single(proc { 4 })
+end
+p Given.new.f, Given.g

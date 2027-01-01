@@ -99,7 +99,7 @@ module CextRecord
     raise Refusal, "scanner: unterminated API call"
   end
 
-  SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+  SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call rb_gv_get rb_gv_set
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append
                rb_to_symbol
@@ -224,6 +224,7 @@ module CextRecord
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_gv_get rb_gv_set
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id
   ].freeze
@@ -232,6 +233,8 @@ module CextRecord
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
+  # Each dispatch stub is a method with a $_ of its own.
+  FRAME_GLOBALS = %w[_ LAST_READ_LINE].freeze
   DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
@@ -239,7 +242,7 @@ module CextRecord
 
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
-    names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
+    names = []; arities = []; ivars = []; evals = []; globals = []; constants = false; computed = false; spread = false
     paths = []; host_open = []
     constructors = []
     tokens.each_with_index do |t, i|
@@ -312,6 +315,13 @@ module CextRecord
         unless id.length == 4 && id[0] == "rb_intern" && id[1] == "(" && id[3] == ")" && c_string([id[2]], t).match?(HIDDEN_IVAR)
           raise Refusal, "rb_ivar_defined: only a literal hidden instance variable (rb_intern(\"-name\")) is supported"
         end
+      when "rb_gv_get", "rb_gv_set"
+        arity = t == "rb_gv_get" ? 0 : 1
+        raise Refusal, "#{t}: wrong argument count" unless args.length == arity + 1
+        name = c_string(args[0], t).delete_prefix("$")
+        raise Refusal, "#{t}: invalid global variable" unless name.match?(/\A[A-Za-z_][A-Za-z_0-9]*\z/)
+        raise Refusal, "#{t}: $#{name} belongs to a method's frame and is unsupported" if FRAME_GLOBALS.include?(name)
+        globals << [name, arity]
       when "rb_eval_string"
         raise Refusal, "rb_eval_string: expected a literal string" unless args.length == 1
         evals << c_string(args[0], t)
@@ -340,7 +350,7 @@ module CextRecord
       raise Refusal, "invalid literal instance variable #{name.inspect}" unless name =~ /\A@[A-Za-z_][A-Za-z_0-9]*\z/
     end
     [names.uniq.sort, arities.uniq.sort,
-     {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
+     {"globals" => (globals.uniq.sort unless globals.empty?), "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
       "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?),
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
   end
@@ -524,7 +534,7 @@ module CextRecord
     Dir.mktmpdir("spinel-cext-record-") do |dir|
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
-      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
+      objects = []; names = []; arities = []; ivars = []; evals = []; globals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
       paths = []; host_open = []
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
@@ -546,6 +556,7 @@ module CextRecord
         callable.concat(callable_symbols(tokens))
         ids, argc, bridge = scan(preprocessed)
         names.concat(ids); arities.concat(argc)
+        globals.concat(bridge.fetch("globals", []))
         ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
@@ -639,6 +650,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["globals"] = globals.uniq.sort unless globals.empty?
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -761,6 +773,7 @@ module CextRecord
       lines << "__cext_stub(2, #{name.dump}, 1)"
     end
     manifest.fetch("evals", []).each { |code| lines << "__cext_stub(4, #{code.dump}, 0)" }
+    manifest.fetch("globals", []).each { |name, arity| lines << "__cext_stub(15, #{name.dump}, #{arity})" }
     manifest.fetch("constructors", []).each do |arity|
       lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
       lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")

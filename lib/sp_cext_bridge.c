@@ -1985,6 +1985,8 @@ static VALUE constant_get(VALUE receiver, ID id, int inherit) {
 }
 VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
+VALUE rb_gv_get(const char *name) { return dispatch(15, name + (*name == '$'), Qnil, 0, NULL, NULL); }
+VALUE rb_gv_set(const char *name, VALUE v) { return dispatch(15, name + (*name == '$'), Qnil, 1, &v, NULL); }
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");

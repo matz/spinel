@@ -13086,7 +13086,8 @@ static void sp_eqlset_init_cap(sp_EqlSet *s, sp_int est) {
 
 sp_PolyArray *sp_PolyArray_intersect_eql(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
-  if (!a || !b || !a->len || !b->len) return sp_PolyArray_new();
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  if (!a || !a->len || !b->len) return sp_PolyArray_new();
   if (a->len <= SP_ARRAY_SMALL_LEN && b->len <= SP_ARRAY_SMALL_LEN) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
     for (sp_int i = 0; i < a->len; i++) {
@@ -13596,13 +13597,17 @@ sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) { v = sp_arr_r
   }
 }
 
+/* A boxed Enumerable (including IO) supplies its items, not an Array length. */
+static sp_RbVal sp_zip_receiver(sp_RbVal a) {
+  a = sp_arr_res(a);
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
+  return sp_box_poly_array(sp_poly_arr_recv(a, "zip"));
+}
+
 sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT(ops);
-  /* (a receiver that is no Array, a Hash's, a Range's, a Set's or a Struct's Enumerable#zip, walks its
-     items: its Array length was 0, and the zip answered []) */
-  a = sp_arr_res(a);
-  if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) a = sp_box_poly_array(sp_poly_arr_recv(a, "zip"));
+  a = sp_zip_receiver(a);
   /* Convert each operand once: sp_zip_arg raises CRuby's TypeError for one
      that answers no :each, and every row reads the conversion again. */
   sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
@@ -17188,7 +17193,8 @@ void sp_eqlset_grow(sp_EqlSet *s) {
 
 sp_PolyArray *sp_PolyArray_union_eql(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
-  sp_int na = a ? a->len : 0, nb = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int na = a ? a->len : 0, nb = b->len;
   if (na + nb <= SP_ARRAY_SMALL_LEN) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
     sp_RbVal rb = sp_box_poly_array(r);
@@ -17659,6 +17665,7 @@ sp_PolyArray *sp_poly_pop_n(sp_RbVal v, sp_int n, int from_front) {
 
 sp_PolyArray *sp_poly_zip_none(sp_RbVal a) {
   SP_GC_ROOT_RBVAL(a);
+  a = sp_zip_receiver(a);
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
   sp_int n = sp_poly_arr_len(a);
@@ -24786,11 +24793,12 @@ sp_PolyArray *sp_PolyArray_uniq(sp_PolyArray *a) {
   return s.vals;
 }
 sp_bool sp_PolyArray_intersect_p_eql(sp_PolyArray *a, sp_PolyArray *b) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b) return 0;
+  if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?");
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   return sp_poly_intersect_p_eql(sp_box_poly_array(a), sp_box_poly_array(b));
 }
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b) { return sp_PolyArray_intersect_eql(a, b); }
-sp_bool sp_PolyArray_intersect_p(sp_PolyArray *a, sp_PolyArray *b) { if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b) return 0; for (sp_int i = 0; i < a->len; i++) if (sp_PolyArray_include_eql(b, a->data[i])) return 1; return 0; }
+sp_bool sp_PolyArray_intersect_p(sp_PolyArray *a, sp_PolyArray *b) { if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); for (sp_int i = 0; i < a->len; i++) if (sp_PolyArray_include_eql(b, a->data[i])) return 1; return 0; }
 sp_bool sp_poly_intersect_p(sp_RbVal a, sp_RbVal b) {
   sp_PolyArray *pb = sp_poly_to_poly_array(b); SP_GC_ROOT(pb);
   sp_int na = sp_poly_arr_len(a);

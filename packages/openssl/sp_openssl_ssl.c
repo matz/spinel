@@ -146,6 +146,45 @@ static int sp_ssl_verify_cb(int ok, X509_STORE_CTX *sctx) {
   return 0;
 }
 
+#if defined(SP_SSL_DTLS) && !defined(OPENSSL_NO_SRTP)
+# define SP_SSL_SRTP 1
+#endif
+
+sp_int sp_ssl_srtp_supported(void) {
+#ifdef SP_SSL_SRTP
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+static int sp_ssl_set_srtp(SSL_CTX *ctx, const char *profiles) {
+#ifdef SP_SSL_SRTP
+  /* Unlike most SSL setters, this one returns zero on success. */
+  if (SSL_CTX_set_tlsext_use_srtp(ctx, profiles) == 0) return 1;
+#endif
+  sp_ssl_note("SSL_CTX_set_tlsext_use_srtp");
+  return 0;
+}
+
+sp_int sp_ssl_srtp_check(const char *profiles) {
+  ERR_clear_error();
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_method(), 1);
+  if (!ctx) { sp_ssl_note("SSL_CTX_new"); return 0; }
+  int ok = sp_ssl_set_srtp(ctx, profiles);
+  SSL_CTX_free(ctx);
+  return ok;
+}
+
+const char *sp_ssl_srtp_profile(sp_int h) {
+#ifdef SP_SSL_SRTP
+  sp_ssl_conn *c = sp_ssl_at(h);
+  const SRTP_PROTECTION_PROFILE *p = c ? SSL_get_selected_srtp_profile(c->ssl) : NULL;
+  if (p) return sp_str_dup_external(p->name);
+#endif
+  return sp_str_dup_external("");
+}
+
 static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **path) {
   *file = NULL;
   *path = NULL;
@@ -163,6 +202,13 @@ static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **pat
       memcpy(val, p + 2, len - 2);
       val[len - 2] = 0;
       switch (p[0]) {
+        case 's': {
+          char *list = sp_ssl_unhex(val, NULL);
+          if (!list) { sp_ssl_note("SRTP profile list"); ok = 0; }
+          else ok = sp_ssl_set_srtp(ctx, list);
+          free(list);
+          break;
+        }
         case 'c': {
           char *list = sp_ssl_unhex(val, NULL);
           if (!list || !SSL_CTX_set_cipher_list(ctx, list)) { sp_ssl_note("SSL_CTX_set_cipher_list"); ok = 0; }

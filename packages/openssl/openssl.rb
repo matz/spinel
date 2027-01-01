@@ -235,6 +235,9 @@ module OpenSSL
     native_func :cipher,       [:int],                :string, "sp_ssl_cipher"
     # A context selects the protocol family for both bound checks and connections.
     native_func :dtls_version, [], :int, "sp_ssl_dtls_version"
+    native_func :srtp_supported, [], :int, "sp_ssl_srtp_supported"
+    native_func :srtp_check, [:string], :int, "sp_ssl_srtp_check"
+    native_func :srtp_profile, [:int], :string, "sp_ssl_srtp_profile"
     native_func :event_timeout, [:int], :float, "sp_ssl_event_timeout"
     native_func :handle_events, [:int], :int, "sp_ssl_handle_events"
     native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :string], :int,
@@ -395,6 +398,7 @@ module OpenSSL
 
       def initialize(version = nil)
         @dtls = false
+        @srtp_profiles = nil
         @verify_mode = VERIFY_PEER
         @setup_verify_mode = nil
         @verify_hostname = true
@@ -420,6 +424,17 @@ module OpenSSL
         @verify_callback = nil
         @verify_depth = nil
         self.ssl_version = version unless version.nil?
+      end
+
+      # The writer validates the list immediately. Each new connection
+      # uses the same bytes even if the caller later changes the string.
+      def srtp_profiles=(value)
+        check_frozen
+        profiles = SSLContext.string_arg(value)
+        snapshot = profiles.dup
+        raise SSLError, Native.last_error if NativeTLS.srtp_check(snapshot) == 0
+        @srtp_profiles = snapshot
+        profiles
       end
 
       # CRuby's: the cipher list for TLS 1.2 and below, a String in OpenSSL's
@@ -548,6 +563,7 @@ module OpenSSL
       # C as one text, a line "<letter>:<value>" for each one set.
       def tuning
         t = @dtls ? "D:1\n" : ""
+        t += "s:#{@srtp_profiles.unpack1("H*")}\n" if @srtp_profiles
         t += "c:#{@ciphers.unpack1("H*")}\n" if @ciphers
         t += "o:#{@options}\n" unless @options.nil?
         t += "m:#{@session_cache_mode}\n" unless @session_cache_mode.nil?
@@ -1623,6 +1639,12 @@ module OpenSSL
       def initialize(io, context = SSLContext.dtls, sync_close: false)
         super(io, context)
         self.sync_close = sync_close
+      end
+
+      def srtp_profile
+        return nil if @handle < 0
+        name = NativeTLS.srtp_profile(@handle)
+        name.empty? ? nil : name
       end
 
       def event_timeout

@@ -156,9 +156,54 @@ def check_dtls
   end
 end
 
+def check_srtp
+  profile = "SRTP_AES128_CM_SHA1_80"
+  cctx = OpenSSL::SSL::SSLContext.dtls
+  cctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+  cctx.max_version = :DTLS1_2
+  list = profile.dup
+  cctx.srtp_profiles = list
+  list.replace("invalid")
+  begin
+    cctx.srtp_profiles = "invalid"
+    raise "unknown profile accepted"
+  rescue OpenSSL::SSL::SSLError
+  end
+  begin
+    cctx.srtp_profiles = "bad\0name"
+    raise "embedded NUL accepted"
+  rescue ArgumentError
+  end
+  [true, false].each do |offer|
+    ctx = OpenSSL::SSL::SSLContext.dtls
+    ctx.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
+    ctx.srtp_profiles = "SRTP_AEAD_AES_128_GCM:#{profile}" if offer
+    socket_pair do |a, b|
+      client = OpenSSL::SSL::DTLSSocket.new(a, cctx)
+      server = OpenSSL::SSL::DTLSSocket.new(b, ctx)
+      raise "profile before handshake" unless client.srtp_profile.nil?
+      t = Thread.new { server.accept(timeout: 5) }
+      client.connect(timeout: 5)
+      t.value
+      expected = offer ? profile : nil
+      raise "client profile" unless client.srtp_profile == expected
+      raise "server profile" unless server.srtp_profile == expected
+      if offer
+        label = "EXTRACTOR-dtls_srtp"
+        key = client.export_keying_material(label, 60)
+        raise "export" unless key.bytesize == 60 && key == server.export_keying_material(label, 60)
+      end
+      client.close
+      server.close
+    end
+  end
+end
+
 if defined?(OpenSSL::NativeTLS)
   check_dtls if OpenSSL::NativeTLS.dtls_version != 0
+  check_srtp if OpenSSL::NativeTLS.srtp_supported != 0
 elsif defined?(OpenSSL::SSL::DTLSSocket)
   check_dtls
+  check_srtp if OpenSSL::SSL::SSLContext.method_defined?(:srtp_profiles=)
 end
 puts "ok"

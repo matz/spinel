@@ -227,7 +227,9 @@ retransmission timer within the operation's timeout. Nonblocking callers
 use `event_timeout` and `handle_events` themselves. Spinel resolves the
 class and version constants statically. On builds without DTLS,
 `SSLContext.dtls` raises `SSLError`. The `:DTLS1_3` version name requires
-headers defining `DTLS1_3_VERSION`.
+headers defining `DTLS1_3_VERSION`. With SRTP enabled in OpenSSL,
+`SSLContext#srtp_profiles=` sets the profile list. `DTLSSocket#srtp_profile`
+returns the negotiated name or `nil` if the peers chose none.
 
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
 with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")` or of another Digest,

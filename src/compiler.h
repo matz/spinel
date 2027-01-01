@@ -4095,6 +4095,8 @@ int        builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm
 /* Does path ID read the builtin's IO::SEEK_DATA, SEEK_HOLE or File::Separator, whatever constant of the name an included
    module or the top level has? */
 int        io_const_path_kept(Compiler *c, int id);
+int const_path_on_builtin_own(Compiler *c, int id);   /* is the path a builtin's own constant (Float::DIG), ahead of its modules' */
+TyKind const_class_builtin_type(Compiler *c, int k, const char *nm);   /* the type of the constant NM class K's builtin owns, TY_UNKNOWN for none */
 const char *const_get_io_const(Compiler *c, int recv, const int *argv, int argc, const char *nm);   /* the class whose own constant it reads */
 int        builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt);   /* analyze_infer.c: the builtins whose own constant nm a Class value reads */
 const char *local_static_builtin(Compiler *c, int node);   /* analyze_util.c: the builtin every write of a local assigns (`x = Float`), or NULL */

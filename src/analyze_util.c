@@ -4193,6 +4193,27 @@ const char *cg_recv_builtin_name(int rk) {
   const BuiltinClass *r = rk < CG_UNTABLED ? builtin_class_at(CG_UNTABLED - 1 - rk) : NULL;
   return r ? r->name : NULL;
 }
+/* Does the builtin class or module BN hold a constant NM of its own (Float::DIG) that the program writes none over? */
+static int builtin_own_const(Compiler *c, const char *bn, const char *nm) {
+  if (!bn || !nm) return 0;
+  return (is_io_class_name(bn) ? builtin_io_const_own_name(c, bn, nm) : builtin_scoped_const_type(c, -1, bn, nm) != TY_UNKNOWN) &&
+         !program_writes_const_in(c, bn, nm);
+}
+/* ...the one class K of the table, or the receiver K of no class, names */
+static int cg_builtin_own_const(Compiler *c, int k, const char *nm) {
+  return k != CG_NONE && builtin_own_const(c, k < 0 ? cg_recv_builtin_name(k) : c->classes[k].is_builtin_const ? c->classes[k].name : NULL, nm);
+}
+/* See compiler.h. */
+TyKind const_class_builtin_type(Compiler *c, int k, const char *nm) {
+  return cg_builtin_own_const(c, k, nm) ? builtin_scoped_const_type(c, -1, c->classes[k].name, nm) : TY_UNKNOWN;
+}
+/* See compiler.h. */
+int const_path_on_builtin_own(Compiler *c, int id) {
+  int par = nt_ref(c->nt, id, "parent");
+  const char *pn = par >= 0 ? nt_str(c->nt, par, "name") : NULL;
+  if (!pn || !(is_builtin_class_name(pn) || is_builtin_module_name(pn))) return 0;
+  return builtin_own_const(c, const_node_builtin_name(c, par), nt_str(c->nt, id, "name"));
+}
 int const_owned_by_class(Compiler *c, int rk, const char *constname) {
   /* a builtin's own: a class a header made under it (`class String::Helper`) */
   const char *rb = rk == CG_NONE || !constname ? NULL : rk < 0 ? cg_recv_builtin_name(rk) :
@@ -4202,6 +4223,7 @@ int const_owned_by_class(Compiler *c, int rk, const char *constname) {
     snprintf(path, sizeof path, "%s::%s", rb, constname);
     if (comp_class_at_ruby_path(c, path) >= 0) return 1;
   }
+  if (cg_builtin_own_const(c, rk, constname)) return 1;
   if (rk == CG_NONE || cg_is_untabled(rk) || !constname) return 0;
   if ((rk == CG_OBJECT || rk == comp_core_class(c, CORE_OBJECT)) && const_name_resolves_top_level(c, constname)) return 1;
   if (const_value_owned(c, rk, constname)) return 1;
@@ -4371,6 +4393,7 @@ static int cg_builtin_member(Compiler *c, const char *rb, const char *cgn) {
   return cg_object_tail_member(c, CG_NONE, cgn);
 }
 int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
+  if (cg_builtin_own_const(c, rk, cgn)) return 0;   /* (the builtin's hides it) */
   if (rk == CG_NONE || const_name_resolves_top_level(c, cgn)) return 1;
   /* a top-level `include M` mixes M into Object, which every receiver
      below BasicObject reaches */
@@ -4478,6 +4501,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
     LocalVar *v = key ? comp_const(c, key) : NULL;
     if (v && v->type != TY_UNKNOWN) return key;
   }
+  if (cg_builtin_own_const(c, rk, cgn)) return NULL;
   LocalVar *cv = comp_const(c, cgn);
   /* the common case, one constant of that leaf and no class: no body scan */
   if (cv && cv->type != TY_UNKNOWN && !elab_const_leaf_collides(c, cgn) && !class_leaf_any(c, cgn) &&

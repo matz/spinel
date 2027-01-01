@@ -1,0 +1,23 @@
+true
+true
+1
+"/"
+true
+true
+true
+1
+1
+8
+5
+5
+uninitialized constant Float::EXTRA
+9
+9
+true
+9
+1
+80
+"text"
+[1, "x", 2.5]
+["a", "x", 2.5]
+{a: 1, "s" => nil}

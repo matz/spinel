@@ -16408,8 +16408,11 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
                           : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
         if (ci2 < 0) continue;
         /* (a class nested under NM in the chain reads as that class) */
-        TyKind at = is_cls ? TY_CLASS : c->consts[ci2].type;
-        nval += !is_cls;
+        /* (a builtin's own comes ahead of its modules': Float::DIG) */
+        TyKind own = const_class_builtin_type(c, k, nm);
+        TyKind at = own != TY_UNKNOWN ? own : is_cls ? TY_CLASS : c->consts[ci2].type;
+        if (own == TY_STRING) uniform = 0;
+        nval += own != TY_UNKNOWN || !is_cls;
         if (nc == 0) { ct = at; dyn_cls1 = k; }
         else if (at != ct) uniform = 0;
         if (!ty_boxable(at)) boxable = 0;

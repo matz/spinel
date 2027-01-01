@@ -41066,6 +41066,20 @@ int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, 
   ver_list_put(nt, list, at, 1, conditional);
   return g;
 }
+/* Statement st of list `list` runs where cell `unless_cell` is unset (0) alone */
+void ver_cell_unless(Compiler *c, int list, int st, const char *unless_cell) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, n = 0;
+  DispArm unset = { unless_cell, 0, NULL, 0 };
+  int conditional = disp_cell_guard(nt, &unset, 1, st);
+  comp_grow_node_arrays(c);
+  for (int k = first; k < nt->count; k++) c->nscope[k] = c->nscope[st];
+  const int *was = nt_arr(nt, list, "body", &n);
+  int *body = sp_xmalloc(sizeof *body * (size_t)(n > 0 ? n : 1));
+  for (int i = 0; i < n; i++) body[i] = was[i] == st ? conditional : was[i];
+  nt_node_set_arr(nt, list, "body", body, n);
+  free(body);
+}
 /* `cell = v` where cell `if_cell` is set (1), put after statement `at` of list `list`: an include whose copy of a
    module's guarded copy stands only where the module's own include ran too */
 int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list, int at, int v) {

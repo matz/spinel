@@ -20005,6 +20005,59 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
   return cell;
 }
 
+/* The cells of the copies of module mod that prepends of class ci that may not run made, at most max in cells: the first
+   holds mod in the place a prepend of it here would put it, unless *front, where another module's copies came after */
+static int cond_prepend_cells(Compiler *c, int ci, int mod, int *cells, int max, int *front) {
+  char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  int n = 0;
+  *front = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *m = &c->scopes[s];
+    if (m->class_id != ci || !m->is_prepend_copy || m->origin_module_ci <= 0) continue;
+    memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+    int own = m->origin_module_ci == mod + 1;
+    if (!own && !mixin_brings(c, m->origin_module_ci - 1, mod, seen)) { *front |= n > 0; continue; }
+    if (!m->mixin_guarded || !m->mixin_conditional || module_prepend_cell(c, m->mixin_guarded)) continue;
+    int k = 0;
+    while (k < n && cells[k] != m->mixin_guarded) k++;
+    if (k < n || n == max) continue;
+    cells[n++] = m->mixin_guarded;
+    *front |= !own;
+  }
+  free(seen);
+  return n;
+}
+/* A prepend of module mod into class ci, with cell `cell`, may run ahead of an include of mod (or of a module it brings):
+   the include adds nothing then, so it sets its copies' cells where `cell` is unset */
+static void include_cells_unless(Compiler *c, int ci, int mod, int cell) {
+  const NodeTable *nt = c->nt;
+  char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  char *done = sp_xcalloc((size_t)c->n_prepend_cells + 1, 1), on[32], name[32];
+  ver_prepend_cell_name(cell, on);
+  for (int s = 0, ns = c->nscopes; s < ns; s++) {
+    Scope *k = &c->scopes[s];
+    if (k->class_id != ci || !k->is_include_copy || k->is_prepend_copy || !k->mixin_guarded || done[k->mixin_guarded]) continue;
+    memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+    if (!mixin_brings(c, mod, mixin_def_module(c, k), seen) || module_prepend_cell(c, k->mixin_guarded)) continue;
+    done[k->mixin_guarded] = 1;
+    ver_prepend_cell_name(k->mixin_guarded, name);
+    AnIntVec at = { 0 };
+    NT_FOREACH_KIND(nt, NK_StatementsNode, l) {
+      int n = 0;
+      const int *st = nt_arr(nt, l, "body", &n);
+      for (int i = 0; i < n; i++)
+        if (nt_kind(nt, st[i]) == NK_GlobalVariableWriteNode && sp_streq(nt_str(nt, st[i], "name"), name) &&
+            nt_int(nt, nt_ref(nt, st[i], "value"), "value", 0) == 1) {
+          SP_VEC_ENSURE(at.v, at.cap, at.n + 2, 8);
+          at.v[at.n++] = l, at.v[at.n++] = st[i];
+        }
+    }
+    for (int i = 0; i < at.n; i += 2) ver_cell_unless(c, at.v[i], at.v[i + 1], on);
+    free(at.v);
+  }
+  free(seen); free(done);
+}
+
 /* Does the copy a prepend puts in Object take a guard for `name`, with a stand-in behind it that is Kernel's function or
    no method? A top-level def of the name, or one Kernel's reopenings have, is what the call finds instead: the record's
    own order of the two tells. A builtin's name takes one only where object_name_guards lets it */
@@ -20044,7 +20097,7 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         if (mx[j].body > 0) nt_pass_flag_set((NodeTable *)nt, mx[j].stmt, NT_PF_BODY_MIXIN_DECLINED);
         continue;
       }
-      int placement = mx[j].stmt + 2;
+      int placement = mx[j].stmt + 2, rep[16], nrep = 0;
       int earlier = string_chain && here ? conditional_prepend_cell(c, ci, mod_id, placement) : 0;
       if (earlier < 0) continue;   /* the same module already occurs in this call */
       if (!earlier) placement = 0;
@@ -20070,6 +20123,9 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         }
         else brought = mixin_already_brought(c, ci, mod_id, LR_PREPEND, done, nd, NULL, -1);
         free(done);
+        int front = 0;
+        nrep = !brought && here && !string_chain ? cond_prepend_cells(c, ci, mod_id, rep, 16, &front) : 0;
+        if (nrep && !front) brought = 1;
         if (brought && here) {
           if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
           mixin_cells_set(c, ci, mod_id, 1, list, mx[j].stmt);
@@ -20261,7 +20317,16 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         ver_prepend_cell_name(cell, name);
         cell_write_note(c, ver_cell_put_first(c, name, list, mx[j].stmt, placement ? placement : 1));
         if (!earlier) prepend_cell_seed(c, late, cell);
-      } else if (cell) prepend_cell_write_at(c, late, list, mx[j].stmt, cell, mx[j].body > 0 ? 0 : 1);
+      } else if (cell) {
+        /* (one in front of copies an earlier prepend of the module made goes live where no such prepend ran) */
+        int g = prepend_cell_write_at(c, late, list, mx[j].stmt, cell, mx[j].body > 0 ? 0 : 1);
+        for (int k = 0; k < nrep; k++) {
+          char on[32];
+          ver_prepend_cell_name(rep[k], on);
+          ver_cell_unless(c, list, g, on);
+        }
+        if (mx[j].conditional && !mixin_is_module_prepend(c, ci, mx[j].ref, 1, mx[j].stmt)) include_cells_unless(c, ci, mod_id, cell);
+      }
       if (cell && mixin_is_module_prepend(c, ci, mx[j].ref, mx[j].conditional, mx[j].stmt)) module_prepend_cell_note(c, cell);
       if (here && mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
     }

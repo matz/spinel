@@ -1,0 +1,105 @@
+"wrong argument type NilClass (must respond to :each)"
+"wrong argument type NilClass (must respond to :each)"
+"wrong argument type NilClass (must respond to :each)"
+"wrong argument type NilClass (must respond to :each)"
+"wrong argument type NilClass (must respond to :each)"
+"wrong argument type NilClass (must respond to :each)"
+"wrong argument type NilClass (must respond to :each)"
+[[1, nil], [2, nil]]
+[[1, 1.5, nil], [2, 2.5, nil]]
+[1, nil]
+[2, nil]
+nil
+[1, nil]
+[2, nil]
+nil
+[[1.5, nil], [2.5, nil]]
+[["a", nil], ["b", nil]]
+[[1, nil], ["b", nil]]
+[[1, 2], [2, nil]]
+[[1, 1.5, 2], [2, 2.5, nil]]
+[1, 2]
+[2, nil]
+nil
+[1, 2]
+[2, nil]
+nil
+[[1.5, 2.5], [2.5, nil]]
+[["a", "b"], ["b", nil]]
+[[1, "b"], ["b", nil]]
+second
+"wrong argument type NilClass (must respond to :each)"
+[]
+[]
+[]
+[]
+[]
+[]
+[]
+:a
+:b
+:c
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+[]
+[]
+[]
+TypeError: wrong argument type NilClass (must respond to :each)
+[[1, 2, 5], [2, nil, nil]]
+[[1, nil], [2, nil]]
+[]
+[]
+:f
+TypeError: wrong argument type NilClass (must respond to :each)
+[]
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+[]
+[]
+second
+TypeError: wrong argument type NilClass (must respond to :each)
+scalar
+TypeError: wrong argument type NilClass (must respond to :each)
+second
+[]
+float
+wrong argument type NilClass (must respond to :each)
+nil
+wrong argument type NilClass (must respond to :each)
+true
+wrong argument type NilClass (must respond to :each)
+symbol
+wrong argument type NilClass (must respond to :each)
+puts
+wrong argument type NilClass (must respond to :each)
+[]
+nil
+[]
+nil
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+wrong argument type NilClass (must respond to :each)
+[]
+wrong argument type NilClass (must respond to :each)
+[]
+wrong argument type NilClass (must respond to :each)
+wrong argument type Integer (must respond to :each)
+wrong argument type Float (must respond to :each)
+nil

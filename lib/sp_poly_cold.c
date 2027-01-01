@@ -24492,6 +24492,15 @@ sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n) {
   return sp_zip_arg(v);
 }
 
+/* ...beside an Array receiver with no row: Array#zip does not ask nil for
+   #each there, which Enumerable#zip does */
+sp_PolyArray *sp_zip_arg_row(sp_RbVal v, sp_int n) {
+  return !n && v.tag == SP_TAG_NIL ? sp_PolyArray_new() : sp_zip_arg_n(v, n);
+}
+sp_RbVal sp_zip_block_arg_row(sp_RbVal v, sp_int n) {
+  return !n && v.tag == SP_TAG_NIL ? sp_box_poly_array(sp_PolyArray_new()) : sp_zip_block_arg(v, n);
+}
+
 sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise) {
   sp_RbVal r = sp_kernel_Integer_val(v, base, raise);
   if (r.tag == SP_TAG_NIL) return sp_oint_nil();

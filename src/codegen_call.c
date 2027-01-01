@@ -55,6 +55,8 @@ void emit_bm_self_arg(const char *sct, const char *bm, Buf *b) {
 static int g_pp_hash_node = -1;
 /* ...and whether that face boxes the call's value itself (its hbox) */
 static int g_pp_hash_boxes = 0;
+/* See codegen_internal.h. */
+int pp_hash_face_boxes(int id) { return g_pp_hash_node == id && g_pp_hash_boxes; }
 /* Recursion guard for the boxed-handle face re-entry, the same shape as
    g_pp_hash_node: the re-emission asks the inference again, and a type cache
    is not a recursion guard. */
@@ -16885,7 +16887,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     }
     /* ...unless the dispatch's Hash face is emitting it and boxes the
        call's value itself (g_pp_hash_boxes) */
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;
@@ -16899,7 +16901,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int th = ++g_tmp;
     buf_puts(&eb, "({ "); emit_root_boxed_node(c, recv, th, " ", &eb);
     buf_printf(&eb, "sp_enum_hash_side_enum(_t%d, %d); })", th, sp_streq(name, "each_key") ? 1 : 0);
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;

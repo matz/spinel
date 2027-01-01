@@ -1107,7 +1107,8 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     int v = view_push(c, id, TY_POLY_POLY_HASH);
     int ok = emit_transform_hash_expr(c, id, &hb);
     view_pop(c, v);
-    if (ok) emit_boxed_text(c, TY_POLY_POLY_HASH, hb.p ? hb.p : "NULL", b);
+    if (ok && pp_hash_face_boxes(id)) buf_puts(b, hb.p ? hb.p : "NULL");
+    else if (ok) emit_boxed_text(c, TY_POLY_POLY_HASH, hb.p ? hb.p : "NULL", b);
     free(hb.p);
     return ok;
   }

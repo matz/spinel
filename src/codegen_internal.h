@@ -3080,7 +3080,9 @@ int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 /* Hold the `&` argument `block` of a call as a rooted Proc temp inside the
    call's expression, and answer the temp. An inlined body can resolve it to a
    literal, a real proc parameter or no block at all (a NULL temp). */
-int emit_block_proc_temp(Compiler *c, int block, Buf *b);   /* codegen_call.c */
+int emit_block_proc_temp(Compiler *c, int block, Buf *b);
+/* Does the Hash face of `id`'s boxed receiver box the call's answer itself (emit_hash_face)? The call then emits it unboxed. */
+int pp_hash_face_boxes(int id);   /* codegen_call.c */
 int call_unchecked_block_arg(Compiler *c, int id);         /* codegen_call.c */
 void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);

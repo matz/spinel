@@ -18527,7 +18527,7 @@ static int dsend_bare_class_sends(Compiler *c, int source) {
 
 /* (the names one ask has gone through, each with what it found: a name reached by more than one alias is asked
    once, and one being asked, or past the list's room, is not excluded) */
-typedef struct DsendAritySeen { const char *name[24]; signed char res[24]; int n; } DsendAritySeen;
+typedef struct DsendAritySeen { const char *name[24]; signed char res[24]; int n, inst; } DsendAritySeen;   /* inst: on an instance, which reaches no class method */
 static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, DsendAritySeen *seen);
 static int dsend_arity_excludes_at(Compiler *c, const char *name, int argc, DsendAritySeen *seen) {
   for (int i = 0; i < seen->n; i++) if (sp_streq(seen->name[i], name)) return seen->res[i];
@@ -18553,6 +18553,7 @@ static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, Dsen
     Scope *sc = &c->scopes[s];
     if (!sc->name || !sp_streq(sc->name, name)) continue;
     defined = 1;
+    if (seen->inst && sc->is_cmethod) continue;
     if (argc >= sc->nrequired && (sc->rest_idx >= 0 || argc <= sc->nparams)) return 0;
   }
   const char *wbase = NULL;
@@ -18576,6 +18577,17 @@ static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, Dsen
 }
 static int dsend_defined_arity_excludes(Compiler *c, const char *name, int argc) {
   DsendAritySeen seen = { .n = 0 };
+  return dsend_arity_excludes_at(c, name, argc, &seen);
+}
+/* ...and for a send on self, past the class methods of the name where self is an instance: in an instance method of a
+   class of the program's, or of a module nothing extends */
+static int dsend_self_arity_excludes(Compiler *c, int id, int recv, const char *name, int argc, int any_side) {
+  DsendAritySeen seen = {0};
+  const Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  if (!any_side && recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && k >= 0 && k < c->nclasses && !sc->is_cmethod && !sc->is_module_function &&
+      ie_class_of(c, id) == -1 && !is_builtin_class_name(c->classes[k].name) && !is_builtin_module_name(c->classes[k].name))
+    seen.inst = !comp_class_is_module(c, &c->classes[k]) || !cr_module_extended(c, k, 0);
   return dsend_arity_excludes_at(c, name, argc, &seen);
 }
 
@@ -20611,6 +20623,7 @@ typedef struct {
   int nrest, rest[64], rest_variadic;
   int computed, fwd_name;
   int class_recv, obj_recv, builtin_recv, nprog, no_lit_relower;
+  int self_any_side;   /* no arm left without self's class methods: count them too, an arm that raises */
   unsigned class_only;
   int sblk, blk_by_name, bi_blk;
   TyKind drt;
@@ -21120,7 +21133,7 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
     int brow = builtin_recv_arity_span(cn, &lo, &hi);
     int bfits = brow && st->nrest >= lo && (hi < 0 || st->nrest <= hi);
     if (k >= st->nprog ? brow && !bfits
-                       : !bfits && dsend_defined_arity_excludes(c, cn, st->nrest) &&
+                       : !bfits && dsend_self_arity_excludes(c, id, recv, cn, st->nrest, st->self_any_side) &&
                          !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, cn, st->nrest))) {
       if (k < st->nprog) dsend_note_arity_miss(amiss, cn);
       return 0;
@@ -21128,7 +21141,7 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
   }
   else if (!record_ctor && st->splat_src < 0 && !st->rest_variadic && !st->builtin_recv && !st->sock_name &&
            !(st->obj_recv >= 0 && dsend_mixed_takes(c, id, st->obj_recv, cn, st->nrest)) &&
-           dsend_defined_arity_excludes(c, cn, st->nrest) &&
+           dsend_self_arity_excludes(c, id, recv, cn, st->nrest, st->self_any_side) &&
            !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, cn, st->nrest))) {
     dsend_note_arity_miss(amiss, cn);
     return 0;
@@ -21540,6 +21553,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (dsend_build_arm(c, nt, &st, k, arg0, &mm_blocks, noblk_was, &open, nscopes,
                           &kwdefs, &kwdefs_made, &kwl, &noblk, &amiss, arms, &narm, &nreused) < 0)
         break;
+      /* (with no arm the send would be refused, where CRuby raises as it runs) */
+      if (k == st.nuse - 1 && !narm && amiss.len && !st.self_any_side && st.nmmk <= 0 && st.cmmk < 0 && top_h < 0 &&
+          recv >= 0 && nt_kind(nt, recv) == NK_SelfNode) {
+        st.self_any_side = 1; k = -1; amiss.len = 0;
+      }
     }
     int mm_tests[16], nmm_tests = 0;
     if (st.nmmk > 0 || st.cmmk >= 0)

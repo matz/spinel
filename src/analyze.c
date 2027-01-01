@@ -813,7 +813,7 @@ static int cn_counted(const ANameHash *cn_set, const char *nm, int on_instance) 
    on an instance not a class method (a module function is one an instance
    can run) */
 static int cr_extend_only_method(Compiler *c, int t);
-static int cr_module_extended(Compiler *c, int mod, int depth);
+int cr_module_extended(Compiler *c, int mod, int depth);
 /* Is scope t an instance method of the program's module Enumerable that nothing in the program includes, prepends
    or extends, and no Struct stands for an includer of: the builtin receivers take their calls through the copies
    made at each site (desugar_builtin_enum_calls), so no call reaches this scope, whose self nothing types. */
@@ -2004,7 +2004,7 @@ static void cr_reach_counted(CrLive *lv, int first, const int *link, int argc, i
 /* Whether a class or module anywhere extends module `mod`, directly or
    through a module an extender includes: its instance methods are then class
    methods of the extender, which a call CRuby makes on a class can reach. */
-static int cr_module_extended(Compiler *c, int mod, int depth) {
+int cr_module_extended(Compiler *c, int mod, int depth) {
   if (depth > 8) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];

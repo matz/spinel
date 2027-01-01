@@ -136,6 +136,8 @@ static int splat_local_len(Compiler *c, int ex, int callid) {
   }
   int sv = sole >= 0 ? nt_ref(nt, sole, "value") : -1;
   if (sv < 0 || splat_lit_len(c, sv) < 0 || !splat_write_sure(c, sole, ex, nm)) return -1;
+  /* (the calls of one send each have a splat of their own over the one read: a read counts once) */
+  char *known = sp_xcalloc((size_t)nt->count, 1);
   /* (the scope first: the scan is of every node of the program, once per
      splat of a local, and reading each node's type was most of it) */
   for (int id = 0; id < nt->count && id < c->node_cap; id++) {
@@ -150,23 +152,23 @@ static int splat_local_len(Compiler *c, int ex, int callid) {
     if (nt_kind(nt, id) == NK_SplatNode) {
       int e = nt_ref(nt, id, "expression");
       const char *en = e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
-      if (en && sp_streq(en, nm)) seen++;
+      if (en && sp_streq(en, nm) && !known[e]) { known[e] = 1; seen++; }
       continue;
     }
     if (k == NK_LocalVariableWriteNode) {
       const char *wn = nt_str(nt, id, "name");
       if (!wn || !sp_streq(wn, nm)) continue;
-      if (++writes > 1) return -1;
+      if (++writes > 1) break;
       int v = nt_ref(nt, id, "value");
       len = v >= 0 ? splat_lit_len(c, v) : -1;
-      if (len < 0) return -1;
+      if (len < 0) break;
       continue;
     }
     if (k == NK_LocalVariableTargetNode || k == NK_LocalVariableOrWriteNode ||
         k == NK_LocalVariableAndWriteNode ||
         k == NK_LocalVariableOperatorWriteNode) {
       const char *wn = nt_str(nt, id, "name");
-      if (wn && sp_streq(wn, nm)) return -1;
+      if (wn && sp_streq(wn, nm)) { writes = -1; break; }
     }
     if (k == NK_CallNode) {
       int r = nt_ref(nt, id, "receiver");
@@ -180,10 +182,14 @@ static int splat_local_len(Compiler *c, int ex, int callid) {
          without this the first expansion disqualifies every later one in the
          same scope. */
       const char *cn = nt_str(nt, id, "name");
-      if (is_aref_name(cn)) { seen++; continue; }
-      return -1;
+      if (is_aref_name(cn)) {
+        if (!known[r]) { known[r] = 1; seen++; }
+        continue;
+      }
+      writes = -1; break;
     }
   }
+  free(known);
   return writes == 1 && reads == seen ? len : -1;
 }
 /* Is the length of splat `sp`, an argument of call id, known here: a
@@ -2071,6 +2077,68 @@ static int splat_beside_rest(Compiler *c, int id, const char *name, int *lo, int
   if (variadic) *variadic = h < 0;
   return 1;
 }
+static int splat_undef_at(Compiler *c, int id, int k, const char *name) {
+  if (cplan_undef_proved(c, id, k, name)) return 1;
+  for (int a = k, n = 0; a >= 0 && n <= c->nclasses; a = c->classes[a].parent, n++)
+    if ((c->classes[a].core_slot >= 0 || class_is_builtin_reopen(c, a)) && cplan_undefined(c, a, 0, name)) return 0;
+  return cplan_undef_first(c, id, k, name);
+}
+/* Does call id hand keywords beside its splat to a method_missing: its receiver an object of the program's whose class
+   has no method name, a builtin's neither? That takes them as keywords, where a call per count has them as a Hash. */
+static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc, const char *name) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (nt_argv_kwh(c->nt, argv, argc) < 0 || cplan_builtin_call(c, id)) return 0;
+  if (!c->class_structure_done) {
+    if (!nt_int(c->nt, id, "spl_recv_typed", 0) &&
+        (comp_name_answered(c, METHOD_MISSING_NAME, 0) || elab_names_method(c, METHOD_MISSING_NAME))) {
+      if (!nt_int(c->nt, id, "spl_typed_wait", 0))
+        nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", SPL_WAIT_KEYWORDS);
+      return 1;
+    }
+    return 0;
+  }
+  int k = -1;
+  if (recv < 0) {
+    Scope *s = id < c->node_cap ? comp_scope_of(c, id) : NULL;
+    if (s && s->name && !s->is_cmethod && s->class_id >= 0 && !comp_class_is_module(c, &c->classes[s->class_id]))
+      k = s->class_id;
+  } else {
+    TyKind rt = infer_type(c, recv);
+    int held = rt == TY_UNKNOWN ? (int)nt_int(c->nt, recv, "held_recv", 0) - 1 : -1;
+    if (held >= 0) rt = infer_type(c, held);   /* (a temp not typed yet) */
+    if (ty_is_object(rt)) k = ty_object_class(rt);
+    else if (rt == TY_UNKNOWN && !nt_int(c->nt, id, "spl_recv_typed", 0) &&
+             comp_name_answered(c, METHOD_MISSING_NAME, 0)) {
+      if (!nt_int(c->nt, id, "spl_typed_wait", 0))
+        nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", SPL_WAIT_KEYWORDS);
+      return 1;
+    }
+  }
+  if (k < 0 || call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0 ||
+      call_target(c, id, k, name, 0, NULL) >= 0) return 0;
+  int missed = 0;
+  if (splat_undef_at(c, id, k, name)) missed = 1;
+  else {
+    const char *root = comp_super_builtin_root(c, k, NULL);
+    if (root && !sp_streq(root, "BasicObject") && !comp_chain_core_answers(c, k, name)) {
+      int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+      if ((oc >= 0 && splat_undef_at(c, id, oc, name) && !builtin_answers_ahead_of(root, name, "Object")) ||
+          (kc >= 0 && splat_undef_at(c, id, kc, name) && !builtin_answers_ahead_of(root, name, "Kernel")))
+        missed = 1;
+    }
+    if (!missed && !comp_chain_builtin_answers(c, k, name)) {
+      int priv_ok = recv < 0 || nt_send_blind(c->nt, id) ||
+                    (nt_kind(c->nt, recv) == NK_SelfNode && nt_ignore_visibility(c->nt, id));
+      if (!priv_ok || (root && !builtin_answers_ahead_of(root, name, NULL)))
+        missed = 1;
+    }
+  }
+  /* If a concrete object receiver widens during or after optimistic rounds,
+     let desugar_builtin_splat_forward re-check the keyword dispatch. */
+  if (missed && recv >= 0 && g_infer_optimistic && !nt_int(c->nt, id, "spl_typed_wait", 0))
+    nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", SPL_WAIT_KEYWORDS);
+  return missed;
+}
 /* Resolve the builtin/constructor/dynamic-send count range, block-forwarding
    mode, splat-operand locality, and receiverless Kernel eligibility for
    `splat_dispatch_on_length`. Returns 0 when the call should stay on the
@@ -2079,7 +2147,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
                               int sp_at, int ex, const int *range, SplatDispPlan *P) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *cnm = nt_str(nt, id, "name");
-  if (!cnm) return 0;
+  if (!cnm || (!range && splat_keywords_missed(c, id, argv, argc, cnm))) return 0;
   memset(P, 0, sizeof *P);
   P->id = id;
   P->cnm = cnm;
@@ -2535,6 +2603,11 @@ static int splat_disp_raise_builtin_only(Compiler *c, const SplatDispPlan *P) {
   TyKind rt = infer_type(c, P->frecv);
   return rt == TY_POLY || rt == TY_UNKNOWN || ty_is_object(rt);
 }
+/* The block an arm's call takes: a block argument of the arm's own, which a pass may rewrite for that call alone; a
+   written block is the one block, where the arms may share it */
+static int splat_disp_arm_block(NodeTable *nt, const SplatDispPlan *P, int own) {
+  return own || nt_kind(nt, P->blk) == NK_BlockArgumentNode ? nt_clone_subtree(nt, P->blk) : P->blk;
+}
 /* Build the fallback (else) arm for lengths outside lo..hi: either a kept
    splat call (variadic == 2) or the ArgumentError / NotImplementedError raise. */
 static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *fargs) {
@@ -2559,7 +2632,7 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
     }
     int arm = splat_disp_new_call(c, P, 0, 1);
     nt_node_set_ref(nt, arm, "arguments", ast_args(nt, args, P->argc));
-    nt_node_set_ref(nt, arm, "block", P->blk < 0 ? -1 : P->odyn && P->bxh < 0 ? P->blk : nt_clone_subtree(nt, P->blk));
+    nt_node_set_ref(nt, arm, "block", P->blk >= 0 ? splat_disp_arm_block(nt, P, !P->odyn) : -1);
     if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, arm, "block") >= 0) nt_node_set_int(nt, arm, "tf_wait", 1);
     return arm;
   }
@@ -2655,12 +2728,10 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
   int cl = splat_disp_new_call(c, P, 1, 1);
   nt_node_set_ref(nt, cl, "block",
                   P->fwd_blk && !(P->del_blk && m != 1 && !P->nuser) ? nt_clone_subtree(nt, P->blk) :
-                  P->vob ? (m == 0 ? P->blk : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
+                  P->vob ? (m == 0 ? splat_disp_arm_block(nt, P, 0) : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
                   /* (a method of the program's takes the block with any count) */
                   P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0 || P->nuser) ?
-                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert || P->nuser ||
-                   /* (`&b`, which each arm makes a block of its own) */
-                   (P->ctor >= 0 && nt_kind(nt, P->blk) == NK_BlockArgumentNode) ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
+                  splat_disp_arm_block(nt, P, P->dyn_blk || P->ctor_convert || P->nuser) : -1);
   if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, cl, "block") >= 0) nt_node_set_int(nt, cl, "tf_wait", 1);
   nt_node_set_ref(nt, cl, "arguments", m > 0 ? ast_args(nt, args, m) : -1);
   if (m == 1 && nt_ref(nt, cl, "block") < 0 && !nt_int(nt, cl, "dyn_arm", 0) &&
@@ -2821,7 +2892,7 @@ static int splat_rest_owner_split(Compiler *c, int id) {
 static void splat_typed_wait(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && infer_type(c, recv) == TY_UNKNOWN && !nt_int(c->nt, id, "spl_recv_typed", 0))
-    nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", 2);
+    nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", SPL_WAIT_REST_OWNER);
 }
 static int splat_class_methods_only(Compiler *c, const char *nm) {
   for (int si = an_scopes_named_first(c, nm); si >= 0; si = an_scopes_named_next(c, nm, si))
@@ -2858,6 +2929,19 @@ static int splat_rest_owner_dispatch(Compiler *c, int id, const int *argv, int a
   if (splat_rest_owner_apart(c, id, sp_at, range)) return 1;
   splat_typed_wait(c, id);
   return 0;
+}
+
+/* Length dispatch adds nodes on every rewrite. Check for class values
+   in the input once, before those edits invalidate the call plan memo. */
+static int splat_has_aref_classes(Compiler *c) {
+  static const Compiler *owner;
+  static int present;
+  if (c->has_arysub) return 1;
+  if (owner != c) {
+    present = cplan_core_aref_class_valued(c);
+    owner = c;
+  }
+  return present;
 }
 
 int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
@@ -2918,6 +3002,30 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
     nt_node_set_int(nt, P.given_n, "sdl_idx_given", 1);
     nt_node_set_int(nt, arm, "sdl_idx", sp_at + 1);
     nt_node_set_int(nt, arm, "sdl_idx_fixed", P.fixed);
+  }
+  /* Class constructors and Dir.[] take a vector, independent of the
+     instance index arities. Test the held receiver before the length
+     dispatch, leaving records, user methods and instances on that path. */
+  if (P.recv >= 0 && is_aref_name(P.cnm) && !nt_is_const_ref_kind(nt_kind(nt, P.frecv)) &&
+      splat_has_aref_classes(c)) {
+    TyKind rt = infer_type(c, P.frecv);
+    if (rt == TY_CLASS || rt == TY_POLY || rt == TY_UNKNOWN) {
+      int rc = spl_recv_clone(c, nt, P.recv, P.frecv);
+      int test = ast_call(nt, -1, "__class#aref?", ast_args(nt, &rc, 1));
+      int items[24];
+      for (int k = 0; k < argc; k++) {
+        if (k != sp_at) items[k] = nt_clone_subtree(nt, fargs[k]);
+        else {
+          items[k] = nt_new_node(nt, "SplatNode");
+          nt_node_set_ref(nt, items[k], "expression", splat_operand_read(c, nt, P.anm, P.adepth, P.aview));
+        }
+      }
+      int av[] = { spl_recv_clone(c, nt, P.recv, P.frecv), ast_array(nt, items, argc) };
+      int build = ast_call(nt, -1, "__class#aref", ast_args(nt, av, 2));
+      nt_copy_loc(nt, test, id);
+      nt_copy_loc(nt, build, id);
+      arm = sd_if(nt, test, build, arm);
+    }
   }
   pre[npre++] = arm;
   if (P.aw_val >= 0) pre[npre++] = nt_clone_subtree(nt, fargs[P.aw_val]);
@@ -3244,7 +3352,7 @@ static void splat_wait_typed(Compiler *c, int id, const char *name) {
   /* (a call with keywords is parted by them first, but for the names of splat_builtin_arity) */
   if (nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) && !nt_int(nt, id, "spl_typed_wait", 0) &&
       (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && nt_argv_kwh(nt, argv, argc) < 0)))
-    nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? 1 : 3);
+    nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? SPL_WAIT_BUILTIN : SPL_WAIT_CONCRETE_BUILTIN);
 }
 
 void expand_static_splat_args(Compiler *c, int from, int count) {
@@ -3434,11 +3542,12 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       continue;
     }
     if (n < 0 && splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL)) continue;
-    if (n < 0 && nt_int(nt, id, "spl_typed_wait", 0) == 2) continue;   /* (split by the receiver's class once it is typed) */
+    if (n < 0 && nt_int(nt, id, "spl_typed_wait", 0) == SPL_WAIT_REST_OWNER) continue;   /* (split by the receiver's class once it is typed) */
+    if (n < 0 && splat_keywords_missed(c, id, argv, argc, cnm)) continue;
     if (n < 0 && quant_splat_block_split(c, id, argv, argc, ex)) continue;
     /* (told apart by the receiver's class, once its type is known: desugar_builtin_splat_forward) */
     if (n < 0 && splat_beside_rest(c, id, cnm, NULL, NULL, NULL)) {
-      if (!nt_int(nt, id, "spl_recv_typed", 0)) nt_node_set_int(nt, id, "spl_typed_wait", 1);
+      if (!nt_int(nt, id, "spl_recv_typed", 0)) nt_node_set_int(nt, id, "spl_typed_wait", SPL_WAIT_BUILTIN);
       continue;
     }
     /* the optional-argument builtins added for the dispatch keep their old

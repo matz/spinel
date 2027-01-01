@@ -1,0 +1,7 @@
+[1, 5]
+#<Enumerator::Chain: [#<Enumerator: [1]:each>, [5]]>
+2
+[[1, 0], [5, 1]]
+NoMethodError
+3
+[1, 2, 5]

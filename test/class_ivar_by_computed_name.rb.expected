@@ -1,0 +1,35 @@
+8080
+"h"
+1
+nil
+true
+false
+true
+"two"
+"two"
+{host: nil, extra: [1], port: 8080}
+true
+true
+false
+false
+true
+1
+nil
+nil
+2
+5
+5
+"d"
+"d"
+[1]
+nil
+:s
+"'a' is not allowed as an instance variable name"
+"3 is not a symbol nor a string"
+nil
+"nil is not a symbol nor a string"
+1
+true
+1
+can't convert BadName to String (BadName#to_str gives Symbol)
+can't convert BadName to String (BadName#to_str gives Integer)

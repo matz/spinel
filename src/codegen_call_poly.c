@@ -725,7 +725,7 @@ int base_arg_may_gc(Compiler *c, int arg) {
 }
 
 void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b) {
-  int ib = repr_as_ty(c, arg) == TY_INT;
+  int ib = repr_as_ty(c, arg) == TY_INT && !repr_opt_producer(c, arg);
   snprintf(bv, n, ib ? "_t%d" : "sp_poly_arg_int_chk(_t%d)", t);
   buf_printf(b, ib ? "; sp_int _t%d = " : "; sp_RbVal _t%d = ", t);
   if (ib) emit_int_expr(c, arg, b);
@@ -1209,27 +1209,11 @@ static int emit_poly_collection_method(Compiler *c, int id, const char *name, in
   }
   /* (a splat, kept whole beside a method of the program's, is spread by the dispatch's default) */
   if (is_pop_shift(name) && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) {
-    if (repr_as_ty(c, argv[0]) == TY_BOOL) {
-      Buf qv = {0};
-      buf_puts(&qv, "sp_poly_queue_pop_flag("); emit_expr(c, recv, &qv);
-      buf_printf(&qv, ", \"%s\", ", name); emit_expr(c, argv[0], &qv); buf_puts(&qv, ")");
-      emit_poly_unbox_if_scalar(c, id, qv.p, b);
-      free(qv.p);
-      return 1;
-    }
-    if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      Buf qv = {0};
-      buf_puts(&qv, "sp_poly_pop_any("); emit_expr(c, recv, &qv); buf_puts(&qv, ", ");
-      emit_expr(c, argv[0], &qv); buf_printf(&qv, ", %d)", sp_streq(name, "shift") ? 1 : 0);
-      emit_poly_unbox_if_scalar(c, id, qv.p, b);
-      free(qv.p);
-      return 1;
-    }
-    int conv = poly_index_converts(c, argv[0]);
-    buf_puts(b, conv ? "sp_poly_pop_n_any(" : "sp_poly_pop_n(");
-    emit_expr(c, recv, b); buf_puts(b, ", ");
-    if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
-    buf_printf(b, ", %d)", sp_streq(name, "shift") ? 1 : 0);
+    Buf qv = {0};
+    buf_puts(&qv, "sp_poly_pop_any("); emit_expr(c, recv, &qv); buf_puts(&qv, ", ");
+    emit_boxed(c, argv[0], &qv); buf_printf(&qv, ", %d)", sp_streq(name, "shift") ? 1 : 0);
+    emit_poly_unbox_if_scalar(c, id, qv.p, b);
+    free(qv.p);
     return 1;
   }
   if (is_pop_shift(name) && argc == 0) {
@@ -2905,8 +2889,10 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
   }
   free(rb.p);
   /* Blockless transform_keys! / transform_values! on a boxed Hash returns a
-     mutating Enumerator holding the receiver (sp_enum_bang_new). */
-  if (recv >= 0 && name && is_hash_transform_bang(name) &&
+     mutating Enumerator holding the receiver (sp_enum_bang_new), and so do the
+     in-place iterators that store only what the receiver holds. */
+  if (recv >= 0 && name && (is_hash_transform_bang(name) || is_select_reject_bang(name) || sp_streq(name, "keep_if") ||
+                            sp_streq(name, "delete_if") || sp_streq(name, "sort_by!")) &&
       argc == 0 && nt_ref(c->nt, id, "block") < 0 && (ret == TY_POLY || ret == TY_ENUMERATOR)) {
     buf_printf(b, "%s _t%d = %ssp_enum_bang_new(_t%d, SPL(\"%s\"))%s; break;",
                label ? " default:" : "", tr,
@@ -3329,10 +3315,12 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     if (obj_spread && a < poly_last_splat(nt, argc, argv) && nt_kind(nt, argv[a]) != NK_KeywordHashNode &&
         (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) && !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
-    /* (a nil-typed argument of == or != held boxed: the comparison reads
-       it for its effect alone, emit_case_eq_call's a_niltyped) */
-    int nil_eq = is_eq_or_ne(name) && argc == 1 && repr_as_ty(c, argv[a]) == TY_NIL && atmp_ty[a] == TY_POLY;
-    if (poly_arm_reads_arg_temp(c, id, argv[a]) && !nil_eq &&
+    /* A nil argument held boxed also fits the radix arm: emit_base_arg
+       reads the box, so a side effect runs once and conversion still
+       happens after the receiver's arity check. */
+    int boxed_nil = argc == 1 && repr_as_ty(c, argv[a]) == TY_NIL && atmp_ty[a] == TY_POLY &&
+                    (is_eq_or_ne(name) || is_text_conversion(name));
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) && !boxed_nil &&
         (rereads || ((repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) && !held_h &&
                      !poly_arg_held_oint(c, argv[a], atmp_ty[a]))))
       return 0;
@@ -6210,10 +6198,11 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   }
   const char *wbase = NULL;
   int wr_kw = argc == 1 && ps.pos_argc == 0 && ps.kwh >= 0;
-  /* (one the analysis typed as the general Hash, as the attributes are then, is stored as it is: the builtin default
-     would build another) */
+  /* (one the analysis typed as the general Array or Hash, as the attributes are then, is stored as it is: the builtin
+     default would build another) */
   int wr_empty = D.is_setter_val && ps.pos_argc == 1 && D.splat_a < 0 &&
-                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_POLY_HASH) && an_bare_empty_container(c, argv[0]);
+                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_ARRAY || D.atmp_ty[0] == TY_POLY_POLY_HASH) &&
+                 an_bare_empty_container(c, argv[0]);
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, ps.pos_argc, ps.kwh, D.splat_a, D.ret,
                                       ps.pos_argc == 1 ? poly_arg_temp_ty(c, name, ps.pos_argc, argv[0]) : TY_POLY,
                                       D.is_setter_val && !wr_empty, &wbase);

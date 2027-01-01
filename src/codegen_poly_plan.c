@@ -608,9 +608,16 @@ static PolyConv plan_put_method_value(Compiler *c, const Scope *callee, const ch
   return PC_SAME;
 }
 
+/* A class an undef keeps from Object's method (PA_UNDEF) */
+static void emit_poly_undef_arm(const char *name, int tv, const PolyArm *a, Buf *b) {
+  buf_printf(b, " case %d: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", a->key, c_lit_text(name), tv);
+  if (g_plan_check) pa_observe(PA_UNDEF, a->key, -1, TY_UNKNOWN, PC_VOID);
+}
+
 static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr,
                                 int blk_tmp0, int so, const PolyArm *a, Buf *b) {
   int k = a->key, mi = a->mi;
+  if (a->kind == PA_UNDEF) { emit_poly_undef_arm(name, tv, a, b); return; }
   if (a->kind == PA_NATIVE || (a->kind == PA_ARITY && mi < 0)) {
     int nk = comp_native_binding_class(c, k, name);
     int nmi = comp_native_method_find(c, nk >= 0 ? nk : k, name, 0, 0);
@@ -960,6 +967,8 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
   PolyConv convert = PC_VOID;
   buf_printf(b, " case %d: ", k);
   if (U->is_setter_val || method_is_void(callee)) {
+    char tmp[24]; snprintf(tmp, sizeof tmp, "_t%d", U->argc == 1 ? U->atmp[0] : 0);
+    if (U->is_setter_val && U->atmp_ty[0] == TY_POLY && emit_setter_empty_at(c, id, callee, tmp, b)) buf_puts(b, "; ");
     buf_puts(b, cb.p);
     /* A nil result replaces a builtin default (#8200). A setter keeps its argument. */
     if (!U->is_setter_val && U->ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", U->tr);
@@ -1089,6 +1098,7 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
 static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, const PolyUserArgs *U,
                                       const PolyArm *a, Buf *b) {
   int k = a->key;
+  if (a->kind == PA_UNDEF) { emit_poly_undef_arm(name, U->tv, a, b); return; }
   if (a->kind == PA_STRUCT_SET) { emit_poly_struct_set(c, id, U, k, b); return; }
   { int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) { emit_poly_native_arm_n(c, id, name, U, k, nk, b); return; } }

@@ -1,0 +1,16 @@
+say 1
+say 5
+#<struct S x=1, y=5>
+say 7
+say 5
+FrozenError: can't modify frozen S: #<struct S x=1, y=5>
+#<struct S x=1, y=5>
+say 1
+say 3
+FrozenError: can't modify frozen D: #<data D a=1>
+#<data D a=1>
+#<struct A2 x=2, y=1>
+#<struct B2 x=1, y=2, z=2>
+#<data C2 a=1, b=1>
+#<struct D2 x=1, y=2>
+#<struct D2 x=5, y=6>

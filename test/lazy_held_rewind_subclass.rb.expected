@@ -1,0 +1,56 @@
+sub +: [0, [1, 2], nil, 3]
+sub + next_values: [[0], [1, 2], [], [3]]
+sub lazy: [[1, 2], nil, 3]
+[0]
+[1, 2]
+[]
+[3]
+sub flat_map: []
+sub zip: [[0, nil], [1, nil], [2, nil]]
+flat_map memo: [[1, :m]]
+flat_map lazy pair: [[[1, 2]], [nil], [3]]
+flat_map index: [[1, 0]]
+[[1, :m]]
+[[1, 2]]
+[nil]
+[3]
+left size nil: nil
+left size 3: 4
+left size 1.5: nil
+left size "bad": nil
+left size false: nil
+left size Infinity: Infinity
+left size -Infinity: -Infinity
+rewind
+lazy: [1, 1]
+rewind
+each_entry: [1, 1]
+rewind
+cycle: [1, 1]
+rewind
++: [1, 1]
+rewind
++ right: [1, 1]
+rewind
+reverse_each: [3, 3]
+map: [1, 2]
+select: [1, 2]
+with_index: [[1, 0], [2, 0]]
+each_with_index: [[1, 0], [2, 0]]
+rewind
+each_with_object: [[1, 0], [1, 0]]
+rewind
+with_object: [[1, 0], [1, 0]]
+rewind
+each_slice: [[1], [1]]
+rewind
+each_cons: [[1], [1]]
+chunk_while: [[1], [3]]
+slice_when: [[1], [3]]
+zip: [[1, 1], [2, 1]]
+take: [1, 2]
+uniq: [1, 2]
+map each_entry: [1, 2]
+each_entry map: [1, 2]
+rewind
+each_entry cycle: [1, 1]

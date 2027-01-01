@@ -1,0 +1,8 @@
+"undefined method 'saved' for an instance of Reader"
+"protected method 'other' called for an instance of Reader"
+10
+20
+:protected
+:private
+1
+2

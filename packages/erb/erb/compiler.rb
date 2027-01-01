@@ -468,14 +468,6 @@ class ERB::Compiler # :nodoc:
   end
 
   # :stopdoc:
-  WARNING_UPLEVEL = Class.new {
-    attr_reader :c
-    def initialize from
-      @c = caller.length - from.length
-    end
-  }.new(caller(0)).c
-  private_constant :WARNING_UPLEVEL
-
   def warn_invalid_trim_mode(mode, uplevel:)
     warn "Invalid ERB trim mode: #{mode.inspect} (trim_mode: nil, 0, 1, 2, or String composed of '%' and/or '-', '>', '<>')"
   end

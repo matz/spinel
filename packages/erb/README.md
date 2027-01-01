@@ -17,6 +17,7 @@ version CRuby 4.0 ships, and the `ERB#src` that runs it.
 | Where | Upstream | Here | Why |
 |---|---|---|---|
 | `warn_invalid_trim_mode` | `warn(message, uplevel: uplevel + WARNING_UPLEVEL)` | `warn(message)` | `warn` with an `uplevel:` that is no Integer literal is refused. The line has no `FILE:LINE: warning: ` before it; only `ERB::Compiler.new` with a wrong mode prints it |
+| `WARNING_UPLEVEL` | `WARNING_UPLEVEL = Class.new { ... }.new(caller(0)).c` | nothing | `warn_invalid_trim_mode` does not read the constant here. The def in the block of its `Class.new` made spinel refuse a `class_eval(&block)` in a program that also requires `digest`, which has a class `Digest::Class` and a method `new` |
 | `TrimScanner#scan_line`, `trim_line1`, `trim_line2`, `explicit_trim_line` | `line.scan(@scan_reg) do` | `line.to_s.scan(@scan_reg) do` | in a program that requires this file and compiles no template, `line` has no known type, and the C of `scan` with a block on it did not compile |
 | end of the file | nothing: `ERB#initialize` compiles the template | `ERB#src`, which compiles it at the first call, with `make_compiler` and `set_eoutvar` | the package's `ERB` renders without the compiler, so a program carries the compiler only when it requires this file |
 

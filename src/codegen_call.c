@@ -13042,18 +13042,6 @@ int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *
     return 1;
   }
   cplan_presence_list_free(&l);
-  /* a builtin's value whose method a conditional include copies: the include's cell, after the receiver runs */
-  int bgi = ci < 0 && recv >= 0 ? cplan_builtin_guarded_include(c, rt, qm) : -1;
-  if (bgi >= 0 && cplan_presence_cells(c, id, bgi, 0, qm, all ? 7 : 1, &cs) && cplan_cells_testable(c, &cs)) {
-    int boxed = repr_of(c, id).kind == RK_BOXED;
-    buf_puts(b, boxed ? "sp_box_bool(({ (void)(" : "({ (void)(");
-    emit_expr_for_effect(c, recv, b);
-    if (argc >= 2) { buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[1], b); }
-    buf_puts(b, "); ");
-    emit_class_cells_answer(c, &cs, cs.els, b);
-    buf_puts(b, boxed ? "; }))" : "; })");
-    return 1;
-  }
   if (ci < 0 || !cplan_cmethod_presence(c, id, ci, qm, all ? 7 : 1, 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
   int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && cplan_class_value_private_answers(c, ci, qm, comp_class_is_module(c, &c->classes[ci])));
   buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool" : "");
@@ -16818,7 +16806,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       nt_ref(nt, id, "block") < 0 && sp_streq(name, "with_index")) {
     buf_puts(b, "sp_Enumerator_with_index(");
     emit_expr(c, recv, b); buf_puts(b, ", ");
-    if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
+    if (argc == 1) emit_int_expr_bound(c, argv[0], "0", b); else buf_puts(b, "0");
     buf_puts(b, ")");
     return 1;
   }
@@ -19189,6 +19177,17 @@ static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name,
   if (argc > 0 && is_transform_keys_family(name)) return 0;
   /* (the program's == may change the Hash: the walk is over the Hash itself, no general copy) */
   int key = sp_streq(name, "key"), boxed = repr_of(c, id).kind == RK_BOXED;
+  /* Converting to a general Hash would leave the Enumerator reading a copy. */
+  if (argc == 0 && nt_ref(c->nt, id, "block") < 0 && (is_each_or_pair(name) || is_hash_key_value_each(name))) {
+    Buf call = {0};
+    buf_puts(&call, "sp_poly_each_enum(");
+    emit_boxed(c, recv, &call);
+    buf_printf(&call, ", \"%s\")", name);
+    if (boxed) emit_boxed_text(c, TY_ENUMERATOR, call.p, b);
+    else buf_puts(b, call.p);
+    free(call.p);
+    return 1;
+  }
   if (g_cgp.prim_eq_open && argc == 1 && (key ? boxed : is_value_query(name)) && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
       nt_ref(c->nt, id, "block") < 0) {
     Buf w = {0};
@@ -20178,9 +20177,14 @@ static int emit_unresolved_arity(Compiler *c, int id, int recv, const char *cls,
   if (deferred) {
     Buf call = {0};
     buf_puts(&call, "({ ");
-    emit_unresolved_effects(c, recv, argc, argv, 0, &call);
-    buf_printf(&call, "sp_enum_raise_lazy(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); })",
+    int sized = sp_streq(cls, "Array") && sp_streq(name, "each_with_index");
+    int src = sized ? hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &call) : -1;
+    emit_unresolved_effects(c, sized ? -1 : recv, argc, argv, 0, &call);
+    if (sized) buf_puts(&call, "sp_enum_with_src(");
+    buf_printf(&call, "sp_enum_raise_lazy(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\")",
                argc, expected);
+    if (sized) buf_printf(&call, ", _t%d, SPL(\"each_with_index\"))", src);
+    buf_puts(&call, "; })");
     if (rr.kind == RK_BOXED) emit_boxed_text(c, TY_ENUMERATOR, call.p, b);
     else buf_puts(b, call.p);
     free(call.p);

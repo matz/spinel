@@ -3808,7 +3808,9 @@ int        ext_def_in_builtins(const NodeTable *nt, int d);
 const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block);
 int ext_fwd_kw(const char *name);
 int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);
+LocalVar  *ext_fwd_param_of(Compiler *c, int class_id, int si, int p);
 LocalVar  *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p);
+int        ext_param_ty_checked(TyKind t);
 int        comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at);
 /* Is method mi (the one the plan answered for a call, -1 for none) an
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?

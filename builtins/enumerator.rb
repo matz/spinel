@@ -44,7 +44,7 @@ end
 def __enumw_sum0(recv)
   acc = __enum_sum_start(0)
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     __enum_sum_step(acc, yield(x))
     nil
   end
@@ -54,7 +54,7 @@ end
 def __enumw_sum1(recv, init)
   acc = __enum_sum_start(init)
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     __enum_sum_step(acc, yield(x))
     nil
   end
@@ -80,7 +80,7 @@ end
 def __enumw_sort_by(recv)
   pairs = []
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     pairs << [yield(x), x]
     nil
   end
@@ -91,7 +91,7 @@ end
 def __enumw_zip1(recv, other)
   i = 0
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     yield([x, other[i]])
     i += 1
     nil
@@ -133,7 +133,7 @@ def __enumw_inject0(recv)
   first = true
   acc = nil
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     if first
       acc = x
       first = false
@@ -148,7 +148,7 @@ end
 def __enumw_inject1(recv, init)
   acc = init
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     acc = yield(acc, x)
     nil
   end
@@ -211,7 +211,7 @@ def __enumw_each_slice(recv, n)
   raise ArgumentError, "invalid slice size" if n <= 0
   buf = []
   recv.each do |*values|
-    buf << (values.length > 1 ? values : values[0])
+    buf << (values.size > 1 ? values : values[0])
     r = nil
     if buf.size == n
       r = yield buf
@@ -228,7 +228,7 @@ def __enumw_each_cons(recv, n)
   raise ArgumentError, "invalid size" if n <= 0
   buf = []
   recv.each do |*values|
-    buf << (values.length > 1 ? values : values[0])
+    buf << (values.size > 1 ? values : values[0])
     buf.shift if buf.size > n
     r = nil
     r = yield buf.dup if buf.size == n

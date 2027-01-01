@@ -7711,8 +7711,9 @@ static void oa_return_sources(Compiler *c, OaCtx *ctx) {
    whether it reaches the method in the classes below its class as well
    (down: Class#new run from an inherited `self.new`), and the earliest
    written of its supers (at; -2 when they are written in different files,
-   so none is surely the first). */
-typedef struct { const char **name; int *cls, *at; unsigned char *cm, *own, *down; int n, cap; } OaSupers;
+   so none is surely the first). `taken`: the modules whose value leaves the
+   class bodies that mix them in (oa_modules_taken), NULL where not asked. */
+typedef struct { const char **name; int *cls, *at; unsigned char *cm, *own, *down; int n, cap; char *taken; } OaSupers;
 static void oa_supers_add(OaSupers *su, const NodeTable *nt, const char *name, int cls, int cm, int own, int down, int at) {
   for (int i = 0; i < su->n; i++)
     if (su->cls[i] == cls && su->cm[i] == cm &&
@@ -7783,6 +7784,47 @@ static int oa_subtree_writes(const NodeTable *nt, int node) {
     if (oa_subtree_writes(nt, ch)) return 1;
   return 0;
 }
+/* The class or module statement whose body runs node u, with no block, def or
+   `class << self` between, or -1 */
+static int oa_body_holder(const NodeTable *nt, const int *par, int nc, int u) {
+  for (int q = u < nc ? par[u] : -1; q >= 0 && q < nc; q = par[q])
+    switch (nt_kind(nt, q)) {
+    case NK_ClassNode: case NK_ModuleNode: return q;
+    case NK_BlockNode: case NK_LambdaNode: case NK_DefNode: case NK_SingletonClassNode: return -1;
+    default: break;
+    }
+  return -1;
+}
+/* Which modules does the program name as a value: anywhere but as the operand
+   of a bare `include` or `prepend` in a class body, the name a class or module
+   statement opens, or the scope of another constant (`M::X`)? `self` in the
+   module's own body or its own methods is one too. */
+static char *oa_modules_taken(Compiler *c, const int *par, int nc) {
+  const NodeTable *nt = c->nt;
+  char *taken = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  const NodeKind rk[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int ki = 0; ki < 2; ki++)
+    NT_FOREACH_KIND(nt, rk[ki], u) {
+      int m = const_node_class_index(c, u);
+      if (m < 0 || taken[m] || !comp_class_is_module(c, &c->classes[m])) continue;
+      int p = u < nc ? par[u] : -1;
+      NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+      if (pk == NK_ConstantPathNode || ((pk == NK_ClassNode || pk == NK_ModuleNode) && nt_ref(nt, p, "constant_path") == u))
+        continue;
+      int call = pk == NK_ArgumentsNode && p < nc ? par[p] : -1;
+      const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend")) && nt_ref(nt, call, "receiver") < 0 &&
+          oa_body_holder(nt, par, nc, call) >= 0) continue;
+      taken[m] = 1;
+    }
+  NT_FOREACH_KIND(nt, NK_SelfNode, u) {
+    Scope *sc = comp_scope_of(c, u);
+    int h = oa_body_holder(nt, par, nc, u);
+    int m = sc && sc->is_cmethod ? sc->class_id : h >= 0 ? elab_header_class(c, h, NULL, NULL) : -1;
+    if (m >= 0 && m < c->nclasses) taken[m] = 1;
+  }
+  return taken;
+}
 static OaSupers oa_collect_supers(Compiler *c, const int *par, int nc) {
   const NodeTable *nt = c->nt;
   OaSupers su; memset(&su, 0, sizeof su);
@@ -7850,15 +7892,22 @@ static OaSupers oa_collect_supers(Compiler *c, const int *par, int nc) {
           if (su.n > before) grew = 1;
         }
   }
+  for (int i = 0; i < su.n && par && c->names_by_value && !su.taken; i++)
+    if (su.name[i] && sp_streq(su.name[i], "initialize") && su.cls[i] >= 0 && comp_class_is_module(c, &c->classes[su.cls[i]]))
+      su.taken = oa_modules_taken(c, par, nc);
   return su;
 }
 /* Is class mc in the ancestry of a class that mixes in module mod, or of
    one mixing in a module that mixes mod in? A super in a module's method
    runs in each of those classes. A module mixed in where the program
    cannot follow (a top-level include, a computed or unseen one) may sit
-   in any class's ancestry. */
-static int oa_module_super_reaches(Compiler *c, int mod, int mc) {
-  if (c->names_by_value || elab_runs_unseen(c)) return 1;
+   in any class's ancestry. A class takes no module the compiler does not
+   know, so a computed name mixes one into an object alone (`o.extend(m)`),
+   whose `initialize` has run: an `initialize` of a module no value holds
+   (taken) is in the classes that name it. */
+static int oa_module_super_reaches(Compiler *c, int mod, int mc, const char *sn, const char *taken) {
+  if (elab_runs_unseen(c)) return 1;
+  if (c->names_by_value && !(taken && !taken[mod] && sn && sp_streq(sn, "initialize"))) return 1;
   for (int t = 0; t < c->ntoplevel_includes; t++)
     if (c->toplevel_includes[t] == mod) return 1;
   int nc = c->nclasses;
@@ -8044,7 +8093,7 @@ static int oa_super_may_reach(Compiler *c, const OaSupers *su, const Scope *m) {
       continue;
     }
     if (comp_class_is_module(c, &c->classes[rc])) {
-      if (oa_module_super_reaches(c, rc, mc)) return 1;
+      if (oa_module_super_reaches(c, rc, mc, sn, su->taken)) return 1;
       continue;
     }
     for (int x = su->own[i] ? rc : c->classes[rc].parent; x >= 0; x = c->classes[x].parent) {
@@ -8108,7 +8157,7 @@ static void oa_reflective_uses(Compiler *c, OaCtx *ctx, OaCalls *calls) {
         Scope *m = &c->scopes[sl[i].sidx];
         if (oa_lv_is_param(m, sl[i].lv) && oa_super_may_reach(c, &su, m)) sl[i].alive = 0;
       }
-    free(su.name); free(su.cls); free(su.at); free(su.cm); free(su.own); free(su.down);
+    free(su.name); free(su.cls); free(su.at); free(su.cm); free(su.own); free(su.down); free(su.taken);
   }
   /* a constant reached by a name the program computes or spells as a
      String: `const_get("X")` keeps X boxed, `const_get(name)` every one */

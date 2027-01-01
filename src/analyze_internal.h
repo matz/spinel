@@ -594,6 +594,7 @@ int an_block_captures(const NodeTable *nt, int node, int level);
 void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 int an_const_set_call(const NodeTable *nt, int w, const char **name);
 int an_const_set_any(const NodeTable *nt, const int *parent, int n);
+const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 int an_visibility_word(const NodeTable *nt, int id);   /* a bare `private`, `module_function`: its BVIS_*, else 0 */
 int an_reopens_builtin(const Compiler *c, int id);
 int an_subtree_param_named(const NodeTable *nt, int root, const char *name);
@@ -2519,6 +2520,7 @@ typedef struct { int *v, n, arms; } SoCalls;
 typedef struct { int k; char *ivn; int v; } IaiMemoSlot;
 
 typedef struct AnMainCaches {
+  struct { const NodeTable *nt; int count; unsigned version; unsigned long edits; int check; } spawn_opts;
   struct { const NodeTable *nt; int count; unsigned version; ANameHash h; } made_spells;
   struct {
     const NodeTable *nt;

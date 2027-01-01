@@ -7942,9 +7942,16 @@ static void emit_pm_diag(Compiler *c, PmCx *px, int pat, const char *v, PmDiag *
 
 /* A subject kind the arm deconstructs its own way (#deconstruct on an object,
    a MatchData's captures, a Time's fields), which the boxed walk would not
-   repeat. */
-static int pm_subject_deconstructs_apart(Compiler *c, TyKind pt) {
-  (void)c;
+   repeat. An Array or a Hash subclass's instance is read as its container,
+   unless a class it may be defines its own. */
+static int pm_subject_deconstructs_apart(Compiler *c, int pat, TyKind pt) {
+  if (ty_is_object(pt)) {
+    int cid = ty_object_class(pt), n = 0, dc = -1;
+    comp_descendants(c, cid, &n);
+    if (n == 0 && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid)))
+      return comp_deconstruct_method(c, pat, cid, &dc) >= 0 || comp_deconstruct_missing(c, cid) ||
+             comp_deconstruct_keys_method(c, pat, cid, &dc) >= 0;
+  }
   return !(pt == TY_POLY || pt == TY_INT || pt == TY_FLOAT || pt == TY_STRING || pt == TY_SYMBOL ||
            pt == TY_BOOL || pt == TY_NIL || ty_is_array(pt) || ty_is_hash(pt) ||
            pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX);
@@ -8007,7 +8014,7 @@ static void emit_pm_nomatch_raise(Compiler *c, PmCx *px, int pred, int pat, int 
      deconstructs as the arm did -- the boxed kinds, the scalars, arrays and
      hashes; an object, a MatchData or a Time is not. */
   int walk = pat >= 0 && pm_diag_ok(c, pat) &&
-             (!pm_diag_deconstructs(c, pat) || !pm_subject_deconstructs_apart(c, pt) ||
+             (!pm_diag_deconstructs(c, pat) || !pm_subject_deconstructs_apart(c, pat, pt) ||
               /* (an object's hash pattern whose match kept its answer) */
               (ty_is_object(pt) && nt_kind(c->nt, pat) == NK_HashPatternNode && pm_check_of(px, pat).array));
   /* The pattern is one value or class (the last of its alternatives): the arm
@@ -8198,6 +8205,21 @@ static void emit_pm_struct_inline_deconstruct(Compiler *c, TyKind pt, int t, int
   arm->arm_pt = is_hash ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
 }
 
+/* An Array or a Hash subclass's instance that answers with the builtin's own
+   #deconstruct or #deconstruct_keys is the container itself: the arm matches
+   it boxed, as it does one whose class only the run time tells. */
+static void emit_pm_bsub_subject(Compiler *c, int t, TyKind pt, int indent, PmArm *arm, Buf *b) {
+  char src[24];
+  snprintf(src, sizeof src, "_t%d", t);
+  Buf bx = {0};
+  emit_boxed_text(c, pt, src, &bx);
+  arm->arm_t = ++g_tmp;
+  emit_indent(b, indent + 1);
+  emit_root_rbval(b, arm->arm_t, bx.p, "\n");
+  free(bx.p);
+  arm->arm_pt = TY_POLY;
+}
+
 /* Materialize any qualifier guard and deconstructed subject for an `in` arm. */
 static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind pk,
                                         int t, TyKind pt, int array_cache, int indent,
@@ -8269,7 +8291,7 @@ static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind
       if (obj_subject_nilable(c, pt)) arm->live_subject = t;
     } else if (c->classes[ty_object_class(pt)].is_struct) {
       emit_pm_struct_inline_deconstruct(c, pt, t, 0, indent, arm, b);
-    }
+    } else if (comp_ary_is_array_proper(c, ty_object_class(pt))) emit_pm_bsub_subject(c, t, pt, indent, arm, b);
   } else if (ty_is_object(pt) && pk == NK_HashPatternNode) {
     int ddef = -1;
     int dm = comp_deconstruct_keys_method(c, pat, ty_object_class(pt), &ddef);
@@ -8322,7 +8344,7 @@ static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind
       if (obj_subject_nilable(c, pt)) arm->live_subject = t;
     } else if (c->classes[ty_object_class(pt)].is_struct) {
       emit_pm_struct_inline_deconstruct(c, pt, t, 1, indent, arm, b);
-    }
+    } else if (comp_ary_is_hash(c, ty_object_class(pt))) emit_pm_bsub_subject(c, t, pt, indent, arm, b);
   } else if (pt == TY_POLY && (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
     int cnode = nt_ref(nt, pat, "constant");
     int ccid = -1;

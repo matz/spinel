@@ -56,3 +56,11 @@ class Twice
   [1, 2].each { |n| define_singleton_method(:same) { n } }
 end
 p Twice.same
+
+# A define_method of the program's own is given the String as written
+class OwnDefiner
+  def self.define_method(name, &block)
+    p [name, name.class]
+  end
+  [1, 2].each { |i| define_method("m#{i}") {} }
+end

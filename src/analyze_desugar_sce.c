@@ -2569,9 +2569,11 @@ static void dmu_fold_names(Compiler *c, int node) {
     if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) {
       char *nm = dm_eval_name(c, av[0], NULL, -1);
       if (nm) {
-        int sym = nt_new_node(nt, "SymbolNode");
+        /* (a method of the program's that takes the call is given the String) */
+        int str = k == NK_InterpolatedStringNode && prog_defines_method_named(nt, fn);
+        int sym = nt_new_node(nt, str ? "StringNode" : "SymbolNode");
         if (sym >= 0) {
-          nt_node_set_str(nt, sym, "value", nm);
+          nt_node_set_str(nt, sym, str ? "content" : "value", nm);
           nt_node_set_int(nt, sym, "node_line", nt_int(nt, av[0], "node_line", 0));
           nt_node_set_int(nt, sym, "node_file", nt_int(nt, av[0], "node_file", 0));
           nt_replace_child(nt, args, av[0], sym);

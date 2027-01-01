@@ -4809,3 +4809,11 @@ int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
 
 #include "../lib/sp_cruby_consts.h"
 int is_cruby_scoped_const(const char *nm) { return sp_cruby_scoped_const_p(nm); }
+
+int poly_splat_keyed(const char *name) {
+  static const char *const splat_keyed[] = {
+    "slice", "values_at", "fetch_values", "dig", "except", "delete", "start_with?", "end_with?", NULL };
+  if (is_line_read(name)) return 1;
+  for (int k = 0; name && splat_keyed[k]; k++) if (sp_streq(name, splat_keyed[k])) return 1;
+  return 0;
+}

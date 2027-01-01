@@ -32,3 +32,68 @@ rescue ArgumentError => e
   p e.message
 end
 p pair.tr_s("^é", "A").ascii_only?, pair.tr("Ā", "é").ascii_only?
+
+# A second complemented tr checks the input byte for the resulting coderange.
+again = s.tr("^a", "A")
+p again.bytes, again.length, again.ascii_only?, again.valid_encoding?
+p again.b.ascii_only?, again == again.b, again.hash == again.b.hash
+p again.dup.ascii_only?, {again => 1}[again.dup]
+p again.tr("^a", "é").bytes
+again.setbyte(0, 66)
+p again.ascii_only?
+mut = s.dup
+mut.tr!("^a", "é")
+p mut.ascii_only?, mut.valid_encoding?
+mut.replace("a")
+p mut.ascii_only?
+
+# Character sets are decoded as UTF-8 even when their coderange is seven-bit.
+p "x".tr("x", pair).bytes, "x".tr("^a", pair).bytes, "é".tr(pair, "y")
+p "".tr(s, s)
+begin
+  p "x".tr("x", s).bytes
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p "é".tr(s, "y")
+rescue ArgumentError => e
+  p e.message
+end
+p pair.chars.map(&:bytes), pair.count("é"), pair.delete("é"), (pair + pair).squeeze("é")
+p s.count("a"), (s + s).squeeze("^a").bytes
+begin
+  p s.count("^a")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p s.delete("é").bytes
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p s.squeeze("é").bytes
+rescue ArgumentError => e
+  p e.message
+end
+
+# The source set chooses the input decoder, the replacement can change the output encoding.
+p s.tr_s("\xff".b, "A").bytes, s.tr("\xff".b, "").bytes
+begin
+  p s.tr_s("^a", "\xff".b).bytes
+rescue ArgumentError => e
+  p e.message
+end
+p pair.tr_s("a", "\xff".b).bytes
+p "x".b.tr("^a", "é").bytes, "x".b.tr("^a", "é").encoding
+
+# sub uses the subject slice. gsub looks up the bytes of each match.
+h = {pair => "A", "é" => "C"}
+p pair.sub(/é/, h), pair.gsub(/é/, h), pair.sub("é", h), pair.gsub(pair, h)
+wide = "x".tr("^a", "ð") + "x".tr("^a", "\u009f") + "x".tr("^a", "\u0099") + "x".tr("^a", "\u0082")
+begin
+  p wide.tr_s("^a", "\xff".b).bytes
+rescue RangeError => e
+  p e.message
+end

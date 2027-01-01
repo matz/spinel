@@ -109,7 +109,7 @@ static inline sp_str_scan_snap sp_str_scan_begin(const char *s) {
 }
 
 static inline void sp_str_scan_commit_ascii7(const char *s, const sp_str_scan_snap *sn, size_t scanned_bl) {
-  if (!s || !sp_str_has_hdr(s)) return;
+  if (!s || !sp_str_has_hdr(s) || sp_str_valid_nonascii(s)) return;
 #ifdef SP_THREADS
   if (sn->mk == SP_STR_MARKER_PAYLOAD) {
     if (sn->ext_w) return;
@@ -139,6 +139,7 @@ static inline void sp_str_scan_commit_ascii7(const char *s, const sp_str_scan_sn
    first and caching the proof on writable heap strings. */
 static inline int sp_str_check_ascii(const char *s, size_t bl) {
   if (sp_str_is_ascii7(s)) return 1;
+  if (sp_str_valid_nonascii(s)) return 0;
   sp_str_scan_snap sn = sp_str_scan_begin(s);
   if (!sp_bytes_all_ascii(s, bl)) return 0;
   sp_str_scan_commit_ascii7(s, &sn, bl);
@@ -839,6 +840,7 @@ sp_String *sp_String_binary_copy(const char *s) {
   sp_String *copy = sp_String_new_exact_len(s, (int64_t)sp_str_byte_len(s));
   sp_String_force_encoding(copy, 1);
   if (a7) sp_fd_mark_ascii7(copy);
+  else copy->valid_nonascii = sp_str_valid_nonascii(s);
   return copy;
 }
 const char *sp_str_dup(const char *s) {
@@ -850,6 +852,7 @@ const char *sp_str_dup(const char *s) {
   if (sp_str_is_binary(s)) sp_str_mark_binary(r);
   if (!len || sp_str_is_ascii7(s)) sp_str_mark_ascii7(r);
   if (sp_str_ascii_name(s)) sp_str_born_owner(r)->ascii_name = 1;
+  sp_str_born_owner(r)->valid_nonascii = sp_str_valid_nonascii(s);
   return r;
 }
 
@@ -1160,7 +1163,7 @@ sp_int sp_str_length(const char *s) {
 
 sp_bool sp_str_valid_encoding(const char *s) {
   if (!s) sp_nil_recv("valid_encoding?");
-  if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return TRUE;
+  if (sp_str_is_binary(s) || sp_str_is_ascii7(s) || sp_str_valid_nonascii(s)) return TRUE;
   if (sp_str_ascii_name(s)) return sp_str_ascii_only(s);
   int valid;
   (void)sp_str_measure(s, &valid);
@@ -2076,12 +2079,24 @@ const char *sp_str_reverse(const char *s) {
   }
   return r;
 }
+/* Character walks decode actual UTF-8, even when a byte translation
+   preserved a coderange that disagrees with the bytes. */
+static int sp_str_set_ascii(const char *s) {
+  size_t bl = sp_str_byte_len(s);
+  if (sp_bytes_all_ascii(s, bl)) return 1;
+  sp_int chars;
+  int ascii;
+  if (!sp_utf8_validate_count((const unsigned char *)s, bl, &chars, &ascii))
+    sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+  return 0;
+}
 /* CRuby's count, delete, squeeze and tr refuse a UTF-8 receiver or character set whose bytes are invalid; `nothing`: a
    method that answers an empty receiver without a look at its sets. (A BINARY receiver's characters are its bytes.) */
 static void sp_str_sets_check(const char *s, const char **sets, sp_int n, int nothing) {
   if (sp_str_is_binary(s) || (nothing && sp_str_byte_len(s) == 0)) return;
   sp_str_check_valid(s);
-  for (sp_int i = 0; i < n; i++) if (sets[i] && !sp_str_is_binary(sets[i])) sp_str_check_valid(sets[i]);
+  for (sp_int i = 0; i < n; i++)
+    if (sets[i] && !sp_str_is_binary(sets[i])) sp_str_set_ascii(sets[i]);
 }
 static void sp_str_filter_check(const char *s, const char **sets, sp_int n, int nothing) {
   if (nothing && !sp_str_byte_len(s)) return;
@@ -2107,11 +2122,13 @@ sp_int sp_str_count_n(const char *s, const char **chars, sp_int n) {
   if (n <= 0) return 0;
   sp_str_filter_check(s, chars, n, 0);
   int bin = sp_str_is_binary(s);
+  int single = n == 1 && chars[0] && sp_str_byte_len(chars[0]) == 1 && (unsigned char)chars[0][0] < 128;
+  int bytes = bin || single || sp_str_set_ascii(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);
   size_t bl = sp_str_byte_len(s);
   sp_int c = 0;
-  if (bin || sp_str_check_ascii(s, bl)) {
+  if (bytes) {
     for (size_t i = 0; i < bl; i++) c += cm.tab[(unsigned char)s[i]];
   } else {
     const char *p = s, *end = s + bl;
@@ -2214,7 +2231,7 @@ sp_StrArray *sp_str_chars(const char *s) {
   if (!s) sp_nil_recv("chars");
   int binary = sp_str_is_binary(s);
   size_t bl = sp_str_byte_len(s);
-  int a7 = binary ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
+  int a7 = binary ? sp_str_is_ascii7(s) : sp_bytes_all_ascii(s, bl);
   int ascii = sp_str_ascii_name(s);
   sp_int nchars = (binary || a7 || ascii) ? (sp_int)bl : sp_str_length(s);
   sp_StrArray *a = sp_str_arr_new_cap(nchars);
@@ -2418,7 +2435,7 @@ static SP_TLS sp_tr_kept sp_tr_kept_tab[SP_TR_KEPT_N];
 /* The kept tables of from and to, made now if need be; NULL for a pair that is
    not ASCII, too long to keep, or whose set is invalid (the full path raises) */
 static const sp_tr_kept *sp_tr_kept_tables(const char *from, size_t fbl, const char *to, size_t tbl) {
-  if (fbl + tbl > SP_TR_KEPT_KEY || !sp_str_ascii_only(from) || !sp_str_ascii_only(to)) return NULL;
+  if (fbl + tbl > SP_TR_KEPT_KEY || !sp_bytes_all_ascii(from, fbl) || !sp_bytes_all_ascii(to, tbl)) return NULL;
   unsigned h = (unsigned)(fbl * 5 + tbl + (fbl ? (unsigned char)from[fbl - 1] : 0) + (tbl ? 3u * (unsigned char)to[tbl - 1] : 0));
   sp_tr_kept *k = &sp_tr_kept_tab[h & (SP_TR_KEPT_N - 1)];
   if (k->used && k->flen == fbl && k->tlen == tbl && !memcmp(k->key, from, fbl) && !memcmp(k->key + fbl, to, tbl))
@@ -2448,12 +2465,20 @@ static const sp_tr_kept *sp_tr_kept_tables(const char *from, size_t fbl, const c
 /* tr / tr_s of a receiver of one-byte characters whose every byte maps to one
    byte (hit and map), `any` what the caller already counts as a change */
 static SP_INLINE const char *sp_tr_one_to_one(const char *s, size_t bl, const uint8_t hit[256], const uint8_t map[256],
-                                              int squeeze, int bin, int tobin, int any) {
+                                              int squeeze, int bin, int sbin, int any, int negate) {
   char *r;
   size_t n = bl;
+  unsigned observed = 0;
   if (!squeeze) {
     r = sp_str_alloc(bl);
-    for (size_t i = 0; i < bl; i++) { r[i] = (char)map[(unsigned char)s[i]]; any |= hit[(unsigned char)s[i]]; }
+    /* Complemented tr checks the original byte for the new coderange.
+       Ordinary tr checks the mapped byte. */
+    for (size_t i = 0; i < bl; i++) {
+      unsigned b = (unsigned char)s[i];
+      r[i] = (char)map[b];
+      any |= hit[b];
+      observed |= negate ? b : map[b];
+    }
   } else if (bl <= 1024) {
     char sb[1024];
     n = sp_tr_squeeze_bytes(s, bl, hit, map, sb, &any);
@@ -2465,9 +2490,10 @@ static SP_INLINE const char *sp_tr_one_to_one(const char *s, size_t bl, const ui
     sp_tr_squeeze_bytes(s, bl, hit, map, r, &any);
   }
   sp_str_tr_hit = any;
-  int rbin = tobin ? any : bin;
+  int rbin = any ? bin : sbin;
   if (rbin) sp_str_mark_binary(r);
-  if (!rbin || n == 0) sp_str_mark_ascii7(r);
+  if (!rbin && any && observed >= 128) sp_str_born_owner(r)->valid_nonascii = 1;
+  else if (!rbin || n == 0) sp_str_mark_ascii7(r);
   return r;
 }
 /* tr, and tr_s when `squeeze`: one body, inlined into each with the flag a
@@ -2475,43 +2501,40 @@ static SP_INLINE const char *sp_tr_one_to_one(const char *s, size_t bl, const ui
 static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, const char *to, int squeeze) {
   sp_str_tr_hit = 0;
   if (!from || !to) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
-  /* a BINARY replacement with high bytes makes the result BINARY, its bytes
-     written as they are, where the receiver is 7-bit (CRuby's rb_enc_check;
-     a receiver with UTF-8 characters is incompatible) */
-  int sbin = sp_str_is_binary(s);
-  int tobin = !sbin && sp_str_is_binary(to) && !sp_str_ascii_only(to);
-  if (tobin && !sp_str_ascii_only(s))
-    sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
-  const char *sets[2] = { from, to };
-  sp_str_sets_check(s, sets, tobin ? 0 : 2, 1);
   size_t bl = sp_str_byte_len(s);
-  int from_a7 = !tobin || sp_str_ascii_only(from);
-  if (!from_a7 && bl > 0 && !sp_str_is_binary(from))
-    sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
-  int bin = sbin || tobin;
-  size_t fbl = sp_str_byte_len(from);
-  int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
-  /* Squeezing and deletion read characters even after a complemented
-     translation left high bytes under a seven-bit coderange. */
-  int byte_input = bin || (s_a7 && ((!squeeze && sp_str_byte_len(to)) || sp_bytes_all_ascii(s, bl)));
+  if (!bl) return sp_str_dup(s);
+  size_t fbl = sp_str_byte_len(from), tbl = sp_str_byte_len(to);
+  int negate = (fbl > 1 && from[0] == '^');
+  /* The source set selects the receiver's decoder. A replacement can
+     change the output encoding without changing that decoder. */
+  int sbin = sp_str_is_binary(s);
+  int input_bin = sp_str_cat_binary(s, from);
+  int output_bin = sp_str_cat_binary(s, to);
+  int bin = input_bin == output_bin ? input_bin : sp_str_cat_binary(from, to);
+  int s_a7 = sp_str_ascii_only(s);
+  int byte_input = (squeeze || !tbl) ? (input_bin || sp_bytes_all_ascii(s, bl)) : (bin || s_a7);
+  if (!sbin) sp_str_check_valid(s);
   /* an ASCII pair over one-byte characters: the kept tables (no BINARY
      replacement then, so nothing counts as a change ahead) */
-  if (byte_input && !tobin) {
-    const sp_tr_kept *k = sp_tr_kept_tables(from, fbl, to, sp_str_byte_len(to));
-    if (k && k->has_to) return sp_tr_one_to_one(s, bl, k->hit, k->map, squeeze, bin, 0, 0);
+  if (byte_input && bin == sbin) {
+    const sp_tr_kept *k = sp_tr_kept_tables(from, fbl, to, tbl);
+    if (k && k->has_to) return sp_tr_one_to_one(s, bl, k->hit, k->map, squeeze, bin, sbin, 0, negate);
     if (k) {
       const char *r = sp_str_filter_bytes(s, bl, k->hit, bin, s_a7);
       sp_str_tr_hit = sp_str_byte_len(r) != bl;
       return r;
     }
   }
-  int negate = (fbl > 1 && from[0] == '^');
+  if (!bin) {
+    sp_str_set_ascii(from);
+    sp_str_set_ascii(to);
+  }
   uint32_t fstack[256], tstack[256];
   size_t fn = 0, tn = 0;
   int err = 0;
-  uint32_t *fcps = sp_charset_decode_buf(from + negate, fbl - (size_t)negate, sbin, fstack, 256, &fn, &err);
+  uint32_t *fcps = sp_charset_decode_buf(from + negate, fbl - (size_t)negate, bin, fstack, 256, &fn, &err);
   if (err) sp_tr_raise_bad();
-  uint32_t *tcps = sp_charset_decode_buf(to, sp_str_byte_len(to), bin, tstack, 256, &tn, &err);
+  uint32_t *tcps = sp_charset_decode_buf(to, tbl, bin, tstack, 256, &tn, &err);
   if (err) {
     if (fcps != fstack) free(fcps);
     sp_tr_raise_bad();
@@ -2526,23 +2549,23 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
      each character with the byte after it): tr_s! answers self then with no
      character replaced. */
   int any = 0;
-  if (squeeze && tobin && from_a7)
+  if (squeeze && tn && bin != input_bin)
     for (size_t i = 0; !any && i < bl; i++) any = s[i] != 0;
   if (one_to_one) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    return sp_tr_one_to_one(s, bl, hit, map, squeeze, bin, tobin, any);
+    return sp_tr_one_to_one(s, bl, hit, map, squeeze, bin, sbin, any, negate);
   }
   if (tn == 0 && byte_input) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    const char *r = sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    const char *r = sp_str_filter_bytes(s, bl, hit, sbin, s_a7);
     sp_str_tr_hit = sp_str_byte_len(r) != bl;
     return r;
   }
-  /* past here the receiver is UTF-8: the bytes of a BINARY one, or beside a
-     BINARY replacement, always map one to one or are deleted above */
-  if (s_a7) {
+  /* This path decodes characters. A remembered coderange is insufficient
+     to validate the byte stream after a complemented translation. */
+  if (s_a7 || sp_str_valid_nonascii(s)) {
     sp_int chars;
     int ascii;
     if (!sp_utf8_validate_count((const unsigned char *)s, bl, &chars, &ascii)) {
@@ -2594,11 +2617,23 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
     }
     any |= in_set;
     if (!in_set) {
-      memcpy(buf + n, p, (size_t)cn);
-      n += (size_t)cn;
+      if (bin && tn) {
+        if (cp > 255) {
+          free(buf);
+          sp_tr_hi_map_free(&hi_map);
+          if (fcps != fstack) free(fcps);
+          if (tcps != tstack) free(tcps);
+          sp_raise_cls("RangeError", sp_sprintf("%u out of char range", (unsigned)cp));
+        }
+        buf[n++] = (char)cp;
+      } else {
+        memcpy(buf + n, p, (size_t)cn);
+        n += (size_t)cn;
+      }
       last_translated = 0;
     } else if (tn > 0 && !(squeeze && last_translated && last == rep)) {
-      n += (size_t)sp_utf8_encode(rep, buf + n);
+      if (bin) buf[n++] = (char)rep;
+      else n += (size_t)sp_utf8_encode(rep, buf + n);
       last = rep;
       last_translated = 1;
     }
@@ -2614,6 +2649,11 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   free(buf);
   /* A translation with no matches keeps the original coderange. */
   if (n == 0 || (s_a7 && tn && !any)) sp_str_mark_ascii7(r);
+  else if (tn && !any && sp_str_valid_nonascii(s)) sp_str_born_owner(r)->valid_nonascii = 1;
+  if (any && tn) {
+    if (bin) sp_str_mark_binary(r);
+    return r;
+  }
   return sp_str_bin_like(s, r);
 }
 /* ASCII sets keep a US-ASCII receiver's encoding. A translation with a
@@ -2668,10 +2708,10 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
   if (n <= 0) return sp_str_one_answer(s);
   sp_str_filter_check(s, chars, n, 1);
   int bin = sp_str_is_binary(s);
+  int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_set_ascii(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);
   size_t bl = sp_str_byte_len(s);
-  int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
   if (bin || s_a7) {
     sp_cset_multi_free(&cm);
     char *r = sp_str_filter_bytes(s, bl, cm.tab, bin, s_a7);
@@ -2807,10 +2847,14 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
     sp_str_sets_check(s, chars, n, 0);
   }
   int bin = sp_str_is_binary(s);
-  sp_cset_multi cm;
-  sp_cset_multi_init(&cm, bin, chars, n);
   size_t bl = sp_str_byte_len(s);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
+  if (!bin && !ascii) {
+    for (sp_int i = 0; i < n; i++)
+      if (chars[i] && !sp_str_ascii_only(chars[i])) { s_a7 = sp_str_set_ascii(s); break; }
+  }
+  sp_cset_multi cm;
+  sp_cset_multi_init(&cm, bin, chars, n);
   char *r;
   if (bin || s_a7 || ascii) {
     sp_cset_multi_free(&cm);

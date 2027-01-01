@@ -76,7 +76,8 @@ static inline uint64_t sp_ascii_fold8(uint64_t w) {
 /* Equal bytes in different encodings compare alike if either String
    carries a seven-bit coderange, even after a byte-table tr. */
 static inline int sp_str_comparable_bytes(const char *a, const char *b, size_t n) {
-  return sp_str_is_ascii7(a) || sp_str_is_ascii7(b) || sp_bytes_all_ascii(a, n);
+  if (sp_str_is_ascii7(a) || sp_str_is_ascii7(b)) return 1;
+  return sp_bytes_all_ascii(a, n) && !(sp_str_valid_nonascii(a) && sp_str_valid_nonascii(b));
 }
 /* Byte-exact comparison of two heap strings. strcmp stops at the first NUL,
    so two strings that differ only after one compared equal and sorted equal --
@@ -494,14 +495,16 @@ static inline uint64_t sp_str_hash_bytes(const char*s,int*saw_high){
 }
 /* CRuby hashes seven-bit results like BINARY, including a tr result
    whose stored bytes have the high bit set. */
-static inline uint64_t sp_str_hash_encoded(uint64_t h, int hi, const sp_str_hdr *hd) {
-  if (hi && (sp_str_hdr_size_load(hd) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7)))
+static inline uint64_t sp_str_hash_encoded(uint64_t h, int hi, const char *s, const sp_str_hdr *hd) {
+  uint32_t flags = sp_str_hdr_size_load(hd);
+  int common = (flags & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7)) != 0;
+  if (hi ? common : (!common && sp_str_valid_nonascii(s)))
     h ^= 0x9e3779b97f4a7c15ULL;
   return h;
 }
 static inline uint64_t sp_str_hash_compute(const char*s){
   int hi=0;uint64_t h=sp_str_hash_bytes(s,&hi);
-  return sp_str_has_hdr(s) ? sp_str_hash_encoded(h, hi, ((const sp_str_hdr *)(s - 1)) - 1) : h;
+  return sp_str_has_hdr(s) ? sp_str_hash_encoded(h, hi, s, ((const sp_str_hdr *)(s - 1)) - 1) : h;
 }
 /* Whether a 0xfd payload keeps its hash in its header. Every mutation of
    a live payload invalidates it (sp_fd_publish, sp_str_set_len, the
@@ -540,7 +543,7 @@ static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned 
     sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
     uint32_t l=hd->len;
     int hi;uint64_t h=sp_str_hash_n(s,l!=SP_STR_LEN_UNSET?l:strlen(s),&hi);
-    h = sp_str_hash_encoded(h, hi, hd);
+    h = sp_str_hash_encoded(h, hi, s, hd);
     /* A retired view uses the hash word for its mark generation. */
     if(!keep)return h;
     if(sp_str_marker_load(s)!=m)return h;  /* retired or adopted under the walk: keep no hash */

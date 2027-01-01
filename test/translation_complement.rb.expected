@@ -32,3 +32,43 @@ nil
 "invalid byte sequence in UTF-8"
 true
 true
+[65]
+1
+false
+true
+false
+false
+false
+false
+1
+[195, 169]
+true
+false
+true
+true
+[195, 169]
+[233]
+"y"
+""
+"invalid byte sequence in UTF-8"
+"invalid byte sequence in UTF-8"
+[[195, 169]]
+1
+""
+"é"
+0
+[233]
+"invalid byte sequence in UTF-8"
+"invalid byte sequence in UTF-8"
+"invalid byte sequence in UTF-8"
+[233]
+[233]
+"invalid byte sequence in UTF-8"
+[233]
+[233]
+#<Encoding:UTF-8>
+"A"
+"C"
+"A"
+"C"
+"128578 out of char range"

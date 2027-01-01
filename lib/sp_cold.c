@@ -10972,6 +10972,17 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
   int caps[2];
   return sp_re_exec_ck(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
 }
+/* sub looks up a slice of the subject, keeping its seven-bit coderange.
+   gsub constructs each key from the matched bytes. A literal pattern
+   normally serves as the key, except when a byte-table tr left high bytes
+   under a seven-bit coderange. */
+static const char *sp_sub_hash_key(const char *str, const char *pat, size_t start, size_t len, int global) {
+  int keep = !global && sp_str_is_ascii7(str);
+  int tagged = pat && sp_str_is_ascii7(pat);
+  if (keep == tagged || sp_bytes_all_ascii(str + start, len)) return pat;
+  if (keep) return sp_str_substr(str, (sp_int)start, (sp_int)len);
+  return sp_str_bin_like(str, (char *)sp_str_from_bytes(str + start, len));
+}
 /* Issue #910: sub(string, hash) -- literal-substring pattern
    with a hash replacement. Replaces only the first match. */
 const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrHash *h) {SP_GC_ROOT_STR(pat);SP_GC_ROOT(h);SP_GC_ROOT_STR(str);
@@ -10983,7 +10994,9 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
   sp_re_sub_matched = 1;
   size_t before = (size_t)(found - str);
   if (sp_re_track_last) sp_re_set_lit_match(str, (sp_int)before, (sp_int)(before + plen));
-  const char *rep = (h && sp_StrStrHash_has_key(h, pat)) ? sp_StrStrHash_get(h, pat) : &("\xff" "")[1];
+  const char *key = sp_sub_hash_key(str, pat, before, plen, 0);
+  SP_GC_ROOT_STR(key);
+  const char *rep = (h && sp_StrStrHash_has_key(h, key)) ? sp_StrStrHash_get(h, key) : &("\xff" "")[1];
   size_t rlen = sp_str_byte_len(rep);
   size_t rest = slen - before - plen;
   size_t total = before + rlen + rest;
@@ -11004,7 +11017,9 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   if (!pat) sp_re_nil_pattern();
   if (!str) return str;
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
-  const char *rep = (h && sp_StrStrHash_has_key(h, pat)) ? sp_StrStrHash_get(h, pat) : &("\xff" "")[1];
+  const char *key = sp_sub_hash_key(pat, pat, 0, plen, 1);
+  SP_GC_ROOT_STR(key);
+  const char *rep = (h && sp_StrStrHash_has_key(h, key)) ? sp_StrStrHash_get(h, key) : &("\xff" "")[1];
   if (!rep) rep = &("\xff" "")[1];
   SP_GC_ROOT_STR(rep);
   size_t rlen = sp_str_byte_len(rep), n = 0;
@@ -12309,8 +12324,12 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   size_t mlen = (size_t)(caps[1] - caps[0]);
   /* a missing key answers the hash's DEFAULT, which is what Hash.new("?")
      exists for; hard-coding "" dropped it (#3824) */
-  const char *rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
-                       : re_gsub_str_hash_lookup(h, str + caps[0], mlen, str_bin);
+  const char *key = sp_sub_hash_key(str, NULL, (size_t)caps[0], mlen, 0);
+  SP_GC_ROOT_STR(key);
+  const char *rep;
+  if (key) rep = ph ? sp_PolyPolyHash_repl(ph, key) : h ? sp_StrStrHash_get(h, key) : NULL;
+  else rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
+                : re_gsub_str_hash_lookup(h, str + caps[0], mlen, str_bin);
   if (!rep) rep = &("\xff" "")[1];
   /* a value's to_s is a new String, held across the allocations below */
   SP_GC_ROOT_STR(rep);

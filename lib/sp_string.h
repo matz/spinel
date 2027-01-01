@@ -261,10 +261,12 @@ static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   int a7=(tl==0)||sp_str_is_ascii7(t);
+  int valid_nonascii = !a7 && sp_str_valid_nonascii(t);
   if(SP_UNLIKELY(s->ascii_name)&&!a7&&!sp_str_ascii_name(t)&&!sp_str_ascii_only(t))s->ascii_name=0;
   s->len=0;
   sp_fd_append_len(s,t,(int64_t)tl);
   if(a7)sp_fd_mark_ascii7(s);
+  else sp_str_set_valid_nonascii(s, valid_nonascii);
 }
 /* The bytes a read put into its (len, outbuf) buffer: binary-safe, and the
    buffer becomes ASCII-8BIT, as CRuby's readpartial/sysread/read_nonblock
@@ -530,10 +532,12 @@ static inline sp_String*sp_String_new_fresh(const char*s){
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
   int ascii_name=sp_str_ascii_name(s);
+  int valid_nonascii=sp_str_valid_nonascii(s);
   sp_String*r=sp_String_new_inline_len(s,len);
   r->ascii_name=ascii_name;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
+  else r->valid_nonascii=valid_nonascii;
   if(frozen){sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->frozen=1;}
   return r;
 }
@@ -544,10 +548,12 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
   int ascii_name=sp_str_ascii_name(s);
+  int valid_nonascii=sp_str_valid_nonascii(s);
   sp_String*r=sp_String_new_inline_len(s,len);
   r->ascii_name=ascii_name;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
+  else r->valid_nonascii=valid_nonascii;
   return r;
 }
 /* force_encoding / encode! on a handle: the ASCII-8BIT tag goes on the
@@ -572,6 +578,7 @@ static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
+  if (mode != sp_str_encoding_mode_of(s->data)) sp_str_set_valid_nonascii(s, 0);
   s->ascii_name=mode==SP_STR_US_ASCII;
   s->binary=mode==SP_STR_BINARY;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);

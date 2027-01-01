@@ -18031,20 +18031,18 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ";\n");
       continue;
     }
-    if (mi < 0) {
-      /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's;
-         the runtime's question whether the class answers to_ary at all (a
-         value with no payload, which Array#== asks before it compares, as
-         CRuby's respond_to? does) is still yes, as the arm above answers it */
-      if (msg[0])
-        buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
-      continue;
-    }
-    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
+    if (mi < 0 && !msg[0]) continue;
     /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
        the class is known to have) */
     buf_printf(b, "    case %d: ", i);
     emit_conv_row_mm(c, i, "to_ary", "sp_box_nil()", b);
+    if (mi < 0) {
+      /* A live method that requires an argument still answers the
+         presence query. Only an actual conversion raises. */
+      buf_printf(b, "if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", msg);
+      continue;
+    }
+    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
     buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */

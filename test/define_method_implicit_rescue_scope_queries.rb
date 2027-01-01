@@ -1,9 +1,8 @@
 # A define_method block with an implicit rescue is expanded into a def by
 # moving its clauses out of the block, with the macro's locals replaced by
 # their values. A clause that asks about its own scope or place in the
-# source would answer for the def: `defined?(name)` saw an expression where
-# CRuby sees a local variable, and `__LINE__` named the expanded line. The
-# expansion is refused there.
+# source still answers for the block: `defined?(name)` is a local variable,
+# and `__LINE__` the line as written.
 class Foo
   def self.defined_check(name)
     define_method("#{name}_d") do

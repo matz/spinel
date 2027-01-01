@@ -2913,4 +2913,6 @@ void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
 int re_lit_node(Compiler *c, int nid);
 const char *re_lit_src(Compiler *c, int nid);
 
+/* analyze.c: does the keyword hash `kwh` with a `**` operand always hold a key? */
+int kwh_never_empty(const NodeTable *nt, int kwh);
 #endif

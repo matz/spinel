@@ -2905,8 +2905,10 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
   }
   free(rb.p);
   /* Blockless transform_keys! / transform_values! on a boxed Hash returns a
-     mutating Enumerator holding the receiver (sp_enum_bang_new). */
-  if (recv >= 0 && name && is_hash_transform_bang(name) &&
+     mutating Enumerator holding the receiver (sp_enum_bang_new), and so do the
+     in-place iterators that store only what the receiver holds. */
+  if (recv >= 0 && name && (is_hash_transform_bang(name) || is_select_reject_bang(name) || sp_streq(name, "keep_if") ||
+                            sp_streq(name, "delete_if") || sp_streq(name, "sort_by!")) &&
       argc == 0 && nt_ref(c->nt, id, "block") < 0 && (ret == TY_POLY || ret == TY_ENUMERATOR)) {
     buf_printf(b, "%s _t%d = %ssp_enum_bang_new(_t%d, SPL(\"%s\"))%s; break;",
                label ? " default:" : "", tr,

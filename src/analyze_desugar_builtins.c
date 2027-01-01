@@ -996,11 +996,15 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        (desugar_public_send_recv), after this pass: give it its copy under
        the name it will have, or the retargeted call found no definition and
        raised NoMethodError for an Array's own tally */
-    if (cn0 && (is_send_family(cn0)) &&
-        nt_ref(nt, cn0_call, "receiver") >= 0) {
+    /* (and one with no receiver, `__send__(:partition) { }` in a class with an #each: it gets its self there) */
+    /* (`send(:send, :tally)`: by the last name) */
+    if (cn0 && is_send_family(cn0)) {
       int sac; const int *sav = nt_call_args(nt, cn0_call, &sac);
-      if (sac >= 1 && nt_kind(nt, sav[0]) == NK_SymbolNode && nt_str(nt, sav[0], "value")) {
-        cn0 = nt_str(nt, sav[0], "value");
+      for (int k = 0; k < sac && is_send_family(cn0); k++) {
+        NodeKind sk = nt_kind(nt, sav[k]);
+        const char *sent = sk == NK_SymbolNode || sk == NK_StringNode ? sym_or_str_literal(nt, sav[k]) : NULL;
+        if (!sent) break;
+        cn0 = sent;
         send_site = 1;
       }
     }

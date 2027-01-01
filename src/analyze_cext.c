@@ -37,6 +37,12 @@ static void path(Compiler *c, int site, const char *s) {
     p += 2;
   }
 }
+/* `*` and `?` over a method name (a recipe's computed_names) */
+static int cext_glob(const char *g, const char *s) {
+  if (!*g) return !*s;
+  if (*g == '*') return cext_glob(g + 1, s) || (*s && cext_glob(g, s + 1));
+  return *s && (*g == '?' || *g == *s) && cext_glob(g + 1, s + 1);
+}
 static void symbol(Buf *b, const char *s) {
   buf_puts(b, ":'");
   for (const char *p = s; *p; p++) {
@@ -282,10 +288,26 @@ void desugar_cext_decls(Compiler *c) {
   declare_to_int_stub(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, ext = -1, operators = 0;
+  /* The files that continue an extension another file declared (a computed
+     name's stubs) go after every other: a program may require one ahead of
+     the file that requires the extension's own declarations. */
+  int *cont_file = NULL, ncont = 0;
+  for (int site = 0; site < n0; site++)
+    if (nt_kind(nt, site) == NK_CallNode && nt_ref(nt, site, "receiver") < 0 && nt_str(nt, site, "name") &&
+        sp_streq(nt_str(nt, site, "name"), "__cext_extension_continue")) {
+      cont_file = sp_xrealloc(cont_file, sizeof(int) * (size_t)(ncont + 1));
+      cont_file[ncont++] = nt_int(nt, site, "node_file", -1);
+    }
+  for (int pass = 0; pass < (ncont ? 2 : 1); pass++)
   for (int site = 0; site < n0; site++) {
     if (nt_kind(nt, site) != NK_CallNode || nt_ref(nt, site, "receiver") >= 0) continue;
     const char *name0 = nt_str(nt, site, "name");
     if (!name0 || strncmp(name0, "__cext_", 7)) continue;
+    if (ncont) {
+      int f = nt_int(nt, site, "node_file", -1), in_cont = 0;
+      for (int q = 0; q < ncont; q++) in_cont |= cont_file[q] == f;
+      if (in_cont != pass) continue;
+    }
     char *name = sp_xstrdup(name0);
     int an = nt_ref(nt, site, "arguments"), ac = 0;
     const int *av0 = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
@@ -320,6 +342,15 @@ void desugar_cext_decls(Compiler *c) {
         }
       }
       buf_printf(&b, "__cext_init(%d)", ext);
+    } else if (sp_streq(name, "__cext_extension_continue")) {
+      /* a later file's declarations of an extension a file before declared
+         (the stubs of a computed name, which a program requires on its own) */
+      need(c, site, ac, 1);
+      const char *en = text(c, site, av[0]);
+      ext = -1;
+      for (int q = 0; q < c->n_cext_extensions; q++) if (sp_streq(c->cext_extensions[q].name, en)) ext = q;
+      if (ext < 0) unsupported_feature(c, site, "C extension declarations continue an extension no file declared");
+      buf_puts(&b, "nil");
     } else {
       if (ext < 0) unsupported_feature(c, site, "C extension declaration precedes its manifest header");
       if (sp_streq(name, "__cext_reference")) {
@@ -502,6 +533,47 @@ void desugar_cext_decls(Compiler *c) {
         if (kind == 9) {
           /* A blank instance, with no arguments or forwarded block. */
           buf_puts(&b, "r.allocate");
+        } else if (kind == 5 && key[0]) {
+          /* ...whose names the recipe bounds by a glob (racc's _reduce_*): a
+           * send of each method of the program the glob matches, by name */
+          buf_puts(&b, "case name\n");
+          char **seen = NULL; int nseen = 0;
+          NT_FOREACH_KIND(nt, NK_DefNode, d) {
+            const char *dn = nt_str(nt, d, "name");
+            if (!dn || !cext_glob(key, dn)) continue;
+            int dup = 0;
+            for (int q = 0; q < nseen; q++) dup |= sp_streq(seen[q], dn);
+            if (dup) continue;
+            seen = sp_xrealloc(seen, sizeof(char *) * (size_t)(nseen + 1)); seen[nseen++] = (char *)dn;
+            buf_puts(&b, "when "); symbol(&b, dn); buf_puts(&b, " then r.__send__("); symbol(&b, dn);
+            for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
+            buf_puts(&b, ", &block)\n");
+          }
+          /* ...and the ones a String the program evaluates defines (a racc
+             parser's `module_eval(<<'.,.,')` of each `def _reduce_N`) */
+          NT_FOREACH_KIND(nt, NK_StringNode, sn) {
+            const char *txt = nt_str(nt, sn, "content");
+            for (const char *p = txt ? strstr(txt, "def ") : NULL; p; p = strstr(p + 4, "def ")) {
+              if (p != txt && !isspace((unsigned char)p[-1]) && p[-1] != ';') continue;
+              const char *q = p + 4; while (*q == ' ') q++;
+              size_t len = 0; while (isalnum((unsigned char)q[len]) || q[len] == '_' || q[len] == '?' || q[len] == '!') len++;
+              if (!len || len > 200) continue;
+              char dn[256]; memcpy(dn, q, len); dn[len] = 0;
+              if (!cext_glob(key, dn)) continue;
+              int dup = 0;
+              for (int k = 0; k < nseen; k++) dup |= sp_streq(seen[k], dn);
+              if (dup) continue;
+              seen = sp_xrealloc(seen, sizeof(char *) * (size_t)(nseen + 1)); seen[nseen++] = sp_xstrdup(dn);
+              buf_puts(&b, "when "); symbol(&b, dn); buf_puts(&b, " then r.__send__("); symbol(&b, dn);
+              for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
+              buf_puts(&b, ", &block)\n");
+            }
+          }
+          /* (no method of those names: a `case` needs a `when`, and the stub a
+             value for the dispatch to answer, so a `when` no name matches) */
+          if (!nseen) buf_puts(&b, "when :__cext_no_method then nil\n");
+          free(seen);
+          buf_puts(&b, "else raise NoMethodError, \"undefined method '#{name}' for the C extension's send\"\nend");
         } else if (kind == 5) {
           /* An ID the extension computed from a Symbol: sent as Ruby sends a
            * computed name, over the methods the program defines. */
@@ -627,6 +699,7 @@ void desugar_cext_decls(Compiler *c) {
     }
     free(av); free(name);
   }
+  free(cont_file);
   if (c->n_cext_extensions) comp_grow_node_arrays(c);
 }
 int cext_host_closed(const Compiler *c) {

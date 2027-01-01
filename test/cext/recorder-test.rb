@@ -40,10 +40,22 @@ _, _, paired = CextRecord.scan(<<~C)
   VALUE f(VALUE o) { rb_funcall(o, rb_intern("lit"), 0); rb_funcall(o, id_a, 1, o); rb_funcall(o, id_b, 2, o, o);
                      rb_funcall(o, id_c, 3, o, o, o); return rb_funcall(o, pick(), 4, o, o, o, o); }
 C
-check(paired["pairs"] == [["lit", 0], [:var, "id_a", 1], [:var, "id_b", 2], [:var, "id_c", 3]], "send name/arity pairs")
-check(paired["id_assigns"] == {"id_a" => ["alpha"], "id_b" => ["beta"], "id_c" => ["gamma"]}, "literal ID assignments")
-check(paired["id_other"].include?("id_c") && paired["id_other"].include?("id_d"), "IDs the scan cannot follow")
+# (a file's static variable is keyed by its file: `<unit>:id_a`)
+var = ->(key) { key.is_a?(String) ? key.split(":").last : key }
+check(paired["pairs"].map { |pr| pr.map(&var) } == [["lit", 0], [:var, "id_a", 1], [:var, "id_b", 2], [:var, "id_c", 3]], "send name/arity pairs")
+check(paired["id_assigns"].transform_keys(&var) == {"id_a" => ["alpha"], "id_b" => ["beta"], "id_c" => ["gamma"]}, "literal ID assignments")
+check(paired["id_assigns"].keys.all? { |k| k.include?(":") }, "static IDs keyed by their file")
+others = paired["id_other"].map(&var)
+check(others.include?("id_c") && others.include?("id_d"), "IDs the scan cannot follow")
 check(paired["open_arities"] == [4], "a send of a computed ID leaves its arity open")
+# A function's own `ID name` is its variable: another function's `name`, of
+# another type, assigned anything, does not open its sends (nokogiri's gumbo.c)
+_, _, scoped = CextRecord.scan(<<~C)
+  VALUE f(VALUE o) { ID name = rb_intern("name"); return rb_funcall(o, name, 0); }
+  void g(const char *name) { name = "x"; }
+C
+check(scoped["pairs"].size == 1 && scoped["id_assigns"].values == [["name"]] && !scoped["id_other"].to_a.include?(scoped["pairs"][0][1]),
+      "a function's own ID variable")
 # What the C may hand back (host_facts): closed only where every API function is on the closed list, a
 # constant read by a literal name alone, rb_obj_class only where nothing allocates
 check(CextRecord.scan('rb_path2class("A::B"); rb_const_get(rb_cObject, rb_intern_const("Racc"));')[2]["paths"] == %w[A::B Racc],

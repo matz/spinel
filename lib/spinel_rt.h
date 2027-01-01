@@ -1051,6 +1051,8 @@ static SP_O0_INLINE SP_UNUSED const char *sp_sym_name_str(sp_sym id)
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 /* The cold extension runtime reads this unit's canonical Symbol name. */
 sp_String *sp_cext_sym_name_handle(sp_sym id) { return sp_sym_name_handle(id); }
+/* C extension strings share the program's String#-@ table. */
+sp_RbVal sp_cext_intern_string(const char *s) { return sp_box_str_new(sp_str_uminus_val(s)); }
 #endif
 /* A frozen copy of s, frozen on its own handle as .freeze and Symbol#to_s
    freeze theirs, so the collector frees it once nothing reaches it. The 0xf1
@@ -1631,6 +1633,7 @@ static inline const char *sp_class_val_display(sp_RbVal v) {
 extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+extern sp_RbVal (*sp_class_user_to_path_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 /* ...and a class method name of the program's, which a NoMethodError's text
    asks for the class it names (sp_nomethod_class_text), as CRuby does; a
@@ -1918,6 +1921,7 @@ const char *sp_poly_to_s_builtin(sp_RbVal v);
 static inline const char *sp_poly_handle_to_s(sp_RbVal v) { return v.tag == SP_TAG_NIL ? sp_str_empty : sp_poly_inspect(v); }
 /* the no-match raise of a case/in and a rightward `=>` (lib/sp_poly_cold.c) */
 SP_NORETURN SP_COLD void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err);
+SP_NORETURN SP_COLD void sp_pm_raise_unmatched(sp_RbVal subj);
 const char *sp_pm_eqq_msg(const char *pat, sp_RbVal v);
 int sp_pm_holds_obj(sp_RbVal v);
 const char *sp_pm_inspect_msg(const char *fmt, sp_RbVal v);
@@ -6413,6 +6417,8 @@ sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o);
 /* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: raises
    where the other side's own <=> gives none either (sp_poly_cold.c). */
 sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
+/* the Float beside a Rational in <, <=, > or >=, which raises for a NaN */
+sp_float sp_rational_cmp_flt_opnd(sp_float f);
 /* the same for a typed String receiver; tried: the operand's #to_str was asked */
 sp_int sp_str_cmp_other(const char *s, sp_RbVal o, int tried);
 /* nil has no `<`, `<=`, `>`, `>=`, `between?` or `clamp`. CRuby answers
@@ -8721,6 +8727,9 @@ sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
 sp_bool sp_OpenStruct_eql(sp_OpenStruct *a, sp_OpenStruct *b);
+/* An OpenStruct a and an object b of a subclass of the program's: 1, and their member tables, which are what
+   OpenStruct#== and #eql? compare; 0 for another pair. */
+int sp_ostruct_sub_pair(sp_RbVal *a, sp_RbVal *b);
 /* #inspect: #<OpenStruct a=1, b="hi"> */
 const char *sp_OpenStruct_inspect(sp_OpenStruct *o);
 /* MatchData#named_captures(symbolize_names: true) and #deconstruct_keys: the
@@ -8967,8 +8976,11 @@ sp_int sp_rbval_ident_hash(sp_RbVal v);
 static inline sp_int sp_pph_hash_key(const sp_PolyPolyHash*h,sp_RbVal k){return h->ident?sp_rbval_ident_hash(k):sp_rbval_hash_key(k);}
 static inline sp_bool sp_pph_eql_key(const sp_PolyPolyHash*h,sp_RbVal a,sp_RbVal b){return h->ident?sp_poly_equal(a,b):sp_rbval_eql_key(a,b);}
 SP_NOINLINE sp_RbVal sp_PolyPolyHash_miss(sp_PolyPolyHash*h,sp_RbVal k);
+/* Whether the eql? of k runs no Ruby code, so that a probe leaves the table as it is */
+static inline sp_bool sp_pph_plain_key(const sp_PolyPolyHash*h,sp_RbVal k){return k.tag!=SP_TAG_OBJ||h->ident||(k.cls_id==SP_BUILTIN_STRBUF&&sp_poly_bsub_obj(k).cls_id<0);}
+SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_ruby(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out);
 static SP_O0_INLINE sp_int sp_PolyPolyHash_find_slot(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return -1;SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return idx;idx=(idx+1)&h->mask;}return -1;}
-static SP_O0_INLINE sp_RbVal sp_PolyPolyHash_get(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return sp_box_nil();SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}return sp_PolyPolyHash_miss(h,k);}
+static SP_O0_INLINE sp_RbVal sp_PolyPolyHash_get(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return sp_box_nil();SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);if(SP_UNLIKELY(!sp_pph_plain_key(h,k))){sp_RbVal v;return sp_PolyPolyHash_try_get_ruby(h,k,&v)?v:sp_PolyPolyHash_miss(h,k);}sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}return sp_PolyPolyHash_miss(h,k);}
 SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_mutated(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal found_k,sp_RbVal found_v,sp_int hs,sp_int idx,sp_bool ident_before,sp_bool eq,sp_RbVal*out);
 static SP_O0_INLINE sp_bool sp_PolyPolyHash_try_get(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_bool ident_before=h->ident;sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));if(SP_UNLIKELY(h->ident!=ident_before)){ident_before=h->ident;hs=sp_hash_slot(sp_pph_hash_key(h,k));}uint32_t gen=h->mod_gen;sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs){sp_RbVal found_k=h->keys[idx],found_v=h->vals[idx];SP_GC_ROOT_RBVAL(found_k);SP_GC_ROOT_RBVAL(found_v);sp_bool eq=sp_pph_eql_key(h,found_k,k);if(SP_LIKELY(h->mod_gen==gen&&h->ident==ident_before)){if(eq){*out=h->vals[idx];return TRUE;}}else{return sp_PolyPolyHash_try_get_mutated(h,k,found_k,found_v,hs,idx,ident_before,eq,out);}}idx=(idx+1)&h->mask;}return FALSE;}
 sp_bool sp_PolyPolyHash_has_value(sp_PolyPolyHash*h,sp_RbVal v);
@@ -9030,9 +9042,8 @@ static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash *dst, sp_PolyPolyH
       !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan &&
       !sp_str_is_frozen_val(sp_String_cstr((sp_String *)k.v.p)))
     k = sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String *)k.v.p)));
-  sp_int idx = sp_PolyPolyHash_find_slot(src, k);
-  if (idx < 0) return;
-  sp_RbVal v = src->vals[idx];
+  sp_RbVal v;
+  if (!sp_PolyPolyHash_try_get_ruby(src, k, &v)) return;
   SP_GC_ROOT_RBVAL(v);
   sp_PolyPolyHash_set(dst, k, v);
 }
@@ -9057,7 +9068,7 @@ static SP_O0_INLINE SP_UNUSED void sp_marv_any_push(sp_RbVal a, sp_RbVal v) { (v
 /* order[] holds slot indices (not keys), so iterate keys/vals by the stored
    index; merge inherits the LEFT receiver's default per CRuby. */
 sp_PolyPolyHash*sp_PolyPolyHash_merge(sp_PolyPolyHash*a,sp_PolyPolyHash*b);
-static SP_O0_INLINE sp_bool sp_PolyPolyHash_has_key(sp_PolyPolyHash*h,sp_RbVal k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
+static SP_O0_INLINE sp_bool sp_PolyPolyHash_has_key(sp_PolyPolyHash*h,sp_RbVal k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);if(SP_UNLIKELY(!sp_pph_plain_key(h,k))){sp_RbVal v;return sp_PolyPolyHash_try_get_ruby(h,k,&v);}sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
 /* Hash#rehash: a key changed since it was stored is under the hash it was
    stored with. Every entry is stored anew into a fresh table, in order,
    which asks each key again and folds keys that have become eql? into the
@@ -9176,6 +9187,10 @@ sp_int sp_File_fcntl_v(sp_File *f, sp_RbVal cmd, sp_RbVal arg);
 void sp_File_advise_v(sp_File *f, sp_RbVal advice, sp_RbVal ov, sp_RbVal lv);
 sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
+/* recv(*a), recvfrom(*a) and recv_nonblock(*a, exception: exc) */
+sp_RbVal sp_sock_recv_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_sock_recvfrom_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_sock_recv_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
@@ -10124,14 +10139,9 @@ SP_UNUSED static SP_O0_INLINE void sp_ivar_frozen_check(sp_RbVal o) {
 SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
   if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
-static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
-  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
-    sp_bool ok = FALSE;
-    sp_RbVal a[2] = { sp_box_sym(k), v };
-    sp_ext_object_fn(o, "instance_variable_set", 2, a, &ok);
-    if (ok) return v;
-  }
-  sp_bivar_frozen_check(o);
+/* The map's part of sp_bivar_set. Marshal.load restores through it, onto an
+   object which `freeze: true` may already have frozen. */
+static SP_O0_INLINE sp_RbVal sp_bivar_store(sp_RbVal o, sp_sym k, sp_RbVal v) {
   const void *key = sp_bivar_key(o);
   if (!key)
     sp_raise_cls("NotImplementedError",
@@ -10141,7 +10151,11 @@ static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   /* a new name of a program object is placed after the declared ivars set so far (its cut), which the class's
      function counts (sp_bivar_nstatic_fn) */
   sp_int cut = -1;
-  if (sp_bivar_nstatic_fn && o.tag == SP_TAG_OBJ && !sp_bivar_defined(o, k)) cut = sp_bivar_nstatic_fn(o.v.p, o.cls_id);
+  if (sp_bivar_nstatic_fn && o.tag == SP_TAG_OBJ && !sp_bivar_defined(o, k)) {
+    /* (a boxed subclass of a builtin carries the builtin's id) */
+    int id = o.cls_id < 0 && sp_bsub_cls_fn ? sp_bsub_cls_fn(o) : o.cls_id;
+    cut = sp_bivar_nstatic_fn(o.v.p, id);
+  }
   /* (the table is made and written under the tables' lock: two threads
      setting two names on one object each keep theirs, #12254) */
   sp_ivtbl_tables_lock();
@@ -10155,6 +10169,16 @@ static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   if (cut >= 0) sp_SymPolyHash_set(t, sp_bivar_marker_of(k), sp_box_int(cut));
   sp_ivtbl_tables_unlock();
   return v;
+}
+static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a[2] = { sp_box_sym(k), v };
+    sp_ext_object_fn(o, "instance_variable_set", 2, a, &ok);
+    if (ok) return v;
+  }
+  sp_bivar_frozen_check(o);
+  return sp_bivar_store(o, k, v);
 }
 /* Object#dup / #clone: the copy takes the original's ivars */
 static SP_O0_INLINE void sp_bivar_copy(sp_RbVal from, sp_RbVal to) {
@@ -12711,7 +12735,9 @@ sp_IntArray *sp_process_groups(void);
 sp_int sp_process_getpgid(sp_int pid);
 sp_int sp_process_setpgid(sp_int pid, sp_int pgid);
 sp_int sp_process_setsid(void);
+sp_int sp_process_getsid(sp_int pid);
 void sp_proctitle_init(int argc, char **argv);
+void sp_proctitle_set_argv0(const char *s);
 sp_RbVal sp_process_setproctitle(sp_String *title);
 const char *sp_process_argv0(void);
 /* Process.getrlimit / setrlimit (lib/sp_cold.c). A Symbol or String names
@@ -12721,6 +12747,7 @@ sp_RbVal sp_process_rlim_const(int k);
 int sp_process_rlim_defined(int k);
 sp_int sp_process_rlimit_id(const char *name);
 int sp_process_rlimit_defined(const char *name);
+int sp_process_rlimit_entry(size_t idx, const char **name, int *id);
 sp_int sp_process_clock_id(const char *name);
 int sp_process_clock_defined(const char *name);
 unsigned long long sp_process_rlimit_value(sp_RbVal v, const char *name);
@@ -12775,8 +12802,11 @@ sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int st
 sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which);
 /* Addrinfo#family_addrinfo and Addrinfo.getaddrinfo (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc);
-sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
+sp_PolyArray *sp_addrinfo_getaddrinfo(sp_RbVal node, sp_RbVal service, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
                                       sp_RbVal flags);
+/* Socket.getaddrinfo (lib/sp_io.c) */
+sp_PolyArray *sp_sock_getaddrinfo_args(sp_RbVal node, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
+                                       sp_RbVal proto, sp_RbVal flags, int rl);
 /* Socket.const_defined?(name, inherit) of a run-time name (lib/sp_io.c) */
 sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit);
 /* Socket.getservbyname, Socket.gethostbyname (TCPSocket's with text) and
@@ -12786,6 +12816,9 @@ sp_PolyArray *sp_sock_gethostbyname(sp_RbVal host, sp_bool text);
 sp_PolyArray *sp_sock_gethostbyaddr(sp_RbVal addr, sp_RbVal family);
 /* a port given as an Integer, a numeric String or a service name (lib/sp_io.c) */
 sp_int sp_sock_port_arg(sp_RbVal v);
+sp_int sp_sock_port_arg_tcp(sp_RbVal v);
+sp_int sp_sock_port_arg_udp(sp_RbVal v);
+const char *sp_sock_host_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
@@ -12997,6 +13030,7 @@ static SP_O0_INLINE const char *sp_file_join_vals(sp_RbVal *vals, int n) {
 }
 /* Issue #892: File.dirname / File.extname / Dir.pwd. */
 const char *sp_file_dirname(const char *path);
+const char *sp_file_dirname_level(const char *path, sp_int level);
 /* sp_file_extname: moved to lib/sp_cold.c */
 const char *sp_file_extname(const char *path);
 const char *sp_dir_pwd(void);
@@ -14560,7 +14594,7 @@ static SP_UNUSED sp_RbVal sp_rbs_need_cls_nn(sp_RbVal v, int cls, const char *wa
    not inline it; the body here is that one, kept so that `pr.call(x)` still
    inlines into the program (SP_ARCHIVE_INLINE writes out no copy). */
 #if !defined(SPINEL_EXT_HOST) && SP_HAVE_ARCHIVE_INLINE
-SP_ARCHIVE_INLINE sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+SP_ARCHIVE_INLINE sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, SP_PROC_NOARGS); return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
 #else
 sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);
 #endif

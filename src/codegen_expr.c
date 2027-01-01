@@ -1957,14 +1957,19 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
   const char *name = nt_str(c->nt, id, "name");
   int ci = sg_activates_ci(c, id), recv = nt_ref(c->nt, id, "receiver");
   sg_refused_def(c, id);
+  Buf wb = {0};
+  int cw = emit_vis_cell_write(c, id, &wb);
   int activate = ci >= 0 && recv >= 0;
+  if (activate || cw) buf_puts(b, "(");
   if (activate) {
-    buf_puts(b, "((void)"); emit_sg_frozen_check(c, ci, id, recv, b);
+    buf_puts(b, "(void)"); emit_sg_frozen_check(c, ci, id, recv, b);
     buf_puts(b, ", ((void)("); emit_sg_mark(c, ci, id, recv, b);
     buf_puts(b, ")), ");
   }
+  if (cw) buf_printf(b, "%s, ", wb.p);
+  free(wb.p);
   buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, name ? name : ""));
-  if (activate) buf_puts(b, ")");
+  if (activate || cw) buf_puts(b, ")");
 }
 
 /* How many expressions enclose the one being emitted: a call nested in an
@@ -2518,6 +2523,15 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         if (nlv && nlv->type == nn && nlv->type != TY_POLY) {
           free(rb2.p);
           emit_local_read_face(c, id, lrn, nlv, b);
+          return 1;
+        }
+      }
+      /* A narrowed read that the call around it views as a box (emit_call, ext_sub_class_views): the slot's own. */
+      {
+        LocalVar *blv = lrn ? scope_local(comp_scope_of(c, id), lrn) : NULL;
+        if (blv && blv->type == TY_POLY && repr_of(c, id).kind == RK_BOXED) {
+          buf_puts(b, rb2.p ? rb2.p : "");
+          free(rb2.p);
           return 1;
         }
       }
@@ -3822,6 +3836,18 @@ static int builtin_path_has_scope(Compiler *c, int id) {
   int par = nt_ref(nt, id, "parent");
   return par < 0 || (!const_path_misses_member(c, id) && !const_read_raises(c, par));
 }
+/* Whether NM read on the Class value PAR is a builtin's own constant for a
+   value PAR may be (`v = [Math, Integer][i]; v::PI`): a local that is always
+   one builtin is asked for that builtin alone. */
+static int value_may_hold_builtin_const(Compiler *c, int par, const char *nm) {
+  TyKind pt = repr_of(c, par).as_ty, tys[16], rt;
+  const char *owners[16];
+  int n = pt == TY_CLASS || pt == TY_POLY ? builtin_owners_of_const(c, nm, owners, tys, 16, &rt) : 0;
+  const char *only = n > 0 ? local_static_builtin(c, par) : NULL;
+  if (!only) return n > 0;
+  for (int i = 0; i < n; i++) if (sp_streq(owners[i], only)) return 1;
+  return 0;
+}
 
 /* The NameError of a read in the body of `self::X`'s reader
    (desugar_self_const_get), in a class method that takes the class the call
@@ -4184,9 +4210,11 @@ static void emit_const_path_undefined(Compiler *c, int id, Buf *b, Buf *checks, 
     }
   }
   int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_pass_flag(nt, par_idc, NT_PF_CMX_BI);
-  if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
+  int on_value = nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi);
+  if (!pbi && !(on_value && value_may_hold_builtin_const(c, par_idc, nm)) &&
+      !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
     warn_undefined_constant(c, id, fullname);
-  if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi) &&
+  if (on_value &&
       emit_const_path_dyn_builtin(c, id, b, nt, par_idc, par_r, par_t, nm))
     return;
   /* CRuby resolves the path left to right and names the first missing segment */
@@ -7976,7 +8004,13 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   for (int i = 0; i < en && nback; i++)
     if (back[i] && g_argov.n < MAX_ARG_OVERRIDE)
       view_bind_typed_temp(c, els[i], back[i], TY_POLY);
-  emit_expr(c, value, b);
+  /* A call whose C function answers no value (it only raises, or returns
+     nil) has already run in the statement; its value is nil. */
+  { int vv = nt_paren_single(c->nt, value);
+    if (vv >= 0 && nt_kind(c->nt, vv) == NK_CallNode && repr_of(c, vv).as_ty == TY_UNKNOWN &&
+        call_answers_no_value(c, vv))
+      buf_puts(b, "sp_box_nil()");
+    else emit_expr(c, value, b); }
   view_unwind(mark);
 }
 

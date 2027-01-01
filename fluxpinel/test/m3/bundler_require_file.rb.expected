@@ -1,0 +1,353 @@
+== without bundler/setup
+nil
+cannot load such file -- bundler
+nil
+== no file
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require not found: run `xpin bundle`
+exit 0
+== an argument
+fluxpinel: bundle takes no argument
+exit 1
+== xpin bundle
+DIR/app/.bundle/spinel.require
+exit 0
+# spinel.require 1 Gemfile
+fxa	default	true
+fxb	development,test	fxb,fxb
+fxgone	gone	true
+fxmine	gone	false
+fxlazy	lazy	false
+fxalt	alt	tmpdir
+fxlate	late	true
+fxexe	exe	false
+fxbin	exe	true
+fxsrc	src	true
+fx-probe	probe	true
+fxpaths	paths	true
+fxcext	cext	true
+== the file
+load fxa
+load fxb
+["fxa", "fxb"]
+exit 0
+== respond_to?
+true
+false
+exit 0
+== a method that is not here
+undefined method 'setup' for module Bundler: Fluxpinel does not have Bundler.setup
+exit 0
+== a gem of the lock that is not installed
+Bundler::GemNotFound: Could not find gem 'fxgone' of the lockfile in the installed gems
+exit 0
+== one that is not installed, with require: false
+Bundler::GemNotFound: Could not find gem 'fxlazy' of the lockfile in the installed gems
+exit 0
+== gems with an executable and no lib/
+["fxexe", "fxbin"]
+exit 0
+== a gem whose file is outside lib/
+Bundler::GemRequireError: There was an error while trying to load the gem 'fxsrc'.
+Gem Load Error is: cannot load such file -- fxsrc
+Gems of the lockfile that are not installed: fxalt-2.0, fxbin-1.0, fxexe-1.0, fxgone-2.0, fxlate-2.0, fxlazy-2.0, fxmine-2.0, fxsrc-1.0 (LoadError)
+exit 0
+== a gem that adds a require path
+Bundler::GemRequireError: There was an error while trying to load the gem 'fxsrc'.
+Gem Load Error is: cannot load such file -- fxsrc
+Gems of the lockfile that are not installed: fxalt-2.0, fxbin-1.0, fxexe-1.0, fxgone-2.0, fxlate-2.0, fxlazy-2.0, fxmine-2.0, fxsrc-1.0 (LoadError)
+exit 0
+== a gem with "s.require_paths = %w<lib>"
+["fxsrc"]
+exit 0
+== a gem with "s.require_paths = %W|lib|.freeze"
+["fxsrc"]
+exit 0
+== a gem with "# s.require_paths = ['src']\n  s.require_paths = %w! lib !"
+["fxsrc"]
+exit 0
+== bundler/setup alone, a folder with a line break
+ok
+exit 0
+== a folder with a line break
+Bundler::GemNotFound: Could not load gem 'fxn': a folder with a line break in its name cannot be searched: "DIR/n\nl/fxn/lib"
+exit 0
+== a gem with an extension and no .rb of its name
+Bundler::GemRequireError: There was an error while trying to load the gem 'fxsrc'.
+Gem Load Error is: cannot load such file -- fxsrc
+Gems of the lockfile that are not installed: fxalt-2.0, fxbin-1.0, fxexe-1.0, fxgone-2.0, fxlate-2.0, fxlazy-2.0, fxmine-2.0 (LoadError)
+exit 0
+== a gem with a hyphen and an extension alone
+Bundler::GemRequireError: There was an error while trying to load the gem 'fx-probe'.
+Gem Load Error is: cannot load such file -- fx-probe
+Gems of the lockfile that are not installed: fxalt-2.0, fxbin-1.0, fxexe-1.0, fxgone-2.0, fxlate-2.0, fxlazy-2.0, fxmine-2.0, fxsrc-1.0 (LoadError)
+exit 0
+== a gem with a file in a require path beside lib/
+Bundler::GemRequireError: There was an error while trying to load the gem 'fxpaths'.
+Gem Load Error is: cannot load such file -- fxpaths
+Gems of the lockfile that are not installed: fxalt-2.0, fxbin-1.0, fxexe-1.0, fxgone-2.0, fxlate-2.0, fxlazy-2.0, fxmine-2.0, fxsrc-1.0 (LoadError)
+exit 0
+== a gem with an extension in the extensions folder
+Bundler::GemRequireError: There was an error while trying to load the gem 'fxcext'.
+Gem Load Error is: cannot load such file -- fxcext
+Gems of the lockfile that are not installed: fxalt-2.0, fxbin-1.0, fxexe-1.0, fxgone-2.0, fxlate-2.0, fxlazy-2.0, fxmine-2.0, fxsrc-1.0 (LoadError)
+exit 0
+== a path gem with --disable=gems
+There was an error while trying to load the gem 'fxa'. (Bundler::GemRequireError)
+Gem Load Error is: cannot load such file -- fxa (LoadError)
+exit 1
+== an executable gem that was removed
+Bundler::GemNotFound: Could not find gem 'fxexe' of the lockfile in the installed gems
+exit 0
+== an executable gem whose folder is empty
+Bundler::GemNotFound: Could not find gem 'fxexe' of the lockfile in the installed gems
+exit 0
+== one that is not installed, with a library as require:
+Bundler::GemNotFound: Could not find gem 'fxalt' of the lockfile in the installed gems
+exit 0
+== one that is not installed, after one that is
+Bundler::GemNotFound: Could not find gem 'fxlate' of the lockfile in the installed gems
+exit 0
+== a Gemfile newer than the file
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require is older than DIR/app/Gemfile: run `xpin bundle`
+exit 0
+== a Gemfile as old as the file
+load fxa
+exit 0
+== another format version
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a format that this Fluxpinel does not read: run `xpin bundle`
+exit 0
+== an empty file
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a format that this Fluxpinel does not read: run `xpin bundle`
+exit 0
+== no Gemfile in the first line
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a format that this Fluxpinel does not read: run `xpin bundle`
+exit 0
+== a line of another format
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the line "\tdefault\ttrue"
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the line "fxa\t\ttrue"
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the line "fxa\tdefault\t"
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the line "fxa\tdefault,\ttrue"
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the line "fxa\tdefault\ta,"
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the line "fxa\tdefault\ta,,b"
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the line "fxa\tdefault\ttrue\tx"
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require has a line that is not of its format: run `xpin bundle`
+exit 0
+== the file of another Gemfile
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require was made from Gemfile, not from Gemfile.other: run `xpin bundle`
+exit 0
+== xpin bundle for the second Gemfile
+DIR/app/.bundle/spinel.require
+exit 0
+# spinel.require 1 Gemfile.other
+fxb	default	true
+== the second Gemfile
+load fxb
+exit 0
+== the first Gemfile again
+Bundler::RequireFileError: DIR/app/.bundle/spinel.require was made from Gemfile.other, not from Gemfile: run `xpin bundle`
+exit 0
+== a gem that the lock does not have
+Bundler::GemNotFound: Could not find gem 'fxnone' for this platform in DIR/app/Gemfile.lock: run `bundle install`
+exit 0
+== a gem that the lock has for another platform alone
+Bundler::GemNotFound: Could not find gem 'fxjava' for this platform in DIR/app/Gemfile.lock: run `bundle install`
+exit 0
+== bundler and a library, which the lock does not list
+load fxa
+exit 0
+== no lockfile
+Bundler::LockfileError: DIR/app/Gemfile.lock not found: run `bundle install`
+exit 0
+== a file with no gem
+[]
+exit 0
+== BUNDLE_GEMFILE that is not there
+Bundler::GemfileNotFound: DIR/nope not found
+exit 0
+== a require: with a comma
+xpin bundle: the require: of the gem fxa has no place in the file: ["a,b"]
+exit 1
+== a require: with a tab
+xpin bundle: the require: of the gem fxa has no place in the file: ["a\tb"]
+exit 1
+== a require: with a newline
+xpin bundle: the require: of the gem fxa has no place in the file: ["a\nb"]
+exit 1
+== the group :""
+xpin bundle: a group of the gem fxa has no place in the file: [:""]
+exit 1
+== the group :"x,y"
+xpin bundle: a group of the gem fxa has no place in the file: [:"x,y"]
+exit 1
+== the group :"x\ty"
+xpin bundle: a group of the gem fxa has no place in the file: [:"x\ty"]
+exit 1
+== the group :"x\ny"
+xpin bundle: a group of the gem fxa has no place in the file: [:"x\ny"]
+exit 1
+== BUNDLE_GEMFILE that is not there, for xpin bundle
+xpin bundle: DIR/nope not found
+exit 1
+== require: with nothing
+DIR/app/.bundle/spinel.require
+exit 0
+# spinel.require 1 Gemfile
+fxa	default	false
+fxb	default	false
+== stops at env
+xpin bundle: env is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a return
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a list that grows
+xpin bundle: a gem that an environment variable decides (Gemfile line 3) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at gemspec
+xpin bundle: gemspec is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at eval_gemfile
+xpin bundle: eval_gemfile is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at gemspec in a branch
+xpin bundle: gemspec is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at eval_gemfile in a branch
+xpin bundle: eval_gemfile is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at or return
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at && return
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a case arm that returns
+xpin bundle: a gem that an environment variable decides (Gemfile line 4) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at options in braces
+xpin bundle: a gem that an environment variable decides (Gemfile line 1) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a multiple assignment
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at an unset name
+xpin bundle: a gem that an environment variable decides (Gemfile line 1) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a return in a value
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a return in parentheses
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a return in begin
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a return under if true
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a return in a block
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a return in a path block
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at an instance variable
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at an operator write
+xpin bundle: a gem that an environment variable decides (Gemfile line 3) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a global &&=
+xpin bundle: a gem that an environment variable decides (Gemfile line 3) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a constant path
+xpin bundle: a gem that an environment variable decides (Gemfile line 3) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at if
+xpin bundle: a gem that an environment variable decides (Gemfile line 2) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a modifier
+xpin bundle: a gem that an environment variable decides (Gemfile line 1) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a variable
+xpin bundle: a gem that an environment variable decides (Gemfile line 3) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a name
+xpin bundle: a gem that an environment variable decides (Gemfile line 1) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a group
+xpin bundle: a gem that an environment variable decides (Gemfile line 1) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== stops at a list
+xpin bundle: a gem that an environment variable decides (Gemfile line 1) is not supported: the gems can change while the Gemfile does not
+exit 1
+false
+== an ENV read with no bearing on the list
+DIR/app/.bundle/spinel.require
+exit 0
+# spinel.require 1 Gemfile
+fxa	default	true
+== a require: of an ISO-8859-1 Gemfile
+DIR/app/.bundle/spinel.require
+exit 0
+# spinel.require 1 Gemfile
+fxa	default	café
+== a require: that is not UTF-8
+xpin bundle: the require: of the gem fxa has no place in the file: ["caf\xFF"]
+exit 1
+false
+== a Gemfile name with a line break
+xpin bundle: the name of "DIR/app/Gem\nfile" has a line break, which has no place in the file
+exit 1
+false
+== a Gemfile that exits
+xpin bundle: the Gemfile called exit, so no file is written
+exit 1
+== a Gemfile that changes while it is read
+xpin bundle: DIR/app/Gemfile changed while it was read: run `xpin bundle` again
+exit 1
+false
+== a Gemfile that raises
+false

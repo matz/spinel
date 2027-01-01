@@ -1,0 +1,25 @@
+:own
+:own
+"private method 'class_eval' called for class K3"
+:own
+:own
+:own
+"private method 'class_eval' called for class K5"
+:own
+:own
+"private method 'class_eval' called for class L5"
+:own
+"private method 'class_eval' called for class K6"
+"protected method 'instance_eval' called for class K6"
+9
+raised
+:class_eval
+K6
+[]
+"private method 'class_eval' called for class K6"
+:late
+"private method 'class_eval' called for class Late6"
+:late
+"private method 'class_eval' called for class E16"
+:ext
+"private method 'class_eval' called for class E26"

@@ -2436,6 +2436,15 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
      chain is made from runs here, though, once, as in CRuby, and the
      variable keeps it for the force sites to read (lazy_alias_src_hoist). */
   if (lazy_alias_write_suppressible(c, id)) {
+    /* (a stage's `&pr` that desugar_reduce_proc_arg left has no body to fuse: it would be passed over) */
+    for (int s = v; s >= 0 && nt_kind(c->nt, s) == NK_CallNode; s = nt_ref(c->nt, s, "receiver")) {
+      int sb = nt_ref(c->nt, s, "block");
+      if (sb < 0 && nt_name_is(c->nt, s, SYM_LAZY)) break;   /* (the source's calls are no stages) */
+      if (sb >= 0 && nt_kind(c->nt, sb) == NK_BlockArgumentNode && nt_kind(c->nt, nt_ref(c->nt, sb, "expression")) != NK_SymbolNode)
+        unsupported(c, s, "a lazy chain held in a local with a stage given this block argument (it may be nil, or "
+                          "written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force "
+                          "the chain where it is built");
+    }
     int src = lazy_alias_src_hoist(c, id);
     if (src < 0) return;
     emit_indent(b, indent);
@@ -18073,7 +18082,7 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
     return;
   }
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
-  buf_printf(b, ")->cls_id = %d", ci);
+  buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);

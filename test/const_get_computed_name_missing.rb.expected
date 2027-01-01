@@ -1,0 +1,10 @@
+[:miss, :NO]
+[:miss, :V2]
+ABSENT
+[:missing, :ABSENT]
+FOUND
+42
+OTHER
+[:missing, :OTHER]
+lower
+NameError

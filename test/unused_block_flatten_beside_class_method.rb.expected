@@ -1,0 +1,8 @@
+[3, 4, 5]
+[3, 4, 5]
+[:a, [1]]
+[:a, [1]]
+undefined method 'flatten' for an instance of Integer
+undefined method 'flatten' for an instance of Integer
+[:own, [], nil]
+[:own, [], 4]

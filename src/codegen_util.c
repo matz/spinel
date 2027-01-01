@@ -5018,6 +5018,11 @@ const char *raise_tail_value_c(Compiler *c, TyKind t) {
   return raise_tail_value(t);
 }
 
+int text_ends_boxed_nil(const char *text) {
+  static const char tail[] = "sp_box_nil(); })";
+  size_t n = text ? strlen(text) : 0, k = sizeof tail - 1;
+  return n >= k && memcmp(text + n - k, tail, k) == 0;
+}
 const char *raise_tail_value_node(Compiler *c, int id) {
   Repr rp = repr_of(c, id);
   if (rp.kind == RK_BOXED) return "sp_box_nil()";

@@ -2448,9 +2448,9 @@ static int fx_orange_enumerable(const char *name) {
 }
 
 /* An end that CRuby's include? compares with, where another end is walked:
-   a number, or an object with to_int. */
+   a number, a Time, or an object with to_int. */
 static int fx_orange_linear(sp_RbVal v) {
-  if (fx_orange_real(v) || fx_is_a(v, fx_builtin("Numeric"))) return 1;
+  if (sp_orange_end_linear(v) || fx_is_a(v, fx_builtin("Numeric"))) return 1;
   return sp_poly_is_user_obj(v) && sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_int")), sp_box_bool(1)));
 }
 
@@ -2567,7 +2567,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_bool(fx_orange_covers(r, argv[0]));
     return 1;
   }
-  /* include? and member? compare too where an end is a number; other ends
+  /* include? and member? compare too where an end is linear; other ends
      are walked, which a Range with a side open cannot be */
   if (argc == 1 && (FX_IS("include?") || FX_IS("member?"))) {
     if (fx_orange_linear(g->first) || fx_orange_linear(g->last)) {

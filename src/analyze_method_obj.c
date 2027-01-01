@@ -2864,7 +2864,7 @@ static int bam_resolve_imcap(Compiler *c, int id, int recv, BamPlan *p) {
   const NodeTable *nt = c->nt;
   const char *sym = p->sym;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  int k = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? class_recv_static_ci(c, recv) : -1;
+  int k = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? class_recv_static_ci(c, recv) : self_class_static_ci(c, recv);
   /* A top-level builtin class no other reference made a class of yet: create it only
      when `sym` is one it answers so absent-name proofs stay sound. */
   if (k < 0) {

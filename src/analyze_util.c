@@ -9232,6 +9232,8 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
          takes its class-side one below; the maker tests the slot's class at run time (emit_method_obj_target) */
       if (k < 0 && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode && infer_type(c, recv) == TY_CLASS)
         k = class_ivar_static_ci(c, recv);
+      /* `self.class.instance_method(:m)` in an instance method of a class nothing inherits from: that class's */
+      if (k < 0) k = self_class_static_ci(c, recv);
       goto found;
     }
   }

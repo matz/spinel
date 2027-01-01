@@ -54977,7 +54977,7 @@ static int bs_bind_static(BsB *b, const BsShape *s, const char *const *args, int
                         j < avail ? bs_read(b, args[s->P + j]) : bs_default(b, s, j, copy_defaults));
   const char *rn = s->rest >= 0 ? nt_str(nt, s->rest, "name") : NULL;
   if (rn && *rn) {
-    int els[2]; int ne = 0;
+    int els[3]; int ne = 0;
     for (int k = s->P + s->O; k < m - s->Q; k++) els[ne++] = bs_read(b, args[k]);
     int arr = bs_new(b, "ArrayNode");
     if (arr >= 0) nt_node_set_arr(nt, arr, "elements", els, ne);
@@ -55890,6 +55890,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       elem = TY_INT;
     }
     if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw)) m = bs_one_value_call(c, id, recv, rt, nm, av, argc, &elem);
+    /* a merge's block is given the key and the two values */
+    if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw) && (ty_is_hash(rt) || rt == TY_POLY) && argc >= 1 &&
+        (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update"))) {
+      m = 3;
+      elem = TY_POLY;
+    }
     if (m == 0 && arm_rest) {
       m = sp_streq(nm, "each_with_object") || sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when") ? 2 : 1;
       elem = TY_POLY;
@@ -55961,9 +55967,9 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
         npre[i] = bs_new(&b, "RequiredParameterNode");
         if (npre[i] >= 0) { nt_node_set_str(nt, npre[i], "name", numbered_param_name(c, bp, i)); nt_decl_in(nt, npre[i], blk); }
       }
-    char names[2][64];
-    const char *argn[2];
-    int reqs[2];
+    char names[3][64];
+    const char *argn[3];
+    int reqs[3];
     for (int k = 0; k < m; k++) {
       snprintf(names[k], sizeof names[k], "__bs%d_%s", k, comp_node_tag(c, blk));
       argn[k] = names[k];
@@ -59242,6 +59248,45 @@ static int ria_mixes(Compiler *c, int s, const char *od, char **up, int nup, int
   }
   return mixed;
 }
+/* Does nothing in the program take the name od an alias in a record class binds, so that the builtin it names is found by
+   no def of the alias's: no member of the record made by call rec is it? The names an alias of the class reads as it is
+   are left to it. */
+static int ria_untaken(const NodeTable *nt, int rec, const char *od) {
+  static const char *const as_is[] = { "inspect", "to_s", "==", "eql?", "each", NULL };
+  for (int i = 0; as_is[i]; i++) if (sp_streq(as_is[i], od)) return 0;
+  int ac = 0;
+  const int *av = nt_call_args(nt, rec, &ac);
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) continue;
+    const char *m = sym_or_str_literal(nt, av[i]);
+    if (!m || sp_streq(m, od)) return 0;
+  }
+  return 1;
+}
+/* Is od one of the record's builtins an alias nothing redefines calls by its own name, `def old(*a) = dig(*a)`: 1 by a
+   rest, 2 by keywords (a Data's `with`), 0 for another */
+static int ria_by_name(const char *od, int data) {
+  return data ? (sp_streq(od, "with") ? 2 : 0) : sp_streq(od, "dig") || sp_streq(od, "values_at");
+}
+static void ria_by_name_body(NodeTable *nt, int fd, const char *od, int kw) {
+  int ps = nt_ref(nt, fd, "parameters"), args = fwd_new_node_like(nt, fd, "ArgumentsNode");
+  int sp = fwd_new_node_like(nt, fd, kw ? "AssocSplatNode" : "SplatNode");
+  nt_node_set_ref(nt, sp, kw ? "value" : "expression", local_read_like(nt, fd, "__ras"));
+  if (kw) {
+    int kr = fwd_new_node_like(nt, fd, "KeywordRestParameterNode"), kh = fwd_new_node_like(nt, fd, "KeywordHashNode");
+    nt_node_set_str(nt, kr, "name", "__ras");
+    nt_node_set_ref(nt, ps, "rest", -1);
+    nt_node_set_ref(nt, ps, "keyword_rest", kr);
+    nt_node_set_arr(nt, kh, "elements", &sp, 1);
+    sp = kh;
+  }
+  nt_node_set_arr(nt, args, "arguments", &sp, 1);
+  int call = ast_call(nt, -1, od, -1);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  nt_set_ignore_visibility(nt, call, 1);   /* (`private :with` beside the alias) */
+  nt_node_set_arr(nt, nt_ref(nt, fd, "body"), "body", &call, 1);
+}
 static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int argc) {
   static const char *const pn[] = { "__ra0", "__ra1" };
   const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
@@ -59445,15 +59490,17 @@ int desugar_record_instance_aliases(Compiler *c) {
       const char *nw = NULL, *od = NULL;
       alias_pair_names(nt, st[k], &nw, &od);
       if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#')) continue;
-      if (ria_arity(od, 0) < 0 && !sp_streq(od, "each") && !builtin_enumerable_call_arity(od, &ear) && !is_comparable_module_method(od)) continue;
+      if (ria_arity(od, 0) < 0 && !ria_by_name(od, 0) && !ria_by_name(od, 1) && !sp_streq(od, "each") && !builtin_enumerable_call_arity(od, &ear) && !is_comparable_module_method(od)) continue;
       if (kind < 0) kind = ria_record(c, ria_key(c, m), n0, up, &nup, &made);
       int argc = kind ? ria_arity(od, kind == 2) : -1, bare = 0, named = 0;
       int mixed = !kind && ria_mixes(c, st[k], od, up, nup, n0);   /* (its arguments by a rest) */
       int senum = kind == 1 && argc < 0 && ria_struct_enum(c, od, up, nup, n0);
-      if (argc < 0 && !mixed && !senum) continue;
+      int by_name = kind && argc < 0 ? ria_by_name(od, kind == 2) : 0;
+      if (argc < 0 && !mixed && !senum && !by_name) continue;
       /* (an alias of Enumerable's own binds no method of the program's, whether or not one takes the name later) */
       int taken = ria_taken_after(c, st[k], od, up, nup, n0);
-      if (!taken || (taken < 0 && !mixed) || sca_name_taken(nt, od, n0)) continue;
+      if (!taken || (taken > 0 && by_name) || (taken < 0 && !mixed && !(kind && ria_untaken(nt, made, od))) ||
+          sca_name_taken(nt, od, n0)) continue;
       /* (an Enumerator's size is the aliased one from where the alias is made on: class_size_aliased) */
       if (taken < 0 && sp_streq(nw, "size") && (ria_body_runs(nt, st, k) || ria_reopens(c, m, n0))) continue;
       for (int j = 0; j < k; j++) {
@@ -59466,6 +59513,7 @@ int desugar_record_instance_aliases(Compiler *c) {
       if (named) continue;
       int s = st[k], out2[2] = { ria_forwarder(nt, s, nw, od, argc), -1 };
       if (senum) ria_struct_enum_body(nt, out2[0], nt_name_hold(nt, od));
+      if (by_name) ria_by_name_body(nt, out2[0], nt_name_hold(nt, od), by_name == 2);
       if (mixed) nt_node_set_int(nt, out2[0], "enum_alias", 1);   /* (its super is a site of Enumerable's method: desugar_builtins) */
       if (bare) {   /* (a bare `private` ahead is not the alias's: it has the visibility of the method it names) */
         int sym = fwd_new_node_like(nt, s, "SymbolNode");

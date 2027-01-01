@@ -12252,6 +12252,17 @@ int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own
   if (framed) elab_plan_leave(c);
   return res;
 }
+/* Is version d of a name on class ci's side a method, no accessor: a def,
+   or an alias (`alias j k`) of a name a def had already taken from the
+   accessor where the alias ran? An alias the record cannot follow is taken
+   as the accessor's. */
+static int sg_version_is_method(Compiler *c, int ci, const LrDef *d) {
+  for (int hops = 0; d && d->kind == LR_ALIAS && hops < 32; hops++) {
+    LoadPoint p = elab_point_of(c, d->node);
+    if (!d->target || d->may || p.region < 0 || elab_method_at(c, ci, d->target, 1, p, &d) != ELAB_YES) return 0;
+  }
+  return d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS;
+}
 /* See call_plan.h. */
 int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
   if (ci < 0 || ci >= c->nclasses || !name) return 0;
@@ -12263,7 +12274,7 @@ int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
   if (id < 0) {
     const LrDef *d = NULL;
     int o = elab_method_at(c, ci, name, 1, (LoadPoint){ -1, -1, -1 }, &d);
-    if (o == ELAB_NO || (o == ELAB_YES && d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS))
+    if (o == ELAB_NO || (o == ELAB_YES && sg_version_is_method(c, ci, d)))
       gone = 1;
   } else {
     const LrDef *ds[2];
@@ -12272,11 +12283,11 @@ int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
     if (m.at == ELAB_NO)
       gone = 1;
     else if (m.at == ELAB_YES)
-      gone = m.d && m.d->kind != LR_READER && m.d->kind != LR_WRITER && m.d->kind != LR_ALIAS;
+      gone = sg_version_is_method(c, ci, m.d);
     else if (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && !m.w.never) {
       if (m.n == 0 || (m.n == 1 && !ds[0])) gone = 1;
       else if (m.n == 1 && ds[0])
-        gone = ds[0]->kind != LR_READER && ds[0]->kind != LR_WRITER && ds[0]->kind != LR_ALIAS;
+        gone = sg_version_is_method(c, ci, ds[0]);
     }
   }
   if (framed) elab_plan_leave(c);
@@ -46167,11 +46178,12 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     if (nr == 0 || nr == 1) yes = nr;
     else if (nr == 2) return rto;
   }
-  /* (a nullable pointer receiver — object, Exception, Time subclass, or nil-fact-tracked
-     pointer — may hold nil, whatever branch resolved the non-nil answer) */
+  /* (a nullable pointer receiver — object, Exception, Time subclass, a Proc (`&blk` of a
+     call with no block), or nil-fact-tracked pointer — may hold nil, whatever branch
+     resolved the non-nil answer) */
   if (resolved && recv >= 0 &&
       ((ty_is_object(rt) && !comp_ty_value_obj(c, rt)) || rt == TY_EXCEPTION ||
-       comp_ty_is_timesub(c, rt) ||
+       comp_ty_is_timesub(c, rt) || (rt == TY_PROC && node_may_be_null_nil(c, recv)) ||
        (rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv))))
     rto.nil_obj = 1;
   if (resolved) rto.ans = yes;

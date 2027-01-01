@@ -15919,8 +15919,12 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   int smi = call_target(c, id, pcid, nm, 0, &sml);
   int own = (smi >= 0 && !scope_is_struct_synth(c, smi)) || sml.kind == ML_ATTR ||
             struct_has_member(&c->classes[pcid], nm);
-  int hop = own ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
+  /* (`private :each_pair` refuses the call as it was written) */
+  CplanVisRefusal vr;
+  if (!own) cplan_call_vis(c, id, 0, &vr);
+  int hop = own || vr.kind != CVR_NONE ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
   if (hop >= 0) {
+    nt_set_ignore_visibility(nt, hop, 1);   /* (...and a private to_h or to_a is not what the program calls) */
     nt_mark_builtin_call(nt, hop);   /* (the members, whatever a to_h or to_a of the program's answers) */
     nt_node_set_int(nt, id, "struct_own_each", 1);
     nt_node_set_str(nt, id, "enum_label", wix ? "each_with_index" : "each_pair");
@@ -39377,7 +39381,7 @@ static int desugar_struct_builtin_self_recv(Compiler *c) {
     "to_h", "with", "members", "deconstruct", "deconstruct_keys", NULL };
   static const char *const struct_native[] = {
     "to_h", "to_a", "values", "members", "size", "length",
-    "dig", "deconstruct", "deconstruct_keys", "each_pair", NULL };
+    "dig", "deconstruct", "deconstruct_keys", "values_at", "each", "each_pair", "each_with_index", NULL };
   static const char *const comparable_native[] = { "clamp", "between?", NULL };
   NodeTable *ntm = (NodeTable *)c->nt;
   int nend = ntm->count;
@@ -39397,8 +39401,10 @@ static int desugar_struct_builtin_self_recv(Compiler *c) {
       /* a member accessor of that name beats the inherited builtin */
       if (comp_ivar_index(&c->classes[s->class_id], ivar_name_of(nm)) >= 0) continue;
     }
-    /* a user method of that name is dispatched directly, not as self.builtin */
-    if (call_target(c, id, s->class_id, nm, 0, NULL) >= 0) continue;
+    /* a user method of that name is dispatched directly, not as self.builtin. (The generated walk only yields: with no
+       block the call answers an Enumerator, as one on a receiver does) */
+    int um = call_target(c, id, s->class_id, nm, 0, NULL);
+    if (um >= 0 && (!scope_is_struct_synth(c, um) || nt_ref(ntm, id, "block") >= 0)) continue;
     int an = 0;
     const int *av = nt_call_args(ntm, id, &an);
     if (comparable && nt_argv_has_splat(ntm, av, an)) {

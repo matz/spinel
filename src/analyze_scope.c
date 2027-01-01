@@ -9113,6 +9113,20 @@ static int alias_cmethod_known(const char *cls, const char *name) {
   return builtin_cmethod_known(cls, name) ||
          (cls && name && sp_streq(cls, "Random") && (sp_streq(name, "bytes") || sp_streq(name, "urandom")));
 }
+/* Is scope sc, of the class and the side asked, a definition of `od` an
+   alias may capture: one under the name, or one whose def is written under
+   it (a capture's rename hides the scope's name, not the def's)? A method
+   made of an accessor has a def no statement holds, which would stand after
+   every alias: the one a def replaces (attr_version) is in no table, and
+   the one another alias of the accessor keeps (`alias old size` ahead of
+   `def size`) answers to that alias's name alone. */
+static int alias_candidate(const NodeTable *nt, const Scope *sc, const char *od) {
+  if (sc->is_proc_form || sc->attr_version || !sc->name) return 0;
+  if (sp_streq(sc->name, od)) return 1;
+  if (sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode || sc->accessor_of || nt_int(nt, sc->def_node, "member_alias", 0)) return 0;
+  const char *dn = nt_str(nt, sc->def_node, "name");
+  return dn && sp_streq(dn, od);
+}
 static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
                                      const char *nw, const char *od, int alias_node, int cm) {
   if (!nw || !od || !cls->name) return 0;
@@ -9130,10 +9144,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
      then order only when selecting among multiple versions. */
   for (int si = 1; si < c->nscopes; si++) {
     Scope *sc = &c->scopes[si];
-    if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-    const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                     ? nt_str(nt, sc->def_node, "name") : NULL;
-    if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+    if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
     candidates++;
     lone = si;
   }
@@ -9141,10 +9152,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
   else {
     for (int si = 1; si < c->nscopes; si++) {
       Scope *sc = &c->scopes[si];
-      if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-      const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                       ? nt_str(nt, sc->def_node, "name") : NULL;
-      if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+      if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
       if (sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, alias_node, alias_node, "the alias reading") < 0) {
         if (before < 0 || prog_cmp_run(c, sc->def_node, c->scopes[before].def_node, alias_node, "the alias reading") > 0) before = si;
       }
@@ -20469,6 +20477,29 @@ static int prepend_defines(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+/* Does a method stand for the accessor `name` (a writer's as `x=`) that
+   class or module k answers as the load phase ends: k's own later def or
+   alias, or, where k's body declares no accessor of the name, k's def in
+   front of a module's, or a def in the module that gave k the accessor
+   (`module W; attr_reader :cas; def cas(a) = a; end`), the last one k
+   includes that has the name? */
+static int attr_replaced_above(Compiler *c, int k, const char *name, int depth) {
+  if (elab_inst_attr_replaced(c, k, name)) return 1;
+  if (depth > 32 || elab_declares_accessor(c, k, name)) return 0;
+  int own = comp_method_in_class(c, k, name);
+  if (own >= 0 && !c->scopes[own].is_include_copy) return 1;
+  const ClassInfo *ki = &c->classes[k];
+  const char *base = name_is_plain_setter(name) ? setter_base(name) : NULL;
+  for (int j = ki->nincluded_mods - 1; j >= 0; j--) {
+    int m = ki->included_mods[j];
+    if (m < 0 || m >= c->nclasses || m == k) continue;
+    ClassInfo *mod = &c->classes[m];
+    if (base ? comp_is_writer(mod, base) : comp_is_reader(mod, name)) return attr_replaced_above(c, m, name, depth + 1);
+    if (comp_method_in_class(c, m, name) >= 0) return 1;
+  }
+  return 0;
+}
+
 /* Merge inherited ivar/reader/writer NAMES into subclasses so the struct
    layout is [parent ivars..., own ivars...] (cast-compatible). Types are
    propagated later in the fixpoint. Parent-first order. */
@@ -20637,7 +20668,7 @@ void inherit_members(Compiler *c) {
       for (int j = 0; j < pc->nundefs && !undeffed; j++) undeffed = sp_streq(pc->undefs[j], pc->readers[k]);
       /* a reader the parent's own later def (or alias) replaces is not the
          parent's method any more: the def answers the child too */
-      if (!ci->is_struct && elab_inst_attr_replaced(c, p, pc->readers[k])) continue;
+      if (!ci->is_struct && attr_replaced_above(c, p, pc->readers[k], 0)) continue;
       /* nor one a call may meet before it is made: its method, an entry's version, answers the child */
       if (!ci->is_struct && elab_inst_attr_late(c, p, pc->readers[k])) continue;
       /* nor is one a module the parent prepends defines: the module's
@@ -20649,7 +20680,7 @@ void inherit_members(Compiler *c) {
     for (int k = 0; k < pc->nwriters; k++) {
       char wn[300];
       snprintf(wn, sizeof wn, "%s=", pc->writers[k]);
-      if (!ci->is_struct && (elab_inst_attr_replaced(c, p, wn) || elab_inst_attr_late(c, p, wn) || prepend_defines(c, p, wn))) continue;
+      if (!ci->is_struct && (attr_replaced_above(c, p, wn, 0) || elab_inst_attr_late(c, p, wn) || prepend_defines(c, p, wn))) continue;
       if (!class_defines_member(c, i, wn)) comp_add_writer(ci, pc->writers[k]);
     }
     }

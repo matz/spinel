@@ -7213,6 +7213,14 @@ static int method_noinline_sjlj(Compiler *c, Scope *s) {
   return cg->sjn_state[si] == 1;
 }
 
+/* The class id an object moved to singleton class k is stamped with: one of the family whose methods give it
+   accessors of its own keeps its accessor class (register_self_accessors), which is below k. */
+int sg_self_variant(Compiler *c, int k) {
+  for (int s = 0; c->n_self_attrs && s < c->nclasses; s++)
+    if (c->classes[s].sg_self == 2 && c->classes[s].is_singleton_of == k + 1) return s;
+  return k;
+}
+
 /* The cls_id a fresh instance is stamped with. A synthesized singleton subclass
    starts as its PARENT: the `extend` / `def obj.m` that created the subclass
    has not run yet, and in Ruby the override takes effect from there rather than
@@ -10287,7 +10295,9 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
    barriers are: many emitters write the accesses and the calls. */
 typedef struct { const char *name; size_t len; int is_void; } NpFn;
 typedef struct { NpFn *fn; size_t n, cap; } NpFns;
-static int np_ident(char ch) { return ch == '_' || (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); }
+/* Generated identifiers retain UTF-8 bytes. Both the definition scan
+   and call scan must include them when walking back from '('. */
+static int np_ident(char ch) { return (unsigned char)ch >= 0x80 || poll_is_ident(ch); }
 static int np_fn_cmp(const void *a, const void *b) {
   const NpFn *x = a, *y = b;
   int d = memcmp(x->name, y->name, x->len < y->len ? x->len : y->len);

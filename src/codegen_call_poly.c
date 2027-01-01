@@ -4528,7 +4528,7 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int ty_h, int bo
    unresolved), or is an Integer or a Float that can be nil, which the arm
    converts; its storage kind otherwise. The argument loop of
    emit_poly_method_dispatch and the writer gate on both sides
-   (poly_writer_attr_arms: the plan's cpoly_user_arms_n, the emitter) read
+   (poly_writer_attr_arms: the plan's cpoly_user_arms, the emitter) read
    this one answer: asked the storage's kind on one side and the temp's on
    the other, the gate took the attr-writer arms for the plan alone, and a
    subclass whose attr_accessor overrides an inherited writer was left with

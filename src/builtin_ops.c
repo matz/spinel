@@ -570,7 +570,8 @@ static const BuiltinOp bop_rows[] = {
     "sp_str_dump(sp_poly_recv_s($r, \"dump\"))", 0, 0, 0, 1 },
   { TY_POLY, "b", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
     "sp_String_binary_copy(sp_poly_recv_s($r, \"b\"))", 0, 0, BOPF_RET_HANDLE, 1 },   /* a binary copy (#4441) */
-  { TY_POLY, "scrub", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,   /* a block is not called yet, as before */
+  { TY_POLY, "scrub", 0, 1, BF_REQUIRED, TY_STRING, BOPE_STRING_SCRUB_BLOCK, NULL, 0, 0, BOPF_WALKS_RECV, 1 },
+  { TY_POLY, "scrub", 0, 0, BF_NONE, TY_STRING, BOPE_TEMPLATE,
     "sp_str_scrub(sp_poly_recv_s($r, \"scrub\"), 0)", 0, 0, 0, 1 },
   { TY_POLY, "encode", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
     "sp_str_encode_dflt(sp_poly_recv_s($r, \"encode\"))", 0, 0, 0, 1 },

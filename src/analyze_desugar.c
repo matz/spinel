@@ -31665,27 +31665,26 @@ int desugar_multi_value_jump_at(Compiler *c, LowerCtx *lc, int id) {
    `defined?(::Rails)` inside a `Underscore::Rails`). A write target
    (`::X = 1`, `::X ||= v`) keeps its own node type: the writers read the
    path. */
-static void rsc_mark_nested_defs(const Compiler *c, const NodeTable *nt, int id, unsigned char *seen,
-                                 char **names, int *nn, int depth) {
-  if (id < 0 || id >= nt->count || seen[id] || depth > 64) return;
-  seen[id] = 1;
+typedef struct {
+  const Compiler *c;
+  unsigned char *seen;
+  AdNameList names;
+} RscDefs;
+
+/* Visit each node once, even across nested bodies. A depth cutoff could
+   mark a body visited without ever examining the headers inside it. */
+static NtWalkAction rsc_mark_nested_defs(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  RscDefs *defs = ud;
+  if (defs->seen[id]) return NT_WALK_SKIP;
+  defs->seen[id] = 1;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_ConstantWriteNode) {
-    const char *nm = NULL;
-    if (k == NK_ConstantWriteNode) nm = nt_str(nt, id, "name");
-    else {
-      int cp = nt_ref(nt, id, "constant_path");
-      if (cp >= 0) nm = key_name(c, cp);
-    }
-    if (nm && *nn < 4096) names[(*nn)++] = (char *)nm;
+  if (k == NK_ConstantWriteNode) ad_namelist_push(&defs->names, nt_str(nt, id, "name"));
+  else if (nt_is_class_or_mod_kind(k)) {
+    int cp = nt_ref(nt, id, "constant_path");
+    if (cp >= 0) ad_namelist_push(&defs->names, key_name(defs->c, cp));
   }
-  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++)
-    rsc_mark_nested_defs(c, nt, nt_ref_at(nt, id, j), seen, names, nn, depth + 1);
-  for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, id, j, &_an);
-    for (int k2 = 0; k2 < _an; k2++)
-      rsc_mark_nested_defs(c, nt, _ids[k2], seen, names, nn, depth + 1);
-  }
+  return NT_WALK_CONTINUE;
 }
 
 static int rsc_shadowed(char **names, int nn, const char *nm) {
@@ -32775,23 +32774,18 @@ int desugar_root_scoped_constants(Compiler *c) {
   }
   /* the names some class or module body defines: there the bare spelling
      resolves lexically and the two spellings differ */
-  char **names = sp_xmalloc(sizeof(char *) * 4096);
-  unsigned char *seen = sp_xcalloc((size_t)n0, 1);
-  int nn = 0;
+  RscDefs defs = { .c = c, .seen = sp_xcalloc((size_t)n0, 1) };
   for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (!nt_is_class_or_mod_kind(k)) continue;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, id))) continue;
     int body = nt_ref(nt, id, "body");
-    if (body >= 0) rsc_mark_nested_defs(c, nt, body, seen, names, &nn, 0);
+    if (body >= 0) nt_walk_preorder(nt, body, rsc_mark_nested_defs, &defs);
   }
-  free(seen);
-  /* (kept, for the raises disp_raise_with builds later; comp_free frees them) */
+  free(defs.seen);
+  /* Keep the owned names for the raises disp_raise_with builds later. */
   for (int k = 0; k < c->n_rsc_names; k++) free(c->rsc_names[k]);
   free(c->rsc_names);
-  c->rsc_names = sp_xmalloc(sizeof(char *) * (size_t)(nn ? nn : 1));
-  for (int k = 0; k < nn; k++)
-    c->rsc_names[k] = sp_xstrdup(names[k]);
-  c->n_rsc_names = nn;
+  char **names = c->rsc_names = defs.names.s;
+  int nn = c->n_rsc_names = defs.names.n;
   int changed = rsc_plain_root_writes(c);
   for (int id = n0 - 1; id >= 0; id--) {
     if (skip[id] || nt_kind(nt, id) != NK_ConstantPathNode) continue;
@@ -32861,7 +32855,6 @@ int desugar_root_scoped_constants(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", -1); nt_node_set_ref(nt, id, "arguments", -1);
     changed = 1;
   }
-  free(names);
   free(skip);
   return changed;
 }
@@ -60120,16 +60113,6 @@ int desugar_random_number_calls(Compiler *c) {
    before it), whose every argument is a module opened before it in load order, as CRuby checks them all before it
    mixes any in. */
 typedef struct { const NodeTable *nt; ANameHash mods, classes, other; char **own; int nown, may; char *seen, *ok; } MixSplit;
-/* A constant reference's path, `A::B`, into out; 0 for one that is no plain path. */
-static int mas_path(const NodeTable *nt, int id, char *out, size_t cap) {
-  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK__COUNT;
-  const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, id, "name") : NULL;
-  if (!nm) return 0;
-  int up = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
-  char head[512] = "";
-  if (up >= 0 && !mas_path(nt, up, head, sizeof head)) return 0;
-  return snprintf(out, cap, "%s%s%s", head, head[0] ? "::" : "", nm) < (int)cap;
-}
 /* Is `name`, read in namespace `in`, a module (or, with `classes`, a class) the walk has passed? */
 static int mas_opened(MixSplit *m, const char *in, const char *name, int classes) {
   const char *leaf = strrchr(name, ':');
@@ -60179,8 +60162,9 @@ static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
   }
   else if (k == NK_ModuleNode || k == NK_ClassNode) {
     char path[512], full[1100];
-    if (!mas_path(nt, nt_ref(nt, node, "constant_path"), path, sizeof path)) return;
-    snprintf(full, sizeof full, "%s%s%s", in, in[0] ? "::" : "", path);
+    int rooted = 0;
+    if (!nt_const_path_text(nt, nt_ref(nt, node, "constant_path"), path, sizeof path, 0, &rooted)) return;
+    snprintf(full, sizeof full, "%s%s%s", rooted ? "" : in, (!rooted && in[0]) ? "::" : "", path);
     if (!m->may && !anh_has(&m->mods, full)) {
       m->own = sp_xrealloc(m->own, sizeof *m->own * (size_t)(m->nown + 1));
       size_t len = strlen(full) + 1;
@@ -60197,9 +60181,14 @@ static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
     int ac = 0; const int *av = nt_call_args(nt, node, &ac);
     char path[512];
     int ok = ac >= 2;
-    if (ok && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)
-      ok = mas_path(nt, recv, path, sizeof path) && mas_opened(m, in, path, 1);
-    for (int a = 0; a < ac && ok; a++) ok = mas_path(nt, av[a], path, sizeof path) && mas_opened(m, in, path, 0);
+    if (ok && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
+      int rooted = 0;
+      ok = nt_const_path_text(nt, recv, path, sizeof path, 0, &rooted) && mas_opened(m, rooted ? "" : in, path, 1);
+    }
+    for (int a = 0; a < ac && ok; a++) {
+      int rooted = 0;
+      ok = nt_const_path_text(nt, av[a], path, sizeof path, 0, &rooted) && mas_opened(m, rooted ? "" : in, path, 0);
+    }
     m->ok[node] = (char)ok;
   }
 }
@@ -71808,7 +71797,7 @@ static void inh_resolve_path(InhNames *r, char **qn, const NodeTable *nt, const 
   char w[512], head[1024];
   int rooted = 0;
   if (lexical) *lexical = 0;
-  if (!cbs_path_text(nt, path, w, sizeof w, &rooted)) snprintf(w, sizeof w, "?");
+  if (!nt_const_path_text(nt, path, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) snprintf(w, sizeof w, "?");
   const char *p = w;
   if (!strncmp(p, "Object::", 8)) { p += 8; rooted = 1; }
   int s = inh_scope_of(nt, parent, id);
@@ -71849,7 +71838,7 @@ static char *inh_resolve_super(InhNames *r, char **qn, const NodeTable *nt, cons
   if (!nt_is_const_ref_kind(sk)) return NULL;
   char w[512], sq[1024];
   int rooted = 0, lexical = 0;
-  if (!cbs_path_text(nt, sc, w, sizeof w, &rooted)) return NULL;
+  if (!nt_const_path_text(nt, sc, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) return NULL;
   int s = inh_scope_of(nt, parent, id);
   inh_resolve_path(r, qn, nt, parent, id, sc, 1, sq, sizeof sq, &lexical);
   if (!rooted && !lexical && (inh_scope_has_ancestors(nt, s) || (s >= 0 && qn[s] && anh_has(&r->anc, qn[s])))) {
@@ -72077,7 +72066,7 @@ static int exr_resolve_text(ExrNames *x, const NodeTable *nt, const int *par, in
 }
 static int exr_path(const NodeTable *nt, int path, char *w, size_t cap, const char **p) {
   int rooted = 0;
-  if (path < 0 || !cbs_path_text(nt, path, w, cap, &rooted)) return -1;
+  if (path < 0 || !nt_const_path_text(nt, path, w, cap, NT_CP_WRITE | NT_CP_TARGET, &rooted)) return -1;
   *p = strncmp(w, "Object::", 8) ? w : w + 8;
   return rooted || *p != w;
 }
@@ -72492,7 +72481,7 @@ static void pb_walk(const NodeTable *nt, const int *parent, InhNames *r, char **
       if (!nt_is_const_ref_kind(nk)) continue;
       inh_resolve_path(r, qn, nt, parent, id, ns, 1, q, sizeof q, &lexical);
       int rooted = 0;
-      if (!anh_has(&r->known, q) || !cbs_path_text(nt, ns, w, sizeof w, &rooted)) continue;
+      if (!anh_has(&r->known, q) || !nt_const_path_text(nt, ns, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) continue;
       char *sep = strstr(w, "::");
       if (sep) *sep = 0;
       if (lexical && !rooted && anh_has(&r->known, w)) continue;
@@ -84632,35 +84621,7 @@ static const char *biv_strip_root_object(const char *s) {
   return s;
 }
 static int biv_path_info(const NodeTable *nt, int cp, char *out, size_t cap, int *rooted) {
-  const char *parts[16];
-  int n = 0, cur = cp, is_root = 0;
-  while (cur >= 0 && n < 16) {
-    NodeKind k = nt_kind(nt, cur);
-    const char *nm = nt_str(nt, cur, "name");
-    if (!nm || !*nm) return 0;
-    if (k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) {
-      parts[n++] = nm;
-      cur = nt_ref(nt, cur, "parent");
-      if (cur < 0) { is_root = 1; break; }
-    } else if (k == NK_ConstantReadNode) {
-      parts[n++] = nm;
-      cur = -1;
-      break;
-    } else {
-      return 0;
-    }
-  }
-  if (n == 0 || cur >= 0) return 0;
-  while (is_root && n > 1 && sp_streq(parts[n - 1], "Object")) n--;
-  size_t off = 0;
-  out[0] = 0;
-  for (int i = n - 1; i >= 0; i--) {
-    int w = snprintf(out + off, off < cap ? cap - off : 0, "%s%s", i == n - 1 ? "" : "::", parts[i]);
-    if (w < 0 || (size_t)w >= (off < cap ? cap - off : 0)) return 0;
-    off += (size_t)w;
-  }
-  if (rooted) *rooted = is_root;
-  return 1;
+  return nt_const_path_text(nt, cp, out, cap, NT_CP_TARGET | NT_CP_STRIP_ROOT_OBJECT, rooted);
 }
 enum {
   BIV_W_NONE   = -1,
@@ -91373,7 +91334,7 @@ static void ceb_heads_free(CebHeads *h) {
    for none */
 static int ceb_path_opened(const NodeTable *nt, const CebHeads *h, int recv, int n) {
   char want[512];
-  if (!dmu_path_text(nt, recv, want, sizeof want)) return -1;
+  if (!nt_const_path_text(nt, recv, want, sizeof want, 0, NULL)) return -1;
   for (int e = ani_first(&h->by, want); e < h->by.n && sp_streq(h->by.e[e].name, want); e++)
     if (h->at[h->by.e[e].v] <= n) return nt_kind(nt, h->by.e[e].v) == NK_ModuleNode;
   return -1;
@@ -91672,7 +91633,7 @@ static int orm_opening(NodeTable *nt, const OrmHeads *h, int at, int recv, int *
            nt_ref(nt, recv, "block") < 0, bm = 0;
   if (sg) recv = nt_ref(nt, recv, "receiver");
   char path[512];
-  if (recv < 0 || !dmu_path_text(nt, recv, path, sizeof path)) return -1;
+  if (recv < 0 || !nt_const_path_text(nt, recv, path, sizeof path, 0, NULL)) return -1;
   int is_mod = anh_has(&h->mod, path) ? 1 : anh_has(&h->cls, path) ? 0 : bce_target(nt, recv, &bm) ? bm : -1;
   if (is_mod < 0) return -1;
   *body = fwd_new_node_like(nt, at, "StatementsNode");

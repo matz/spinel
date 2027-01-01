@@ -1063,7 +1063,7 @@ void comp_free(Compiler *c) {
   free(c->oa_buf.read_slot); free(c->oa_buf.call_ret);
   free(c->oa_buf.claimed); free(c->oa_buf.flags);
   free(c->lvw.head); free(c->lvw.next);
-  free(c->lvws.head); free(c->lvws.next); free(c->lvws.ext); free(c->lvws.ext_sc);
+  free(c->lvws.head); free(c->lvws.next); free(c->lvws.ws); free(c->lvws.ws_sc);
   free(c->kind_ix.head); free(c->kind_ix.tail); free(c->kind_ix.next);
   free(c->scall.head); free(c->scall.next);
   free(c->bcall.head); free(c->bcall.next);
@@ -7949,11 +7949,18 @@ static unsigned lvw_bucket(Compiler *c, int w, const char *wn, int by_scope, int
   if (by_scope) return lvws_bucket_sc(wn, scope_index_of_node(c, w), nb);
   return sp_strhash(wn) & (unsigned)(nb - 1);
 }
-/* The writes the by-scope index added since its build may be stamped with
-   another scope after (a hoist appends its write, asks, then stamps the nodes
-   it made): listed under the scope it had, a lookup by the new one misses it.
-   At most this many are watched; past it the index is rebuilt instead. */
-#define LVWS_EXT_MAX 8192
+/* The by-scope index lists each write with the scope it was bucketed under:
+   a write may be stamped with another scope after it was listed (a hoist
+   appends its write, asks, then stamps the nodes it made), and a lookup by
+   the new one would miss it. */
+static void lvws_note(Compiler *c, int w) {
+  if (c->lvws.nws + 1 > c->lvws.ws_cap) {
+    c->lvws.ws_cap = c->lvws.ws_cap ? c->lvws.ws_cap * 2 : 1024;
+    c->lvws.ws = sp_xrealloc(c->lvws.ws, sizeof(int) * (size_t)c->lvws.ws_cap);
+    c->lvws.ws_sc = sp_xrealloc(c->lvws.ws_sc, sizeof(int) * (size_t)c->lvws.ws_cap);
+  }
+  c->lvws.ws[c->lvws.nws] = w; c->lvws.ws_sc[c->lvws.nws++] = scope_index_of_node(c, w);
+}
 /* The count the two indexes of the writes cover between them, once the one
    being built or extended covers `n`: a write named or retyped at or past it
    is in neither. */
@@ -7975,6 +7982,7 @@ static void lvw_build_common(Compiler *c, int by_scope) {
   free(*headp); free(*nextp);
   if (!comp_chain_alloc(headp, nextp, nb, n, builtp)) return;
   int *head = *headp, *next = *nextp, nw = 0;
+  if (by_scope) c->lvws.nws = 0;
   memset(head, -1, sizeof(int) * (size_t)nb);
   memset(next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* Merge the 5 sorted kind lists in ascending node order to preserve exact bucket chain order. */
@@ -7991,6 +7999,7 @@ static void lvw_build_common(Compiler *c, int by_scope) {
     next[w] = head[b];
     head[b] = w;
     nw++;
+    if (by_scope) lvws_note(c, w);
   }
   ((NodeTable *)nt)->lvw_edit_mark = lvw_edit_mark_for(c, by_scope, n);
   if (by_scope) {
@@ -8000,7 +8009,6 @@ static void lvw_build_common(Compiler *c, int by_scope) {
     c->lvws.edit_ver = nt->lvw_edit_ver;
     c->lvws.version = nt->lvw_ver;
     c->lvws.rewrites = c->nscope_rewrites;
-    c->lvws.next_ext = 0;
     c->lvws.built = 1;
   } else {
     c->lvw.nbuckets = nb;
@@ -8035,7 +8043,6 @@ static int lvw_extend_common(Compiler *c, int by_scope) {
     pos[k] = lo; added += len[k] - lo;
   }
   if (nw + added > nb) return 0;   /* (the build sizes the buckets at twice the writes: as many again fit) */
-  if (by_scope && c->lvws.next_ext + added > LVWS_EXT_MAX) return 0;
   if (n1 > n0) {
     int *next = sp_xrealloc(*nextp, sizeof(int) * (size_t)n1);
     for (int i = n0; i < n1; i++) next[i] = -1;
@@ -8055,11 +8062,7 @@ static int lvw_extend_common(Compiler *c, int by_scope) {
     next[w] = head[b];
     head[b] = w;
     nw++;
-    if (by_scope) {
-      SP_VEC_ENSURE(c->lvws.ext, c->lvws.ext_cap, c->lvws.next_ext + 1, 256);
-      c->lvws.ext_sc = sp_xrealloc(c->lvws.ext_sc, sizeof(int) * (size_t)c->lvws.ext_cap);
-      c->lvws.ext[c->lvws.next_ext] = w; c->lvws.ext_sc[c->lvws.next_ext++] = scope_index_of_node(c, w);
-    }
+    if (by_scope) lvws_note(c, w);
   }
   ((NodeTable *)nt)->lvw_edit_mark = lvw_edit_mark_for(c, by_scope, n1);
   if (by_scope) { c->lvws.count = n1; c->lvws.nwrites = nw; c->lvws.version = nt->lvw_ver; }
@@ -8085,26 +8088,27 @@ int comp_lvw_next(const Compiler *c, int w) {
    actually after. Chains still carry hash collisions: callers keep their
    name/scope filters. */
 static void lvws_build(Compiler *c) { lvw_build_common(c, 1); }
-/* A write added since the build whose scope is not the one it was bucketed
-   under: moved to its scope's chain, at its place in the descending ids, as
-   a rebuild lists it. One not found where it was listed: the index is rebuilt. */
+/* A listed write whose scope is not the one it was bucketed under: moved to
+   its scope's chain, at its place in the descending ids, as a rebuild lists
+   it. One not found where it was listed: the index is rebuilt. A scan of the
+   listed writes per ask, a compare each, against the rebuild it replaces. */
 static void lvws_resettle(Compiler *c) {
   int nb = c->lvws.nbuckets, *head = c->lvws.head, *next = c->lvws.next;
-  for (int i = 0; i < c->lvws.next_ext; i++) {
-    int w = c->lvws.ext[i], sc = scope_index_of_node(c, w);
-    if (sc == c->lvws.ext_sc[i]) continue;
+  for (int i = 0; i < c->lvws.nws; i++) {
+    int w = c->lvws.ws[i], sc = scope_index_of_node(c, w);
+    if (sc == c->lvws.ws_sc[i]) continue;
     const char *wn = nt_str(c->nt, w, "name");
-    int *p = wn ? &head[lvws_bucket_sc(wn, c->lvws.ext_sc[i], nb)] : NULL, found = 0;
+    int *p = wn ? &head[lvws_bucket_sc(wn, c->lvws.ws_sc[i], nb)] : NULL, found = 0;
     while (p && *p >= 0) { if (*p == w) { *p = next[w]; found = 1; break; } p = &next[*p]; }
     if (!found) { c->nscope_rewrites++; return; }
     p = &head[lvws_bucket_sc(wn, sc, nb)];
     while (*p >= 0 && *p > w) p = &next[*p];
     next[w] = *p; *p = w;
-    c->lvws.ext_sc[i] = sc;
+    c->lvws.ws_sc[i] = sc;
   }
 }
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
-  if (c->lvws.built && c->lvws.next_ext) lvws_resettle(c);
+  if (c->lvws.built && c->lvws.nws) lvws_resettle(c);
   if (!c->lvws.built || c->lvws.version != c->nt->lvw_ver || c->lvws.rewrites != c->nscope_rewrites) {
     if (!c->lvws.built || c->lvws.edit_ver != c->nt->lvw_edit_ver || c->lvws.rewrites != c->nscope_rewrites ||
         !lvw_extend_common(c, 1)) lvws_build(c);

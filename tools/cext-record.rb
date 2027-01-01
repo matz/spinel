@@ -141,15 +141,18 @@ module CextRecord
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
     rb_check_typeddata rb_class2name rb_class_real rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_const_defined_at
     rb_const_set
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
     rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_each
+    rb_cloexec_dup rb_cloexec_fcntl_dupfd rb_cloexec_open rb_fd_fix_cloexec
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
+    rb_define_protected_method
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
@@ -169,14 +172,17 @@ module CextRecord
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
     rb_intern rb_intern2 rb_io_path rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_io_print
     rb_isalnum rb_isalpha rb_isdigit rb_islower rb_isupper rb_isxdigit
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
+    rb_long2int
     rb_make_backtrace
+    rb_name_error
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
-    rb_check_frozen rb_error_frozen_object rb_error_frozen
+    rb_check_frozen rb_error_frozen_object rb_error_frozen rb_io_taint_check
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
@@ -196,6 +202,7 @@ module CextRecord
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror
     rb_to_symbol
+    rb_thread_call_with_gvl
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
@@ -210,6 +217,7 @@ module CextRecord
     ruby_strtod
     ruby_malloc_size_overflow
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert sp_cext_convert_must
+    sp_cext_coderange_clean_p
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
     sp_cext_scan_digits
@@ -224,6 +232,7 @@ module CextRecord
   # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
+    rb_catch_obj rb_throw_obj
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id
@@ -576,6 +585,8 @@ module CextRecord
           objects << obj
           next
         end
+        # mkmf compiles by local name. Keep __FILE__ the same in the scan and the retained object.
+        compile += ["-fmacro-prefix-map=#{File.dirname(source)}/="]
         preprocessed=command(*compile,"-E",source)
         tokens=preprocessed.scan(TOKEN)
         callable.concat(callable_symbols(tokens))
@@ -678,6 +689,11 @@ module CextRecord
       if undefined.include?("rb_each")
         names << "each"
         arities << 0
+      end
+      # An extension can register rb_io_print directly as a method.
+      if undefined.include?("rb_io_print")
+        names << "write"
+        arities << 1
       end
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,

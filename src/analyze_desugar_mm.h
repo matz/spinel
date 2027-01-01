@@ -29,6 +29,10 @@ int rsc_shadowed(char **names, int nn, const char *nm);
 int sus_class_const(Compiler *c, int ci);
 
 /* Defined in analyze_desugar_mm.c */
+void mm_copy_start(Compiler *c, int mark);
+int mm_copy(Compiler *c, NodeTable *nt, int o);
+void mm_copy_note(Compiler *c, const NodeTable *nt, int o, int n, int deep);
+void mm_copy_facts(Compiler *c, int count);
 int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 int mm_object_builtin_answers(const char *nm);
 int mm_path_node(NodeTable *nt, int like, const char *qn);

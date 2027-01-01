@@ -1140,7 +1140,8 @@ static void cr_live_add(CrLive *lv, int s, int kind, const char *nm, const char 
 /* A send's Symbol or String names the method it calls, and `method(:m)`'s the one it
    takes */
 static const char *cr_live_call_name(const NodeTable *nt, int id) {
-  const char *call = nt_str(nt, id, "name");
+  const char *call = nt_str(nt, id, "name"), *side = cls_side_name(call);
+  if (side) return side;
   if (call && (is_send_family(call) ||
                sp_streq(call, "method") || sp_streq(call, "public_method") || sp_streq(call, "singleton_method"))) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
@@ -3424,7 +3425,7 @@ void compute_instantiated(Compiler *c, int early) {
       continue;
     }
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *name = nt_str(nt, id, "name");
+    const char *name = call_node_own_name(nt, id);
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
     /* Marshal.load / Marshal.restore -> any class can be minted. Only from a
@@ -15444,6 +15445,7 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   else {
     for (int ci = 0; ci < c->nclasses; ci++)
       if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
+    if (cls_value_block_waits(c, id)) return 0;   /* (a class's own to_h takes the call first) */
     if (enum_stream_split(c, id, ctx)) return 1;
   }
   /* The block runs on each element as the runtime walks the value (sp_poly_to_h_blk): a Hash's and a Struct's or
@@ -16549,6 +16551,8 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
       nt_ref(nt, er, "block") >= 0 || nt_ref(nt, er, "receiver") < 0)
     return 0;
   const char *wrn = nt_str(nt, er, "name");
+  /* (an each_entry renamed to each answers the Enumerator, not what the map or select makes of the block's values) */
+  if (wrn && nt_int(nt, id, "enum_self_result", -1) == er && poly_blockless_enum_name(wrn)) return 0;
   /* ...also `v.with_object(memo).each { }` over a value known only at run
      time: with_object's own dispatch (desugar_builtin_enum_calls) answers
      it for an Enumerator and raises for the rest, as the inner call does */
@@ -24553,6 +24557,8 @@ static int call_yields_inside_lifted_body(Compiler *c, int id) {
      blk.nil?` is that callee, and campfire's `yield response` inside the
      block it is given raised LocalJumpError (#4438). */
   if (a_block_is_lifted(c, id)) return 1;
+  /* and for one its consumer keeps as a proc: a Hash's default, an at_exit or trap handler */
+  if (is_handler_proc_block(c, id)) return 1;
   /* and for a block the call also hands on as a proc beside its inline
      walk: a boxed receiver's `each { yield x }` that may hold a
      collector's or a generator's Enumerator (an_each_collector_arm) */
@@ -24824,6 +24830,11 @@ static int pf_local_write_boxed(Compiler *c, int recv) {
 static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   const NodeTable *nt = c->nt;
   if (pf_method_obj(c, name)) return 1;
+  if (asker && asker->is_cmethod) {   /* (a call of the class method alone, on a class known only at run time) */
+    char side[256];
+    snprintf(side, sizeof side, CLS_SIDE_PFX "%s", name);
+    if (an_calls_named_first(c, side) >= 0) return 1;
+  }
   /* A capture names the dispatcher but keeps the selected def. */
   const char *base = asker->def_node >= 0 ? nt_str(nt, asker->def_node, "cond_base") : NULL;
   if (base && pf_method_obj(c, base)) return 1;
@@ -35559,15 +35570,15 @@ static void rewrite_time_maker_super(Compiler *c, int id, Scope *s) {
   arysub_set_call(c, id, alloc, "__sp_time_set", arysub_args(c, id, &made, 1), -1);
   nt_mark_builtin_call((NodeTable *)nt, id);
 }
-/* What `X[args]` of an Array or (hash) a Hash subclass puts in the instance it makes, for node `id`: `[args]`, or the
-   Hash `Hash[args]` builds */
-static int arysub_brackets_src(Compiler *c, int id, int hash, int args) {
+/* What Hash[args] or Array[args] makes, for node id: the contents of an instance of class k, which is under one of them
+   and is made without an initialize */
+static int arysub_brackets_value(Compiler *c, int id, int k, int args) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!hash) {
-    int an = 0, src = arysub_node(c, "ArrayNode", id);
+  if (!comp_ary_is_hash(c, k)) {
+    int an = 0, list = arysub_node(c, "ArrayNode", id);
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (src >= 0) nt_node_set_arr(nt, src, "elements", av, an);
-    return src;
+    if (list >= 0) nt_node_set_arr(nt, list, "elements", av, an);
+    return list;
   }
   /* Hash[...] made into the pairs' to_h, as the early pass does to a
      written one: Hash has no `[]` of its own at run time */
@@ -35583,31 +35594,95 @@ static int arysub_brackets_src(Compiler *c, int id, int hash, int args) {
   }
   return src;
 }
-/* `super` in an Array or a Hash subclass's own `def self.[]`: what `X[...]` is for a class without one
-   (rewrite_array_subclass_new), made of the receiving class */
-static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
+/* The class or module whose side singleton class node sc is, or -1 where that is not told: `class << self` in its body,
+   or `class << K` */
+static int sclass_node_class(Compiler *c, int sc) {
   const NodeTable *nt = c->nt;
-  if (s->is_extend_copy || s->def_node < 0 || c->node_cbody[s->def_node] != s->class_id || comp_super_shadow(c, s) ||
-      super_is_asked_defined(c, id)) return;
-  int p = c->classes[s->class_id].parent, ro = comp_arysub_reopen(c, s->class_id), blk = nt_ref(nt, id, "block");
-  if ((p >= 0 && call_target(c, id, p, "[]", CT_CMETHOD, NULL) >= 0) || (ro >= 0 && call_target(c, id, ro, "[]", CT_CMETHOD, NULL) >= 0)) return;
-  /* (neither takes a block: one only named is dropped) */
-  int be = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  if (be >= 0 && nt_kind(nt, be) != NK_LocalVariableReadNode) return;
-  int na = 0, zs = nt_kind(nt, id) == NK_ForwardingSuperNode;
-  const int *av = zs ? NULL : nt_call_args(nt, id, &na);
-  if (na > 0 && nt_argv_has(nt, av, na, NT_ARG_FORWARDING)) return;
-  int args = zs ? super_zsuper_args(c, id, s, NULL, 1) : nt_ref(nt, id, "arguments");
-  int self = zs && args < 0 ? -1 : arysub_node(c, "SelfNode", id);
-  if (self < 0) return;
-  int alloc = arysub_new_call(c, id, self, "allocate", -1, -1);
-  int hash = comp_ary_is_hash(c, s->class_id);
-  if (args >= 0) nt_arr(nt, args, "arguments", &na);
-  if (!na) { arysub_set_call(c, id, self, "allocate", -1, -1); return; }
-  int src = arysub_brackets_src(c, id, hash, args);
+  int ex = nt_ref(nt, sc, "expression");
+  if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) return const_node_class_index(c, ex);
+  if (ex < 0 || nt_kind(nt, ex) != NK_SelfNode) return -1;
+  const int *par = comp_parent_map(c);
+  int up = par[sc];
+  while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode &&
+         nt_kind(nt, up) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, up))) up = par[up];
+  return up >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, up)) ? const_node_class_index(c, nt_ref(nt, up, "constant_path")) : -1;
+}
+/* Does the program undefine `[]` on the side of a class above cls, where a super of cls's own meets it: in a `class <<
+   self`, or, on whichever class, by a call with a receiver (`singleton_class.undef_method(:[])`)? Read from the tree, as
+   the load record is not there yet; an undef whose class is not told counts, one on a module's side, which no class
+   looks in, does not. With own set, the super is
+   a prepended module's, which meets cls's own undef too */
+static int brackets_undef_above(Compiler *c, int cls, int own) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_UndefNode, NK_CallNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, kinds[q], id) {
+      int n = 0, names = 0;
+      if (q == 1 && !is_undef_method_name(nt_str(nt, id, "name"))) continue;
+      const int *v = q == 0 ? nt_arr(nt, id, "names", &n) : nt_call_args(nt, id, &n);
+      for (int i = 0; i < n && !names; i++) {
+        const char *nm = vis_arg_name(nt, v[i]);
+        names = nm && sp_streq(nm, "[]");
+      }
+      if (!names) continue;
+      if (q == 1 && nt_ref(nt, id, "receiver") >= 0) return 1;
+      const int *par = comp_parent_map(c);
+      int up = par[id];
+      while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode) up = par[up];
+      if (up < 0 || nt_kind(nt, up) != NK_SingletonClassNode) continue;
+      int k = sclass_node_class(c, up);
+      if (k >= 0 && comp_class_is_module(c, &c->classes[k])) continue;
+      if (k < 0 || (k == cls ? own : is_descendant(c, cls, k))) return 1;
+    }
+  return 0;
+}
+/* Is local name of the scope n is in assigned under n? (a def there has locals of its own) */
+static int local_assigned_under(const NodeTable *nt, int n, const char *name) {
+  NodeKind k = nt_kind(nt, n);
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+       k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode) && nt_str_is(nt, n, "name", name))
+    return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (nt_kind(nt, ch) != NK_DefNode && local_assigned_under(nt, ch, name)) return 1;
+  return 0;
+}
+/* Is blk, what a super in def hands on as its block, one that is never seen where the callee takes none: a literal
+   block, nothing, or the method's own `&b`, which holds a Proc or nil? Any other is converted by to_proc first */
+static int super_block_is_quiet(const NodeTable *nt, int def, int blk) {
+  if (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) return 1;
+  int ex = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : blk;
+  if (ex < 0 || nt_kind(nt, ex) == NK_NilNode) return 1;
+  int pn = nt_ref(nt, def, "parameters"), bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+  const char *name = bp >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
+  return name && nt_str_is(nt, bp, "name", name) && !local_assigned_under(nt, def, name);
+}
+/* `super` in an Array or Hash subclass's own `def self.[]`, with no method of the program's behind it: Array[] or
+   Hash[], which take no block, into an instance of the class the call is made on. */
+static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (s->def_node < 0 || comp_super_shadow(c, s) || !super_block_is_quiet(nt, s->def_node, nt_ref(nt, id, "block")) ||
+      cplan_super_target(c, id, s, NULL) >= 0 || super_is_asked_defined(c, id) ||
+      brackets_undef_above(c, s->class_id, s->is_extend_copy == 2)) return;
+  int args = nt_ref(nt, id, "arguments"), na = 0, fwd = 0;
+  const int *av = nt_call_args(nt, id, &na);
+  for (int i = 0; i < na; i++) fwd |= nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode;
+  /* (a `super(...)` passes what a bare super does; one with more before the `...` stays) */
+  if (fwd && (na > 1 || !(cplan_super_args_shape(c, id, s) & SAS_BARE))) return;
+  if (fwd || nt_kind(nt, id) == NK_ForwardingSuperNode) {
+    /* (the parents, by which a rest assigned before the super is read; a copy, as the nodes made here renew the map) */
+    int *par = sp_xmalloc(sizeof(int) * (size_t)nt->count);
+    memcpy(par, comp_parent_map(c), sizeof(int) * (size_t)nt->count);
+    args = super_zsuper_args(c, id, s, par, 1);
+    free(par);
+    if (args < 0) return;
+  }
+  int self = arysub_node(c, "SelfNode", id);
+  int alloc = self >= 0 ? arysub_new_call(c, id, self, "allocate", -1, -1) : -1;
+  int src = arysub_brackets_value(c, id, s->class_id, args);
   if (alloc < 0 || src < 0) return;
   arysub_set_call(c, id, alloc, "replace", arysub_args(c, id, &src, 1), -1);
-  nt_mark_builtin_call((NodeTable *)nt, id);
+  nt_mark_builtin_call(nt, id);
 }
 static void rewrite_array_subclass_super(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -35624,7 +35699,7 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
       rewrite_time_maker_super(c, id, s);
       return;
     }
-    if (sp_streq(s->name, "[]") && (comp_ary_is_array_proper(c, s->class_id) || comp_ary_is_hash(c, s->class_id))) {
+    if (sp_streq(comp_scope_user_name(s), "[]") && (comp_ary_is_hash(c, s->class_id) || comp_ary_is_array_proper(c, s->class_id))) {
       rewrite_brackets_super(c, id, s);
       return;
     }
@@ -36297,6 +36372,8 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   if (!brackets && !time_maker && cplan_hook_target(c, id, k, "initialize", NULL) >= 0) return;
   /* (a private one raises as any class's does) */
   if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !cplan_cmethod_visible(c, id, k, nm)) return;
+  /* (one an undef of the class side takes away does too) */
+  if (elab_name_has_undef(c, nm) && cplan_sg_cm_absent_at(c, id, k, nm, 0) == 2) return;
   int args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
   int an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
@@ -36306,8 +36383,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   if (!brackets && !tim && !rng && an == 0 && blk < 0) { arysub_set_call(c, id, recv, "allocate", -1, -1); return; }
   int alloc = arysub_new_call(c, id, recv, "allocate", -1, -1);
   int src = -1;
-  int hash = comp_ary_is_hash(c, k);
-  if (brackets) src = arysub_brackets_src(c, id, hash, args);
+  if (brackets) src = arysub_brackets_value(c, id, k, args);
   else src = arysub_builtin_call(c, id, core_class_name(comp_arysub_builtin(c, k)), tim ? nm : "new", args, blk);
   if (alloc < 0 || src < 0) return;
   arysub_set_call(c, id, alloc, tim ? "__sp_time_set" : rng ? "__sp_range_set" : "replace", arysub_args(c, id, &src, 1), -1);
@@ -37375,6 +37451,8 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_time_singleton_bare_ctor", desugar_time_singleton_bare_ctor(c));   /* bare `at` in a Time class method -> Time.at */
   AN_STEP_V("desugar_self_extend_stmts", desugar_self_extend_stmts(c));   /* `self.extend M` in a class or module body -> extend M */
   AN_STEP_V("desugar_instance_method_mixins", desugar_instance_method_mixins(c));   /* `include M` in a class's instance method -> self.include M */
+  desugar_hash_own_to_a_splat(c);  /* [*h] beside a program's Hash#to_a -> the to_a's answer */
+  desugar_core_remove_method(c);  /* class String; remove_method :upcase -> undef_method :upcase */
   desugar_builtin_method_defined_conds(c);  /* unless String.method_defined?(:m) -> unless true */
   AN_STEP_V("desugar_builtin_reopen_self_cmethods", desugar_builtin_reopen_self_cmethods(c)); /* self.sqrt in an Integer class method -> Integer.sqrt */
   AN_STEP_V("desugar_vis_section_words", desugar_vis_section_words(c));   /* send(:private) -> private; a constant condition of a bare word -> its arm */
@@ -37493,6 +37571,7 @@ static void an_phase_desugar_register(Compiler *c) {
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_extend_enumerable", desugar_extend_enumerable(c, &hs));
   host_end(c, &hs);
+  AN_STEP_V("desugar_cls_side_helpers", desugar_cls_side_helpers(c));   /* def self.map: the names desugar_cls_value_blocks splits */
   /* class A < Set -> include SubclassCompatible in its body */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_set_subclass_compat", desugar_set_subclass_compat(c, &hs));
@@ -39446,7 +39525,7 @@ static int an_reach_any_name_missing(Compiler *c) {
    name only the run knows may be sent; any_name: one may be handed to a method_missing (an_reach_any_name_missing) */
 static const char *an_reach_sent(Compiler *c, int id, int any_name, int *computed) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = call_node_own_name(nt, id);
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
   int sends = nm && ac > 0 && is_send_family(nm), makes = nm && ac > 0 && is_method_object_maker(nm);
@@ -39465,7 +39544,7 @@ static void an_reach_names_at(Compiler *c, int id, int follow_all, ANameHash *na
     for (int i = 0; i < nr && i < 8; i++) if (rows[i].name && !anh_has(names, rows[i].name)) anh_add(names, rows[i].name);
     return;
   }
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = call_node_own_name(nt, id);
   if (!nm) return;
   /* (respond_to? runs no method of the name, only respond_to_missing?, which its name reaches; a call of
      these names with no argument is a method of the name, as `req.method` is) */
@@ -39985,6 +40064,7 @@ static const AnFixpointPass an_fp_passes[] = {
      after the ivar narrowing so a table read out of an ivar is already
      typed when the local reading it is derived. */
   FP_INF_N("narrow_object_arrays", narrow_object_arrays_framed, ANPF_REINFER_WRITES),
+  FP_MUT(desugar_cls_value_blocks, ANPF_NONE),  /* t.map { } on a value that may be a class with a map -> split on is_a?(Module) */
   /* Enumerable over a Hash/Range with only an Array arm: route through to_a
      (needs the receiver kind, so it runs inside the fixpoint). */
   FP_MUT(desugar_enumerable_via_to_a, ANPF_REINFER_WRITES),
@@ -40119,6 +40199,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_enumerable_chain, ANPF_NONE),  /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
   FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self */
   FP_MUT(desugar_public_send_recv, ANPF_NONE),  /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
+  FP_MUT(desugar_send_block_top_def, ANPF_NONE),  /* o.send(:top, a) { } -> (o; top(a) { }) */
   FP_MUT(desugar_record_value_aliases, ANPF_NONE),
   FP_MUT(desugar_core_initialize_calls, ANPF_NONE),  /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
   FP_MUT(desugar_random_number_calls, ANPF_NONE),  /* Random.random_number(10) -> Random.rand(10) */
@@ -40357,6 +40438,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
          concretely, so this second stage widens only what really is open. */
       if (g_infer_optimistic) {
         g_infer_optimistic = 0; comp_touch_global();   /* (a mode inference reads) */
+        cmr_opt_turn(c, fp_opt);
         /* settled, and on the last round the cap allows: the second stage
            still has its round to run */
         if (iter + 1 == rc.cap) rc.cap++;

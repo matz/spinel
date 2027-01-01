@@ -1889,13 +1889,13 @@ static int mm_super_renames(Compiler *c, int mi) {
    call's arguments or literal block for an arm, and a copy of its receiver. Each copy takes what its original holds
    (cls_fact_same) once the split is made, so a call in the method_missing arm's copy of the block is split by the
    classes its receiver can be, as the call it copies is; with no fact it was left as a builtin's call */
-static void mm_copy_start(Compiler *c, int mark) {
+void mm_copy_start(Compiler *c, int mark) {
   AnDesugarCaches *ad = ad_caches(c);
   for (int k = 0; k < ad->mm_copy.hi; k++) ad->mm_copy.of[k] = -1;
   ad->mm_copy.hi = 0;
   ad->mm_copy.mark = mark;
 }
-static void mm_copy_note(Compiler *c, const NodeTable *nt, int o, int n, int deep) {
+void mm_copy_note(Compiler *c, const NodeTable *nt, int o, int n, int deep) {
   AnDesugarCaches *ad = ad_caches(c);
   /* (a receiver copy may be a read of the held receiver: of another kind, and no tree walked) */
   if (o < 0 || n < ad->mm_copy.mark || (deep && nt_kind(nt, o) != nt_kind(nt, n))) return;
@@ -1914,13 +1914,13 @@ static void mm_copy_note(Compiler *c, const NodeTable *nt, int o, int n, int dee
   int co, cn;
   while (nt_child_next(nt, &io, &co) && nt_child_next(nt, &in, &cn)) mm_copy_note(c, nt, co, cn, 1);
 }
-static int mm_copy(Compiler *c, NodeTable *nt, int o) {
+int mm_copy(Compiler *c, NodeTable *nt, int o) {
   int n = o >= 0 ? nt_clone_subtree(nt, o) : -1;
   mm_copy_note(c, nt, o, n, 1);
   return n;
 }
 /* The facts of the split's copies, in the order of their nodes, as cls_fact_same extends the facts */
-static void mm_copy_facts(Compiler *c, int count) {
+void mm_copy_facts(Compiler *c, int count) {
   AnDesugarCaches *ad = ad_caches(c);
   for (int k = 0; k < ad->mm_copy.hi && ad->mm_copy.mark + k < count; k++)
     if (ad->mm_copy.of[k] >= 0) cls_fact_same(c, ad->mm_copy.mark + k, ad->mm_copy.of[k]);
@@ -2719,7 +2719,8 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      unless an undef on the class side takes the name away (class_side_undef) */
   const char *own = NULL;
   int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-  { int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+  { int bclosed = vis == 1 && (cplan_cmethod_undef_at(c, id, k, nm) ||
+                               (outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL)));
     if ((vis == 1 && !bclosed) || (vis > 1 && nt_send_blind(nt, id) && class_side_undef(c, id, k, nm) != 1)) return 0; }
   /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
      not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the

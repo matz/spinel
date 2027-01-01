@@ -116,10 +116,22 @@ typedef struct {
   struct { int def, alone; } of[2][1024];
 } ElabSuperCache;
 
+/* The versions of a name a window holds on a class, as lr_span_live keeps them: what it was asked (vers the name's
+   place in LoadRecord.vers, p0 and p1 the window, bits its side and flags), how many there are, and which */
+enum { LR_SPAN_KEPT_MAX = 3 };
+typedef struct { unsigned gen; int vers, cls, n; LoadPoint p0, p1; unsigned char bits; const LrDef *v[LR_SPAN_KEPT_MAX]; } LrSpanKept;
+typedef struct { ElabStamp rec; unsigned vers, shape; int nclasses; long nentries; } LrSpanTableOf;   /* what they were answered from */
+typedef struct { LrSpanKept *at; int n, cap; unsigned gen; LrSpanTableOf of; } LrSpanTable;
 struct LoadRecord {
+  LrSpanTable spans;
   unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
   int cdefiner;
   signed char const_set_any;   /* an_const_set_any, asked once: 1 yes, -1 no */
+  unsigned ast_rec_ver, ast_rec_elab_ver;
+  int ast_rec_count;
+  unsigned long ast_rec_hgen;
+  unsigned char ast_rec_glob;  /* bit 0: built; bit 1: global invariants ok; bit 2: mixins ok */
+  SpStrIntMap ast_rec_names;   /* unrecorded instance method names -> 1 (owned keys) */
   unsigned *own_seen; int own_cap; unsigned own_mark;   /* [own_cap] the defs lr_attr_runs_own's walk has followed: those at own_mark */
   ANameHash own_defs; char own_defs_made;               /* the names of the program's defs with no receiver */
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */

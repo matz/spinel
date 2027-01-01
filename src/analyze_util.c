@@ -4666,6 +4666,13 @@ int class_below_object(Compiler *c, int k) {
   return bk >= 0 && bk == k;
 }
 int const_seen_by_class(Compiler *c, int k, const char *cgn) {
+  int tail[2] = { CG_TAIL_UNASKED, CG_TAIL_UNASKED };
+  return const_seen_by_class_tail(c, k, cgn, tail);
+}
+/* The same, for a caller that asks one name of every class: tail keeps what the end of the lookup holds
+   (cg_object_tail_member), one answer for the classes below BasicObject and one for the rest, asked once each.
+   Both start CG_TAIL_UNASKED. */
+int const_seen_by_class_tail(Compiler *c, int k, const char *cgn, int tail[2]) {
   static int depth = 0;
   if (depth > 8) return 0;
   int k0 = k;
@@ -4673,13 +4680,13 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
     if (const_owned_by_class(c, k, cgn)) return 1;
     for (int i = 0; i < c->classes[k].nincluded_mods; i++) {
       depth++;
-      int seen = const_seen_by_class(c, c->classes[k].included_mods[i], cgn);
+      int seen = const_seen_by_class_tail(c, c->classes[k].included_mods[i], cgn, tail);
       depth--;
       if (seen) return 1;
     }
     for (int i = 0; i < c->classes[k].nprepended_mods; i++) {
       depth++;
-      int seen = const_seen_by_class(c, c->classes[k].prepended_mods[i], cgn);
+      int seen = const_seen_by_class_tail(c, c->classes[k].prepended_mods[i], cgn, tail);
       depth--;
       if (seen) return 1;
     }
@@ -4692,14 +4699,16 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
     for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
       if (roots[i] < 0 || roots[i] == k0) continue;
       depth++;
-      int seen = const_seen_by_class(c, roots[i], cgn);
+      int seen = const_seen_by_class_tail(c, roots[i], cgn, tail);
       depth--;
       if (seen) return 1;
     }
-    /* (and what a header wrote under Kernel or BasicObject) */
-    if (cg_object_tail_member(c, k0, cgn) >= 0) return 1;
   }
-  if (depth == 0 && k0 >= 0 && k0 < c->nclasses && class_below_object(c, k0) && cg_object_tail_member(c, k0, cgn) >= 0) return 1;
+  if (depth == 0 && k0 >= 0 && k0 < c->nclasses) {   /* (and what a header wrote under Kernel or BasicObject) */
+    int *t = &tail[class_below_object(c, k0) != 0];
+    if (*t == CG_TAIL_UNASKED) *t = cg_object_tail_member(c, k0, cgn);
+    if (*t >= 0) return 1;
+  }
   return 0;
 }
 /* The constant `m::NM` reads when m holds class or module K at run time,

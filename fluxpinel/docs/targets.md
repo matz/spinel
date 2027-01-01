@@ -274,6 +274,10 @@ Limits that this step shows:
   keys and String values. A block of the loaded app stores a pair of
   Strings with `headers["x-posts"] = "3"`. A value of another kind
   raises `TypeError`, where CRuby stores it.
+- A block of the loaded app does not call `read` of a StringIO that
+  the compiled part made. The call raises `NoMethodError`
+  (2027-01-01, 61e43d4c39). So `request.body` of the
+  framework is an object of a class in Ruby, with `read` and `rewind`.
 - The compiled part does not read a setting. See the side that calls,
   below.
 - The compiled part does not see a method of `helpers`. A call there of
@@ -314,7 +318,8 @@ same day and commit. The framework of the column "No `uri`" has no
   automatically.
 - That list is correct for `site.rb`. A loaded app that calls a class
   out of the list gets an error
-  ([app_guide.md](app_guide.md), section 3.8).
+  ([app_guide.md](app_guide.md), section 3.8). An app that reads
+  `request` needs `Spinatra::Request` and `Spinatra::Body` in the list.
 - The run of section 6.1 is slower for requests with no query too
   (1.03 s to 1.19 s for 173,334 requests). So the decode is not the
   main cause. The cause is open.

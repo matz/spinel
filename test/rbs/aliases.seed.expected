@@ -3,7 +3,7 @@ cmeth row_of str_int_hash -
 class Outer::Box
 meth words str_array str_array
 meth pay int sym_poly_hash
-meth patch poly_array str_array
+meth patch str_array_array str_array
 meth top_patch poly_array poly_array
 meth nilable -void int?
 meth chosen int int

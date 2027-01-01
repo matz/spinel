@@ -1632,11 +1632,11 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      effect, and the statement expression's value was what the writer's body
      returns (`try { Config.limit = 5 }` read a String as an Integer) */
   if (call_is_setter_assign(nt, id)) return 1;
-  /* a call that answers a String subclass instance: its statement form
-     ends in the String's box (a mutator's, String.new's), while the block
-     answers the instance (`t { a.dup.concat(b) }`) */
+  /* a call that answers an instance of a String, Array or Hash subclass: a
+     mutator's statement form ends in the String's box or is void, while the
+     block answers the instance (`t { a.dup.concat(b) }`, `t { list << x }`) */
   { TyKind vt = repr_as_ty(c, id);
-    if (ty_is_object(vt) && comp_ary_is_str(c, ty_object_class(vt))) return 1; }
+    if (ty_is_object(vt) && comp_ary_root(c, ty_object_class(vt)) >= 0) return 1; }
   int recv = nt_ref(nt, id, "receiver");
   /* `system(cmd)` as the tail: its statement form is a compound (the argv
      array is built inside braces), whose value is void, while the call has
@@ -7346,7 +7346,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       LocalVar *bp0 = orig_p0_name ? scope_local(blk_s, orig_p0_name) : NULL;
       TyKind bp0_type = bp0 ? bp0->type : TY_UNKNOWN;
       int np = 0; while (block_param_name(c, block, np)) np++;
-      /* a table of Integer or Float rows: each param its element of the row */
+      /* bind each parameter to its element of the row */
       if (np >= 2) {
         Buf row; memset(&row, 0, sizeof row);
         buf_printf(&row, "sp_PtrArray_get(%s, _t%d)", rb.p ? rb.p : "NULL", t);
@@ -8726,7 +8726,9 @@ static void emit_stream_collector(Compiler *c, int block, int te, int tres, Buf 
   emit_indent(b, indent);
   buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
   emit_indent(b, indent);
-  emit_collector_test(b, top, 1, 1);
+  /* (a generator takes it too where the method it runs may read the block's arity) */
+  if (an_program_reads_enum_block_shape(c)) buf_printf(b, "if (_t%d != -1 && _t%d != SP_ENUM_EWO_OP) ", top, top);
+  else emit_collector_test(b, top, 1, 1);
   buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
   if (tres) buf_printf(b, "_t%d = ", tres);
   buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);

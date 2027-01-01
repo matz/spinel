@@ -2349,8 +2349,8 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
      one visibility. inherit=false restricts the lookup to own definitions. */
   int md_mask = method_defined_vis_mask(name), md_family = md_mask != 0;
   /* an object whose class defines the name itself (an options object's
-     accessor) answers through that method, as its const_get does */
-  if (!md_family || (recv >= 0 && obj_defines_own(c, id, recv, name))) return 0;
+     accessor) answers through that method, as its const_get does; so does one of several classes that all do */
+  if (!md_family || (recv >= 0 && (obj_defines_own(c, id, recv, name) || cplan_recv_all_own(c, id, name)))) return 0;
   /* bare or `self.` method_defined? in a class body: respect any singleton override */
   int md_body = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? self_class_body(c, id) : -1;
   if (md_family && md_body >= 0 && elab_method_at(c, md_body, name, 1, elab_point_of(c, id), NULL) != ELAB_NO)

@@ -66,3 +66,20 @@ begin
 rescue TypeError => e
   p e.message
 end
+
+# A class without variables of its own still checks the name
+class Empty
+  def self.read(name) = instance_variable_get(name)
+end
+p Empty.read(:@none)
+begin
+  Empty.read(nil)
+rescue TypeError => e
+  p e.message
+end
+
+# An object that to_str makes a name
+class VarName
+  def to_str = "@a"
+end
+p Base.read(VarName.new), Base.has?(VarName.new)

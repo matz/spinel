@@ -22840,6 +22840,10 @@ int call_reaches_program_method(Compiler *c, int call) {
   return cplan_targets(c, call, tg, CPT_MAX) != 0;
 }
 /* See analyze.h. */
+int poly_recv_known_builtin(Compiler *c, int call) {
+  return pivs_call_set(c, call, NULL, NULL, 0) && poly_recv_builtin(c, call);
+}
+/* See analyze.h. */
 int poly_recv_builtin(Compiler *c, int call) {
   if (!pivs_call_set(c, call, NULL, NULL, 0)) return 1;
   PivsFacts *f = c->pivs;

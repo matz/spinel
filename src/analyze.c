@@ -31589,7 +31589,7 @@ typedef struct {
   int path[63]; int npath;   /* the paths followed, for psb_visit_mode */
   int part;   /* inside a value taken apart: see psb_unread */
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, psb_opener_key) */
-  int *okey; int okey_n;   /* psb_opener_key of each call node, 0 where not asked yet */
+  int okey_call, okey;   /* psb_opener_key's last answer, and the call it is of */
 } PsbSyms;
 
 /* The local that holds a block argument whose Symbols have their procs (desugar_poly_symbol_block_arg) */
@@ -31597,7 +31597,7 @@ static const char psb_blk_prefix[] = "__psblk_";
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
   s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->any_name = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0;
-  s->okey = NULL; s->okey_n = 0;
+  s->okey_call = -1; s->okey = 1;
   vo_memo_init_collect(&s->memo);
 }
 /* a value the walk does not read may be a Symbol made at run time. Not where it is only a part of what a block takes
@@ -31605,45 +31605,6 @@ static void psb_syms_init(PsbSyms *s) {
 static inline void psb_unread(PsbSyms *s) { if (!s->spec && !s->part) s->dyn = 1; }
 static void psb_syms_free(PsbSyms *s) {
   vo_memo_free(&s->memo);
-  free(s->okey);
-}
-/* What tells the guess call opened from another's. The walk asks it only at a parameter of a method of the call's name,
-   for the argument there (psb_opener_arg): all calls are one where no method of the name takes a parameter, and all of
-   a name that pass nothing are one. A large program has thousands that open a guess over the same values. */
-static int psb_opener_key(Compiler *c, int call, PsbSyms *s) {
-  const NodeTable *nt = c->nt;
-  if (call < 0) return 1;
-  if (call < s->okey_n && s->okey[call]) return s->okey[call];
-  if (call >= s->okey_n) {
-    int n = nt->count > call ? nt->count : call + 1;
-    s->okey = sp_xrealloc(s->okey, sizeof(int) * (size_t)n);
-    memset(s->okey + s->okey_n, 0, sizeof(int) * (size_t)(n - s->okey_n));
-    s->okey_n = n;
-  }
-  int key = call + 3, ac = 0, takes = 0;
-  const char *nm = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
-  if (nm) {
-    const char *of[2] = { nm, sp_streq(nm, "new") ? "initialize" : NULL };
-    for (int i = 0; i < 2 && of[i] && !takes; i++)
-      for (int k = an_scopes_named_first(c, of[i]); k >= 0 && !takes; k = an_scopes_named_next(c, of[i], k))
-        takes = c->scopes[k].def_node >= 0 && nt_ref(nt, c->scopes[k].def_node, "parameters") >= 0;
-    call_args(nt, call, &ac);
-    if (!takes) key = 2;
-    else if (ac == 0)
-      for (int k = an_calls_named_first(c, nm); k >= 0; k = an_calls_named_next(k)) {
-        if (nt_kind(nt, k) != NK_CallNode) continue;
-        call_args(nt, k, &ac);
-        if (ac == 0) { key = k + 3; break; }
-      }
-  }
-  return s->okey[call] = key;
-}
-/* the path elems by its number in s, beside the guess it is followed on (past the room, paths share the last) */
-static int psb_visit_mode(Compiler *c, PsbSyms *s, int elems) {
-  int k = 0;
-  while (elems && k < s->npath && s->path[k] != elems) k++;
-  if (elems && k == s->npath && k < 62) s->path[s->npath++] = elems;
-  return (s->spec > 0 ? (int)((unsigned)psb_opener_key(c, s->spec_call, s) << 7) : 0) | (s->part ? 64 : 0) | (elems ? k + 1 : 0);
 }
 static inline int psb_node_scope(const Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count || !c->nscope || c->nscopes <= 0) return -1;
@@ -31747,6 +31708,7 @@ struct PsbIndex {
   int prn_n, prn_cap;
   int prn_built;
   int untraced_built;
+  SpStrIntMap openers;   /* by the name of a call that opens a guess: see psb_opener_key */
   int any_dyn_ivar_set;
   ANameHash untraced_ivars;   /* "@x" from InstanceVariableTargetNode / instance_variable_set */
   ANameHash untraced_attrs;   /* "x" from attr_accessor / attr_writer */
@@ -31787,6 +31749,7 @@ static void psb_idx_clear(struct PsbIndex *ix) {
   free(ix->pip);
   free(ix->pmu);
   free(ix->prn);
+  sp_strint_free_refs(&ix->openers);
   anh_free(&ix->untraced_ivars);
   anh_free(&ix->untraced_attrs);
   memset(ix, 0, sizeof *ix);
@@ -31998,6 +31961,46 @@ static struct PsbIndex *psb_idx(Compiler *c) {
   }
   if (ix->pip_n > 1) qsort(ix->pip, (size_t)ix->pip_n, sizeof *ix->pip, psb_pip_cmp);
   return ix;
+}
+/* What tells the guess call opened from another's. The walk asks it only at a parameter of a method of the call's name,
+   for the argument there (psb_opener_arg): all calls are one (2) where no method of the name takes a parameter, and all
+   of a name that pass nothing are one (the first of them). A large program has thousands that open a guess over the
+   same values. */
+static int psb_opener_key(Compiler *c, int call, PsbSyms *s) {
+  const NodeTable *nt = c->nt;
+  if (call < 0) return 1;
+  if (call == s->okey_call) return s->okey;
+  int key = call + 3, ac = 0, of_name = 0;
+  const char *nm = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  if (nm) {
+    struct PsbIndex *ix = psb_idx(c);
+    of_name = sp_strint_get(&ix->openers, nm, -1);
+    if (of_name < 0) {
+      const char *of[2] = { nm, sp_streq(nm, "new") ? "initialize" : NULL };
+      int takes = 0;
+      for (int i = 0; i < 2 && of[i] && !takes; i++)
+        for (int k = an_scopes_named_first(c, of[i]); k >= 0 && !takes; k = an_scopes_named_next(c, of[i], k))
+          takes = c->scopes[k].def_node >= 0 && nt_ref(nt, c->scopes[k].def_node, "parameters") >= 0;
+      of_name = takes ? 0 : 2;
+      for (int k = takes ? an_calls_named_first(c, nm) : -1; k >= 0 && !of_name; k = an_calls_named_next(k)) {
+        if (nt_kind(nt, k) != NK_CallNode) continue;
+        call_args(nt, k, &ac);
+        if (ac == 0) of_name = k + 3;
+      }
+      sp_strint_put_ref(&ix->openers, nm, of_name, 64);
+    }
+    call_args(nt, call, &ac);
+    if (of_name == 2 || (of_name && ac == 0)) key = of_name;
+  }
+  s->okey_call = call;
+  return s->okey = key;
+}
+/* the path elems by its number in s, beside the guess it is followed on (past the room, paths share the last) */
+static int psb_visit_mode(Compiler *c, PsbSyms *s, int elems) {
+  int k = 0;
+  while (elems && k < s->npath && s->path[k] != elems) k++;
+  if (elems && k == s->npath && k < 62) s->path[s->npath++] = elems;
+  return (s->spec > 0 ? (int)((unsigned)psb_opener_key(c, s->spec_call, s) << 7) : 0) | (s->part ? 64 : 0) | (elems ? k + 1 : 0);
 }
 static struct PsbIndex *psb_mutation_calls(Compiler *c) {
   struct PsbIndex *ix = psb_idx(c);

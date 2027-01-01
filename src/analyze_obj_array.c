@@ -4395,7 +4395,10 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
           !ty_is_ptr_array(infer_type(c, gs[gn - 1])) &&
           infer_type(c, gs[gn - 1]) != TY_INT_ARRAY && infer_type(c, gs[gn - 1]) != TY_FLOAT_ARRAY) { }
       else if (ec < 0 && !OA_CLS_IS_ROW(ec)) sl[S].alive = 0;
-      else sl[S].cls = oa_cls_join(c, sl[S].cls, ec);
+      else {
+        sl[S].cls = oa_cls_join(c, sl[S].cls, ec);
+        if (ec == OA_CLS_SA) oa_note_src(S, v);
+      }
     }
     /* `raw = idx.map { |k| cols[k] }`: the mapped table's rows ARE the other
        table's rows -- the same objects, not copies -- so the two must agree on
@@ -8704,18 +8707,33 @@ static OaSlots oa_candidates(Compiler *c) {
 
 /* A boxed table can still contain typed String arrays. When a walk can
    change the element kind, widen a fresh row (such as split's result)
-   as the map places it in the table, before any alias can see it. */
+   as map or Array.new places it in the table, before any alias can see it. */
 static void oa_widen_string_rows(Compiler *c, const OAS *root) {
   const NodeTable *nt = c->nt;
   for (const OaInput *e = root->sources; e; e = e->next) {
     int src = e->node;
-    if (nt_kind(nt, src) != NK_CallNode || !is_map_alias(nt_str(nt, src, "name"))) continue;
+    if (nt_kind(nt, src) != NK_CallNode) continue;
+    int recv = nt_ref(nt, src, "receiver");
+    const char *name = nt_str(nt, src, "name");
+    int generator = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
+                    is_array_new(nt_str(nt, recv, "name"), name);
+    if (!generator && !is_map_alias(name)) continue;
     int blk = nt_ref(nt, src, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body"), n = 0;
     const int *bb = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
     if (bb && n && infer_type(c, bb[n - 1]) == TY_STR_ARRAY)
       widen_boxed_arrays_of(c, bb[n - 1]);
+    /* A next value supplies a row just as the block tail does. */
+    if (generator && body >= 0) {
+      int nx[32], nn = an_block_nexts(nt, body, nx, 32);
+      for (int i = 0; i < nn && i < 32; i++) {
+        int ac;
+        const int *av = nt_call_args(nt, nx[i], &ac);
+        if (ac == 1 && infer_type(c, av[0]) == TY_STR_ARRAY)
+          widen_boxed_arrays_of(c, av[0]);
+      }
+    }
   }
 }
 

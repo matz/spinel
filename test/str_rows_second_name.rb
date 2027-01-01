@@ -96,3 +96,14 @@ def mixed_store
 end
 
 mixed_store
+
+def generated_rows
+  rs = Array.new(2) do |i|
+    next "a:b".split(":") if i == 0
+    "c:a".split(":")
+  end
+  rs.each { |r| r.map! { |s| s == "a" ? 1 : s } }
+  p rs
+end
+
+generated_rows

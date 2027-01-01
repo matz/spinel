@@ -31141,8 +31141,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     if (!seq && !lread && !capture && !ign && !bo_may_act(c, be)) continue;
     /* An inlined parent can yield several times. Evaluate the block operand once, after the arguments. */
     Scope *in = is_super && (seq || capture || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
-    int wr = -1;
-    int once = in && in->class_id >= 0 && class_super_index(c, in->class_id, &wr) >= 0;
+    int once = in && in->class_id >= 0;
     /* (`defined?` runs no operand, and answers for the bare `super` alone) */
     if (once && bo_in_defined(nt, id)) once = 0;
     if (is_super && !once && (seq || !lread || bo_may_act(c, be))) continue;

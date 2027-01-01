@@ -952,6 +952,7 @@ void comp_free(Compiler *c) {
   c->ver_ix_nb = 0; c->ver_ix_n = c->ver_init_ncls = 0;
   free(c->ver_pins); c->ver_pins = NULL; c->nver_pins = 0;
   free(c->ver_pin_bits); c->ver_pin_bits = NULL; c->ver_pin_bits_cap = 0;
+  free(c->presence_reads); c->presence_reads = NULL; c->npresence_reads = c->presence_reads_cap = 0;
   free(c->ver_cell_dropped); c->ver_cell_dropped = NULL; c->nver_cell_dropped = 0;
   free(c->top_self_marks); c->top_self_marks = NULL; c->top_self_stamp = 0;
   free(c->ver_vis_after); c->ver_vis_after = NULL; c->nver_vis_after = 0;

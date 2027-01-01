@@ -226,6 +226,7 @@ void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
+const char *io_readpartial_buf_entry(const char *name, int into);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
 int sb_block_hoists(Compiler *c, int id);
@@ -541,7 +542,6 @@ typedef struct {
 } CgKwCall;
 typedef struct {
   int ie_poly_node;
-  int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
@@ -1916,6 +1916,7 @@ void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, cons
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
 int setter_arg_rereads(Compiler *c, int arg);
+int call_recv_path_root_call(Compiler *c, int id);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */

@@ -18,6 +18,7 @@
 #include "sp_hash.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
+#include <errno.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -2003,6 +2004,12 @@ VALUE rb_str_replace(VALUE v,VALUE from) {
     sp_String_force_encoding(s,mode);
     return v;
 }
+void rb_io_set_nonblock(rb_io_t *io) {
+    extern int sp_io_fd_set_nonblock(int fd);
+    int error = sp_io_fd_set_nonblock(io->fd);
+    if (error) { errno = error; rb_sys_fail(NULL); }
+}
+
 static sp_PolyArray *array(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_POLY_ARRAY)return r.v.p;

@@ -6631,6 +6631,10 @@ static int cf_call(CF *f, int v) {
   int args_dyn = cf_call_args_dynamic(nt, argv, argc, blk);
   if (argc >= 2 && is_raise_alias(nm) && cf_raise_builds(f, argv, argc)) args_dyn = 1;
   if (f->round == 0 && ((nf & CF_NF_SETTER) || is_index_assign(nm))) cf_add_set(f, v, cf_bk_any(f));
+  /* the value of `obj.x = v` is v: a store through it is one into v */
+  if (f->round == 0 && (nf & CF_NF_SETTER) && argc == 1 && call_is_setter_assign(nt, v) &&
+      nt_kind(nt, argv[0]) != NK_SplatNode && !an_value_dropped(c, f->par, v))
+    cf_flow(f, argv[0], v);
   if (f->round == 0 || args_dyn) cf_scal_bind(f, v, nm, r, argv, argc, blk);
   if (f->round == 0) cf_anon_struct_value(f, v), cf_to_set_value(f, v, nm, argc);
   { int site; if (cplan_class_new(c, v, &site) != CNEW_NONE) { cf_add_set(f, v, cf_classval(f, site)); return args_dyn; } }

@@ -4304,6 +4304,8 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     /* one use for the line: each use costs two atomic steps */
     FILE *fp = sp_io_enter(f);
     int e = 0;
+    sp_io_ahead_fill(f);
+    size_t buffered = sp_io_ahead_split(f);
     for (;;) {
       sp_io_clear_stale(fp);
       ch = SP_SIG_BLOCKING(fgetc(fp));
@@ -4336,6 +4338,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
         break;
       }
     }
+    sp_io_ahead_line(f, buffered, len);
     sp_io_leave(f);
     if (e) sp_io_raise_read_error(f, e, 1);
   }
@@ -4438,7 +4441,9 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
   return sp_box_nil();
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
+  SP_GC_ROOT(f);
   SP_IO_OPEN(f);
+  if (sp_io_buffered(f)) sp_raise_cls("IOError", "sysseek for buffered IO");
   int w = (whence == 0) ? SEEK_SET : (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END : -1;
 #if defined(SEEK_DATA) && defined(SEEK_HOLE)
   if (whence == SEEK_DATA || whence == SEEK_HOLE) {
@@ -4484,6 +4489,7 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
   SP_GC_ROOT(f);
   SP_IO_OPEN(f);
   SP_STACK_ASK(2048);
+  sp_io_flush_writable(f);   /* (what another process reads once it has the lock) */
   int r;
   if ((op & LOCK_NB) || !(op & (LOCK_SH | LOCK_EX))) {
     int fd = sp_io_fd_use(f);
@@ -6137,6 +6143,7 @@ static sp_Enumerator *sp_enum_named_src(sp_Enumerator *e);
 static int sp_enum_gsub_pairs(sp_Enumerator *e);
 int sp_enum_with_index_streams(sp_Enumerator *e) {
   if (sp_enum_hash_each(e)) return 1;
+  if (e && sp_enum_ary_streams(e)) return 1;   /* (the block may change the Array) */
   if (!e || !e->gen || e->items || !e->meth) return 0;
   /* (a bsearch is steered by the block's answers too, an Array's through sp_enum_ary_bsearch) */
   if (strcmp(e->meth, "bsearch") == 0) return 1;
@@ -6153,6 +6160,7 @@ int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cu
   sp_EnumRunStep step = sp_enum_run_pull(run, fiber, cursor, feed, &v);
   if (step == SP_ENUM_RUN_YIELD) { *out = v; return 1; }
   if (step == SP_ENUM_RUN_RETURN) *ret = v;
+  else if (sp_enum_ary_streams(run)) *ret = sp_enum_source_answer(run);
   return 0;
 }
 sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_GC_ROOT(e);

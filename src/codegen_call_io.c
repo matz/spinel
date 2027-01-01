@@ -321,6 +321,13 @@ static void emit_io_read_nonblock_buffer(Compiler *c, int id, int handle, Buf *b
 const char *io_readpartial_entry(const char *name) {
   return sp_streq(name, "readpartial") ? "sp_File_readpartial_checked" : "sp_File_sysread_checked";
 }
+/* ...and the entries one with a buffer reads through: a shared String handle's
+   own room (into), or a String the caller stores, NULL at the end of the
+   stream. */
+const char *io_readpartial_buf_entry(const char *name, int into) {
+  if (is_io_sysread(name)) return into ? "sp_File_sysread_into" : "sp_File_sysread_or_nil";
+  return into ? "sp_File_readpartial_into" : "sp_File_readpartial_or_nil";
+}
 
 /* The runtime entry pread(len, offset) reads through: the two-argument form
    checks its length first (ArgumentError for a negative one, as CRuby);
@@ -1806,8 +1813,8 @@ static void emit_poly_io_readpartial(Compiler *c, const NodeTable *nt, const cha
     buf_printf(b, "; sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th, sh.p, th);
     buf_printf(b, "if (_t%d) { if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data); "
                   "sp_str_check_mutable(_t%d->data); } ", th, th, th, th);
-    buf_printf(b, "const char *_t%d = _t%d ? sp_File_readpartial_into(_t%d, _t%d, _t%d)"
-                  " : sp_File_readpartial_or_nil(_t%d, _t%d); ", tsp, th, tio2, tn, th, tio2, tn);
+    buf_printf(b, "const char *_t%d = _t%d ? %s(_t%d, _t%d, _t%d) : %s(_t%d, _t%d); ", tsp, th,
+               io_readpartial_buf_entry(name, 1), tio2, tn, th, io_readpartial_buf_entry(name, 0), tio2, tn);
     buf_printf(b, "if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); _t%d; })", tsp, tsp);
   } else {
     const char *sbp = argc >= 2 && nt_kind(nt, argv[1]) == NK_LocalVariableReadNode ? nt_str(nt, argv[1], "name") : NULL;
@@ -1816,7 +1823,7 @@ static void emit_poly_io_readpartial(Compiler *c, const NodeTable *nt, const cha
       buf_puts(b, "sp_str_check_mutable("); emit_expr(c, argv[1], b); buf_puts(b, "); ");
       buf_printf(b, "const char *_t%d = ", tsp);
     }
-    buf_printf(b, "%s(_t%d, ", argc >= 2 ? "sp_File_readpartial_or_nil" : io_readpartial_entry(name), tio2);
+    buf_printf(b, "%s(_t%d, ", argc >= 2 ? io_readpartial_buf_entry(name, 0) : io_readpartial_entry(name), tio2);
     emit_int_expr(c, argv[0], b);
     buf_puts(b, ")");
     if (argc >= 2) {
@@ -2541,7 +2548,7 @@ static int emit_io_read_arm(Compiler *c, const NodeTable *nt, const IoArm *ia, c
       buf_puts(b, "({ sp_str_check_mutable("); emit_expr(c, argv[1], b); buf_puts(b, "); ");
       buf_printf(b, "const char *_t%d = ", tsr);
     }
-    buf_printf(b, "%s(%s, ", argc >= 2 ? "sp_File_readpartial_or_nil" : io_readpartial_entry(name), r);
+    buf_printf(b, "%s(%s, ", argc >= 2 ? io_readpartial_buf_entry(name, 0) : io_readpartial_entry(name), r);
     emit_int_expr(c, argv[0], b); buf_puts(b, ")");
     if (argc >= 2) {
       if (sbn) {

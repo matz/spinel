@@ -1,10 +1,39 @@
+[]
+["visible", "b.txt"]
+["visible"]
+"expected true or false as sort: 3"
+"unknown keyword: :flags"
 ["visible", "b.txt"]
 ["visible", "b.txt"]
 ["b.txt", "visible"]
 ["visible", "a", "a-b"]
+[]
+[]
+[]
+true
+"."
+[]
+"expected true or false as sort: 3"
+:converted
+[]
+"path name contains null byte"
+"path name contains null byte"
+"no implicit conversion of Integer into String"
+["visible", "b.txt", "visible"]
+["b.txt", "a", "visible", "a"]
+["visible", "a", "b.txt"]
+"nul-separated glob pattern is deprecated"
+"path name contains null byte"
+"path name contains null byte"
+["a", "visible"]
+["a", "b.txt", "visible"]
+"no implicit conversion of Integer into String"
+"no implicit conversion of nil into String"
+["visible", "b.txt", "visible"]
 ["visible", "b.txt"]
 ["visible", "b.txt"]
 "expected true or false as sort: 3"
+"wrong number of arguments (given 3, expected 1..2)"
 TypeError
 TypeError
 ["visible", "b.txt"]

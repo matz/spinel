@@ -2363,7 +2363,7 @@ static void emit_fd_boxed_dup(Compiler *c, int id, int recv, int is_clone, Buf *
       if (user_init_copy_off_at(c, id, k, is_clone)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
     buf_printf(b, "); if (_t%d) sp_user_init_copy_hook_lib = NULL; ", to);
     /* (a clone of a frozen object is frozen past its hook, which runs below) */
-    if (is_clone) emit_root_rbvalf(b, tr, " ", "sp_poly_dup(_t%d, !_t%d)", tv, to);
+    if (is_clone) emit_root_rbvalf(b, tr, " ", "sp_poly_copy(_t%d, !_t%d, 1)", tv, to);
     else emit_root_rbvalf(b, tr, " ", "sp_poly_dup(_t%d, 0)", tv);
     buf_printf(b, "sp_user_init_copy_hook_lib = _t%d; ", th);
     /* (and the hook the call has in its place: the entry over the versions, which reads the cells) */

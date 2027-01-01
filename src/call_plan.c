@@ -10115,11 +10115,20 @@ static int copy_hook_moves(Compiler *c, int cls, const char *name, int mi) {
   int nv = ct_versioned(c, mi, name) ? hook_versions(c, cls, name, vs, VER_MAX_ARMS) : 0;
   return (nv >= 2 && nv <= VER_MAX_ARMS && !hook_settled(c, cls, vs, nv)) || hook_may_lack(c, cls, name);
 }
-/* The count of the entry over the versions of copy hook `name`, mi one of them. (initialize_dup and initialize_clone may
-   take keywords, which no entry of a fixed count does: -1, `*r, **k`) */
-static int copy_hook_entry_arity(Compiler *c, int mi, const char *name) {
-  const Scope *m = &c->scopes[mi];
-  return is_initialize_copy_name(name) || (m->nparams == 1 && m->rest_idx < 0 && m->kwrest_idx < 0) ? m->nparams : -1;
+/* The count of the entry over the versions of cls's copy hook `name`, mi the table's. (initialize_dup and
+   initialize_clone may take keywords, which no entry of a fixed count does: -1, `*r, **k`, where any version takes more
+   than the original) */
+static int copy_hook_entry_arity(Compiler *c, int cls, int mi, const char *name) {
+  if (is_initialize_copy_name(name)) return c->scopes[mi].nparams;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = hook_versions(c, cls, name, vs, VER_MAX_ARMS);
+  for (int i = -1; i < nv && i < VER_MAX_ARMS; i++) {
+    int s = i < 0 ? mi : vs[i].v->scope;
+    if (s <= 0 || s >= c->nscopes) continue;
+    const Scope *m = &c->scopes[s];
+    if (m->nparams != 1 || m->rest_idx >= 0 || m->kwrest_idx >= 0) return -1;
+  }
+  return 1;
 }
 /* Object's initialize_dup and initialize_clone delegate to initialize_copy.
    No block is passed, including when a copy is nested in another default. */
@@ -10138,7 +10147,7 @@ int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *
     int none = id >= 0 && new_hook_meets_none(c, id, cls, name);
     int many = !none && ml.kind == ML_TABLE && (ml.why == MLW_MANY || copy_hook_moves(c, cls, name, mi));
     if (none || many) {
-      int ar = copy_hook_entry_arity(c, mi, name);
+      int ar = copy_hook_entry_arity(c, cls, mi, name);
       int ix = c->nver_entries ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, name, ar, VF_NONE) : -1;
       /* (its else arm the copy with none, where a copy may meet none) */
       if (many && hook_may_lack(c, cls, name)) none = 1;
@@ -42160,7 +42169,7 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       if (comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
       int mi = cplan_hook_target(c, -1, k, hook, NULL);
       if (mi < 0 || c->scopes[mi].mixin_guarded || c->scopes[mi].entry != ENTRY_NONE || !copy_hook_moves(c, k, hook, mi)) continue;
-      int ar = copy_hook_entry_arity(c, mi, hook), lack = hook_may_lack(c, k, hook);
+      int ar = copy_hook_entry_arity(c, k, mi, hook), lack = hook_may_lack(c, k, hook);
       ver_absent_note(c, k, 0, hook, mi, ar, 0, !lack, VF_NONE);
       /* (a subclass's super passes the original alone: its entry, of one argument, may meet none as well) */
       if (lack && ar < 0) ver_absent_note(c, k, 0, hook, mi, 1, 0, 0, VF_NONE);

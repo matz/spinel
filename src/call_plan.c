@@ -46491,7 +46491,8 @@ int cplan_core_aref_class_valued(Compiler *c) {
   for (int n = 0; n < nt->count; n++) {
     if (nt_kind(nt, n) != NK_ConstantReadNode) continue;
     const char *cn = nt_str(nt, n, "name");
-    if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash"))) continue;
+    int bit = !cn ? 0 : sp_streq(cn, "Array") || sp_streq(cn, "Hash") ? 1 : sp_streq(cn, "Dir") ? 2 : 0;
+    if (!bit || (r & bit)) continue;
     int p = par ? par[n] : -1;
     NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
     if (pk == NK_ConstantPathNode || pk == NK_ClassNode || pk == NK_WhenNode || pk == NK_InNode ||
@@ -46500,9 +46501,11 @@ int cplan_core_aref_class_valued(Compiler *c) {
     if (pk == NK_ArgumentsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
       const char *pn = nt_str(nt, par[p], "name");
       if (is_kind_query(pn) || is_case_eq(pn)) continue;
+      /* (nor do these hand Dir to the program: the test an index on a value takes ahead of Dir.glob is one) */
+      if (bit == 2 && (is_eq_or_ne(pn) || sp_streq(pn, "equal?"))) continue;
     }
-    r = 1;
-    break;
+    r |= bit;
+    if (r == 3) break;
   }
   if (!probe) {
     cm->core_aref.nt = nt; cm->core_aref.ver = nt->version;

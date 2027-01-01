@@ -104,3 +104,23 @@ stays.open_y
 p stays.y
 stays.y = 5
 p stays.y
+
+# a value that holds the object answers as the object does
+held_in = Holder.new
+held_in.extend(Named)
+held_in.open_y
+held_in.y = 7
+early = [held_in, 0]
+def held_in.y = 99
+late = [held_in, 0]
+p held_in.y, early[0].y, late[0].y
+
+# the writer stays, and a Method taken after the def is the def
+held_in.y = 3
+p held_in.y
+p held_in.method(:y).call
+p held_in.respond_to?(:y=)
+
+# the accessor statement run again reaches the values too
+held_in.open_y
+p held_in.y, early[0].y, late[0].y

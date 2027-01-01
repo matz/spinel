@@ -2004,6 +2004,7 @@ typedef struct {
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
   int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
   int n_self_attrs;     /* the statements that give self accessors of its own, each a bit of _sp_sgdefs */
+  int sg_held;          /* scope index + 1 whose second entry (sg_held_scope) is being named; 0 otherwise */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers

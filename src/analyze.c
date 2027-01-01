@@ -20379,7 +20379,9 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
                   P->vob ? (m == 0 ? P->blk : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
                   /* (a method of the program's takes the block with any count) */
                   P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0 || P->nuser) ?
-                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert || P->nuser ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
+                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert || P->nuser ||
+                   /* (`&b`, which each arm makes a block of its own) */
+                   (P->ctor >= 0 && nt_kind(nt, P->blk) == NK_BlockArgumentNode) ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
   if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, cl, "block") >= 0) nt_node_set_int(nt, cl, "tf_wait", 1);
   nt_node_set_ref(nt, cl, "arguments", m > 0 ? ast_args(nt, args, m) : -1);
   if (m == 1 && nt_ref(nt, cl, "block") < 0 && !nt_int(nt, cl, "dyn_arm", 0) &&
@@ -27084,27 +27086,17 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
    are left to Class#new's own splice.) */
 static int arysub_cnew_kept(Compiler *c, int k) {
   int nd = 0;
-  comp_descendants(c, k, &nd);
-  return nd > 0 || cplan_hook_target(c, -1, k, "initialize", NULL) >= 0 ||
-         call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = -1; i < nd; i++) {
+    int t = i < 0 ? k : ds[i];
+    if (cplan_hook_target(c, -1, t, "initialize", NULL) >= 0 || call_target(c, -1, t, "allocate", CT_CMETHOD, NULL) >= 0) return 1;
+  }
+  return 0;
 }
 /* Whether a call with a block may reach class k's `new` (or a
    descendant's): a super with no block of its own passes that block on.
    Only a `new` on a constant naming another class, a builtin's, or a bare
    `new` in another class's class method is known not to. */
-/* Whether argument list args passes a `**` splat. */
-static int arysub_args_kwsplat(const NodeTable *nt, int args) {
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++) {
-    if (nt_kind(nt, av[i]) == NK_AssocSplatNode) return 1;
-    if (nt_kind(nt, av[i]) != NK_KeywordHashNode) continue;
-    int en = 0;
-    const int *ev = nt_arr(nt, av[i], "elements", &en);
-    for (int j = 0; j < en; j++) if (nt_kind(nt, ev[j]) == NK_AssocSplatNode) return 1;
-  }
-  return 0;
-}
 static int arysub_new_gets_block(Compiler *c, int k) {
   static const char *const other[] = { "Array", "Hash", "String", "Struct", "Class", "Module",
     "Thread", "Proc", "Enumerator", "Fiber", "Data", "Set", "Mutex", "Queue", "Ractor", NULL };
@@ -27245,8 +27237,12 @@ static int kfn_kwless_args(Compiler *c, int id, int args, const char **k) {
    was given (resolve_forwarded_block). `super(&nil)` passes none. */
 static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, int init, int args, int blk, int kfn, int own_block_only) {
   const NodeTable *nt = c->nt;
-  /* (a `**` splat among the arguments is left to Class#new) */
-  if (init == 2 && arysub_args_kwsplat(nt, args)) return;
+  /* (`super(**k)` with nothing ahead: Array.new reads an empty one as its argument) */
+  if (init == 2 && args >= 0 && comp_ary_is_array_proper(c, s->class_id)) {
+    int an = 0;
+    const int *av = nt_arr(nt, args, "arguments", &an);
+    if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) return;
+  }
   /* (a block of its own in a self.new that a block may reach as well is
      left to Class#new) */
   if (init == 2 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && arysub_new_gets_block(c, s->class_id)) return;
@@ -27300,9 +27296,16 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   }
   /* In self.new, a split on block_given? would make the method a yielding
      one, which a call through a class value cannot reach: with no block
-     to pass on it passes none, and else it is left to Class#new. */
+     to pass on it passes none, a parameter that names it is passed, and
+     else it is left to Class#new. */
   if (init == 2) {
-    if (!arysub_new_gets_block(c, s->class_id)) arysub_super_into(c, id, id, mname, init, args, -1, kfn);
+    int with = -1;
+    if (arysub_new_gets_block(c, s->class_id)) {
+      int rd = s->blk_param && s->blk_param[0] ? zsuper_read(c, id, s->blk_param) : -1;
+      if (rd < 0 || (with = arysub_node(c, "BlockArgumentNode", id)) < 0) return;
+      nt_node_set_ref((NodeTable *)nt, with, "expression", rd);
+    }
+    arysub_super_into(c, id, id, mname, init, args, with, kfn);
     return;
   }
   /* A super with no block of its own passes the method's: `&blk` names it,
@@ -27379,6 +27382,56 @@ static void rewrite_time_maker_super(Compiler *c, int id, Scope *s) {
   arysub_set_call(c, id, alloc, "__sp_time_set", arysub_args(c, id, &made, 1), -1);
   nt_mark_builtin_call((NodeTable *)nt, id);
 }
+/* What `X[args]` of an Array or (hash) a Hash subclass puts in the instance it makes, for node `id`: `[args]`, or the
+   Hash `Hash[args]` builds */
+static int arysub_brackets_src(Compiler *c, int id, int hash, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!hash) {
+    int an = 0, src = arysub_node(c, "ArrayNode", id);
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (src >= 0) nt_node_set_arr(nt, src, "elements", av, an);
+    return src;
+  }
+  /* Hash[...] made into the pairs' to_h, as the early pass does to a
+     written one: Hash has no `[]` of its own at run time */
+  int src = arysub_builtin_call(c, id, "Hash", "[]", args, -1);
+  if (src >= 0 && hash_brackets_desugar(c, src, 1) && nt_name_is(nt, src, SYM_TO_H)) {
+    /* one argument: H's own Hash of its pairs, not the argument itself
+       nor its default, and not through a to_h of the program's */
+    nt_mark_builtin_call(nt, src);
+    int empty = arysub_node(c, "HashNode", id);
+    int merged = empty >= 0 ? arysub_new_call(c, id, empty, "merge", arysub_args(c, id, &src, 1), -1) : -1;
+    if (merged >= 0) nt_mark_builtin_call(nt, merged);
+    src = merged;
+  }
+  return src;
+}
+/* `super` in an Array or a Hash subclass's own `def self.[]`: what `X[...]` is for a class without one
+   (rewrite_array_subclass_new), made of the receiving class */
+static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (s->is_extend_copy || s->def_node < 0 || c->node_cbody[s->def_node] != s->class_id || comp_super_shadow(c, s) ||
+      super_is_asked_defined(c, id)) return;
+  int p = c->classes[s->class_id].parent, ro = comp_arysub_reopen(c, s->class_id), blk = nt_ref(nt, id, "block");
+  if ((p >= 0 && call_target(c, id, p, "[]", CT_CMETHOD, NULL) >= 0) || (ro >= 0 && call_target(c, id, ro, "[]", CT_CMETHOD, NULL) >= 0)) return;
+  /* (neither takes a block: one only named is dropped) */
+  int be = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (be >= 0 && nt_kind(nt, be) != NK_LocalVariableReadNode) return;
+  int na = 0, zs = nt_kind(nt, id) == NK_ForwardingSuperNode;
+  const int *av = zs ? NULL : nt_call_args(nt, id, &na);
+  if (na > 0 && nt_argv_has(nt, av, na, NT_ARG_FORWARDING)) return;
+  int args = zs ? super_zsuper_args(c, id, s, NULL, 1) : nt_ref(nt, id, "arguments");
+  int self = zs && args < 0 ? -1 : arysub_node(c, "SelfNode", id);
+  if (self < 0) return;
+  int alloc = arysub_new_call(c, id, self, "allocate", -1, -1);
+  int hash = comp_ary_is_hash(c, s->class_id);
+  if (args >= 0) nt_arr(nt, args, "arguments", &na);
+  if (!na) { arysub_set_call(c, id, self, "allocate", -1, -1); return; }
+  int src = arysub_brackets_src(c, id, hash, args);
+  if (alloc < 0 || src < 0) return;
+  arysub_set_call(c, id, alloc, "replace", arysub_args(c, id, &src, 1), -1);
+  nt_mark_builtin_call((NodeTable *)nt, id);
+}
 static void rewrite_array_subclass_super(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, id);
@@ -27392,6 +27445,10 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
        instance of the class */
     if (is_time_ctor_name(s->name) && comp_ary_is_time(c, s->class_id)) {
       rewrite_time_maker_super(c, id, s);
+      return;
+    }
+    if (sp_streq(s->name, "[]") && (comp_ary_is_array_proper(c, s->class_id) || comp_ary_is_hash(c, s->class_id))) {
+      rewrite_brackets_super(c, id, s);
       return;
     }
     /* (only the class's own: not a copy a module's extend, include or
@@ -28009,25 +28066,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   int alloc = arysub_new_call(c, id, recv, "allocate", -1, -1);
   int src = -1;
   int hash = comp_ary_is_hash(c, k);
-  if (brackets && hash) {
-    /* Hash[...] made into the pairs' to_h, as the early pass does to a
-       written one: Hash has no `[]` of its own at run time */
-    src = arysub_builtin_call(c, id, "Hash", "[]", args, -1);
-    if (src >= 0 && hash_brackets_desugar(c, src, 1) && nt_name_is(nt, src, SYM_TO_H)) {
-      /* one argument: H's own Hash of its pairs, not the argument itself
-         nor its default, and not through a to_h of the program's */
-      nt_mark_builtin_call((NodeTable *)nt, src);
-      int empty = arysub_node(c, "HashNode", id);
-      int merged = empty >= 0 ? arysub_new_call(c, id, empty, "merge", arysub_args(c, id, &src, 1), -1) : -1;
-      if (merged >= 0) nt_mark_builtin_call((NodeTable *)nt, merged);
-      src = merged;
-    }
-  }
-  else if (brackets) {
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    src = arysub_node(c, "ArrayNode", id);
-    if (src >= 0) nt_node_set_arr((NodeTable *)nt, src, "elements", av, an);
-  }
+  if (brackets) src = arysub_brackets_src(c, id, hash, args);
   else src = arysub_builtin_call(c, id, core_class_name(comp_arysub_builtin(c, k)), tim ? nm : "new", args, blk);
   if (alloc < 0 || src < 0) return;
   arysub_set_call(c, id, alloc, tim ? "__sp_time_set" : rng ? "__sp_range_set" : "replace", arysub_args(c, id, &src, 1), -1);

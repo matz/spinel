@@ -9927,6 +9927,8 @@ int self_class_static_ci(Compiler *c, int recv) {
   int ie = ie_class_of(c, cr);
   if (ie < -1) return -1;
   Scope *s = comp_scope_of(c, recv);
+  /* (in a class method self is a class, whose class is Class) */
+  if (ie < 0 && s && s->is_cmethod) return -1;
   int cid = ie >= 0 ? ie : s ? s->class_id : -1;
   if (cid < 0 || comp_class_is_module(c, &c->classes[cid])) return -1;
   return comp_class_is_leaf(c, cid) && !own_class_method_below(c, recv, cid) ? cid : -1;

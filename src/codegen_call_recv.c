@@ -16290,6 +16290,9 @@ static void emit_face_unbox_recv(Compiler *c, int id, unsigned kind, unsigned fl
       buf_printf(g_pre, "sp_float _t%d = sp_poly_float_recv(%s, \"%s\");", t, rs, name);
       break;
     /* (a row's other owners beside it: entered by its kind test, emit_face_kind_test) */
+    case PF_BIGINT:
+      buf_printf(g_pre, "sp_Bigint *_t%d = (sp_Bigint *)(%s).v.p;", t, rs);
+      break;
     case PF_RATIONAL:
       buf_printf(g_pre, "sp_Rational _t%d = sp_poly_as_rational(%s);", t, rs);
       break;
@@ -16636,7 +16639,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      sp_int / sp_float to the poly slot (#4774). The value is the receiver. */
   if (nat == TY_POLY && has_blk &&
       (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE ||
-       kind == PF_ORANGE || kind == PF_RATIONAL) &&
+       kind == PF_ORANGE || kind == PF_RATIONAL || kind == PF_BIGINT) &&
       is_integer_iteration(name) && cplan_user(c, id).via != UC_REOPEN)
     nat = as;
   /* ...and so does a written-back mutator its row says always answers the
@@ -17072,6 +17075,7 @@ static void emit_face_kind_test(unsigned kind, int t, Buf *b) {
     case PF_SRANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STR_RANGE)", t, t); break;
     case PF_TRANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME_RANGE)", t, t); break;
     case PF_ORANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE)", t, t); break;
+    case PF_BIGINT: buf_printf(b, "(_t%d.tag == SP_TAG_BIGINT)", t); break;
     case PF_RATIONAL: buf_printf(b, "(sp_poly_is_rational(_t%d))", t); break;
     case PF_ARRAY:  buf_printf(b, "(sp_poly_face_array_ok(_t%d))", t); break;
     case PF_HASH:   buf_printf(b, "(sp_poly_face_hash_ok(_t%d))", t); break;

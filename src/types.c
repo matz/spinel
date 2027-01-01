@@ -909,7 +909,7 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
   }
   /* flatten's generic-fallback row below is BOPR_SELF (the receiver's own
      kind) -- right for a plain or Hash receiver (K-034), but WRONG for a
-     nested array receiver (TY_INT_ARRAY_ARRAY/TY_FLOAT_ARRAY_ARRAY):
+     nested array receiver (ty_is_row_table):
      flattening one level produces the ELEMENT kind (ty_array_elem), not
      the still-nested receiver kind. Confirmed against spinel's own direct
      (non-yield) call, which already answers mk.flatten(1) correctly where

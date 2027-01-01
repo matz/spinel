@@ -641,6 +641,17 @@ for name in strings integers floats; do
     fi
   done
 done
+for target in '@rows' 'parameter rows'; do
+  if [ "$target" = '@rows' ]; then
+    sed 's/@rows = .*/@rows = 3/' "$src" >"$tmp/bad.rb"
+  else
+    sed 's/strings(rows) = rows/strings(rows); rows = 3; nil; end/' "$src" >"$tmp/bad.rb"
+  fi
+  if "$SPINEL" "$tmp/bad.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$tmp/bad.c" >"$tmp/err" 2>&1 ||
+     ! grep -q "seed contradicted: $target.*assigns Integer" "$tmp/err"; then
+    echo "rbs-seed-test: FAIL ($target assigned an Integer)"; head -3 "$tmp/err"; ok=0
+  fi
+done
 ;;
 strict_rbs_dynamic_new)
 if "$SPINEL" test/rbs-seed/strict_rbs_dynamic_new.rb --rbs test/rbs-seed/sig --strict-rbs \

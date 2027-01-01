@@ -1088,9 +1088,8 @@ typedef struct {
                             per-round re-assert restores (#4444). */
   int *ivar_oa_seed;            /* an --rbs seed asked for one of the unboxed
                                    pointer arrays: 1 + the class index for
-                                   `Array[Class]`, or SEED_OA_INT_TABLE /
-                                   SEED_OA_FLT_TABLE for `Array[Array[Integer]]`
-                                   / `Array[Array[Float]]`. It is not a type pin:
+                                   `Array[Class]`, or a negative table sentinel
+                                   for Integer, Float or String rows. It is not a type pin:
                                    the narrowing pass decides from the uses, and
                                    a request it could not honour is reported
                                    after the fixpoint (#4444). Pinning a nested

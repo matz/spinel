@@ -42,7 +42,7 @@ static int oa_rows_literal(const NodeTable *nt, int node) {
    reads answer give (oa_row_use), for a table whose rows are empty literals.
    printed: a printer is handed the slot (oa_printer_takes_args).
    row_mut: a walk's block may store into the row it binds a value an
-   Integer row (bit 1) or a Float row (bit 2) cannot hold (oa_walk_arm); bits
+   Integer (bit 1), Float (bit 2) or String (bit 16) row cannot hold. Bits
    4 and 8, a store into the row itself (oa_row_use), which a seed rules. */
 typedef struct OaInput {
   int slot, node;
@@ -120,13 +120,8 @@ static void oa_uf_union(OAS *sl, int a, int b) {
   int ra = oa_uf_find(sl, a), rb = oa_uf_find(sl, b);
   if (ra != rb) sl[ra].uf = rb;
 }
-/* Element-class sentinels: the array's elements are themselves int-arrays
-   (ExtField-style int[4]) or float-arrays (a numeric table), narrowing the
-   container to TY_INT_ARRAY_ARRAY / TY_FLOAT_ARRAY_ARRAY rather than an
-   object-pointer array. Distinct from -1 (none) / -2 (conflict) and from any
-   user class id (>= 0), so oa_cls_join composes them unchanged -- and distinct
-   from EACH OTHER, so a component mixing int rows and float rows joins to -2
-   and stays boxed, as two user classes would. */
+/* Each row kind has its own sentinel, distinct from user class ids,
+   -1 (none) and -2 (conflict). Mixing row kinds keeps the table boxed. */
 #define OA_CLS_IA (-1000)
 #define OA_CLS_FA (-1001)
 #define OA_CLS_SA (-1003)   /* string rows (-1002 is OA_CLS_PIA, below) */
@@ -863,7 +858,7 @@ static int oa_filter_arm(Compiler *c, OaCtx *ctx, int id, int recv, int S) {
 }
 /* Is call id one of Kernel's printers (`p t`, `puts t`, `print t`, `pp t`)
    that takes its arguments as they are? It only reads them, boxed: a table
-   of Integer or Float rows goes in by reference with what its rows are
+   of Integer, Float or String rows goes in by reference with what its rows are
    (sp_box_ptr_array_k), which the boxed inspect and puts render, so a
    local or ivar read of it, or a method's value, handed to one does not
    escape (an Array of objects does: an exception among them would render
@@ -924,8 +919,10 @@ static int oa_printer_takes_args(Compiler *c, OaCtx *ctx, int id) {
    row: CRuby's row holds it, and the typed row cut it to an Integer or lost
    it. So a read of the parameter (or of a local it is written to) must not
    be the receiver of a store of a value whose type is known and is not the
-   element's. A boxed value is checked where it is stored, and raises. */
+   element's. Numeric stores check a boxed value at runtime. A String
+   store expects a String handle, so a mixed result needs a boxed row. */
 static int walk_row_value_fits(TyKind vt, TyKind et) {
+  if (et == TY_STRING && vt == TY_POLY) return 0;
   return vt == et || ty_is_untyped(vt);
 }
 /* ...and a value whose own shape says its kind, whatever the round has
@@ -1239,12 +1236,14 @@ static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, in
   int a = nt_ref(nt, p, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   int first = -1;   /* the first argument stored, -1 for a call that stores none */
-  /* a push or `r[i] = 0.5` on the row itself is left to the typed row:
+  /* A String row can come from split. Check its direct stores too, so a
+     different element kind keeps the table boxed. A push or `r[i] = 0.5`
+     on a numeric row itself is left to the typed row:
      the emitter refuses it there, and a boxed row built typed
      (`Array.new(n) { Array.new(m, 0) }`) would store it into a widened
      copy. On a local the row was written to, the local widened to a copy
      and the store was lost. */
-  if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local) {
+  if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local && row != TY_STR_ARRAY) {
     /* (a pushed nil widens the local instead, to a copy the push went into) */
     for (int k = 0; is_push_alias(cn) && k < an; k++) if (nt_kind(nt, av[k]) == NK_NilNode) return 0;
     return 1;
@@ -1376,7 +1375,7 @@ static void oa_row_use(Compiler *c, OaCtx *ctx, int S, int rd) {
   if (c->an_main) c->an_main->walk_row_kept.n = 0;
   if (!walk_row_written_kept(c, rd, NULL, TY_INT_ARRAY, 0, 0)) sl[S].row_mut |= 1;
   if (!walk_row_written_kept(c, rd, NULL, TY_FLOAT_ARRAY, 0, 0)) sl[S].row_mut |= 2;
-  if (!walk_row_written_kept(c, rd, NULL, TY_STR_ARRAY, 0, 0)) sl[S].row_mut |= 16;
+  if (!walk_row_read_kept(c, rd, NULL, TY_STR_ARRAY, 0, 0)) sl[S].row_mut |= 16;
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != rd) {
     if (!oa_is_walk_disc(c, ctx, rd)) sl[S].row_escape = 1;
     return;
@@ -5522,7 +5521,7 @@ void an_unread_returns(Compiler *c) {
   free(byc); free(byd); free(opn); free(open); free(r.rel); free(r.rlist);
 }
 
-/* A table an `Array[Array[Integer]]` / `Array[Array[Float]]` seed decided
+/* A table whose row kind comes from a nested Array seed
    builds its empty rows at the seed's kind (narrow_object_arrays, #4484),
    but an element of a `[[], []]` literal may already want a poly array:
    widen_nested_literals takes it boxed when a push into the row comes
@@ -8620,6 +8619,23 @@ static OaSlots oa_candidates(Compiler *c) {
   return slots;
 }
 
+/* A boxed table can still contain typed String arrays. When a walk can
+   change the element kind, widen a fresh row (such as split's result)
+   as the map places it in the table, before any alias can see it. */
+static void oa_widen_string_rows(Compiler *c, const OAS *root) {
+  const NodeTable *nt = c->nt;
+  for (const OaInput *e = root->sources; e; e = e->next) {
+    int src = e->node;
+    if (nt_kind(nt, src) != NK_CallNode || !is_map_alias(nt_str(nt, src, "name"))) continue;
+    int blk = nt_ref(nt, src, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int body = nt_ref(nt, blk, "body"), n = 0;
+    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    if (bb && n && infer_type(c, bb[n - 1]) == TY_STR_ARRAY)
+      widen_boxed_arrays_of(c, bb[n - 1]);
+  }
+}
+
 /* All unions and input appends are complete. Link the now-stable entries
    to their final roots in recording order. No slot has to search other
    components for its rows, builders or seed. */
@@ -8682,8 +8698,10 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
   for (int i = 0; i < n; i++)
     if (oa_uf_find(sl, i) == i && ((sl[i].cls == OA_CLS_IA && (sl[i].row_mut & (sl[i].seeded ? 1 : 5))) ||
                                    (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & (sl[i].seeded ? 2 : 10))) ||
-                                   (sl[i].cls == OA_CLS_SA && (sl[i].row_mut & 16))))
+                                   (sl[i].cls == OA_CLS_SA && (sl[i].row_mut & 16)))) {
+      if (sl[i].cls == OA_CLS_SA) oa_widen_string_rows(c, &sl[i]);
       sl[i].alive = 0;
+    }
   /* a nested scalar table at a method's branch tail is handed on boxed by reference (#4486); any other
      narrowed Array there would meet a boxed or general Array return */
   for (int i = 0; i < n; i++)

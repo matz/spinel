@@ -2019,6 +2019,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
     snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
     int idx = comp_ivar_intern(&c->classes[cur_ci], ivn, IVS_INST);
     c->classes[cur_ci].ivar_oa_seed[idx] = nreq ? nreq : oac + 1;
+    if (nreq) class_record_rbs_ivar(&c->classes[cur_ci], ivn, TY_POLY, TY_POLY_ARRAY, 0);
     /* `@t = []` under a nested seed: the empty literal's default kind is
        the int array, which would type the ivar as one and keep it out of
        the narrowing pass altogether. The seed says the literal is the
@@ -3929,8 +3930,12 @@ static void check_param_reassign_contradictions(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     if (!nm || v < 0 || !sc || sc->def_node < 0) continue;
     LocalVar *lv = scope_local(sc, nm);
-    if (!lv || !lv->is_param || !lv->rbs_seeded) continue;
+    if (!lv || !lv->is_param) continue;
     TyKind slot = lv->rbs_type != TY_UNKNOWN ? lv->rbs_type : lv->type;
+    if (!lv->rbs_seeded) {
+      if (lv->rbs_parsed_type != TY_POLY_ARRAY) continue;
+      slot = lv->rbs_parsed_type;
+    }
     for (int d = 0; d < 32; d++) {
       NodeKind vk = nt_kind(nt, v);
       if (vk != NK_InstanceVariableWriteNode && vk != NK_LocalVariableWriteNode &&

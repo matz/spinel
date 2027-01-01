@@ -25909,6 +25909,16 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
      * pushed onto @q reaches C when @q.shift does */
     int owner=name ? comp_ivar_owner(c,v) : -1;
     if(owner>=0) {
+      /* A row handed to C must stay the same mutable Array. Keep the
+         nested declaration, but stop rebuilding its rows as typed arrays. */
+      ClassInfo *cl = &c->classes[owner];
+      int iv = comp_ivar_index(cl, name);
+      if (iv >= 0 && cl->ivar_oa_seed[iv] < 0 && !class_ivar_pinned(cl, name) &&
+          (cl->ivar_types[iv] == TY_POLY_ARRAY || ty_is_row_table(cl->ivar_types[iv]))) {
+        ivar_set_type(cl, iv, TY_POLY_ARRAY);
+        class_pin_ivar(cl, name);
+        changed = 1;
+      }
       int count=0;int *values=cext_ivar_container_stores(c,name,owner,&count);
       for(int j=0;j<count;j++)changed|=cext_widen_containers(c,values[j],seen);
       free(values);

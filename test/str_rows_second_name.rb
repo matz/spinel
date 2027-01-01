@@ -58,3 +58,41 @@ map_strings
 push_nil
 push_strings
 empty_rows
+
+# A split row can take an Integer, both through the walk and by index.
+def change_in_walk
+  rs = ["x:3", "y:4"].map { |s| s.split(":") }
+  rs.each { |r| r[1] = r[1].to_i }
+  p rs
+end
+def direct_store
+  rs = ["x:3", "y:4"].map { |s| s.split(":") }
+  rs[0][1] = 7
+  p rs
+end
+change_in_walk
+direct_store
+
+# The block can return either an Integer or the String it received.
+def mixed_map
+  rs = ["a:b"].map { |line| line.split(":") }
+  rs.each { |r| r.map! { |s| s == "a" ? 1 : s } }
+  p rs
+end
+
+def mixed_collect
+  rs = ["a:b"].map { |line| line.split(":") }
+  rs.each { |r| r.collect! { |s| s == "b" ? 2 : s } }
+  p rs
+end
+
+mixed_map
+mixed_collect
+
+def mixed_store
+  rs = ["a:b"].map { |line| line.split(":") }
+  rs.each { |r| r[1] = r[0] == "a" ? 1 : r[1] }
+  p rs
+end
+
+mixed_store

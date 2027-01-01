@@ -347,7 +347,10 @@ r = @columns[i]
 @columns[0], @columns[1] = @columns[1], @columns[0]
 ```
 
-For method parameters and returns, `--strict-rbs` checks that the value is
+A row that can reach a C extension stays boxed so the extension can
+mutate it in place.
+
+For method parameters, returns and instance variables, `--strict-rbs` checks that the value is
 an Array. Inference still chooses the layout. The check does not inspect
 individual rows or their elements.
 

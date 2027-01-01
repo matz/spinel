@@ -7214,7 +7214,7 @@ static int mark_block_param_arrays(Compiler *c) {
 
 /* `[[1, 2], [3]].each { |a, b| }`: a literal table whose row is shorter
    than the block's parameters (or is no literal row) leaves the
-   parameters past it nil. A table of Integer or Float rows built any
+   parameters past it nil. A table of typed rows built any
    other way can hold a row of any length, or a nil row. */
 static int nullable_table_row_params(Compiler *c) {
   const NodeTable *nt = c->nt;

@@ -6629,6 +6629,107 @@ static void ef_collect(const NodeTable *nt, int node, const char *dname,
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) ef_collect(nt, _ch, dname, stmts, idx, nout, cap); }
 }
 
+/* The class, module or `class << self` whose body def d is written in (`private def m` stands where its call does) */
+static int def_enclosing(const NodeTable *nt, const int *par, int d) {
+  if (par[d] >= 0 && nt_kind(nt, par[d]) == NK_ArgumentsNode) d = par[par[d]];
+  int body = d >= 0 ? par[d] : -1;
+  return body >= 0 ? par[body] : -1;
+}
+/* Does module `mod` say `extend self` in its body? */
+static int module_extends_self(const NodeTable *nt, int mod) {
+  int body = nt_ref(nt, mod, "body"), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) != NK_CallNode || nt_ref(nt, st[i], "receiver") >= 0 || !sp_streq(nt_str(nt, st[i], "name"), "extend")) continue;
+    int ac = 0; const int *av = nt_call_args(nt, st[i], &ac);
+    if (ac == 1 && nt_kind(nt, av[0]) == NK_SelfNode) return 1;
+  }
+  return 0;
+}
+/* The method whose self call `id` is written in, when that self is a class or module; -1 for none. (A block may be run
+   on another self.) */
+static int class_self_def(const NodeTable *nt, const int *par, int id) {
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return -1;
+    d = par[d];
+  }
+  if (d < 0) return -1;
+  int recv = nt_ref(nt, d, "receiver"), encl = def_enclosing(nt, par, d);
+  if (recv >= 0) return nt_kind(nt, recv) == NK_SelfNode ? d : -1;
+  if (encl < 0) return -1;
+  if (nt_kind(nt, encl) == NK_SingletonClassNode) return d;
+  return nt_kind(nt, encl) == NK_ModuleNode && module_extends_self(nt, encl) ? d : -1;
+}
+/* Is constant read `r` a class or module of the program with a class method m written in its body? */
+static int const_class_defines(const NodeTable *nt, const int *par, int r, const char *m) {
+  const char *cn = nt_str(nt, r, "name");
+  if (!cn) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(nt, w, "name"), cn)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), m)) continue;
+    int recv = nt_ref(nt, d, "receiver"), encl = def_enclosing(nt, par, d);
+    if (encl < 0 || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) continue;
+    if (recv < 0) {
+      if (nt_kind(nt, encl) == NK_SingletonClassNode) encl = par[encl] >= 0 ? par[par[encl]] : -1;
+      else if (nt_kind(nt, encl) != NK_ModuleNode || !module_extends_self(nt, encl)) continue;
+    }
+    if (encl < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, encl))) continue;
+    const char *dn = class_def_bare_name(nt, encl);
+    if (dn && sp_streq(dn, cn)) return 1;
+  }
+  return 0;
+}
+/* `to_enum(:m, a)` on a class or module, in a method of its own or on its name (`Registry.to_enum(:m)`), that
+   desugar_enum_for_with_args_at left: a class has no generator helper, so it becomes
+     Enumerator.new { |__ey| self.m(a) { |*__ev| __ey.yield(*__ev) } } */
+static int desugar_class_to_enum(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, *par = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || nt_int(nt, id, "te_written", 0) || nt_safe_nav(nt, id)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    int on_self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    if (!on_self && nt_kind(nt, recv) != NK_ConstantReadNode) continue;
+    if (!par) par = an_parent_map(nt);
+    if (!par) break;
+    int def = on_self ? class_self_def(nt, par, id) : -1;
+    if (on_self && def < 0) continue;
+    int size = te_size_block(nt, id), ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    const char *m = ac == 0 ? "each" : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                    def >= 0 && te_method_name_read(nt, av[0]) ? nt_str(nt, def, "name") : NULL;
+    if (!m || (!on_self && !const_class_defines(nt, par, recv, m))) continue;
+    char *mname = sp_xstrdup(m);
+    int line = nt_int(nt, id, "node_line", 0), base = nt->count;
+    int walked = on_self ? nt_new_node(nt, "SelfNode") : nt_clone_subtree(nt, recv);
+    int en = own_enum_rewrite(nt, id, mname, walked, size);
+    if (en >= 0) {
+      nt_node_set_int(nt, id, "te_size", 0);
+      /* (it inspects as the call: `#<Enumerator: Registry:each>`, `#<Enumerator: Registry:pairs(1)>`, by the values the
+         walk passes) */
+      int wb = nt_ref(nt, nt_ref(nt, en, "block"), "body"), wn = 0;
+      const int *ws = nt_arr(nt, wb, "body", &wn);
+      int an = 0; const int *wa = wn > 0 ? nt_call_args(nt, ws[wn - 1], &an) : NULL;
+      int *shown = sp_xmalloc(sizeof *shown * (size_t)(an + 1));
+      for (int j = 0; j < an; j++) {
+        wa = nt_call_args(nt, nt_arr(nt, wb, "body", &wn)[wn - 1], &an);
+        shown[j] = nt_clone_subtree(nt, wa[j]);
+      }
+      te_enum_shows_call(nt, en, mname, shown, an);
+      free(shown);
+      if (!on_self) nt_node_set_ref(nt, en, "ene_insp_src", nt_clone_subtree(nt, recv));
+      for (int j = base; j < nt->count; j++) if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+      changed = 1;
+    }
+    free(mname);
+  }
+  free(par);
+  return changed;
+}
+
 /* `return enum_for(__method__, a, *rest) unless block_given?` in a method m
    that takes arguments, or in a class method (ruby/rdoc's
    RDoc::RI::Paths.each). The generator helper desugar_to_enum retargets to
@@ -6655,11 +6756,8 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
   ef_collect(nt, nt_ref(nt, def, "body"), dn, stmts, sidx, &nfound, 8);
   if (nfound == 0) return 0;
   char *dname = sp_xstrdup(dn);   /* survives nt_new_node reallocs */
-  const int *par = lower_parents(c, lc);
-  int at = def;   /* (`private def m` stands where its call does) */
-  if (par[at] >= 0 && nt_kind(nt, par[at]) == NK_ArgumentsNode) at = par[par[at]];
-  int body = at >= 0 ? par[at] : -1, sg = body >= 0 ? par[body] : -1;
-  int in_sclass = !singleton && sg >= 0 && nt_kind(nt, sg) == NK_SingletonClassNode;
+  int encl = def_enclosing(nt, lower_parents(c, lc), def);
+  int in_sclass = !singleton && encl >= 0 && nt_kind(nt, encl) == NK_SingletonClassNode;
   singleton |= in_sclass;
   for (int k = 0; k < nfound; k++) {
     int sn = 0; const int *sbody = nt_arr(nt, stmts[k], "body", &sn);
@@ -37998,6 +38096,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_BLOCK_DESTRUCTURE_PARAMS);   /* |a,(b,c),d| -> flat param + `b,c = __destr` */
   lower_run(c, &lc, LW_FOR_NONLOCAL_INDEX);         /* for $g in xs -> for __for in xs; $g = __for */
   lower_run(c, &lc, LW_ENUM_FOR_WITH_ARGS);         /* return enum_for(__method__, a) unless block_given? -> Enumerator.new { m(a) { } } */
+  AN_STEP_V("desugar_class_to_enum", desugar_class_to_enum(c));   /* Registry.to_enum(:m) -> Enumerator.new { Registry.m { } } */
   lower_run(c, &lc, LW_ENUMERATOR_PRODUCE);         /* Enumerator.produce -> fiber generator */
   lower_run(c, &lc, LW_PARAM_DEFAULT_ASSIGNS_LOCAL); /* def m(p = (x = e)) reading x -> sentinel + callee guard */
   lower_run(c, &lc, LW_RECURSIVE_PARAM_DEFAULTS);   /* def m(x, y = m(..)) -> default helper method */

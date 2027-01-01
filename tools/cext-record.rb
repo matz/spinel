@@ -266,7 +266,7 @@ module CextRecord
 
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
-    names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
+    names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; interned = false; spread = false
     paths = []; host_open = []
     constructors = []
     tokens.each_with_index do |t, i|
@@ -291,6 +291,11 @@ module CextRecord
         constructors << count
       when "rb_intern", "rb_intern2"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_intern2" ? 2 : 1)
+        # An ID made of a name the C code has at run time is a computed one, as SYM2ID's is.
+        unless !args[0].empty? && args[0].all? { |a| a.start_with?('"') } && (t == "rb_intern" || args[1].length == 1 && args[1][0] =~ /\A[0-9]+\z/)
+          computed = true; interned = true
+          next
+        end
         value = c_string(args[0], t)
         if t == "rb_intern2"
           size = args[1]
@@ -378,9 +383,102 @@ module CextRecord
     end
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
-      "operator_ids" => (true if tokens.any? { |token| operator_id(token) }),
+      "computed_interns" => (true if interned), "operator_ids" => (true if tokens.any? { |token| operator_id(token) }),
       "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?),
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
+  end
+
+  # Is the expression a literal name's ID, rb_intern("@x") or rb_intern2("@x", 2), as scan reads one?
+  def literal_id?(tokens)
+    tokens = tokens[1...-1] while tokens[0] == "(" && arguments(tokens, 1) == [[tokens[1...-1]], tokens.length - 1]
+    return false unless %w[rb_intern rb_intern2].include?(tokens[0]) && tokens[1] == "("
+    args, close = arguments(tokens, 2)
+    close == tokens.length - 1 && args.length == (tokens[0] == "rb_intern2" ? 2 : 1) && !args[0].empty? &&
+      args[0].all? { |a| a.start_with?('"') } &&
+      (args.length == 1 || args[1].length == 1 && args[1][0].match?(/\A[0-9]+\z/))
+  end
+
+  # The variable tokens[..last] ends with, `id`, `s->id` or either in parentheses (RUBY_CONST_ID's `(id) = `,
+  # `ID (id) = `), past a declaration's attributes (`ID id __attribute__((unused)) = `), or nil. Any other target in
+  # parentheses (`_Generic(0, int: id, default: n) = `) may be each variable it names: these go to open
+  def assigned_name(tokens, last, open)
+    while last > 0 && tokens[last] == ")"
+      first = last; depth = 0
+      last.downto(0) do |i|
+        depth += {")" => 1, "(" => -1}.fetch(tokens[i], 0)
+        first = i
+        break if depth == 0
+      end
+      unless first > 0 && %w[__attribute__ __attribute __asm__ __asm asm].include?(tokens[first-1])
+        inner = tokens[first..last].reject { |t| ["(", ")"].include?(t) }
+        return inner.last if inner.length.odd? && inner.each_with_index.all? { |t, i| i.odd? ? t == "." : t =~ /\A[A-Za-z_]/ }
+        open.concat(inner.grep(/\A[A-Za-z_]/))
+        return nil
+      end
+      last = first - 2
+    end
+    last >= 0 && tokens[last] =~ /\A[A-Za-z_]/ ? tokens[last] : nil
+  end
+
+  # The expression an assignment at tokens[start] gives, to the `;`, `,` or `)` that ends it
+  def assigned_value(tokens, start)
+    depth = 0
+    (start...tokens.length).each do |i|
+      t = tokens[i]
+      return tokens[start...i] if depth == 0 && [";", ",", ")", "}"].include?(t)
+      depth += 1 if ["(", "[", "{"].include?(t)
+      depth -= 1 if [")", "]", "}"].include?(t)
+    end
+    tokens[start..]
+  end
+
+  # The IDs the ivar and constant calls take, by variable: [[used, "" for any other expression], [assigned a literal name],
+  # [assigned, passed or declared as a parameter anything else]]. An ivar or a constant is reached through the stub of its literal name.
+  # A struct's member is any other expression: a copy or an initializer of the struct assigns it without its name.
+  def stub_ids(text)
+    tokens = source_only(text).scan(/&&|\+\+|--|->|#{TOKEN}/).map { |t| t == "->" ? "." : t }
+    used = []; literal = []; open = []
+    identifier = /\A[A-Za-z_]/
+    tokens.each_with_index do |t, i|
+      if %w[rb_ivar_get rb_ivar_set rb_const_get rb_const_get_at].include?(t) && tokens[i+1] == "("
+        id = arguments(tokens, i+2)[0][1] || []
+        next if literal_id?(id)
+        used << (id.length == 1 && id[0] =~ identifier ? id[0] : "")
+      elsif t == "&"
+        i += 1 while tokens[i+1] == "("
+        open << tokens[i+1] if tokens[i+1] =~ identifier
+      elsif t == "=" && i > 0 && tokens[i+1] != "=" && (name = assigned_name(tokens, i-1, open))
+        value = assigned_value(tokens, i+1)
+        next if value == ["0"]
+        (literal_id?(value) ? literal : open) << name
+      elsif t == "=" && i > 1 && (%w[+ - * / % & | ^].include?(tokens[i-1]) || %w[<< >>].include?(tokens[i-2, 2].join))
+        name = assigned_name(tokens, i - (%w[< >].include?(tokens[i-1]) ? 3 : 2), open) and open << name
+      elsif %w[++ --].include?(t)
+        open.concat([i > 0 ? assigned_name(tokens, i-1, open) : nil, tokens[i+1..].find { |n| n != "(" }].grep(identifier))
+      end
+    end
+    [used.uniq, literal.uniq, (open + parameter_names(tokens)).uniq]
+  end
+
+  # Every name a parameter list may declare, which holds what a caller gives, however the list is spelled: outside a
+  # body each one in parentheses (`f(ID id __attribute__((unused)))`, `f(ID (id))`, `f(id) ID id;`), and in a body
+  # those of a `(...) {` that no statement heads, a nested function's or a block's. A `sizeof(id)` declares nothing
+  def parameter_names(tokens)
+    names = []; groups = []; braces = 0; last = nil
+    tokens.each_with_index do |t, i|
+      case t
+      when "(" then groups << i
+      when ")" then last = [groups.pop || 0, i]
+      when "{"
+        if braces > 0 && last && last[1] == i - 1 && !%w[if for while switch].include?(tokens[last[0]-1])
+          names.concat(tokens[last[0]..last[1]].grep(/\A[A-Za-z_]/))
+        end
+        braces += 1
+      when "}" then braces -= 1 if braces > 0
+      when /\A[A-Za-z_]/ then names << t if braces == 0 && !groups.empty? && !%w[sizeof _Alignof __alignof__].include?(tokens[groups.last-1])
+      end
+    end
+    names
   end
 
   def write_atomic(path, bytes)
@@ -578,8 +676,8 @@ module CextRecord
     Dir.mktmpdir("spinel-cext-record-") do |dir|
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
-      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
-      paths = []; host_open = []; operators = false
+      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; computed_interns = false; spread_sends = false; constructors = []; callable = []
+      paths = []; host_open = []; ids_used = []; ids_literal = []; ids_open = []; cxx_ids = false; operators = false
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -605,12 +703,21 @@ module CextRecord
         ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
+        computed_interns ||= bridge["computed_interns"]
+        used, literal, open = stub_ids(preprocessed)
+        # (in C++ a call, or a reference to it, may assign any variable unseen)
+        cxx_ids ||= cxx?(source)
+        ids_used.concat(used); ids_literal.concat(literal); ids_open.concat(open)
         operators ||= bridge["operator_ids"]
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
         command(*compile, "-c", source, "-o", obj)
         objects << obj
+      end
+      # An ivar or a constant has a stub by its literal name alone, so a name interned at run time must not get to one.
+      if computed_interns && !(ids_used - (cxx_ids ? [] : ids_literal - ids_open)).empty?
+        raise Refusal, "rb_ivar_get/rb_ivar_set/rb_const_get: beside a computed rb_intern the ID must be a literal one, or in C a variable only literal ones are assigned to"
       end
       rec = File.join(dir, "recorder.o")
       command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)

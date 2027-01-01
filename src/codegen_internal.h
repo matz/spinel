@@ -943,6 +943,11 @@ typedef struct {
 void inline_block_ctx_save(InlineBlockCtx *s);
 void inline_block_ctx_restore(const InlineBlockCtx *s);
 void inline_block_brk_bind(int forwarded);
+/* The caller's frame around the block a `&blk` handed on, where a builtin's emitter splices it (codegen_iter.c) */
+typedef struct { int on, ytgt_cur, hid; CgEmitState cg; RenHide ren; } FwdBlockFrame;
+FwdBlockFrame fwd_block_enter(Compiler *c, int call, int blk);
+void fwd_block_leave(FwdBlockFrame *f);
+const char *fwd_block_local(Compiler *c, int call, int blk, const char *nm);
 
 void block_ret_home_leave(int block, BlockRetHome old);
 /* Name of the `&block` parameter of the method currently being inlined, so

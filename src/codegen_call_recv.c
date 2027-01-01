@@ -1252,7 +1252,7 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
     int ta = ++g_tmp;
     buf_printf(b, "lv_%s = ({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, ",
-               rename_local(rn), ta, ta, ta);
+               fwd_block_local(c, id, blk, rn), ta, ta, ta);
     emit_boxed_text(c, kt, ktn, b);
     buf_printf(b, "); _t%d; }); ", ta);
     return;
@@ -1265,7 +1265,7 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
   Buf kref; memset(&kref, 0, sizeof kref);
   if (flv && flv->type == TY_POLY && kt != TY_POLY) {
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
-    buf_printf(b, "lv_%s = ", rename_local(fp0));
+    buf_printf(b, "lv_%s = ", fwd_block_local(c, id, blk, fp0));
     /* the String asked for is the key the block is handed
        (`fetch(s) { |k| k << x }` changes s): its handle, boxed */
     if (kt == TY_STRING && fac >= 1 && strbuf_var_handle(c, fav[0], &kref))
@@ -1278,24 +1278,24 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
      around a key that is a String of its own */
   else if (flv && repr_of_slot(c, flv).handle && kt == TY_STRING) {
     if (fac >= 1 && strbuf_slot_text(c, fav[0], &kref))
-      buf_printf(b, "lv_%s = %s; ", rename_local(fp0), kref.p);
-    else buf_printf(b, "lv_%s = sp_String_new_shared(_t%d); ", rename_local(fp0), tk);
+      buf_printf(b, "lv_%s = %s; ", fwd_block_local(c, id, blk, fp0), kref.p);
+    else buf_printf(b, "lv_%s = sp_String_new_shared(_t%d); ", fwd_block_local(c, id, blk, fp0), tk);
   }
   else if (own && kt == TY_POLY && fetch_blk_param_is_key(c, id, blk, own, fp0)) {
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
     Repr or = repr_of_slot(c, own);
-    buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
+    buf_printf(b, "lv_%s = ", fwd_block_local(c, id, blk, fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
   }
   /* a boxed key into a parameter of a type of its own: unboxed to it */
   else if (own && kt == TY_POLY && repr_of_slot(c, own).as_ty != TY_POLY && repr_of_slot(c, own).as_ty != TY_UNKNOWN) {
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
     Repr or = repr_of_slot(c, own);
-    buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
+    buf_printf(b, "lv_%s = ", fwd_block_local(c, id, blk, fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
   }
   /* (an Integer or Float key into a parameter that holds its nil beside it, one the block writes nil: lifted) */
   else if (flv && slot_is_oint(flv) && oint_kind(kt) && flv->type == kt)
-    buf_printf(b, "lv_%s = %s(_t%d); ", rename_local(fp0), oint_of(kt), tk);
-  else buf_printf(b, "lv_%s = _t%d; ", rename_local(fp0), tk);
+    buf_printf(b, "lv_%s = %s(_t%d); ", fwd_block_local(c, id, blk, fp0), oint_of(kt), tk);
+  else buf_printf(b, "lv_%s = _t%d; ", fwd_block_local(c, id, blk, fp0), tk);
   free(kref.p);
 }
 
@@ -1310,13 +1310,13 @@ void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b) {
 }
 /* A fetch or delete block receives the original key: the boxed key as given
    (tb), else the Integer-or-nil key, each in the parameter's form */
-static void emit_hash_blk_okey_param(Compiler *c, int blk, int tb, int tk, Buf *b) {
+static void emit_hash_blk_okey_param(Compiler *c, int id, int blk, int tb, int tk, Buf *b) {
   const char *fp0 = block_param_name(c, blk, 0);
   if (!fp0) return;
   Scope *fbs = comp_scope_of(c, blk);
   LocalVar *flv = fbs ? scope_local(fbs, fp0) : NULL;
   int poly = flv && flv->type == TY_POLY, o = flv && slot_is_oint(flv);
-  buf_printf(b, "lv_%s = ", rename_local(fp0));
+  buf_printf(b, "lv_%s = ", fwd_block_local(c, id, blk, fp0));
   if (tb >= 0) {
     if (poly) buf_printf(b, "_t%d; ", tb);
     else if (o) buf_printf(b, "%s(_t%d); ", oint_unbox(TY_INT), tb);
@@ -2138,11 +2138,13 @@ static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const 
   else if (blk >= 0) {
     buf_puts(b, " ({ ");
     emit_fetch_blk_param(c, id, blk, TY_INT, ti, b);
+    FwdBlockFrame ff = fwd_block_enter(c, id, blk);
     emit_fallback_kw_binds(c, blk, b);
     /* The value with its setup, after the parameter is bound: left in
        g_pre the setup ran ahead of the whole call, on the nil the
        parameter starts as. */
     emit_blk_value_as(c, blk, TY_POLY, 0, b);
+    fwd_block_leave(&ff);
     buf_puts(b, "; }); })");
   }
   else {
@@ -3072,11 +3074,13 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
        (original) index to the block; its value is the result */
     buf_puts(b, " ({ ");
     emit_fetch_blk_param(c, id, blk, TY_INT, ti, b);
+    FwdBlockFrame ff = fwd_block_enter(c, id, blk);
     emit_fallback_kw_binds(c, blk, b);
     /* the value with its setup after the parameter is bound, as above */
     int one_b = !boxed && !fo && et == TY_STRING;
     if (fo) emit_blk_value_as_o(c, blk, et, b);
     else emit_blk_value_as(c, blk, boxed ? TY_POLY : et, one_b && hraw, b);
+    fwd_block_leave(&ff);
     buf_puts(b, "; }); })");
   }
   else if (fwd_proc) {
@@ -8058,12 +8062,14 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
   }
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d) : ", hn, ks, th, tk);
   Buf fbind; memset(&fbind, 0, sizeof fbind);
-  if (okf) emit_hash_blk_okey_param(c, blk, tb, tk, &fbind);
+  if (okf) emit_hash_blk_okey_param(c, id, blk, tb, tk, &fbind);
   else emit_fetch_blk_param(c, id, blk, ty_hash_key(rt), tk, &fbind);  /* fetch yields the key */
+  FwdBlockFrame ff = fwd_block_enter(c, id, blk);
   g_fallback_oint = fvo_tail;
   emit_fallback_block_value(c, blk, fbind.p, (vt == TY_POLY || mismatch) && bvt != TY_POLY,
                             (vt == TY_POLY || mismatch) ? TY_POLY : vt, b);
   g_fallback_oint = 0;
+  fwd_block_leave(&ff);
   view_unbind(saved);
   free(fbind.p);
   buf_puts(b, fvo ? "); })" : "; })");
@@ -8208,7 +8214,7 @@ static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int bl
   }
   buf_printf(b, "; sp_%sHash_delete%s(_t%d, _t%d); }\nelse {", hn, suffix, th, tk);
   Buf dbind; memset(&dbind, 0, sizeof dbind);
-  if (*suffix) emit_hash_blk_okey_param(c, block, tb, tk, &dbind);
+  if (*suffix) emit_hash_blk_okey_param(c, id, block, tb, tk, &dbind);
   else emit_fetch_blk_param(c, id, block, ty_hash_key(rt), tk, &dbind);   /* (the key, as fetch's block is handed it) */
   buf_printf(b, " _t%d = ", tvv);
   emit_fallback_block_value(c, block, dbind.p, 1, TY_POLY, b);

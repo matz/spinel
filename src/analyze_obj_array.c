@@ -155,16 +155,18 @@ static int oa_builtin_part_named(Compiler *c, int node, const ClsSet *s) {
    -1 where the facts leave it open (it may be a builtin value as well). */
 static int oa_boxed_class_of(Compiler *c, int node) {
   const ClsSet *s = cls_fact_node(c, node);
-  if (!s || s->all || s->os) return -1;
+  if (!s || s->all) return -1;
   int builtin = s->bv || cls_bk_any(s);
-  if (s->n == 0) return builtin ? -2 : -1;
+  if (s->n == 0) return s->os ? -1 : builtin ? -2 : -1;
   /* Several classes of the program, or a Class object, can never be the
      one class of a pointer array, whatever builtin the value may also be:
      left neutral, a box that may be a builtin as well as an Ok or an Ng
      let a push of Skip narrow the array to Skip, and the Ok and the Ng
-     pushed into it were read as Skips. */
+     pushed into it were read as Skips. So too where it may be an OpenStruct
+     besides, as what a send by a run-time name answers may be. */
   int k = cls_set_next(s, -1);
   if (s->n != 1 || k >= c->nclasses) return -2;
+  if (s->os) return -1;
   /* (a builtin part that names its classes is a value seen on some path, `n == 1 ? 9 : self`: the pointer array held it
      as nil. One of any builtin class is a walk with no answer, and no evidence.) */
   if (builtin) return oa_builtin_part_named(c, node, s) ? -2 : -1;

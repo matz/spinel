@@ -955,7 +955,7 @@ static int walk_row_store_fits(Compiler *c, int v, TyKind et) {
 }
 static int walk_row_param_kept(Compiler *c, int s, const char *nm, TyKind row, int depth, int local);
 static int walk_row_variable_kept(Compiler *c, int w, TyKind row, int depth);
-static int walk_row_answers_kept(Compiler *c, const char *mn, int any_args, TyKind row, int depth);
+static int walk_row_answers_kept(Compiler *c, int ms, const char *mn, int any_args, TyKind row, int depth);
 /* A read r yielded by a method of the program (an Enumerable method a
    builtin defines in Ruby, `yield x, i` in each_with_index): the row goes
    to the block of each call of that method, whose parameter at the same
@@ -1123,7 +1123,7 @@ static int walk_row_written_kept(Compiler *c, int n, const char *nm, TyKind row,
     }
     /* a method's value: what its calls do with it */
     for (int i = 0; i < ln; i++)
-      if (lv[i] == n && (depth >= 4 || !walk_row_answers_kept(c, c->scopes[ms].name, 1, row, depth))) return 0;
+      if (lv[i] == n && (depth >= 4 || !walk_row_answers_kept(c, ms, c->scopes[ms].name, 1, row, depth))) return 0;
     int p = par && n < nt->count ? par[n] : -1;
     if (p >= 0 && nt_ref(nt, p, "value") == n && !walk_row_variable_kept(c, p, row, depth)) return 0;
     n = p >= 0 && walk_row_value_of(nt, n, p) ? p : -1;
@@ -1147,19 +1147,37 @@ static int walk_row_same_family(const Compiler *c, int a, int b) {
   for (int k = b, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++) if (k == a) return 1;
   return a == b;
 }
+/* May call id run method ms, by what its receiver is typed? Not an instance method of a class of the program's own on
+   a builtin value (`@rows[i]` beside `def [](i)`), or on an object of a class neither above nor below it. */
+static int walk_row_call_may_run(Compiler *c, int id, int ms) {
+  const Scope *m = &c->scopes[ms];
+  int k = m->class_id, r = nt_ref(c->nt, id, "receiver");
+  if (k < 0 || m->is_cmethod || comp_class_is_module(c, &c->classes[k]) ||
+      is_builtin_reopen(c->classes[k].name) || comp_ary_root(c, k) >= 0) return 1;
+  if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) {
+    int sc = c->nscope[id], own = sc >= 0 ? c->scopes[sc].class_id : -1;
+    return own < 0 || c->scopes[sc].is_cmethod || comp_class_is_module(c, &c->classes[own]) || walk_row_same_family(c, own, k);
+  }
+  TyKind rt = infer_type(c, r);
+  if (ty_is_object(rt)) return walk_row_same_family(c, ty_object_class(rt), k);
+  return ty_is_untyped(rt) || !(ty_is_array(rt) || ty_is_ptr_array(rt) || ty_is_hash(rt) || rt == TY_STRING || rt == TY_INT);
+}
 /* The calls of name mn (any_args: also ones with arguments), each of which may answer the row: what is done to the
-   answer decides */
-static int walk_row_answers_kept(Compiler *c, const char *mn, int any_args, TyKind row, int depth) {
+   answer decides. ms is the method whose value the row is, -1 where the name alone is known (a reader). */
+static int walk_row_answers_kept(Compiler *c, int ms, const char *mn, int any_args, TyKind row, int depth) {
   const NodeTable *nt = c->nt;
   int as = WALK_ROW_ANSWERS + any_args;
-  if (walk_row_kept_has(c, -1, mn, row, as)) return 1;
+  if (walk_row_kept_has(c, ms, mn, row, as)) return 1;
+  /* (put first: a call in the method's own value (`def [](i) = @rows[i]`) asks for these answers again, which add
+     nothing; a call that does not keep the row ends the whole ask) */
+  walk_row_kept_add(c, ms, mn, row, as);
   for (int id = an_calls_named_first(c, mn); id >= 0; id = an_calls_named_next(id)) {
     int an = 0;
     if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), mn)) continue;
     nt_call_args(nt, id, &an);
-    if ((an == 0 || any_args) && !walk_row_read_kept(c, id, NULL, row, depth + 1, 1)) return 0;
+    if ((an == 0 || any_args) && (ms < 0 || walk_row_call_may_run(c, id, ms)) &&
+        !walk_row_read_kept(c, id, NULL, row, depth + 1, 1)) return 0;
   }
-  walk_row_kept_add(c, -1, mn, row, as);
   return 1;
 }
 /* Does the instance, class or global variable or the constant that write w gives the row keep it a typed one? Its
@@ -1192,7 +1210,7 @@ static int walk_row_variable_kept(Compiler *c, int w, TyKind row, int depth) {
     if (same && rk == NK_InstanceVariableReadNode) same = walk_row_same_family(c, own, comp_ivar_owner(c, r));
     if (same && !walk_row_read_kept(c, r, NULL, row, depth + 1, 1)) return 0;
   }
-  if (rk == NK_InstanceVariableReadNode && !walk_row_answers_kept(c, wn + 1, 0, row, depth)) return 0;
+  if (rk == NK_InstanceVariableReadNode && !walk_row_answers_kept(c, -1, wn + 1, 0, row, depth)) return 0;
   walk_row_kept_add(c, own, wn, row, as);
   return 1;
 }

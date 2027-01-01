@@ -95896,9 +95896,42 @@ int desugar_sclass_body_new(Compiler *c) {
   return w.changed;
 }
 
+/* Is every one of the n statements a call that mixes a module in or declares attributes, or parentheses around such? */
+static int all_mixin_or_attr_calls(const NodeTable *nt, const int *st, int n) {
+  static const char *const names[] = { "include", "extend", "prepend", "attr_reader", "attr_writer", "attr_accessor", NULL };
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) == NK_ParenthesesNode) {
+      int in = nt_ref(nt, st[i], "body"), pn = 0;
+      const int *pv = in >= 0 && nt_kind(nt, in) == NK_StatementsNode ? nt_arr(nt, in, "body", &pn) : NULL;
+      if (!all_mixin_or_attr_calls(nt, pv, pn)) return 0;
+    }
+    else if (nt_kind(nt, st[i]) != NK_CallNode || !str_in(nt_str(nt, st[i], "name"), names)) return 0;
+  }
+  return n > 0;
+}
+/* `(b.extend(ClassMethods))` or `(attr_reader :x; include M)` as a statement of body: what the parentheses hold
+   stands there itself, as the passes that look for such a statement read it. The value of the body is the same.
+   (Parentheses around another statement stay: the desugars ahead of this one write some.) */
+static int paren_statements_out(NodeTable *nt, int body) {
+  int bn = 0, changed = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; ) {
+    int in = nt_kind(nt, bb[i]) == NK_ParenthesesNode ? nt_ref(nt, bb[i], "body") : -1, pn = 0;
+    const int *pv = in >= 0 && nt_kind(nt, in) == NK_StatementsNode ? nt_arr(nt, in, "body", &pn) : NULL;
+    if (!all_mixin_or_attr_calls(nt, pv, pn)) { i++; continue; }
+    nt_arr_splice(nt, body, "body", i, 1, pv, pn);
+    bb = nt_arr(nt, body, "body", &bn);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  static const NodeKind bodies[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+  for (int k = 0; k < 3; k++) NT_FOREACH_KIND(nt, bodies[k], d) changed |= paren_statements_out(nt, nt_ref(nt, d, "body"));
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (is_mixin_hook_def_name(nt_str(nt, d, "name"))) changed |= paren_statements_out(nt, nt_ref(nt, d, "body"));
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (is_mixin_hook_def_name(nt_str(nt, d, "name")))
       for (int g = 0; g < 16 && hook_paren_recv_hoist(nt, d); g++) changed = 1;

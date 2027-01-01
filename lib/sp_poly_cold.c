@@ -21897,7 +21897,17 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
   }
   return sp_int_bit_range(n, r.first, sp_range_bit_width(r, r.first));
 }
+/* (CRuby reads a Bignum's field as the begin, the width and their sum, each a
+   signed word, and raises where the sum does not fit: `n[1, 2**63 - 1]`) */
+static void sp_bigint_field_end_check(sp_int start, sp_int len) {
+  if (len >= 0 && start > INTPTR_MAX - len) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+}
+static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len);
 sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
+  sp_bigint_field_end_check(start, len);
+  return sp_bigint_bit_field(n, start, len);
+}
+static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len) {
   SP_GC_ROOT(n);
   /* (a field below bit 0 holds only the zeros a left shift brings in, and 0
      has no set bit; the most negative start has no positive shift, and CRuby
@@ -21917,6 +21927,7 @@ sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
 }
 sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len) {
   if (len <= 0 || len > 63) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range(n, start, len));
+  sp_bigint_field_end_check(start, len);
   uint64_t mask = ((uint64_t)1 << len) - 1, w;
   if (start >= 0) w = sp_bigint_low_u64(sp_bigint_shr(n, (int64_t)start));
   else w = start <= -64 ? 0 : sp_bigint_low_u64(n) << -start;
@@ -21940,6 +21951,8 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
     sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
   }
   if (r.noend || r.last < r.first) return sp_bigint_bit_range(n, r.first, -1);
+  /* (`n[i..i]` reads the one bit i, with no sum to check) */
+  if (r.last == r.first && !r.excl) return sp_bigint_bit_field(n, r.first, 1);
   /* (the width checked before the inclusive end adds 1, which can wrap it) */
   uintptr_t d = (uintptr_t)r.last - (uintptr_t)r.first;
   if (d > (uintptr_t)INTPTR_MAX - (r.excl ? 0 : 1)) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
@@ -21948,7 +21961,7 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
 }
 sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r) {
   /* (the typed int field is a literal Range of a begin and an end, at most 31 bits) */
-  if (r.nobeg || r.noend || r.last < r.first) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range_of(n, r));
+  if (r.nobeg || r.noend || r.last <= r.first) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range_of(n, r));
   return sp_bigint_bit_range_i(n, r.first, (sp_int)((uintptr_t)r.last - (uintptr_t)r.first + (r.excl ? 0 : 1)));
 }
 

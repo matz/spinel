@@ -18409,6 +18409,7 @@ sp_RbVal sp_poly_str_aset_key(sp_RbVal v, sp_RbVal key, sp_RbVal val) { v = sp_a
 }
 
 sp_RbVal sp_poly_slot_set(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val) {
+  SP_GC_ROOT_RBVAL(val);   /* the read may run a default block or a Proc */
   sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
   /* A String inner splices into a FRESH buffer, so the result has to be stored
      back; widen_and_set has no string arm and dropped the write (#4067). */
@@ -18442,6 +18443,7 @@ sp_RbVal sp_poly_arr_set_callers(sp_RbVal v, sp_int idx, sp_RbVal val) {
    caller's values, and a promoted copy stored back into the rest, which is
    the call's own Array, is the same loss. */
 sp_RbVal sp_poly_slot_set_callers(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val) {
+  SP_GC_ROOT_RBVAL(val);   /* the read may run a default block or a Proc */
   sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
   if (inner.tag == SP_TAG_OBJ &&
       (inner.cls_id == SP_BUILTIN_INT_ARRAY || inner.cls_id == SP_BUILTIN_FLT_ARRAY ||

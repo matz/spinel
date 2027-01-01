@@ -11532,7 +11532,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
         nt_name_is(nt, recv, SYM_CLASS)) {
       int robj = nt_ref(nt, recv, "receiver");
       TyKind rrt = robj >= 0 ? infer_type(c, robj) : TY_UNKNOWN;
-      if (ty_is_object(rrt)) {
+      if (ty_is_object(rrt) && !comp_own_class_method_below(c, recv, ty_object_class(rrt))) {
         int cid = ty_object_class(rrt);
         int mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
         if (mi >= 0) {

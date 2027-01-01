@@ -8307,13 +8307,18 @@ SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
   sp_raise_operand_type("exception class/object expected");
 }
 
-/* The message an exception takes from a value: a String's bytes, an object's #to_str ahead of its #to_s (as
-   Kernel#String asks them), any other value's #to_s; none for nil, which leaves the class name. */
+/* The message an exception takes from a value: a String's bytes, an object's or a class's own #to_str ahead of its
+   #to_s (as Kernel#String asks them), any other value's #to_s; none for nil, which leaves the class name. */
 const char *sp_exc_msg_of(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return sp_str_empty;
   if (sp_rbval_is_string(v)) return sp_exc_msg_given(sp_rbval_string_bytes(v));
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = v.tag == SP_TAG_OBJ ? sp_poly_check_str_box(v) : sp_box_nil();
+  if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_str_fn) {
+    int found = 0;
+    sp_RbVal r = sp_class_user_to_str_fn((sp_Class){v.v.i, NULL}, &found);
+    if (found && r.tag != SP_TAG_NIL) { (void)sp_obj_to_str_answer(r, sp_poly_class_name(v)); s = r; }
+  }
   SP_GC_ROOT_RBVAL(s);
   const char *m = s.tag == SP_TAG_NIL ? sp_poly_to_s(v) : sp_rbval_string_bytes(s);
   SP_GC_ROOT_STR(m);
@@ -31681,7 +31686,7 @@ sp_Exception *sp_exc_exception_poly(sp_Exception *e, sp_RbVal m) {
     SP_GC_ROOT(h);
     return (sp_Exception *)sp_exc_attach_msg(sp_exc_exception(e, sp_exc_msg_given(sp_String_cstr(h))), h);
   }
-  return sp_exc_exception(e, sp_exc_msg_given(sp_poly_to_s(m)));
+  return sp_exc_exception(e, sp_exc_msg_of(m));
 }
 
 void *sp_exc_check_cause_val(sp_RbVal v) {

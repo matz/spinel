@@ -22314,6 +22314,8 @@ int desugar_send_block_slots(Compiler *c) {
   return changed;
 }
 
+static int feat_ck_unwrap_literal(Compiler *c, int id, int args);
+
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -22362,6 +22364,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     if (argc < 1 || !argv) continue;
     NodeKind a0_k = nt_kind(nt, argv[0]);
     if (a0_k == NK_SymbolNode || (a0_k == NK_StringNode && !sock)) continue;
+    if (!sock && feat_ck_unwrap_literal(c, id, args)) { changed = 1; continue; }
 
     DsendSite st;
     memset(&st, 0, sizeof st);
@@ -99268,7 +99271,10 @@ static void feat_ck_own_defs(Compiler *c, Buf *t, const char *cks, const char *h
    expanded mixin hook relies on (feat_ck, lr_feat_commit_checks), each in a
    check that raises NotImplementedError where it does:
    `o.instance_variable_set((n = name; if Module === o; raise .. if ..; end; n), v)`,
-   and `(if Module === o; n = [*args][0]; ..; end; o.send(*args))` */
+   and `(if Module === o; n = [*args][0]; ..; end; o.send(*args))`.
+   feat_ck_unwrap_literal, below, takes the first form apart again: it knows
+   each statement written at the top of the parentheses, and leaves a call that
+   holds any other as it is */
 int desugar_feat_name_checks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int made = 0;
@@ -99419,6 +99425,55 @@ buf_puts(&t, ")");
     }
   }
   return made > 0;
+}
+
+/* A send whose name the check holds, and which turns out to be a literal Symbol the check does not stop, as a class
+   macro's parameter does once the macro is expanded: write the literal back, and the other arguments, so the send
+   answers as any send of a literal name does, with method_missing and its errors. The parentheses are
+   `(__featnK = name; __featgK_i = arg; ...; if ... end; __featnK)`. 1 when rewritten */
+static int feat_ck_unwrap_literal(Compiler *c, int id, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
+  if (argc < 1 || nt_kind(nt, argv[0]) != NK_ParenthesesNode) return 0;
+  int body = nt_ref(nt, argv[0], "body"), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n < 3 || nt_kind(nt, st[n - 1]) != NK_LocalVariableReadNode || nt_kind(nt, st[n - 2]) != NK_IfNode) return 0;
+  const char *held = nt_str(nt, st[n - 1], "name");
+  if (!held || strncmp(held, "__featn", 7) || nt_kind(nt, st[0]) != NK_LocalVariableWriteNode ||
+      !sp_streq(nt_str(nt, st[0], "name"), held)) return 0;
+  /* (between them, the arguments evaluated ahead of the name's conversion, each read once after the name) */
+  int read = 0;
+  for (int a = 1; a < argc; a++) {
+    const char *an = nt_kind(nt, argv[a]) == NK_LocalVariableReadNode ? nt_str(nt, argv[a], "name") : NULL;
+    if (!an || strncmp(an, "__featg", 7)) continue;
+    int found = 0;
+    for (int i = 1; i < n - 2 && !found; i++)
+      found = nt_kind(nt, st[i]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, st[i], "name"), an);
+    if (!found) return 0;
+    read++;
+  }
+  if (read != n - 3) return 0;
+  int src = dsend_name_source(c, argv[0]);
+  const char *nm = src >= 0 && nt_kind(nt, src) == NK_SymbolNode ? nt_str(nt, src, "value") : NULL;
+  if (!nm || lr_name_makes_code(nm) || feat_ck_word(nt_str(nt, id, "feat_ck"), nm)) return 0;
+  int lit = nt_clone_subtree(nt, src);
+  if (lit < 0) return 0;
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, lit, id);
+  st = nt_arr(nt, body, "body", &n);   /* (the clone may move the lists) */
+  for (int a = 1; a < argc; a++) {
+    argv = nt_arr(nt, args, "arguments", &argc);
+    const char *an = nt_kind(nt, argv[a]) == NK_LocalVariableReadNode ? nt_str(nt, argv[a], "name") : NULL;
+    if (!an || strncmp(an, "__featg", 7)) continue;
+    for (int i = 1; i < n - 2; i++)
+      if (sp_streq(nt_str(nt, st[i], "name"), an)) {
+        nt_replace_child(nt, args, argv[a], nt_ref(nt, st[i], "value"));
+        break;
+      }
+  }
+  argv = nt_arr(nt, args, "arguments", &argc);
+  nt_replace_child(nt, args, argv[0], lit);
+  return 1;
 }
 
 /* A call of Enumerable#lazy, by its shape */

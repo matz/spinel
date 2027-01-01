@@ -26633,6 +26633,7 @@ int desugar_to_hash_splat(Compiler *c) {
       int base = nt->count, conv = fwd_new_call(nt, -1, "__kw_hash", val);
       if (conv < 0) continue;
       nt_mark_builtin_call(nt, conv);
+      nt_node_set_int(nt, conv, "conv_asked", 1);   /* (no later reader asks the class again: a TypeError here) */
       nt_node_set_ref(nt, id, "value", conv);
       comp_stamp_scope_from(c, base, id);
       changed = 1;

@@ -8,3 +8,6 @@ no implicit conversion of Skipped into Hash
 can't convert Wrong to Hash (Wrong#to_hash gives Integer)
 {k: 3}
 1
+no implicit conversion of Skipped into Hash
+TypeError: no implicit conversion of Skipped into Hash
+3

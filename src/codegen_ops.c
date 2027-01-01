@@ -102,13 +102,14 @@ static const char *int_plain_template(const char *name) {
 /* __kw_hash(x), __blk_conv(x): the Hash a `**` operand x stands for, the
    Proc or nil a `&` operand stands for, converted where it is read (the
    row's runtime function, over x boxed and whether a program class may
-   answer the conversion by method_missing). */
+   answer the conversion by method_missing, which one the call has asked for
+   it, conv_asked, may not). */
 static int emit_op_conv_user_ok(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   buf_printf(b, "%s(", x->op->arg);
   emit_boxed(c, argv[0], b);
-  buf_printf(b, ", %d)", kw_splat_user_may_convert(c));
+  buf_printf(b, ", %d)", !nt_int(c->nt, x->id, "conv_asked", 0) && kw_splat_user_may_convert(c));
   return 1;
 }
 

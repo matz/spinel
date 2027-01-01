@@ -57,3 +57,18 @@ end
 made = 0
 make = -> { made += 1; Conditional.new }
 p rest(**make.call), made
+
+# one that declines to_hash raises for named keywords too, and is not read as no keywords
+def optional(k: 99) = k
+
+begin
+  p optional(**Skipped.new)
+rescue TypeError => e
+  puts e.message
+end
+begin
+  p named(**Skipped.new)
+rescue TypeError, ArgumentError => e
+  puts "#{e.class}: #{e.message}"
+end
+p optional(**Conditional.new)

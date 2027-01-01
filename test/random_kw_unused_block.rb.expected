@@ -32,3 +32,7 @@ to_int
 TypeError: no implicit conversion of Integer into Proc
 NoMethodError: private method 'rand' called for an instance of String
 2
+no implicit conversion of Integer into Proc
+no implicit conversion from nil to integer
+no implicit conversion of Integer into Proc
+1

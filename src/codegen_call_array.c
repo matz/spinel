@@ -2997,7 +2997,7 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
   int held = nt_ref(nt, id, "block") >= 0, tnv = -1, tgv = -1;
   if (argc == 2) {
     tn = ++g_tmp;
-    if (held && nt_kind(nt, argv[0]) != NK_SplatNode && repr_of(c, argv[0]).as_ty != TY_INT) tnv = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    if (held && nt_kind(nt, argv[0]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_IntegerNode) tnv = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
     else { buf_printf(b, "sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b); buf_puts(b, "; "); }
   }
   /* (a generator that is no Random: desugar_random_draws) */

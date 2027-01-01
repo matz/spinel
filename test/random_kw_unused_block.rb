@@ -59,3 +59,13 @@ end
 mixed("bad", 3)
 mixed("bad", nil)
 mixed(Random.new(1), nil)
+# the count may be nil (String#index), and the block is still judged first
+def found(s, b)
+  p [1, 2].sample(s.index("z"), random: Random.new(1), &b).size
+rescue TypeError => e
+  puts e.message
+end
+found("a", 3)
+found("a", nil)
+found("az", 3)
+found("az", nil)

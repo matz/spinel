@@ -2515,7 +2515,7 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
   Repr r0 = repr_of(c, argv[0]);
   TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_as_ty(c, argv[0]);
   int rx = re >= 0 || k0 == TY_REGEX;
-  int sform = argc == 1 && k0 == TY_STRING, rform = argc == 1 && k0 == TY_RANGE;
+  int sform = argc == 1 && k0 != TY_POLY && str_index_is_text(c, argv[0]), rform = argc == 1 && k0 == TY_RANGE;
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   StrMutOp a0, a1;
   str_mut_hold_as(c, x->id, argv, argc, 0, !(rx || sform || rform), rx && argc == 2 && re < 0, &a0, b);

@@ -8,6 +8,7 @@
    this file split. */
 #include "builtin_ops.h"
 #include "analyze_internal.h"
+#include "analyze_reach.h"
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"

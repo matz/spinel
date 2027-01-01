@@ -19953,6 +19953,7 @@ static int nil_eq_only_def(Compiler *c, int ci, int def) {
 
 static int runs_ahead_of_freeze(Compiler *c, int id);
 static int class_body_changes_class(Compiler *c, int ci, int s, int *late);
+static int definer_name_written(const NodeTable *nt, int n);
 /* May argument a of a declaration run something of its own, which CRuby does ahead of the declaration? */
 static int declaration_arg_runs(Compiler *c, int ci, int a) {
   const NodeTable *nt = c->nt;
@@ -20113,6 +20114,13 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          storage for: emitted as a statement, refused there (deferred at it
          under --defer-refusals), not skipped as a declaration that set it */
       if (cn && is_const_set_name(cn) && nt_ref(nt, stmts[k], "receiver") < 0) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      /* (a name with a NUL in it, which no method is registered for, raises there) */
+      if (cn && (is_define_method_name(cn) || is_define_singleton_method_name(cn))) {
+        int argc;
+        const int *args = nt_call_args(nt, stmts[k], &argc);
+        NodeKind ak = argc > 0 ? nt_kind(nt, args[0]) : NK_NONE;
+        if (nt_is_str_or_sym_kind(ak) && !definer_name_written(nt, args[0])) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      }
       int executable = prog_stmt_call_executable(c, stmts[k], ci);
       /* A name self does not answer there, or nothing defines -- no method of any class or module in the
          program, no Module or Object method, no declaration the analysis
@@ -24097,14 +24105,21 @@ static int definer_in_def(Compiler *c, int id) {
   return s && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_DefNode;
 }
 
+/* is name n of a definer written out? Not one with a NUL in it, which no method is registered for (dm_text) */
+static int definer_name_written(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  const char *key = k == NK_SymbolNode ? "value" : k != NK_StringNode ? NULL : nt_str(nt, n, "content") ? "content" : "unescaped";
+  const char *s = key ? nt_str(nt, n, key) : NULL;
+  return key && (!s || nt_str_len(nt, n, key) == strlen(s));
+}
+
 /* may a one-statement loop's define_method be run, to raise (emit_definer_unrun)? One on another receiver, or
    that the walk registered, is left out with its loop */
 static int definer_loop_runs(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver"), argc = 0; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || definer_registered(c, id)) return 0;
-  NodeKind k = nt_kind(nt, argv[0]);
-  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
+  if (definer_name_written(nt, argv[0]) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
   if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && elab_def_scope_of(c, id) > 0))
     return g_cg.self.class_body_id >= 0 || definer_in_def(c, id);
   return nt_is_static_const_ref(nt, recv) && definer_in_def(c, id) && !an_user_method_reaches(c, "define_method", 1);
@@ -24116,8 +24131,7 @@ static int emit_definer_unrun(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1) return 0;
-  NodeKind k = nt_kind(nt, argv[0]);
-  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
+  if (definer_name_written(nt, argv[0]) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
   /* (one at the top level is main's, which has no define_method) */
   if (g_cg.self.class_body_id < 0 && !definer_in_def(c, id)) return 0;
   if (definer_registered(c, id)) return 0;

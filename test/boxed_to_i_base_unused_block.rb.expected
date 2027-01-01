@@ -1,0 +1,63 @@
+"ff"
+"ff"
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+2731
+2731
+2731
+2731
+2731
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+NoMethodError: undefined method 'to_i' for an instance of Array
+NoMethodError: undefined method 'to_i' for an instance of Array
+NoMethodError: undefined method 'to_i' for an instance of Array
+NoMethodError: undefined method 'to_i' for an instance of Array
+NoMethodError: undefined method 'to_i' for an instance of Array
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+NoMethodError: undefined method 'to_i' for an instance of Range
+NoMethodError: undefined method 'to_i' for an instance of Range
+NoMethodError: undefined method 'to_i' for an instance of Range
+NoMethodError: undefined method 'to_i' for an instance of Range
+NoMethodError: undefined method 'to_i' for an instance of Range
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+18
+18
+18
+18
+18
+NoMethodError: undefined method 'count' for an instance of Integer
+1
+TypeError: no implicit conversion of Integer into String
+2
+NoMethodError: undefined method 'count' for nil
+TypeError: can't iterate from Float
+TypeError: no implicit conversion of Integer into String
+10
+10
+ArgumentError: wrong number of arguments (given 1, expected 0)
+base
+18
+base
+ArgumentError: wrong number of arguments (given 1, expected 0)

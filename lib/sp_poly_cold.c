@@ -11097,9 +11097,10 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
   /* A Hash counts its [key, value] pairs, a Range its members and an
      Enumerator its values (sp_enum_items_from), as the typed receivers do;
      each answered 0 before. */
-  if (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE ||
+  if (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
       v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR) {
     SP_GC_ROOT_RBVAL(x);
+    if (v.cls_id == SP_BUILTIN_FLOAT_RANGE && !(((sp_FloatRange *)v.v.p)->omitted & SP_FRANGE_INT_BEGIN)) sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
     sp_PolyArray *items = sp_enum_items_from(v);
     SP_GC_ROOT(items);
     sp_int cnt = 0;
@@ -13085,6 +13086,13 @@ sp_int sp_poly_to_i_meth(sp_RbVal v) { v = sp_arr_res(v);
   /* a Complex is its Complex#to_i, as the typed receiver answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return sp_complex_to_int(*(sp_Complex *)v.v.p);
   return sp_poly_to_i(v);
+}
+
+/* to_i(base) of a value that is no String: the count's ArgumentError where its class has a to_i, else NoMethodError */
+sp_int sp_poly_to_i_no_base(sp_RbVal v, sp_RbVal base) {
+  if (!sp_poly_responds_builtin_ex(v, "to_i", 0)) sp_raise_nomethod(sp_nomethod_msg_args("to_i", v, 1, &base));
+  sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
+  return 0;
 }
 
 sp_RbVal sp_poly_prec_n(sp_RbVal v, sp_int n, int op) {

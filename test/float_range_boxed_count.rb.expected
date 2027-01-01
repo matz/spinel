@@ -1,0 +1,8 @@
+count 0: TypeError: can't iterate from Float
+count 1: 1
+count 2: 0
+count 3: TypeError: can't iterate from NilClass
+count 4: 1
+count 5: 2
+block: TypeError: can't iterate from Float
+walked: 1

@@ -57,3 +57,7 @@ t("to twice") { 1.step(10, to: 3) { } }
 t("step nil") { 1.step(10, nil) { } }
 t("step String") { 1.step(10, "x") { } }
 t("beginless bits") { n[..2] }
+p n.inspect(2), b.inspect(16), n.inspect
+t("inspect Array") { n.inspect([1]) }
+t("inspect radix") { n.inspect(99) }
+t("inspect twice") { n.inspect(1, 2) }

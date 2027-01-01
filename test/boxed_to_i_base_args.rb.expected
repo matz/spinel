@@ -1,0 +1,34 @@
+[16]
+[:to_i, [16], Symbol]
+[:to_i, [8], Symbol]
+[16]
+[:to_i, [16], Array]
+[:to_i, [8], Array]
+[16]
+[:to_i, [16], Hash]
+[:to_i, [8], Hash]
+[16]
+[:to_i, [16], Range]
+[:to_i, [8], Range]
+[16]
+[:to_i, [16], TrueClass]
+[:to_i, [8], TrueClass]
+[16]
+[:to_i, [16], Plain]
+[:to_i, [8], Plain]
+255
+255
+0
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+[:to_i, ["x"], Array]
+[:to_i, [nil], Array]
+[:to_i, ["ab"], Symbol]
+[:to_i, [[1, [2]]], Hash]

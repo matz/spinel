@@ -5301,6 +5301,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_succ_m(sp_RbVal v, sp_bool allow_enum) {
    case. A class that does define #to_i never reaches here (poly dispatch gives
    it its own arm), and a builtin receiver carries a negative cls_id. */
 sp_int sp_poly_to_i_meth(sp_RbVal v);
+sp_int sp_poly_to_i_no_base(sp_RbVal v, sp_RbVal base);
 /* the default mode's boxed to_i: a Bignum is itself, the rest as the sp_int form answers them */
 sp_RbVal sp_poly_to_i_keep_big(sp_RbVal v);
 

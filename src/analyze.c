@@ -11161,8 +11161,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
                    sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
                    !enum_pair_source_call(nt, recv0);
-    int open = is_toproc || hop_rest ? 0 : hi ? hi : sym_block_open(c, id);
-    if (open >= 2 && sym_block_arms(c, id, NULL, sym, lo, open)) npar = 0;
+    int any = 0, open = is_toproc || hop_rest ? 0 : hi ? hi : sym_block_open(c, id, &any);
+    if (any && open >= 0) open = any & SYM_OPEN_SPLAT ? 8 : open < 2 ? 1 : open;
+    if ((open >= 2 || any) && open > 0 && sym_block_arms(c, id, NULL, sym, lo, open)) npar = 0;
     else if (hop_rest) {
       npar = 0;
       snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));

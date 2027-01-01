@@ -634,6 +634,15 @@ int emit_op_array_plus(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* A set operation whose operand is an empty literal: an empty Array, since
+   the helpers raise for the NULL that is nil. */
+static void emit_setop_with_empty(Compiler *c, int recv, const char *k, const char *fn, const char *sfx, Buf *b) {
+  int t = ++g_tmp;
+  char type[32]; snprintf(type, sizeof type, "sp_%sArray", k);
+  buf_puts(b, "({ "); emit_root_ptr_node(c, type, recv, t, "", b);
+  buf_printf(b, " %s_%s%s(_t%d, %s_new()); })", type, fn, sfx, t, type);
+}
+
 /* the poly runtime's name for a named set operator */
 static const char *fn_of_named_setop(const char *name) {
   return is_intersection_alias(name) ? "intersect" : is_union_alias(name) ? "union" : "difference";
@@ -722,10 +731,11 @@ static void emit_setop_splat_fold(Compiler *c, const int *argv, int argc, const 
   int ta = ++g_tmp, ti = ++g_tmp;
   const char *fn = fn_of_named_setop(name);
   emit_gather_call_args(c, argv, argc, ta, b);
-  buf_printf(b, " if (_t%d->len == 0) _t%d = sp_PolyArray_%s(_t%d, NULL);"
-                " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
+  buf_printf(b, " if (_t%d->len == 0) _t%d = ", ta, tr);
+  if (sp_streq(fn, "union")) buf_printf(b, "sp_PolyArray_uniq(_t%d);", tr);
+  else buf_printf(b, "sp_PolyArray_difference_eql(_t%d, NULL);", tr);
+  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                 " _t%d = sp_PolyArray_%s(_t%d, sp_poly_set_operand(_t%d->data[_t%d]));",
-             ta, tr, sp_streq(fn, "union") ? "union" : "difference_eql", tr,
              ti, ti, ta, ti, tr, fn, tr, ta, ti);
 }
 
@@ -848,7 +858,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
         buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, t, "", b);
         for (int j = 0; j < argc; j++) {
           buf_printf(b, " _t%d = sp_PolyArray_%s(_t%d, ", t, fn, t);
-          if (repr_of(c, argv[j]).untyped) buf_puts(b, "NULL");
+          if (repr_of(c, argv[j]).untyped) buf_puts(b, "sp_PolyArray_new()");
           else emit_expr(c, argv[j], b);
           buf_puts(b, ");");
         }
@@ -861,8 +871,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
   }
   if (is_set_op(name) && argc == 1 && (a0r.elem == ty_array_elem(rt) || a0r.untyped)) {
     const char *fn = fn_of_named_setop(name);
-    /* empty literal [] arg: use a null pointer (safe for all sp_*Array_* set ops) */
-    if (a0r.untyped) { buf_printf(b, "sp_%sArray_%s(", k, fn); emit_expr(c, recv, b); buf_puts(b, ", NULL)"); }
+    if (a0r.untyped) emit_setop_with_empty(c, recv, k, fn, "", b);
     else { buf_printf(b, "sp_%sArray_%s(", k, fn); emit_expr(c, recv, b); buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     return 1;
   }
@@ -915,7 +924,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
       for (int j = 0; j < argc; j++) {
         buf_printf(b, " _t%d = sp_%sArray_%s(_t%d, ", t, k, fn, t);
-        if (repr_of(c, argv[j]).untyped) buf_puts(b, "NULL");
+        if (repr_of(c, argv[j]).untyped) buf_printf(b, "sp_%sArray_new()", k);
         else emit_expr(c, argv[j], b);
         buf_puts(b, ");");
       }
@@ -941,11 +950,12 @@ int emit_op_array_intersect_p(Compiler *c, const BopCtx *x, Buf *b) {
   (void)name; (void)a0; (void)k; (void)block; (void)argv;
   if (!is_intersect_name(name) || argc != 1) return 0;
   if (a0r.elem == ty_array_elem(rt) || a0r.untyped) {
-    buf_printf(b, rt == TY_POLY_ARRAY ? "sp_PolyArray_intersect_p_eql(" : "sp_%sArray_intersect_p(", k);
+    const char *eql = rt == TY_POLY_ARRAY ? "_eql" : "", *ak = rt == TY_POLY_ARRAY ? "Poly" : k;
+    if (a0r.untyped) { emit_setop_with_empty(c, recv, ak, "intersect_p", eql, b); return 1; }
+    buf_printf(b, "sp_%sArray_intersect_p%s(", ak, eql);
     emit_expr(c, recv, b);
     buf_puts(b, ", ");
-    if (a0r.untyped) buf_puts(b, "NULL");
-    else emit_expr(c, argv[0], b);
+    emit_expr(c, argv[0], b);
     buf_puts(b, ")");
     return 1;
   }
@@ -1929,6 +1939,7 @@ typedef struct {
   int conv_mi;     /* the operand's own to_ary, run at its turn; -1 for none */
   TyKind obj_ty;   /* ... and the object's type, which the hold keeps */
   TyKind conv_ty;  /* the dispatch's result, before checking it is an Array */
+  CallPlan conversion; /* used for both the result layout and the call */
   int obj_boxed;
   int obj_nil;     /* the object is held as a pointer that may be NULL (nil) */
   int arr;         /* the temp holding the operand's Array */
@@ -1936,10 +1947,9 @@ typedef struct {
 
 /* A program object's no-argument to_ary. The existing dispatch selects a
    subclass override; its result is checked at the operand's turn. */
-static int concat_converter_mi(Compiler *c, int op, TyKind t) {
-  int cid = ty_object_class(t);
+static int concat_converter_mi(Compiler *c, int host, int op, int cid) {
   if (c->classes[cid].is_value_type) return -1;
-  int mi = cplan_to_ary_method(c, ic_operand_host(c, op), op, cid);
+  int mi = cplan_to_ary_method(c, host, op, cid);
   /* (one made of method_missing whose result is typed as no Array) */
   if (cplan_made_to_ary(c, mi) && !ty_is_array((TyKind)c->scopes[mi].ret) && c->scopes[mi].ret != TY_POLY) return -1;
   return mi >= 0 && c->scopes[mi].nparams == 0 ? mi : -1;
@@ -1947,38 +1957,43 @@ static int concat_converter_mi(Compiler *c, int op, TyKind t) {
 
 /* Capture before any later conversion this lowering may perform. Direct
    synthetic to_ary calls have already run as argument expressions. */
-static int prepare_concat_operands(Compiler *c, const int *argv, int argc, ConcatOperand *out) {
+static int prepare_concat_operands(Compiler *c, int id, const int *argv, int argc, ConcatOperand *out) {
   int later_conversion = 0;
   for (int i = argc - 1; i >= 0; i--) {
     Repr r = repr_array_operand(c, argv[i]);
     out[i].conv_mi = -1;
+    out[i].repr = r;
+    out[i].boxed = r.kind == RK_BOXED || !ty_is_array(r.as_ty);
+    out[i].snapshot = later_conversion;
+    if (out[i].boxed) later_conversion = 1;
     /* An object operand converts through its own to_ary after the frozen
        entry, in turn with the others, as CRuby's to_ary: beside another
        operand the AST rewrite (desugar_array_op_to_ary) does not take it,
        and the call raised NoMethodError. */
     if (ty_is_object(r.as_ty) && !conv_to_ary_misfit(c, r.as_ty)) {
-      int mi = concat_converter_mi(c, argv[i], r.as_ty);
+      int host = ic_operand_host(c, argv[i]), cls = ty_object_class(r.as_ty);
+      int mi = concat_converter_mi(c, host, argv[i], cls);
+      /* A removal proven through the end of argument evaluation
+         takes the same boxed check as a missing hook. */
       if (mi < 0) {
-        refuse_root_container_conv(c, argv[i], ty_object_class(r.as_ty), "to_ary");
+        if (cplan_conversion_removed(c, host, cls, "to_ary")) continue;
+        refuse_root_container_conv(c, argv[i], cls, "to_ary");
         return 0;
       }
+      int cid = ty_object_class(r.as_ty);
+      out[i].conversion = cplan_to_ary_conversion(c, id, argv[i], cid, mi);
       out[i].conv_mi = mi;
       out[i].obj_ty = r.as_ty;
       out[i].obj_boxed = r.kind == RK_BOXED;
       out[i].obj_nil = r.kind == RK_PTR && r.may_nil;
       out[i].repr = repr_of_ret(c, &c->scopes[mi]);
-      out[i].conv_ty = dispatch_ret_over(c, ty_object_class(r.as_ty), "to_ary", 0, mi, c->scopes[mi].ret, -1);
+      /* A child inheriting a later version cannot widen a direct call. */
+      out[i].conv_ty = out[i].conversion.dispatch == CP_DIRECT ? c->scopes[mi].ret
+                       : dispatch_ret_over(c, cid, "to_ary", 0, mi, c->scopes[mi].ret, -1);
       out[i].boxed = out[i].repr.kind == RK_BOXED || out[i].repr.may_nil ||
                      !repr_array_cname(out[i].conv_ty) || comp_method_overridden(c, ty_object_class(r.as_ty), "to_ary", 0);
       if (out[i].boxed) out[i].repr.as_ty = TY_POLY;
-      out[i].snapshot = later_conversion;
-      later_conversion = 1;
-      continue;
     }
-    out[i].repr = r;
-    out[i].boxed = r.kind == RK_BOXED || !ty_is_array(r.as_ty);
-    out[i].snapshot = later_conversion;
-    if (out[i].boxed) later_conversion = 1;
   }
   return 1;
 }
@@ -2057,7 +2072,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   /* (converted below, after the frozen check) */
   int source = argc == 1 ? ary_operand_source(c, argv[0]) : -1;
   if (argc == 1) argv = &source;
-  if (!prepare_concat_operands(c, argv, argc, op)) { free(op); return 0; }
+  if (!prepare_concat_operands(c, id, argv, argc, op)) { free(op); return 0; }
   int int_bulk = bulk && argc == 1 && rt == TY_INT_ARRAY && !op[0].boxed && op[0].conv_mi < 0 &&
                  op[0].repr.as_ty == rt;
   int single_length = argc == 1 && !op[0].boxed && op[0].conv_mi < 0 && !op[0].repr.may_nil;
@@ -2101,24 +2116,39 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
          ahead of the dispatch, which read the object through NULL */
       if (op[i].obj_nil)
         buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Array\");", tv);
-      emit_to_ary_dispatch(c, id, argv[i], ty_object_class(op[i].obj_ty), self, &call);
+      int cid = ty_object_class(op[i].obj_ty), mi = op[i].conv_mi;
+      char held[24]; snprintf(held, sizeof held, "_t%d", tv);
+      Buf original = {0};
+      if (op[i].obj_boxed) buf_puts(&original, held);
+      else emit_boxed_text(c, op[i].obj_ty, held, &original);
+      if (op[i].conversion.dispatch == CP_DIRECT) {
+        /* A missing definition raises before the call. A nil return
+           from a present method is checked after the call. */
+        CplanCells live;
+        if (cplan_conv_live_cells(c, cid, "to_ary", &live)) {
+          buf_puts(b, " if (!");
+          emit_cells_answer(c, &live, b);
+          buf_printf(b, ") sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Array\","
+                        " sp_convert_src_name(%s)));", original.p);
+        }
+      }
+      emit_to_ary_dispatch(c, id, cid, &op[i].conversion, self, b, &call);
       tv = op[i].arr = ++g_tmp;
       buf_puts(b, " "); emit_ctype(c, op[i].repr.as_ty, b);
       buf_printf(b, " _t%d = ", tv);
       if (!op[i].boxed) buf_puts(b, call.p ? call.p : "NULL");
       else if (!is_scalar_ret(op[i].conv_ty)) buf_printf(b, "((void)(%s), sp_box_nil())", call.p);
+      else if (op[i].conversion.dispatch == CP_DIRECT) emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
       else emit_boxed_text(c, op[i].conv_ty, call.p, b);
       buf_printf(b, "; SP_GC_ROOT%s(_t%d);", op[i].boxed ? "_RBVAL" : "", tv);
       if (op[i].boxed) {
         int name = ++g_tmp;
-        char original[24]; snprintf(original, sizeof original, "_t%d", base + i);
         buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id))) {"
-                      " const char *_t%d = sp_poly_class_name(", tv, tv, name);
-        if (op[i].obj_boxed) buf_puts(b, original);
-        else emit_boxed_text(c, op[i].obj_ty, original, b);
-        buf_printf(b, "); sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %%s to Array (%%s#to_ary gives %%s)\","
+                      " const char *_t%d = sp_poly_class_name(%s);", tv, tv, name, original.p);
+        buf_printf(b, " sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %%s to Array (%%s#to_ary gives %%s)\","
                       " _t%d, _t%d, sp_poly_class_name(_t%d))); }", name, name, tv);
       }
+      free(original.p);
       free(call.p);
     }
     if (op[i].boxed) {

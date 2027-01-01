@@ -1698,6 +1698,7 @@ typedef struct {
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
   unsigned send_name_waits;   /* the reads an_send_name_is_computed met whose receiver or index had no type yet */
   unsigned send_name_waits_from;   /* ...their count where the walk under way began */
+  int send_lists_read;        /* ...asked with a block's parameter taken as an element of a list of literals */
   int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element (dedit_shape's undefs) */
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
@@ -3504,6 +3505,8 @@ int        const_defined_from(Compiler *c, int rk, const char *cgn);   /* ... an
 int        const_defined_own(Compiler *c, int rk, const char *cgn);
 int        class_below_object(Compiler *c, int k);   /* below BasicObject, or BasicObject itself: its constants reach no Object */    /* R.const_defined?(N, false): R's own, Object's builtin names too */
 int        const_seen_by_class(Compiler *c, int k, const char *cgn);
+#define CG_TAIL_UNASKED (-2)
+int        const_seen_by_class_tail(Compiler *c, int k, const char *cgn, int tail[2]);
 LocalVar  *const_defined_slot(Compiler *c, int rk, const char *cgn);
 typedef struct {
   const LocalVar **lvs;

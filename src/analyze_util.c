@@ -4666,6 +4666,13 @@ int class_below_object(Compiler *c, int k) {
   return bk >= 0 && bk == k;
 }
 int const_seen_by_class(Compiler *c, int k, const char *cgn) {
+  int tail[2] = { CG_TAIL_UNASKED, CG_TAIL_UNASKED };
+  return const_seen_by_class_tail(c, k, cgn, tail);
+}
+/* The same, for a caller that asks one name of every class: tail keeps what the end of the lookup holds
+   (cg_object_tail_member), one answer for the classes below BasicObject and one for the rest, asked once each.
+   Both start CG_TAIL_UNASKED. */
+int const_seen_by_class_tail(Compiler *c, int k, const char *cgn, int tail[2]) {
   static int depth = 0;
   if (depth > 8) return 0;
   int k0 = k;
@@ -4673,13 +4680,13 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
     if (const_owned_by_class(c, k, cgn)) return 1;
     for (int i = 0; i < c->classes[k].nincluded_mods; i++) {
       depth++;
-      int seen = const_seen_by_class(c, c->classes[k].included_mods[i], cgn);
+      int seen = const_seen_by_class_tail(c, c->classes[k].included_mods[i], cgn, tail);
       depth--;
       if (seen) return 1;
     }
     for (int i = 0; i < c->classes[k].nprepended_mods; i++) {
       depth++;
-      int seen = const_seen_by_class(c, c->classes[k].prepended_mods[i], cgn);
+      int seen = const_seen_by_class_tail(c, c->classes[k].prepended_mods[i], cgn, tail);
       depth--;
       if (seen) return 1;
     }
@@ -4692,14 +4699,16 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
     for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
       if (roots[i] < 0 || roots[i] == k0) continue;
       depth++;
-      int seen = const_seen_by_class(c, roots[i], cgn);
+      int seen = const_seen_by_class_tail(c, roots[i], cgn, tail);
       depth--;
       if (seen) return 1;
     }
-    /* (and what a header wrote under Kernel or BasicObject) */
-    if (cg_object_tail_member(c, k0, cgn) >= 0) return 1;
   }
-  if (depth == 0 && k0 >= 0 && k0 < c->nclasses && class_below_object(c, k0) && cg_object_tail_member(c, k0, cgn) >= 0) return 1;
+  if (depth == 0 && k0 >= 0 && k0 < c->nclasses) {   /* (and what a header wrote under Kernel or BasicObject) */
+    int *t = &tail[class_below_object(c, k0) != 0];
+    if (*t == CG_TAIL_UNASKED) *t = cg_object_tail_member(c, k0, cgn);
+    if (*t >= 0) return 1;
+  }
   return 0;
 }
 /* The constant `m::NM` reads when m holds class or module K at run time,
@@ -9274,7 +9283,7 @@ int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
     if (comp_class_is_module(c, di) || di->is_value_type) continue;
     /* The capture can bind a different definition of an override on
        each run. Its entry selects the version before the Method escapes. */
-    int entry = arms[i].kind == CP_CARM_ENTRY && cplan_versioned_capture(c, arms[i].mi);
+    int entry = arms[i].kind == CP_CARM_ENTRY;
     if ((!entry && arms[i].kind != CP_CARM_METHOD) || arms[i].mi < 0) continue;
     int pf = entry ? -1 : scope_proc_form_of(c, arms[i].mi), ami = pf >= 0 ? pf : arms[i].mi;
     if (ami == base || comp_scope_is_private_helper(c, ami)) continue;
@@ -9819,7 +9828,7 @@ int an_unbound_alternatives(Compiler *c, int site, int **out) {
     if (mi < 0) continue;
     /* A versioned override stores its selected function. Inference and
        bind_call must see that same set of functions after unbind. */
-    if (c->scopes[mi].entry && cplan_versioned_capture(c, mi)) {
+    if (c->scopes[mi].entry) {
       int to[2 * (VER_MAX_ARMS + 1)], count = cplan_method_held(c, mi, site, to);
       for (int j = 0; j < count; j++) mrn_push(out, &kept, &cap, to[j]);
     }
@@ -10231,15 +10240,22 @@ static int node_is_container_read(const NodeTable *nt, int n) {
    Only a computed name is rejected, so it fails loudly at build time rather than
    silently raising the wrong NoMethodError for a method the arms never built. */
 
-/* Does subtree n build a name no literal spells: an interpolated Symbol or
+/* The to_sym and intern calls that build a name: any; one of anything but a literal; or of anything but a literal or
+   a local, as the element a map's block takes */
+typedef enum { CONV_ANY, CONV_VALUE, CONV_CALL } ConvBuilds;
+static int conv_builds(const NodeTable *nt, int call, ConvBuilds conv) {
+  int r = nt_ref(nt, call, "receiver");
+  NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+  return conv == CONV_ANY || (rk != NK_NONE && !nt_is_str_or_sym_kind(rk) && (conv == CONV_VALUE || rk != NK_LocalVariableReadNode));
+}
+/* Does node n itself, not what is under it, build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
-static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
-  if (n < 0 || depth > 64) return 0;
+static int node_builds_name_at(const NodeTable *nt, int n, ConvBuilds conv) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_InterpolatedSymbolNode || k == NK_InterpolatedStringNode) return 1;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
-    if (cn && (is_symbol_conversion(cn))) return 1;
+    if (cn && is_symbol_conversion(cn) && conv_builds(nt, n, conv)) return 1;
     /* a String joined onto another value (`s + "="`, `s << "x"`): a name no literal spells. Two literals joined
        (`"ki" + "nd"`) are one, which the send's literals take (desugar_dynamic_send) */
     if (cn && (sp_streq(cn, "+") || sp_streq(cn, "<<") || sp_streq(cn, "concat"))) {
@@ -10251,9 +10267,16 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
       if ((rs || as) && !(rs && as && sp_streq(cn, "+"))) return 1;
     }
   }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
+/* ...or anything in subtree n? */
+static int subtree_builds_name_at(const NodeTable *nt, int n, int depth, ConvBuilds conv) {
+  if (n < 0 || depth > 64) return 0;
+  if (node_builds_name_at(nt, n, conv)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name_at(nt, _ch, depth + 1, conv)) return 1; }
+  return 0;
+}
+static int subtree_builds_name(const NodeTable *nt, int n, int depth) { return subtree_builds_name_at(nt, n, depth, CONV_ANY); }
 /* Does node x name the same container as receiver r: a local of the same
    scope, an ivar of the same class, a constant of the same name? */
 static int container_same(Compiler *c, int r, int x) {
@@ -10751,6 +10774,248 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
   return r;
 }
 
+/* The call whose literal block has vn, the name of local read `node` in it, as a required parameter (the pos-th of
+   npos); -1 for none */
+static int block_param_call(Compiler *c, int node, const char *vn, int *pos, int *npos) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = node, up; n >= 0 && (up = par[n]) >= 0; n = up) {
+    if (nt_kind(nt, n) == NK_DefNode) return -1;
+    if (nt_kind(nt, n) != NK_BlockNode) continue;
+    int ps = nt_ref(nt, n, "parameters"), nr = 0;
+    if (ps >= 0 && nt_kind(nt, ps) == NK_BlockParametersNode) ps = nt_ref(nt, ps, "parameters");
+    const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+    for (int i = 0; i < nr; i++)
+      if (sp_streq(nt_str(nt, req[i], "name"), vn)) {
+        *pos = i; *npos = nr;
+        return nt_kind(nt, up) == NK_CallNode ? up : -1;
+      }
+  }
+  return -1;
+}
+/* What a block takes of a list: its elements (a Hash's pairs whole), or a Hash's keys or values alone */
+typedef enum { LS_ALL, LS_KEYS, LS_VALUES } ListSide;
+static ANameHash g_lhb_seen;   /* the variables a question has walked already */
+static int lhb_enter(NodeKind kind, int owner, const char *name, ListSide side) {
+  char *k = g_crh_key(kind, name, owner, side);
+  if (anh_has(&g_lhb_seen, k)) { free(k); return 0; }
+  anh_add(&g_lhb_seen, k);
+  return 1;
+}
+static int block_list_side_holds_built(Compiler *c, int call, int pos, int npos, int depth);
+static int list_holds_built(Compiler *c, int n, ListSide side, int depth);
+/* Does variable or constant n hold a name no literal spells? */
+static int list_var_built(Compiler *c, int n, int depth) {
+  NodeKind k = n >= 0 ? nt_kind(c->nt, n) : NK_NONE;
+  return (nt_is_lvar_or_ivar_read_kind(k) || nt_is_const_ref_kind(k)) && list_holds_built(c, n, LS_ALL, depth + 1);
+}
+/* Is element n of a list such a name: built where it is written, or what a variable holds? */
+static int list_elem_built(Compiler *c, int n, int depth) {
+  return subtree_builds_name_at(c->nt, n, 0, CONV_VALUE) || list_var_built(c, n, depth);
+}
+/* Does the block b of a map (to_h: of its pairs, a side of them) answer such a variable? */
+static int map_block_var_built(Compiler *c, int b, int to_h, ListSide side, int depth) {
+  const NodeTable *nt = c->nt;
+  int n = 0, body = nt_ref(nt, b, "body");
+  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  int t = st && n > 0 ? st[n - 1] : -1;
+  if (t < 0 || nt_kind(nt, t) != NK_ArrayNode) return list_var_built(c, t, depth);
+  const int *el = nt_arr(nt, t, "elements", &n);
+  for (int i = 0; i < n; i++)
+    if (!(to_h && side != LS_ALL && (i == 0) != (side == LS_KEYS)) && list_var_built(c, el[i], depth)) return 1;
+  return 0;
+}
+/* A node that reads or writes a local (1) or an instance variable (2) */
+static int list_var_kind(NodeKind k) {
+  switch (k) {
+  case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
+  case NK_LocalVariableAndWriteNode: case NK_LocalVariableOperatorWriteNode: return 1;
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode: return 2;
+  default: return 0;
+  }
+}
+/* Do nodes r and x name one variable (container_same, for a `(names ||= [])` too)? */
+static int list_same(Compiler *c, int r, int x) {
+  int v = list_var_kind(nt_kind(c->nt, r));
+  if (!v) return container_same(c, r, x);
+  return list_var_kind(nt_kind(c->nt, x)) == v && sp_streq(nt_str(c->nt, r, "name"), nt_str(c->nt, x, "name")) &&
+         (v == 1 ? comp_scope_of(c, x) == comp_scope_of(c, r) : comp_ivar_owner(c, x) == comp_ivar_owner(c, r));
+}
+/* ...as the elements a program stores into the list variable r names (`r[k] = v`, `r << v`) */
+static int list_stores_built(Compiler *c, int r, ListSide side, int depth) {
+  static const char *const stores[] = { "[]=", "store", "<<", "push", "append", "unshift", "prepend" };
+  const NodeTable *nt = c->nt;
+  for (size_t i = 0; i < sizeof stores / sizeof stores[0]; i++)
+    for (int s = an_calls_named_first(c, stores[i]); s >= 0; s = an_calls_named_next(s)) {
+      if (nt_kind(nt, s) != NK_CallNode || !sp_streq(nt_str(nt, s, "name"), stores[i])) continue;
+      int wr = nt_ref(nt, s, "receiver"), an = 0;
+      if (wr < 0 || !list_same(c, r, wr)) continue;
+      const int *av = nt_call_args(nt, s, &an);
+      for (int a = 0; a < an; a++) {
+        if (i < 2 && an == 2 && side != LS_ALL && (a == 0) != (side == LS_KEYS)) continue;
+        if (list_elem_built(c, av[a], depth)) return 1;
+      }
+    }
+  return 0;
+}
+/* ...as what a `||=`, `&&=` or `+=` of the local or instance variable r names stores */
+static int list_op_writes_hold_built(Compiler *c, int r, ListSide side, int depth) {
+  static const NodeKind lk[] = { NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  static const NodeKind ik[] = { NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
+  const NodeTable *nt = c->nt;
+  int local = list_var_kind(nt_kind(nt, r)) == 1;
+  for (int q = 0; q < 3; q++) {
+    int nw = 0;
+    const int *ws = nt_nodes_of_kind(nt, local ? lk[q] : ik[q], &nw);
+    for (int i = 0; i < nw; i++)
+      if (list_same(c, r, ws[i]) && list_holds_built(c, nt_ref(nt, ws[i], "value"), side, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* ...as the lists the callers of its method hand parameter r, or its default */
+static int list_param_holds_built(Compiler *c, int r, ListSide side, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_str(nt, r, "name");
+  Scope *sc = comp_scope_of(c, r);
+  LocalVar *lv = sc && sc->name && sc->def_node >= 0 ? scope_local(sc, vn) : NULL;
+  if (!lv || !lv->is_param) return 0;
+  int pi = -1;
+  for (int k = 0; k < sc->nparams && pi < 0; k++) if (sc->pnames[k] && sp_streq(sc->pnames[k], vn)) pi = k;
+  int rest = pi >= 0 && pi == sc->rest_idx;
+  if (pi < 0 || (!rest && sc->rest_idx >= 0 && pi > sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return 0;
+  if (!rest && list_holds_built(c, sc->pdefault[pi], side, depth + 1)) return 1;
+  const char *cn = sp_streq(sc->name, "initialize") ? "new" : sc->name;
+  for (int id = an_calls_named_first(c, cn); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), cn)) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (pi >= an || nt_argv_has_splat(nt, av, pi)) continue;
+    for (int a = pi; rest && a < an; a++)   /* (`*names`: the arguments are its elements) */
+      if (nt_kind(nt, av[a]) == NK_SplatNode ? list_holds_built(c, nt_ref(nt, av[a], "expression"), LS_ALL, depth + 1)
+                                             : list_elem_built(c, av[a], depth)) return 1;
+    if (rest) continue;
+    NodeKind ak = nt_kind(nt, av[pi]);
+    if (nt_is_nonpos_arg_kind(ak) && ak != NK_KeywordHashNode) continue;   /* (`go(a: 1)` hands a Hash) */
+    if (list_holds_built(c, av[pi], side, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Is list n (its side) seen to hold a name no literal spells: written in its literal, by the block of a map in its
+   chain, or by a store? A list that comes from where this does not look is taken to hold names the program spells, as
+   the element of an unknown container is: the call that made it (`[:a].freeze`, `Hooks.names`) tells nothing. */
+static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
+  static const char *const maps[] = { "map", "collect", "flat_map", "collect_concat", "filter_map", "to_h", NULL };
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  if (depth > 400) return 1;   /* (each variable is walked once: this bounds the stack alone. Computed is the safe answer) */
+  NodeKind k = nt_kind(nt, n);
+  const char *nm = nt_str(nt, n, "name");
+  int en = 0;
+  switch (k) {
+  case NK_ParenthesesNode: {
+    int t = an_paren_tail(nt, n);
+    return t >= 0 && t != n && list_holds_built(c, t, side, depth + 1);
+  }
+  case NK_InterpolatedStringNode: case NK_InterpolatedSymbolNode:   /* (the text a `split` cuts, the name a variable holds) */
+    return 1;
+  case NK_StatementsNode: {
+    const int *b = nt_arr(nt, n, "body", &en);
+    return en > 0 && list_holds_built(c, b[en - 1], side, depth + 1);
+  }
+  case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+    return list_holds_built(c, nt_ref(nt, n, "statements"), side, depth + 1) ||
+           (k != NK_ElseNode && list_holds_built(c, nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause"), side, depth + 1));
+  case NK_OrNode: case NK_AndNode:
+    return list_holds_built(c, nt_ref(nt, n, "left"), side, depth + 1) || list_holds_built(c, nt_ref(nt, n, "right"), side, depth + 1);
+  case NK_ArrayNode: {
+    const int *el = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++)
+      if (nt_kind(nt, el[i]) == NK_SplatNode ? list_holds_built(c, nt_ref(nt, el[i], "expression"), LS_ALL, depth + 1)
+                                             : list_elem_built(c, el[i], depth)) return 1;
+    return 0;
+  }
+  case NK_HashNode: case NK_KeywordHashNode: {
+    const int *el = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      if (nt_kind(nt, el[i]) != NK_AssocNode) {
+        if (list_holds_built(c, nt_ref(nt, el[i], "value"), side, depth + 1)) return 1;
+        continue;
+      }
+      if (side != LS_VALUES && list_elem_built(c, nt_ref(nt, el[i], "key"), depth)) return 1;
+      if (side != LS_KEYS && list_elem_built(c, nt_ref(nt, el[i], "value"), depth)) return 1;
+    }
+    return 0;
+  }
+  case NK_ConstantReadNode: case NK_ConstantPathNode: {
+    if (!nm || !lhb_enter(NK_ConstantReadNode, -1, nm, side)) return 0;
+    const ConstTableWrites *ctw = const_table_writes_of(c);
+    int ck = anh_find(&ctw->names, nm);
+    if (ck >= 0 && (ctw->sole_w[ck] >= 0 ? list_holds_built(c, nt_ref(nt, ctw->sole_w[ck], "value"), side, depth + 1)
+                                         : ctw->builds[ck])) return 1;
+    return list_stores_built(c, n, side, depth);
+  }
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+  case NK_InstanceVariableOperatorWriteNode: {   /* (`(@names ||= [...]).each`) */
+    if (!nm || !lhb_enter(NK_InstanceVariableReadNode, comp_ivar_owner(c, n), nm, side)) return 0;
+    int nw = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    for (int i = 0; i < nw; i++)
+      if (list_same(c, n, ws[i]) && list_holds_built(c, nt_ref(nt, ws[i], "value"), side, depth + 1)) return 1;
+    return list_op_writes_hold_built(c, n, side, depth) || list_stores_built(c, n, side, depth);
+  }
+  case NK_LocalVariableReadNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+  case NK_LocalVariableOperatorWriteNode: {
+    Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+    if (!sc || !lhb_enter(NK_LocalVariableReadNode, (int)(sc - c->scopes), nm, side)) return 0;
+    int wrote = 0;
+    for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !list_same(c, n, w)) continue;
+      wrote = 1;
+      if (list_holds_built(c, nt_ref(nt, w, "value"), side, depth + 1)) return 1;
+    }
+    if (list_op_writes_hold_built(c, n, side, depth) || list_stores_built(c, n, side, depth)) return 1;
+    int pos = 0, npos = 0, site = wrote ? -1 : block_param_call(c, n, nm, &pos, &npos);
+    if (site >= 0) return block_list_side_holds_built(c, site, pos, npos, depth + 1);   /* (a list of lists) */
+    return list_param_holds_built(c, n, side, depth);
+  }
+  case NK_CallNode: {
+    int r = nt_ref(nt, n, "receiver"), b = nt_ref(nt, n, "block"), an = 0;
+    if (r < 0 || !nm) return 0;
+    if (node_builds_name_at(nt, n, CONV_VALUE)) return 1;   /* (the name a variable among a list's elements holds) */
+    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && str_in(nm, maps) &&
+        (subtree_builds_name_at(nt, b, 0, CONV_CALL) || map_block_var_built(c, b, sp_streq(nm, "to_h"), side, depth))) return 1;
+    const int *av = nt_call_args(nt, n, &an);
+    if (an == 1 && (sp_streq(nm, "+") || sp_streq(nm, "|")) && list_holds_built(c, av[0], side, depth + 1)) return 1;
+    if (sp_streq(nm, "keys")) side = LS_KEYS;
+    else if (sp_streq(nm, "values")) side = LS_VALUES;
+    else if (sp_streq(nm, "invert")) side = side == LS_KEYS ? LS_VALUES : side == LS_VALUES ? LS_KEYS : LS_ALL;
+    return list_holds_built(c, r, side, depth + 1);
+  }
+  default:
+    /* (`(names = [...]).each`) */
+    return nt_is_write_kind(k) && list_holds_built(c, nt_ref(nt, n, "value"), side, depth + 1);
+  }
+}
+/* Is the pos-th of the npos values call hands its block out of a list seen to hold built names? */
+static int block_list_side_holds_built(Compiler *c, int call, int pos, int npos, int depth) {
+  static const char *const pairs[] = { "each", "each_pair", "map", "collect", "flat_map", "filter_map", "select", "filter",
+                                       "reject", "find", "detect", "find_all", "partition", "any?", "all?", "none?", "count",
+                                       "sum", "to_h", "sort_by", "min_by", "max_by", "group_by", "delete_if", "keep_if", NULL };
+  const char *nm = nt_str(c->nt, call, "name");
+  if (!nm) return 0;
+  if (pos > 0 && (sp_streq(nm, "each_with_index") || sp_streq(nm, "with_index"))) return 0;
+  /* (an iterator of the program's own may hand its block's two parameters anything) */
+  ListSide side = sp_streq(nm, "each_key") ? LS_KEYS : sp_streq(nm, "each_value") ? LS_VALUES
+                : npos != 2 || !str_in(nm, pairs) ? LS_ALL : pos == 0 ? LS_KEYS : LS_VALUES;
+  return list_holds_built(c, nt_ref(c->nt, call, "receiver"), side, depth);
+}
+static int block_list_holds_built(Compiler *c, int call, int pos, int npos) {
+  anh_free_owned(&g_lhb_seen);
+  int res = block_list_side_holds_built(c, call, pos, npos, 0);
+  anh_free_owned(&g_lhb_seen);
+  return res;
+}
 static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -10792,7 +11057,13 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
     /* a parameter no statement of the method rebinds: the names its callers hand it */
-    if (first_w < 0) return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
+    if (first_w < 0) {
+      int pos = 0, npos = 0, site = block_param_call(c, node, vn, &pos, &npos);
+      /* (an element of the list: where the receiver has no arms for a computed name, it is read as one the program
+         spells, dsend_slice_as_element) */
+      if (site >= 0) return !c->send_lists_read && block_list_holds_built(c, site, pos, npos) ? VO_STOP_1 : VO_STOP_0;
+      return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
+    }
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
@@ -10993,10 +11264,11 @@ int an_send_name_is_computed(Compiler *c, int arg) {
 /* ...asked for the name of send `id`, which may be read as an element of a
    table (dsend_slice_as_element). */
 int an_send_computes_name(Compiler *c, int id, int arg) {
-  int held = c->send_slices_read;
-  if (nt_int(c->nt, id, "dsend_slice_element", 0)) c->send_slices_read = 1;
+  int held = c->send_slices_read, held_lists = c->send_lists_read;
+  if (nt_int(c->nt, id, "dsend_slice_element", 0)) c->send_slices_read = c->send_lists_read = 1;
   int r = an_send_name_is_computed(c, arg);
   c->send_slices_read = held;
+  c->send_lists_read = held_lists;
   return r;
 }
 
@@ -15056,12 +15328,14 @@ int dedit_edit_call(Compiler *c, int id) {
      name is read where the code is written (dedit_sdef_unsupported); a
      visibility edit takes any name, as every site it may close reads the
      log by the name it calls (dedit_settle). A slice (`n[2..]`, `$1`) is
-     taken: the log reads its name as the edit runs. */
-  int computed = 0, held = c->send_slices_read;
-  c->send_slices_read = 1;
+     taken: the log reads its name as the edit runs. So is an element of a
+     list a block walks. */
+  int computed = 0, held = c->send_slices_read, held_lists = c->send_lists_read;
+  c->send_slices_read = c->send_lists_read = 1;
   for (int i = 0; i < an && !computed; i++)
     computed = !nt_is_str_or_sym_kind(nt_kind(nt, av[i])) && an_send_name_is_computed(c, av[i]);
   c->send_slices_read = held;
+  c->send_lists_read = held_lists;
   if (computed) return 0;
   return kind;
 }

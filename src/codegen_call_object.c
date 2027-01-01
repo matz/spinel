@@ -3033,6 +3033,160 @@ static int emit_blank_slate_defined_ask(Compiler *c, int id, int recv, int ci, B
 
 
 
+/* The statements of a class, module or program node, *n of them. */
+static const int *plain_body(const NodeTable *nt, int node, int *n) {
+  *n = 0;
+  int body = nt_ref(nt, node, nt_kind(nt, node) == NK_ProgramNode ? "statements" : "body");
+  return body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", n) : NULL;
+}
+/* A statement of a class body that cannot leave it: a def, or an include
+   or an attribute declaration with names only. */
+static int plain_body_stmt(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) return nt_ref(nt, st, "receiver") < 0;
+  if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_accessor"))) return 0;
+  int an; const int *av = nt_call_args(nt, st, &an);
+  for (int i = 0; i < an; i++) {
+    NodeKind a = nt_kind(nt, av[i]);
+    if (a != NK_ConstantReadNode && a != NK_SymbolNode) return 0;
+  }
+  return 1;
+}
+/* Is st, a statement of body, reached with nothing before it that can leave
+   the body? */
+static int body_reaches(const NodeTable *nt, const int *body, int n, int st) {
+  for (int i = 0; i < n; i++) {
+    if (body[i] == st) return 1;
+    if (!plain_body_stmt(nt, body[i])) return 0;
+  }
+  return 0;
+}
+/* The main file's class or module `name`, written at its top level, that
+   holds statement st (st < 0: the include of module `mod`, whose node is
+   then answered), else -1. */
+/* A node of the source, or one a `module Kernel` reopening was lowered to
+   where it stood. A class_eval's reopening at the program's start is neither. */
+static int written_there(const Compiler *c, int n) {
+  return n < c->parsed_nodes || nt_pass_flag(c->nt, n, NT_PF_NODE_IN_PLACE);
+}
+static int top_body_stmt(const Compiler *c, const char *name, int st, const char *mod) {
+  const NodeTable *nt = c->nt;
+  int tn; const int *top = plain_body(nt, nt->root_id, &tn);
+  long long main_file = nt_int(nt, nt->root_id, "node_file", 0);
+  for (int t = 0; t < tn; t++) {
+    int cls = top[t];
+    if (!written_there(c, cls) || nt_int(nt, cls, "node_file", 0) != main_file) continue;
+    NodeKind k = nt_kind(nt, cls);
+    int bn = 0; const int *body = NULL;
+    int include_at_top = mod && k == NK_CallNode && sp_streq(name, "Object");
+    if (include_at_top) { body = &top[t]; bn = 1; }
+    else {
+      if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+      int cp = nt_ref(nt, cls, "constant_path");
+      const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+      if (!cn || !sp_streq(cn, name)) continue;
+      body = plain_body(nt, cls, &bn);
+    }
+    for (int i = 0; i < bn; i++) {
+      if (!mod) {
+        if (body[i] == st && body_reaches(nt, body, bn, st)) return st;
+        continue;
+      }
+      const char *nm = nt_kind(nt, body[i]) == NK_CallNode ? nt_str(nt, body[i], "name") : NULL;
+      if (!nm || !sp_streq(nm, "include") || nt_ref(nt, body[i], "receiver") >= 0) continue;
+      int an; const int *av = nt_call_args(nt, body[i], &an);
+      for (int a = 0; a < an; a++)
+        if (nt_kind(nt, av[a]) == NK_ConstantReadNode && sp_streq(nt_str(nt, av[a], "name"), mod) &&
+            (include_at_top || body_reaches(nt, body, bn, body[i]))) return body[i];
+    }
+  }
+  return -1;
+}
+/* The name a Symbol or String literal spells, else NULL. */
+static const char *literal_name(const NodeTable *nt, int n) {
+  if (n < 0) return NULL;
+  if (nt_kind(nt, n) == NK_SymbolNode) return nt_str(nt, n, "value");
+  return nt_kind(nt, n) == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* Can the program take a placed def of `name` out of force: a remove or
+   undef that names it or computes the name, an alias or define_method onto
+   it, or a second def of it outside the program's own classes? */
+static int root_def_may_be_replaced(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int n = 0; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_UndefNode) {
+      int an = 0; const int *av = nt_arr(nt, n, "names", &an);
+      for (int i = 0; i < an; i++) {
+        const char *s = literal_name(nt, av[i]);
+        if (!s || sp_streq(s, name)) return 1;
+      }
+    }
+    else if (k == NK_AliasMethodNode) {
+      const char *s = literal_name(nt, nt_ref(nt, n, "new_name"));
+      if (!s || sp_streq(s, name)) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, n, "name");
+      int an = 0; const int *av = nt_call_args(nt, n, &an);
+      /* (`send(:remove_method, :<=>)` too) */
+      if (m && an > 0 && is_send_family(m)) { m = literal_name(nt, av[0]); av++; an--; }
+      if (!m || an == 0) continue;
+      int removes = is_remove_method_name(m) || is_undef_method_name(m);
+      if (!removes && !is_alias_method_name(m) && !is_define_method_name(m)) continue;
+      for (int i = 0; i < (removes ? an : 1); i++) {
+        const char *s = literal_name(nt, av[i]);
+        if (!s || sp_streq(s, name)) return 1;
+      }
+    }
+  }
+  /* (a copy an include or a Kernel lowering made stands where its source does) */
+  long long line = -1, col = -1, file = -1;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *sc = &c->scopes[i];
+    if (sc->def_node < 0 || sc->is_cmethod || !sc->name || !sp_streq(sc->name, name)) continue;
+    int k = sc->class_id;
+    if (k >= 0 && !comp_class_is_module(c, &c->classes[k]) && !class_is_builtin_reopen(c, k)) continue;
+    long long l = nt_int(nt, sc->def_node, "node_line", 0), o = nt_int(nt, sc->def_node, "node_col", 0),
+              f = nt_int(nt, sc->def_node, "node_file", 0);
+    if (line >= 0 && (l != line || o != col || f != file)) return 1;
+    line = l; col = o; file = f;
+  }
+  return 0;
+}
+/* Is call id written below n in the main file, by line and then column? A
+   method body above a def or an include may run before it. */
+static int written_above(const NodeTable *nt, int n, int id) {
+  if (nt_int(nt, id, "node_file", 0) != nt_int(nt, nt->root_id, "node_file", 0)) return 0;
+  long long il = nt_int(nt, id, "node_line", 0), nl = nt_int(nt, n, "node_line", 0);
+  return il > nl || (il == nl && nt_int(nt, id, "node_col", 0) >= nt_int(nt, n, "node_col", 0));
+}
+/* Is Object's or Kernel's `name` proved to answer call id on cls? The def is
+   a plain statement of Object's or Kernel's body at the main file's top
+   level, or of a module those include there, ahead of the call. Anywhere
+   else the builtin's keeps the call. */
+static int root_def_in_force(Compiler *c, int id, const char *cls, const char *name) {
+  int mi = cplan_root_method(c, id, cls, name, NULL);
+  if (mi < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int dn = c->scopes[mi].def_node;
+  if (dn < 0 || cplan_runs_before_def_node(c, id, dn) || root_def_may_be_replaced(c, name)) return 0;
+  if (!written_above(nt, dn, id)) return 0;
+  if (top_body_stmt(c, "Object", dn, NULL) >= 0 || top_body_stmt(c, "Kernel", dn, NULL) >= 0) return 1;
+  int tn; const int *top = plain_body(nt, nt->root_id, &tn);
+  for (int t = 0; t < tn; t++) {
+    if (!written_there(c, top[t]) || nt_kind(nt, top[t]) != NK_ModuleNode) continue;
+    int cp = nt_ref(nt, top[t], "constant_path");
+    const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    if (!mn || sp_streq(mn, "Kernel") || top_body_stmt(c, mn, dn, NULL) < 0) continue;
+    int inc = top_body_stmt(c, "Object", -1, mn);
+    if (inc < 0) inc = top_body_stmt(c, "Kernel", -1, mn);
+    if (inc >= 0 && written_above(nt, inc, id) && !cplan_runs_before_def_node(c, id, inc)) return 1;
+  }
+  return 0;
+}
 /* Proc#=== / Method#=== / boxed case-equality (#3683, #3818, #3963, #6179). */
 static int emit_obj_proc_case_eq(Compiler *c, int id, int pr, const char *pn,
                                  Repr prr, TyKind prt, Buf *b) {
@@ -3238,7 +3392,10 @@ static int emit_obj_immediate_arms(Compiler *c, int id, int rv0, const char *nm0
   int ac0 = 0; const int *av0 = call_args(nt, id, &ac0);
   switch (OBJ_NAME_OP(imm_ops, nm0)) {
   case IMM_CMP:
-    if (ac0 == 1 && (rt0 == TY_BOOL || (rt0 == TY_NIL && cplan_core_method(c, id, CORE_NILCLASS, nm0) < 0))) {
+    /* true <=> true is 0; nil <=> nil is 0; any other bool/nil pairing is nil (a NilClass#<=> of the program's
+       answers for nil, and Object's or Kernel's for each of them) */
+    if (ac0 == 1 && (rt0 == TY_BOOL || (rt0 == TY_NIL && cplan_core_method(c, id, CORE_NILCLASS, nm0) < 0)) &&
+        !root_def_in_force(c, id, core_class_name(rt0 == TY_NIL ? CORE_NILCLASS : CORE_FALSECLASS), nm0)) {
       Repr at0r = repr_of(c, av0[0]);
       TyKind at0 = at0r.as_ty;
       if (rt0 == TY_BOOL && at0 == TY_BOOL) {

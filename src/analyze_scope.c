@@ -8700,6 +8700,15 @@ static int cmethod_names_ivar(Compiler *c, int ci, const char *ivname) {
       if (si >= 0 && si < c->nscopes && c->scopes[si].is_cmethod &&
           c->scopes[si].class_id == ci && nm && sp_streq(nm, ivname)) return 1;
     }
+  /* (one of a name the run gives may be this one's) */
+  static const char *const by_name[] = { "instance_variable_get", "instance_variable_set", "instance_variable_defined?" };
+  for (size_t k = 0; k < sizeof by_name / sizeof by_name[0]; k++)
+    for (int id = an_calls_named_first(c, by_name[k]); id >= 0; id = an_calls_named_next(id)) {
+      const Scope *s = comp_scope_of(c, id);
+      if (!s || !s->is_cmethod || s->class_id != ci || nt_ref(nt, id, "receiver") >= 0) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (ac && nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
+    }
   return 0;
 }
 
@@ -18378,8 +18387,8 @@ static int cmethod_reaches_override(Compiler *c, int mi, int ci, int def_cls, in
    still pointed at the base class's slot (#4051). A `class << self` accessor
    (`self.x = v`) reads and writes such an @ivar as well. The depth cap bounds the walk
    and doubles as a cycle guard for mutually-recursive cmethods. */
-/* Is call id instance_variable_get, _set or _defined? of a literal `@x`? */
-static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
+/* Is call id instance_variable_get, _set or _defined? of a literal `@x`, or of a name the run gives? */
+static int is_ivar_reflection_call(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "instance_variable_get") && !sp_streq(nm, "instance_variable_set") &&
               !sp_streq(nm, "instance_variable_defined?"))) return 0;
@@ -18387,6 +18396,7 @@ static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
   if (!av || ac < 1) return 0;
   const char *iv = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                    nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
   return iv && iv[0] == '@' && iv[1] != '@';
 }
 static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, unsigned char *seen);
@@ -18410,10 +18420,9 @@ static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, un
     if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
         k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
         k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableTargetNode) return 1;
-    /* a receiverless instance_variable_get, _set or _defined? of a literal
-       name, which desugar_ivar_reflection_self_recv makes that access once
+    /* a receiverless instance_variable_get, _set or _defined?, which desugar_ivar_reflection_self_recv makes that access once
        this step has run */
-    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_literal_call(nt, id)) return 1;
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_call(nt, id)) return 1;
     /* a super runs the parent's method of the name with self the same
        class: its @ivars are the calling class's as well */
     if (nt_is_super_kind(k)) {

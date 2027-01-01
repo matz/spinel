@@ -10,6 +10,7 @@
 #include "analyze_method_obj.h"
 #include "analyze_empty.h"
 #include "sp_strtab.h"
+#include "sp_buf.h"
 #include "implicit_calls.h"
 #include "builtin_ops.h"
 #include "repr.h"
@@ -38125,6 +38126,99 @@ int an_defines_for_class_value(Compiler *c, const char *name) {
   }
   return 0;
 }
+/* Adds name nm to names[0..*n), each once. */
+static void ivr_name_add(const char ***names, int *n, int *cap, const char *nm) {
+  for (int i = 0; nm && i < *n; i++) if (sp_streq((*names)[i], nm)) return;
+  if (!nm) return;
+  SP_VEC_ENSURE(*names, *cap, *n + 1, 8);
+  (*names)[(*n)++] = nm;
+}
+/* May a class method of class ci run on class k: one is above the other, or ci is a module, which any may extend? */
+static int ivr_class_related(Compiler *c, int ci, int k) {
+  if (ci < 0 || k < 0 || k >= c->nclasses) return 0;
+  if (ci == k || comp_class_is_module(c, &c->classes[ci])) return 1;
+  for (int u = k, n = 0; u >= 0 && n < c->nclasses; u = c->classes[u].parent, n++) if (u == ci) return 1;
+  for (int u = ci, n = 0; u >= 0 && n < c->nclasses; u = c->classes[u].parent, n++) if (u == k) return 1;
+  return 0;
+}
+/* The names of the instance variables that the classes a class method of ci may run on hold themselves: what their
+   bodies and class methods read or write, and their singleton attributes. */
+static int ivr_class_side_names(Compiler *c, int ci, const char ***names) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind kinds[] = { NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+    NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode };
+  int n = 0, cap = 0;
+  for (size_t k = 0; k < sizeof kinds / sizeof *kinds; k++)
+    NT_FOREACH_KIND(nt, kinds[k], v) {
+      if (v >= c->node_cap) continue;
+      const Scope *s = comp_scope_of(c, v);
+      int body = c->node_cbody ? c->node_cbody[v] : -1;
+      int on = s && s->class_id >= 0 ? (s->is_cmethod ? s->class_id : -1) : body;
+      if (ivr_class_related(c, ci, on)) ivr_name_add(names, &n, &cap, nt_str(nt, v, "name"));
+    }
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!ivr_class_related(c, ci, k)) continue;
+    const ClassInfo *cl = &c->classes[k];
+    for (int i = 0; i < cl->nsg_readers; i++) ivr_name_add(names, &n, &cap, ivar_name_of(cl->sg_readers[i]));
+    for (int i = 0; i < cl->nsg_writers; i++) ivr_name_add(names, &n, &cap, ivar_name_of(cl->sg_writers[i]));
+  }
+  return n;
+}
+/* `instance_variable_get(n)`, `_set(n, v)` or `_defined?(n)` in a class method, with a name the run gives: a case over
+   the names the class side uses, each as the literal form is,
+     (t = n; case t when :@a, "@a" then @a ... else (@__sp_ivn_rest ||= ::Object.new).instance_variable_get(t) end)
+   where an object that the class holds in @__sp_ivn_rest keeps the variables of the other names, and answers as CRuby does
+   for a name that is no variable's. */
+static void ivr_cmethod_computed(Compiler *c, int id, int set, int has, int name, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  const char **names = NULL;
+  int n = ivr_class_side_names(c, sc->class_id, &names), base = nt->count;
+  char tn[40], tv[40];
+  snprintf(tn, sizeof tn, "__ivn_%d", id);
+  snprintf(tv, sizeof tv, "__ivv_%d", id);
+  Buf src = {0};
+  buf_puts(&src, "case __n\n");
+  for (int i = 0; i < n; i++) {
+    comp_ivar_intern(&c->classes[sc->class_id], names[i], IVS_CLASS);   /* (the class side's variables have been listed) */
+    buf_printf(&src, "when :%s, \"%s\" then ", names[i], names[i]);
+    if (has) buf_printf(&src, "!defined?(%s).nil?\n", names[i]);
+    else if (set) buf_printf(&src, "%s = __v\n", names[i]);
+    else buf_printf(&src, "%s\n", names[i]);
+  }
+  comp_ivar_intern(&c->classes[sc->class_id], "@__sp_ivn_rest", IVS_CLASS);
+  free(names);
+  if (!n) buf_puts(&src, "when nil then nil\n");   /* (a case has a when) */
+  buf_printf(&src, "else (@__sp_ivn_rest ||= ::Object.new).instance_variable_%s(__n%s)\nend\n",
+             has ? "defined?" : set ? "set" : "get", set ? ", __v" : "");
+  SnipFrame sf; memset(&sf, 0, sizeof sf); sf.line = 1;
+  NodeTable *tmp = sp_parse_snippet_in(src.p, &sf);
+  free(src.p);
+  int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tc = 0;
+  const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tc) : NULL;
+  int cs = tc == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  if (cs < 0) return;
+  /* (the two names stand as calls of no receiver in the text) */
+  for (int k = base, end = nt->count; k < end; k++) {
+    const char *cn = nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") < 0 ? nt_str(nt, k, "name") : NULL;
+    int val = cn && sp_streq(cn, "__v");
+    if (!cn || !(val || sp_streq(cn, "__n"))) continue;
+    nt_node_reset(nt, k, "LocalVariableReadNode");
+    nt_node_set_str(nt, k, "name", val ? tv : tn);
+    nt_node_set_int(nt, k, "depth", 0);
+  }
+  int seq[3], ns = 0;
+  seq[ns++] = an_temp_node(nt, sc, tn, name);
+  if (set) seq[ns++] = an_temp_node(nt, sc, tv, v);
+  seq[ns++] = cs;
+  int st = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, st, "body", seq, ns);
+  for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, id);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", st);
+  comp_stamp_nodes_from(c, base, id);
+}
 static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int set = sp_streq(nm, "instance_variable_set"), has = sp_streq(nm, "instance_variable_defined?");
@@ -38133,7 +38227,9 @@ static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {
      among them: the call may be its) */
   if (an_defines_for_class_value(c, nm)) return;
   int ac; const int *av = nt_call_args(nt, id, &ac);
-  if (!av || ac != (set ? 2 : 1) || nt_kind(nt, av[0]) != NK_SymbolNode) return;
+  if (!av || ac != (set ? 2 : 1)) return;
+  for (int i = 0; i < ac; i++) { NodeKind ak = nt_kind(nt, av[i]); if (ak == NK_SplatNode || ak == NK_KeywordHashNode) return; }
+  if (nt_kind(nt, av[0]) != NK_SymbolNode) { ivr_cmethod_computed(c, id, set, has, av[0], set ? av[1] : -1); return; }
   const char *iv0 = nt_str(nt, av[0], "value");
   if (!iv0 || iv0[0] != '@' || !iv0[1] || iv0[1] == '@' || isdigit((unsigned char)iv0[1])) return;
   for (const char *q = iv0 + 1; *q; q++) if (!isalnum((unsigned char)*q) && *q != '_') return;
@@ -38207,7 +38303,11 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
     for (int k = 0; k < ncm; k++) {
       int p = par[cms[k]], d = 0, blk = 0;
       for (; p >= 0 && nt_kind(ntm, p) != NK_DefNode && d < 256; p = par[p], d++)
-        if (nt_kind(ntm, p) == NK_BlockNode || nt_kind(ntm, p) == NK_LambdaNode || nt_kind(ntm, p) == NK_DefinedNode) { blk = 1; break; }
+        if (nt_kind(ntm, p) == NK_BlockNode && par[p] >= 0 && par[p] == comp_scope_of(c, cms[k])->def_node) break;   /* (a define_singleton_method's) */
+        else if (nt_kind(ntm, p) == NK_BlockNode || nt_kind(ntm, p) == NK_LambdaNode || nt_kind(ntm, p) == NK_DefinedNode) { blk = 1; break; }
+      /* (a name the run gives, in a block that keeps self: nothing else takes it) */
+      int ac = 0; const int *av = nt_call_args(ntm, cms[k], &ac);
+      if (blk && ac && nt_kind(ntm, av[0]) != NK_SymbolNode && nt_kind(ntm, p) == NK_BlockNode && !node_in_rebound_block(c, cms[k])) blk = 0;
       if (!blk && d < 256) cms[nok++] = cms[k];
     }
   }

@@ -213,7 +213,7 @@ module CextRecord
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
     sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
-    sp_cext_struct_get sp_cext_to_str sp_st_murmur_finish sp_st_murmur_step
+    sp_cext_struct_get sp_cext_to_str sp_st_bucket sp_st_murmur_finish sp_st_murmur_step sp_st_rebuild
   ].freeze
   # Each hands back a value the closed host does not hold: a constant or a
   # class by a name (rb_const_get and rb_path2class are closed for a literal
@@ -223,8 +223,9 @@ module CextRecord
   # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
-    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
+    rb_define_class_id
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
   HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze

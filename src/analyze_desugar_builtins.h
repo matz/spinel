@@ -24,6 +24,8 @@ EnumNameAlias *ena_find(const char *nm);
 int enum_name_alias_checks(Compiler *c);
 int enum_order_inert(const NodeTable *nt, int st, int hooks);
 int find_index_program_own(const NodeTable *nt);
+void fwd_move_call(Compiler *c, int id, int call, const char *kind);
+void copy_nscope_along(Compiler *c, int orig, int copy);
 int fwd_body_def(const NodeTable *nt, int st);
 void fwd_key_add(char *key, size_t cap, const char *seg);
 int fwd_lex_parent(const NodeTable *nt, int id);

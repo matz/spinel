@@ -16102,7 +16102,6 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args) {
   return 1;
 }
 
-static void fwd_move_call(Compiler *c, int id, int call, const char *kind);
 
 /* Call `id` becomes the node of a conditional on its receiver `recv`, which
    is written once to a fresh local named `<stem>_<n>` (left in `temp`; the
@@ -27704,7 +27703,7 @@ static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
    record knows of the call follows it (elab_swap_nodes). `id` keeps the
    call's place (line, file, column) and the marks of a computed send's arm
    (dyn_arm, dyn_name), which the dispatch finds its arms by. */
-static void fwd_move_call(Compiler *c, int id, int call, const char *kind) {
+void fwd_move_call(Compiler *c, int id, int call, const char *kind) {
   NodeTable *nt = (NodeTable *)c->nt;
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0), col = nt_int(nt, id, "node_col", -1);
   elab_swap_nodes(c, id, call);
@@ -43912,7 +43911,7 @@ int desugar_enum_iter_splat_args(Compiler *c) {
 
 /* nscope of each node of `copy`, a clone of `orig`, set to its original's:
    the walk follows both trees, which have the same shape. */
-static void copy_nscope_along(Compiler *c, int orig, int copy) {
+void copy_nscope_along(Compiler *c, int orig, int copy) {
   const NodeTable *nt = c->nt;
   if (orig < 0 || copy < 0 || orig == copy) return;
   c->nscope[copy] = c->nscope[orig];

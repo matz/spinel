@@ -22,3 +22,5 @@ true
 2
 ["m1", String]
 ["m2", String]
+["n1", String]
+["n2", String]

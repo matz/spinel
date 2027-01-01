@@ -64,3 +64,12 @@ class OwnDefiner
   end
   [1, 2].each { |i| define_method("m#{i}") {} }
 end
+
+# ...also where an alias_method gives it
+class AliasDefiner
+  class << self
+    def record(name, &block) = p([name, name.class])
+    alias_method :define_method, :record
+  end
+  [1, 2].each { |i| define_method("n#{i}") {} }
+end

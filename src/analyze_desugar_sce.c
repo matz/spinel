@@ -2344,6 +2344,20 @@ static int dmu_blocked(const NodeTable *nt, int node, const char *const *names, 
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (dmu_blocked(nt, _ch, names, nn, d)) return 1; }
   return 0;
 }
+/* Does the program give some object a method named nm of its own: a def, an alias or an alias_method of a literal name? */
+static int dmu_own_definer(const NodeTable *nt, const char *nm) {
+  if (prog_defines_method_named(nt, nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) { const char *n = vis_arg_name(nt, nt_ref(nt, a, "new_name")); if (n && sp_streq(n, nm)) return 1; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an = 0;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !sp_streq(cn, "alias_method")) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *n = an > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (n && sp_streq(n, nm)) return 1;
+  }
+  return 0;
+}
 /* How many define_methods and define_singleton_methods node calls (outside a method of the body), each
    a name and a block literal, the form a literal name makes a method of,
    and const_sets of a name and a value, the form a literal name sets a
@@ -2375,11 +2389,13 @@ static int dmu_defines(const NodeTable *nt, int node, int want) {
       if (an != 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
       if (want & DMU_DEFINES) n = 1;
     }
-    else if (nm && sp_streq(nm, "define_singleton_method") && (want & DMU_DEFINES) && !prog_defines_method_named(nt, nm)) {
+    else if (nm && sp_streq(nm, "define_singleton_method") && (want & DMU_DEFINES) && !dmu_own_definer(nt, nm)) {
       /* (the frame's own class method: `define_singleton_method("from_#{u}") { }`) */
       int an = 0, recv = nt_ref(nt, node, "receiver"), blk = nt_ref(nt, node, "block");
       (void)nt_call_args(nt, node, &an);
-      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) n = 1;
+      /* (a name that the program's own to_s spells is not known here) */
+      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+          !core_method_redefined(nt, "Integer", "to_s") && !core_method_redefined(nt, "Symbol", "to_s")) n = 1;
     }
     else if (nm && sp_streq(nm, "alias_method") && (want & DMU_DEFINES)) {
       /* (the frame's own: `alias_method("convert_#{i}".to_sym, :convert_em)`) */
@@ -2562,7 +2578,7 @@ static void dmu_fold_names(Compiler *c, int node) {
   const char *fn = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   int fr = fn ? nt_ref(nt, node, "receiver") : -1;
   if (fn && ((sp_streq(fn, "define_method") && fr < 0) || sp_streq(fn, "const_set") ||
-             (sp_streq(fn, "define_singleton_method") && (fr < 0 || nt_kind(nt, fr) == NK_SelfNode) && !prog_defines_method_named(nt, fn)))) {
+             (sp_streq(fn, "define_singleton_method") && (fr < 0 || nt_kind(nt, fr) == NK_SelfNode) && !dmu_own_definer(nt, fn)))) {
     int args = nt_ref(nt, node, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     NodeKind k = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
@@ -2570,7 +2586,7 @@ static void dmu_fold_names(Compiler *c, int node) {
       char *nm = dm_eval_name(c, av[0], NULL, -1);
       if (nm) {
         /* (a method of the program's that takes the call is given the String) */
-        int str = k == NK_InterpolatedStringNode && prog_defines_method_named(nt, fn);
+        int str = k == NK_InterpolatedStringNode && dmu_own_definer(nt, fn);
         int sym = nt_new_node(nt, str ? "StringNode" : "SymbolNode");
         if (sym >= 0) {
           nt_node_set_str(nt, sym, str ? "content" : "value", nm);
@@ -4439,7 +4455,7 @@ static int core_class_prepended(const NodeTable *nt, const char *cls) {
    class header or a kind changes (a walk of every class per loop over a table grew as the loops times the
    classes) */
 static const int *sce_core_reopenings(const NodeTable *nt, int *n) {
-  static const char *const CORE[] = { "Array", "Hash", "String", "Symbol", NULL };
+  static const char *const CORE[] = { "Array", "Hash", "String", "Symbol", "Integer", NULL };
   AnSceCaches *sc = an_sce_get(g_sce_c);
   if (sc->core_reopen.nt != nt || sc->core_reopen.cver != nt->const_ver || sc->core_reopen.kver != nt->kind_retype_ver) {
     sc->core_reopen.n = 0;
@@ -4467,6 +4483,12 @@ static int core_method_redefined(const NodeTable *nt, const char *cls, const cha
     if (sce_defines_in(nt, nt_ref(nt, k, "body"), name)) return 1;
   }
   return core_class_prepended(nt, cls);
+}
+int an_core_method_redefined(Compiler *c, const char *cls, const char *name) {
+  Compiler *was = sce_enter(c);
+  int r = core_method_redefined(c->nt, cls, name);
+  g_sce_c = was;
+  return r;
 }
 /* attr_each_expand's end: `call` takes a copy of each of the table's en names
    and stands in body before statement i, which keeps the loop's value r (in

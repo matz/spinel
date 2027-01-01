@@ -35442,6 +35442,19 @@ static void ver_pin(Compiler *c, int node, int scope, int vis) {
 }
 /* See call_plan.h. */
 void cplan_ver_pin(Compiler *c, int node, int scope) { ver_pin(c, node, scope, 0); }
+int cplan_ver_pinned_core_reopen(Compiler *c, int node) {
+  int sc = ct_pin_of(c, node);
+  int k = sc >= 0 && sc < c->nscopes ? c->scopes[sc].class_id : -1;
+  return k >= 0 && k < c->nclasses && c->classes[k].is_builtin_const;
+}
+void cplan_ver_pin_move(Compiler *c, int from, int to, int also) {
+  const struct VerPin *pin = c->nver_pins ? ct_pin_find(c, from) : NULL;
+  if (!pin) return;
+  int scope = pin->scope, vis = pin->vis;
+  cplan_ver_unpin(c, from);
+  ver_pin(c, to, scope, vis);
+  if (also >= 0) ver_pin(c, also, scope, vis);
+}
 int cplan_clone_proc_body(Compiler *c, int body) {
   NodeTable *nt = (NodeTable *)c->nt;
   int first = nt->count, clone = nt_clone_subtree(nt, body);

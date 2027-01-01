@@ -28414,6 +28414,9 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
   /* the call moves to a number of its own, the conditional takes `id`'s */
   int call = ifn;
   fwd_move_call(c, id, call, "IfNode");
+  /* (an entry's arm call keeps the version it runs, in both forms: the pin is on its number, which the conditional
+     takes, so the pre-arms for the builtin's block walk would answer the call of a reopened class's own def) */
+  cplan_ver_pin_move(c, id, call, noblk);
   nt_node_set_arr(nt, then, "body", &call, 1);
   nt_node_set_arr(nt, other, "body", &noblk, 1);
   nt_node_set_ref(nt, els, "statements", other);

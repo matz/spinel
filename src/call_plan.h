@@ -407,11 +407,18 @@ int cplan_bam_reopen_target(Compiler *c, int mi);
    bound builtin's wrapper body call runs the def its maker's site met, not
    the version a later reopen gives the name (the pin an entry's arm has) */
 void cplan_ver_pin(Compiler *c, int node, int scope);
+/* Is call node an entry's arm pinned to a version the program defines in a reopened builtin class (`class Array;
+   def sum` under a condition)? Its dispatch then runs that def for the builtin receiver, not the builtin */
+int cplan_ver_pinned_core_reopen(Compiler *c, int node);
 /* A Proc form keeps the same bound calls as the yielding body. */
 int cplan_clone_proc_body(Compiler *c, int body);
 /* Drop node's pin (cplan_ver_unpin): a rewrite that turned the call into a
    dispatch placeholder must not keep resolving it to the pinned def. */
 void cplan_ver_unpin(Compiler *c, int node);
+/* Move node from's pin to node to, and give node also (>= 0) the same pin: a
+   desugar that moved the call to a new node (fwd_branch_on_callable) and
+   made a copy of it, where both still run the version the pin names */
+void cplan_ver_pin_move(Compiler *c, int from, int to, int also);
 /* A guarded String chain a builtin Method wrapper selects at capture. */
 int cplan_bam_string_guard(Compiler *c, int cap, int scope);
 /* The program's def of sym that the Method maker node site meets on the

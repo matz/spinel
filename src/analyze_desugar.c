@@ -47562,6 +47562,15 @@ static void spl_forward_optional_keywords(Compiler *c, int id, TyKind rt, const 
   nt_node_set_int(nt, id, "spl_kw_kept", 1);
   elab_swap_nodes(c, id, full);
   elab_swap_nodes(c, id, branch);
+  /* (an arm of a runtime-name send is found by its dyn_name: a branch without it had the send add the arm again each
+     round, up to the cap) */
+  const char *below = nt_str(nt, full, "dyn_arm_below");
+  if (nt_str(nt, full, "dyn_name")) {
+    nt_node_set_int(nt, id, "dyn_arm", nt_int(nt, full, "dyn_arm", 0));
+    nt_node_set_str(nt, id, "dyn_name", nt_str(nt, full, "dyn_name"));
+    if (nt_int(nt, full, "dyn_fwd", 0)) nt_node_set_int(nt, id, "dyn_fwd", nt_int(nt, full, "dyn_fwd", 0));
+    if (below) nt_node_set_str(nt, id, "dyn_arm_below", below);
+  }
   comp_stamp_nodes_from(c, base, id);
 }
 /* The builtin class whose method `nm` is on an instance of class k, a

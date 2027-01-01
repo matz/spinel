@@ -15797,6 +15797,29 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+/* Does a class's own `self.[]` take boxed index read `id` from the builtin's
+   runtime read? Where the receiver can hold its Class value
+   (cls_value_owns_name): the class-method dispatch serves that value and
+   re-emits the read for the values that are not a Class (g_cls_tag_skip)
+   (#5545). That dispatch takes no call with a literal block, which the
+   per-class poly dispatch serves instead, so any class's `self.[]` sends a
+   block call there, as before. */
+static int aref_cmethod_owns(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode) return cls_value_owns_name(c, id, "[]");
+  return g_cg.fn.cls_tag_skip != id && cplan_any_cmethod_at(c, id, "[]");
+}
+
+/* Can the boxed receiver of index read `id` hold an object whose class, or a
+   Class whose own `self.[]`, answers it in the builtin's place? */
+static int poly_aref_user_owns(Compiler *c, int id, int argc) {
+  if (cplan_builtin_call(c, id)) return 0;
+  if (aref_cmethod_owns(c, id)) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_poly_arm_defines_n(c, k, "[]", argc)) return 1;
+  return 0;
+}
+
 /* If `recv` is an index expression `outer[oidx]` (a `[]` CallNode with a single
    int argument), set *outer and *oidx and return 1. Lets a `[]=`/splice on such a
    receiver write a promoted array back into outer's slot instead of dropping the
@@ -15847,7 +15870,10 @@ static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) 
   /* an object of a class with a `[]` of its own has no slot to address: what
      its `[]` answers is the receiver */
   { TyKind ot = repr_as_ty(c, ro);
-    if (ty_is_object(ot) && comp_poly_arm_defines_n(c, ty_object_class(ot), "[]", 1)) return 0; }
+    if (ty_is_object(ot) && comp_poly_arm_defines_n(c, ty_object_class(ot), "[]", 1)) return 0;
+    /* ...and a boxed receiver may hold one: the read dispatches on its class,
+       and the store goes to the value it answers */
+    if (ot == TY_POLY && poly_aref_user_owns(c, recv, 1)) return 0; }
   { TyKind it = repr_as_ty(c, rargv[0]);
     /* The slot helpers address the outer by INTEGER index, so a boxed index is
        only usable when the outer really is an array -- a boxed Hash KEY would
@@ -18129,19 +18155,6 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* Does a class's own `self.[]` take boxed index read `id` from the builtin's
-   runtime read? Where the receiver can hold its Class value
-   (cls_value_owns_name): the class-method dispatch serves that value and
-   re-emits the read for the values that are not a Class (g_cls_tag_skip)
-   (#5545). That dispatch takes no call with a literal block, which the
-   per-class poly dispatch serves instead, so any class's `self.[]` sends a
-   block call there, as before. */
-static int aref_cmethod_owns(Compiler *c, int id) {
-  int blk = nt_ref(c->nt, id, "block");
-  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode) return cls_value_owns_name(c, id, "[]");
-  return g_cg.fn.cls_tag_skip != id && cplan_any_cmethod_at(c, id, "[]");
-}
-
 enum { PIO_NONE = 0, PIO_ASET, PIO_AREF, PIO_TIMEOUT_SET };
 
 static int poly_index_op(const char *name) {
@@ -18186,6 +18199,36 @@ static void emit_poly_splice_tail(int tam, TyKind rty, int tv, Buf *b) {
     buf_printf(b, ", _t%d); sp_box_obj(_tq%d, %d); })", tv, tv, ty_object_class(rty));
   else
     buf_printf(b, ", _t%d); _t%d; })", tv, tv);
+}
+
+/* Does nothing the receiver runs change what operand `id` reads: a literal
+   that builds nothing, or a local of a receiver that takes no block. */
+static int aset_operand_fixed(Compiler *c, int recv, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_LocalVariableReadNode) return nt_ref(nt, recv, "block") < 0 && !subtree_may_reassign_state(c, recv);
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_SymbolNode || k == NK_NilNode ||
+         k == NK_TrueNode || k == NK_FalseNode || k == NK_StringNode;
+}
+/* The store forms below run the value, and some the key, ahead of the
+   receiver. A receiver that is a call of its own (`x[i][j] = v` where x
+   answers [] by a method, `rows[j] = v`) goes first: it is held in a rooted
+   temp the form reads. Opens `({ ` and answers the binding's mark for
+   aset_recv_release, or -1, writing nothing. */
+static int aset_recv_hold(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  if (nt_kind(c->nt, recv) != NK_CallNode || arg_ran_first(recv, 0) || !subtree_has_side_effect(c, recv)) return -1;
+  int fixed = 1, outer, oidx;
+  for (int a = 0; a < argc; a++) fixed = fixed && aset_operand_fixed(c, recv, argv[a]);
+  if (fixed || splice_recv_index_slot(c, recv, &outer, &oidx)) return -1;
+  int t = ++g_tmp;
+  buf_puts(b, "({ ");
+  t = hold_operand(c, recv, TY_POLY, 0, t, 1, " ", b);
+  return view_substitute_temp(recv, t);
+}
+static void aset_recv_release(int mark, Buf *b) {
+  if (mark < 0) return;
+  view_unbind(mark);
+  buf_puts(b, "; })");
 }
 
 /* 3-arg `[]=` on a poly receiver (`arr[start, len] = src`). */
@@ -18260,6 +18303,7 @@ static int emit_poly_aset3(Compiler *c, int id, const NodeTable *nt, int recv,
   }
   if (user_aset3 || sp_is_fiber_storage_recv(nt, recv)) return 0;
 
+  int held = aset_recv_hold(c, recv, 3, argv, b);
   int tv = ++g_tmp, tam = -1;
   TyKind rty2 = TY_UNKNOWN;
   NodeKind rcvk = nt_kind(nt, recv);
@@ -18284,6 +18328,7 @@ static int emit_poly_aset3(Compiler *c, int id, const NodeTable *nt, int recv,
     if (keyed) emit_boxed(c, argv[k], b); else emit_int_expr(c, argv[k], b);
   }
   emit_poly_splice_tail(tam, rty2, tv, b);
+  aset_recv_release(held, b);
   return 1;
 }
 
@@ -18425,6 +18470,7 @@ static int emit_poly_aset2(Compiler *c, int id, const NodeTable *nt, const char 
     emit_poly_aset_rebound(c, recv, argv, b);
     return 1;
   }
+  int held = aset_recv_hold(c, recv, argc, argv, b);
   TyKind at = repr_as_ty(c, argv[0]);
   /* arr[range] = rhs on a poly receiver: a splice over the range's span. */
   if (at == TY_RANGE) {
@@ -18447,6 +18493,7 @@ static int emit_poly_aset2(Compiler *c, int id, const NodeTable *nt, const char 
       buf_puts(b, ", "); emit_expr(c, argv[0], b);
     }
     emit_poly_splice_tail(tam, rty1, tv, b);
+    aset_recv_release(held, b);
     return 1;
   }
   int tv = ++g_tmp;
@@ -18525,6 +18572,7 @@ static int emit_poly_aset2(Compiler *c, int id, const NodeTable *nt, const char 
     }
   }
   buf_printf(b, ", _t%d); _t%d; })", tv, tv);
+  aset_recv_release(held, b);
   c->args_in_call = recv;
   return 1;
 }
@@ -18580,11 +18628,7 @@ static int emit_poly_aref1(Compiler *c, int id, const NodeTable *nt, int recv,
   }
   Repr ar = repr_of(c, argv[0]);
   TyKind at = ar.as_ty;
-  int bi_only = cplan_builtin_call(c, id);
-  int has_user_aref = !bi_only && aref_cmethod_owns(c, id);
-  for (int k = 0; k < c->nclasses && !has_user_aref && !bi_only; k++)
-    if (comp_poly_arm_defines_n(c, k, "[]", argc)) has_user_aref = 1;
-  if (has_user_aref) return 0;
+  if (poly_aref_user_owns(c, id, argc)) return 0;
 
   if (nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
     buf_puts(b, "sp_poly_index_kw("); emit_expr(c, recv, b);

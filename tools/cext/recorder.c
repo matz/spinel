@@ -593,6 +593,9 @@ VALUE rb_iv_set(VALUE v, const char *s, VALUE a) {
 }
 VALUE rb_ivar_get(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_get"); }
 VALUE rb_ivar_set(VALUE v, ID id, VALUE a) { return rb_iv_set(v,rb_id2name(id),a); }
+VALUE rb_cvar_defined(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_cvar_defined"); }
+VALUE rb_cvar_get(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_cvar_get"); }
+VALUE rb_cv_get(VALUE v, const char *name) { (void)v;(void)name;DENIED("rb_cv_get"); }
 VALUE rb_ivar_defined(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_defined"); }
 
 VALUE rb_proc_new(rb_block_call_func_t f,VALUE d) { (void)f;(void)d;DENIED("rb_proc_new"); }

@@ -117,6 +117,9 @@ VALUE rb_ivar_get(VALUE, ID);
 #define rb_attr_get rb_ivar_get
 VALUE rb_ivar_set(VALUE, ID, VALUE);
 VALUE rb_ivar_defined(VALUE, ID);
+VALUE rb_cvar_defined(VALUE, ID);
+VALUE rb_cvar_get(VALUE, ID);
+VALUE rb_cv_get(VALUE, const char *);
 VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);

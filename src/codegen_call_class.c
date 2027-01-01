@@ -5836,17 +5836,15 @@ static int cvar_owner_is_ancestor(Compiler *c, int cid, int owner) {
 /* class_variable_get / _defined? of a name the run computes, on a class
    known here: the name is checked as CRuby checks it, then compared with
    each class variable the class's ancestors declare */
-static int emit_cvar_computed(Compiler *c, int id, Buf *b, int recv, int get, int arg) {
-  int cid = nt_is_const_ref_kind(nt_kind(c->nt, recv)) ? const_node_class_index(c, recv) : -1;
-  if (cid < 0) cid = view_class_is(c, recv, ELAB_GAIN_CVARS);
-  if (cid < 0) return 0;
+static void emit_cvar_computed_on(Compiler *c, int cid, Buf *b, int get, int arg, int check) {
   const char **names; int *owners;
   int n = cvar_visible(c, cid, &names, &owners);
   int tn = ++g_tmp;
   const char *cn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
-  buf_printf(b, "({ const char *_t%d = sp_cvar_name_check(", tn);
+  buf_printf(b, "({ const char *_t%d = %s(", tn, check ? "sp_cvar_name_check" : "sp_poly_to_name");
   emit_boxed(c, arg, b);
-  buf_printf(b, ", sp_box_class((sp_Class){%d})); SP_GC_ROOT_STR(_t%d); ", cid, tn);
+  if (check) buf_printf(b, ", sp_box_class((sp_Class){%d})", cid);
+  buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", tn);
   for (int i = 0; i < n; i++) {
     int owner = comp_cvar_owner(c, cid, names[i]);
     HolderRef ch;
@@ -5864,7 +5862,32 @@ static int emit_cvar_computed(Compiler *c, int id, Buf *b, int recv, int get, in
                   "sp_sprintf(\"uninitialized class variable %%s in %s\", _t%d))), sp_box_nil()); })", cid, tn, cn, tn);
   else buf_puts(b, "FALSE; })");
   free(names); free(owners);
+}
+static int emit_cvar_computed(Compiler *c, Buf *b, int recv, int get, int arg) {
+  int cid = nt_is_const_ref_kind(nt_kind(c->nt, recv)) ? const_node_class_index(c, recv) : -1;
+  if (cid < 0) cid = view_class_is(c, recv, ELAB_GAIN_CVARS);
+  if (cid < 0) return 0;
+  emit_cvar_computed_on(c, cid, b, get, arg, 1);
   return 1;
+}
+/* rb_cvar_get / rb_cvar_defined of a class the run computes: an arm by class
+   for each one that sees a class variable, private and unnamed ones too. The
+   name is taken as it is, as CRuby's two functions take it. */
+void emit_cext_cvar_read(Compiler *c, Buf *b, int get, int klass, int name) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _k%d = ", t); emit_boxed(c, klass, b);
+  buf_printf(b, "; sp_Class _c%d = sp_unbox_class(_k%d); ", t, t);
+  for (int k = 0; k < c->nclasses; k++) {
+    const char **names; int *owners;
+    int n = cvar_visible(c, k, &names, &owners);
+    free(names); free(owners);
+    if (!n) continue;
+    buf_printf(b, "sp_class_eq(_c%d, (sp_Class){%d}) ? %s", t, k, get ? "" : "sp_box_bool(");
+    emit_cvar_computed_on(c, k, b, get, name, 0);
+    buf_puts(b, get ? " : " : ") : ");
+  }
+  if (get) { buf_printf(b, "sp_cvar_missing(_k%d, ", t); emit_boxed(c, name, b); buf_puts(b, "); })"); }
+  else buf_puts(b, "sp_box_bool(FALSE); })");
 }
 
 /* class-variable reflection (class_variable_get, _set, _defined?) with a
@@ -5878,7 +5901,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
                   : (aty2_k == NK_StringNode) ? nt_str(nt, argv[0], "content") : NULL;
   if (!cvn && argc == 1 && (is_cvar_get_name(name) || is_cvar_defined_name(name)) && aty2_k != NK_SplatNode &&
       aty2_k != NK_BlockArgumentNode && nt_ref(nt, id, "block") < 0 && class_recv_user_cmethod(c, id, recv, name) < 0)
-    return emit_cvar_computed(c, id, b, recv, is_cvar_get_name(name), argv[0]);
+    return emit_cvar_computed(c, b, recv, is_cvar_get_name(name), argv[0]);
   NodeKind rty2_k = nt_kind(nt, recv);
   int ccid = nt_is_const_ref_kind(rty2_k) ? const_node_class_index(c, recv) : -1;
   /* (a class-tag arm's: a set, a get or a defined? reads what the run

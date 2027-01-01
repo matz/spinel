@@ -2108,6 +2108,8 @@ static const char *cvar_probed_at(const NodeTable *nt, int k) {
     int v = nt_ref(nt, k, "value");
     return nt_kind(nt, v) == NK_ClassVariableReadNode ? nt_str(nt, v, "name") : NULL;
   }
+  if (kk == NK_CallNode && nt_int(nt, k, "cext_synthetic", 0) &&
+      (sp_streq(nt_str(nt, k, "name"), "__cext_cvar_get") || sp_streq(nt_str(nt, k, "name"), "__cext_cvar_defined"))) return cvar_probed_any;
   if (kk != NK_CallNode || !is_cvar_reflection_name(nt_str(nt, k, "name")) || is_cvar_set_name(nt_str(nt, k, "name"))) return NULL;
   int an = 0; int aa = nt_ref(nt, k, "arguments");
   const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;

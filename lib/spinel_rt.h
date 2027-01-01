@@ -10749,6 +10749,7 @@ static inline void sp_ivar_sym_check(sp_sym s, sp_RbVal recv) {
 /* class_variable_get / _defined? of a computed name: CRuby's TypeError and
    NameError for one that is none */
 const char *sp_cvar_name_check(sp_RbVal value, sp_RbVal klass);   /* lib/sp_poly_cold.c */
+SP_COLD sp_RbVal sp_cvar_missing(sp_RbVal klass, sp_RbVal value);   /* raises NameError */
 /* The member of the `n` a Struct constructor's keyword key that is not a
    Symbol or String indexes, as CRuby's rb_struct_pos takes one: converted
    as an Integer argument is (a Float truncating, nil a TypeError, a Bignum

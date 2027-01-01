@@ -30873,6 +30873,16 @@ const char *sp_cvar_name_check(sp_RbVal value, sp_RbVal klass) {
   return name;
 }
 
+sp_RbVal sp_cvar_missing(sp_RbVal klass, sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(klass);
+  const char *name = sp_poly_to_name(value);
+  SP_GC_ROOT_STR(name);
+  const char *msg = sp_sprintf("uninitialized class variable %s in %s", name, sp_poly_cold_class_to_s(sp_unbox_class(klass)));
+  SP_GC_ROOT_STR(msg);
+  sp_exc_stage_recv(klass); sp_exc_stage_name(name);
+  sp_raise_cls("NameError", msg);
+}
+
 const char *sp_syserr_msg_v(const char *cls, sp_RbVal msg, sp_RbVal func) {
   SP_GC_ROOT_RBVAL(msg); SP_GC_ROOT_RBVAL(func);
   sp_int num = 0;

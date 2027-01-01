@@ -2390,6 +2390,7 @@ void emit_class_present(Compiler *c, int ci, Buf *b);
 void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b);
 int emit_scg_receiver_msg(Compiler *c, int id, const char *mn, Buf *b);
 void emit_const_read_close(Compiler *c, int id, const LocalVar *lv, Buf *b);
+void emit_cext_cvar_read(Compiler *c, Buf *b, int get, int klass, int name);
 int emit_const_class_call_wrap(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *));
 int emit_const_recv_wrap(Compiler *c, int id, Buf *b);
 /* a hold const_recv_hold_open made: the receiver view, whether the pointer

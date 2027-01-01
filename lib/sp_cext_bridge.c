@@ -1959,6 +1959,16 @@ VALUE rb_ivar_defined(VALUE receiver, ID id) {
         rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
+static VALUE read_cvar(VALUE klass, ID id, const char *key) {
+    sp_RbVal r = sp_cext_rbval(klass);
+    if (r.tag != SP_TAG_CLASS) rb_raise(rb_eTypeError, "class or module expected");
+    if (sp_sclass_id_p(r.cls_id)) klass = sp_cext_value(sp_box_class((sp_Class){sp_sclass_base_id(r.cls_id), NULL}));
+    VALUE name = ID2SYM(id);
+    return dispatch(16, key, klass, 1, &name, NULL);
+}
+VALUE rb_cvar_defined(VALUE klass, ID id) { return read_cvar(klass, id, "defined"); }
+VALUE rb_cvar_get(VALUE klass, ID id) { return read_cvar(klass, id, "get"); }
+VALUE rb_cv_get(VALUE klass, const char *name) { return rb_cvar_get(klass, rb_intern(name)); }
 static long init_constant_slot(VALUE receiver, ID id) {
     char *full = qualified(receiver, required_id_name(id));
     long slot = -1;

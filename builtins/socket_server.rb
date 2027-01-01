@@ -93,14 +93,23 @@ class Socket
     sockets
   end
 
-  # Every address on the one port the system picks for the first
+  # Every address on the one port the system picks for the first, without
+  # SO_REUSEADDR, as the port is to be no other socket's. An address whose
+  # family the system has no sockets for is left out.
   def self.__sp_udp_any_port(addresses)
     loop do
       sockets = []
       begin
         port = 0
         addresses.each do |ai|
-          sockets << Addrinfo.udp(ai.ip_address, port).bind
+          begin
+            s = Socket.new(ai.pfamily, ai.socktype, ai.protocol)
+          rescue SystemCallError
+            next
+          end
+          sockets << s
+          s.setsockopt(:IPV6, :V6ONLY, 1) if ai.ipv6?
+          s.bind(Addrinfo.udp(ai.ip_address, port))
           port = sockets[0].local_address.ip_port
         end
         return sockets

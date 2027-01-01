@@ -4407,7 +4407,7 @@ static int sp_root_file_tier(const char *lib_dir, const char *lib_name, const ch
   return same ? SP_LIB_BUILTIN : SP_LIB_ROOT;
 }
 
-static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, size_t n) {
+static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, size_t n, int allow_ext) {
   snprintf(out, n, "%s/%s.rb", lib_dir, lib_name);
   if (sp_lib_file(out)) return SP_LIB_LIB;
   /* the compiler binary may live one level below the repo root (e.g.
@@ -4419,12 +4419,18 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
   /* `-I <dir>` feature roots: <root>/X.rb, else <root>/X/<last>.rb. They
      come before the pre-installed packages, so a project's package of the
      same name as a bundled one is the one a require reaches (#7207). Every
-     root is asked for X.rb first: CRuby has no other form. */
+     root is asked for X.rb before a generated extension loader X.so.rb. */
   const char *last = strrchr(lib_name, '/');
   last = last ? last + 1 : lib_name;
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s.rb", sp_feature_roots[ri], lib_name);
     if (sp_lib_file(out)) return sp_root_file_tier(lib_dir, lib_name, out);
+  }
+  if (allow_ext) {
+    for (int ri = 0; ri < sp_feature_roots_n; ri++) {
+      snprintf(out, n, "%s/%s.so.rb", sp_feature_roots[ri], lib_name);
+      if (sp_lib_file(out)) return SP_LIB_ROOT;
+    }
   }
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s/%s.rb", sp_feature_roots[ri], lib_name, last);
@@ -4771,8 +4777,9 @@ static int sp_load_find(SpLoadGraph *g, int from, int rel, const char *path, cha
   char lib_name[256];
   snprintf(lib_name, sizeof lib_name, "%s", path);
   size_t ln = strlen(lib_name);
-  if (ln > 3 && strcmp(lib_name + ln - 3, ".rb") == 0) lib_name[ln - 3] = '\0';
-  return (*tier = sp_lib_lookup(g->lib_dir, lib_name, found, cap)) != 0;
+  int ruby_only = ln > 3 && strcmp(lib_name + ln - 3, ".rb") == 0;
+  if (ruby_only) lib_name[ln - 3] = '\0';
+  return (*tier = sp_lib_lookup(g->lib_dir, lib_name, found, cap, !ruby_only)) != 0;
 }
 
 /* What a require of `path` (relative to the file when `rel`) from file
@@ -5021,6 +5028,7 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
     pm_node_type_t k = PM_NODE_TYPE(args->nodes[i]);
     if (k == PM_KEYWORD_HASH_NODE) kwh = 1;
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == PM_SPLAT_NODE) return 0;
+    if ((flags & LR_SPLATS) && k != PM_SPLAT_NODE) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == PM_KEYWORD_HASH_NODE || k == PM_BLOCK_ARGUMENT_NODE)) return 0;
   }
   if ((flags & LR_KWHASH) && !kwh) return 0;
@@ -5472,7 +5480,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
              (sp_pm_name_is(w->p, cn->name, "each") || sp_pm_name_is(w->p, cn->name, "each_pair") ||
               sp_pm_name_is(w->p, cn->name, "each_key") || sp_pm_name_is(w->p, cn->name, "each_value") ||
               sp_pm_name_is(w->p, cn->name, "map") || sp_pm_name_is(w->p, cn->name, "collect") ||
-              sp_pm_name_is(w->p, cn->name, "each_with_index"))) ||
+              sp_pm_name_is(w->p, cn->name, "each_index") || sp_pm_name_is(w->p, cn->name, "each_with_index"))) ||
             (!cn->block && sp_pm_name_is(w->p, cn->name, "with_index")) ||
             (nm->length == 10 && !memcmp(nm->start, "each_entry", 10)) || (nm->length == 5 && !memcmp(nm->start, "cycle", 5)) ||
             (cn->receiver && !cn->block && cn->arguments && cn->arguments->arguments.size == 1 &&
@@ -5668,13 +5676,14 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       snprintf(full, sizeof full, "%s%s%s", w->ns, w->ns[0] ? "::" : "", own);
       if (!is_native_class_name(full)) {
         /* builtins/queue.rb's classes stand above a program's own subclass of
-           Queue or SizedQueue: they are reached by the u: fact of its header */
+           Queue or SizedQueue: they are reached by the u: fact of its header
+           (builtins/ostruct.rb's above one of OpenStruct) */
         const char *qb = queue_base_builtin(full);
         if (qb) {
           char thr[64];
           snprintf(thr, sizeof thr, "Thread::%s", qb);
           sp_names_add(w->s, "u:", qb, strlen(qb));
-          sp_names_add(w->s, "u:", thr, strlen(thr));
+          if (strcmp(qb, "OpenStruct")) sp_names_add(w->s, "u:", thr, strlen(thr));
           return false;
         }
         sp_names_add(w->s, "c:", full, strlen(full));   /* created: reached by its constant */
@@ -5746,7 +5755,7 @@ static SpBootLib *sp_boot_lib_slot(SpBootLib **libs, int n, int *cap) {
 static int sp_boot_lib_find(const char *lib_dir, const char *lib, SpBootLib *out) {
   memset(out, 0, sizeof *out);
   snprintf(out->lib, sizeof out->lib, "%s", lib);
-  out->tier = sp_lib_lookup(lib_dir, lib, out->path, sizeof out->path);
+  out->tier = sp_lib_lookup(lib_dir, lib, out->path, sizeof out->path, 1);
   return out->tier != SP_LIB_NONE;
 }
 
@@ -6230,7 +6239,7 @@ static char *sp_bare_features_path(const char *lib_dir, const char *canon_path, 
     }
     for (const char *t = strchr(a, '/'); t; t = strchr(t + 1, '/')) {
       char found[1024], *canon;
-      int tier = t[1] ? sp_lib_lookup(lib_dir, t + 1, found, sizeof found) : SP_LIB_NONE;
+      int tier = t[1] ? sp_lib_lookup(lib_dir, t + 1, found, sizeof found, 1) : SP_LIB_NONE;
       /* (a file under a root from -I is named by that entry of the run-time $LOAD_PATH, not by the compiler's root) */
       if (tier == SP_LIB_NONE || tier == SP_LIB_ROOT) continue;
       int same = (canon = sp_canonical_path(found)) && strcmp(canon, canon_path) == 0;
@@ -8276,8 +8285,11 @@ static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
   sp_feature_mark(b->lib);
   int to = sp_load_file(g, b->path);
   *sp_load_flags(g, to) |= SP_FILE_BOOT;
-  if (b->tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
-  sp_load_set_tier(g, to, b->tier);
+  /* (builtins/ostruct.rb's class is Ruby as a library's: its method_missing answers calls on the program's objects,
+     which the analysis does not ask a builtin's) */
+  int tier = b->tier == SP_LIB_BUILTIN && !strcmp(b->lib, "builtins/ostruct") ? SP_LIB_LIB : b->tier;
+  if (tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
+  sp_load_set_tier(g, to, tier);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, 0, 0, 1, b->lib, SP_LOAD_FILE, to);
   g->edge[g->nedge - 1].top = 1;
   return g->nedge - 1;
@@ -8994,7 +9006,7 @@ static void sp_graph_builtin_names(const char *lib_dir) {
   if (getenv("SPINEL_NO_BUILTINS")) return;
   char found[1024];
   if (sp_builtin_enum_names_n == 0 &&
-      sp_lib_lookup(lib_dir, "builtins/enumerable", found, sizeof found) == SP_LIB_BUILTIN) {
+      sp_lib_lookup(lib_dir, "builtins/enumerable", found, sizeof found, 1) == SP_LIB_BUILTIN) {
     sp_builtin_enum_names = (char **)sp_xmalloc(sizeof(char *) * (size_t)SP_GEN_BUILTIN_DEFS_ENUM_N);
     for (int i = 0; i < SP_GEN_BUILTIN_DEFS_ENUM_N; i++)
       sp_builtin_enum_names[i] = sp_xstrdup(sp_gen_builtin_defs_enum[i]);
@@ -9004,7 +9016,7 @@ static void sp_graph_builtin_names(const char *lib_dir) {
     SpBuiltinExtra *bf = &sp_builtin_extras[i];
     if (bf->scanned) continue;
     bf->scanned = 1;
-    if (sp_lib_lookup(lib_dir, bf->req, found, sizeof found) != SP_LIB_BUILTIN) continue;
+    if (sp_lib_lookup(lib_dir, bf->req, found, sizeof found, 1) != SP_LIB_BUILTIN) continue;
     bf->names = bf->gen_names;
     bf->names_n = bf->gen_names_n;
   }

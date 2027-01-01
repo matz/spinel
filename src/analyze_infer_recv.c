@@ -1990,7 +1990,11 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
       return 1;
     }
-    if (is_text_conversion(name)) { *out = TY_STRING; return 1; }
+    if (is_text_conversion(name)) {
+      /* (a reopened builtin exception's #inspect answers for a subclass, which may be no String) */
+      *out = is_inspect_name(name) && class_is_exc_subclass(c, cid) && exc_has_nonstring_inspect_override(c) ? TY_POLY : TY_STRING;
+      return 1;
+    }
   }
   return 0;
 }
@@ -2661,7 +2665,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
   if (!name) return 0;
-  if (sp_streq(name, "__to_h_subject") || sp_streq(name, "__to_h_key_subject") || sp_streq(name, "__to_h_blk")) {
+  if (sp_streq(name, "__to_h_subject") || sp_streq(name, "__to_h_key_subject") || sp_streq(name, "__to_h#blk")) {
     *out = TY_POLY;
     return 1;
   }

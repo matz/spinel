@@ -1,0 +1,31 @@
+:zero
+:missing
+[:first]
+[:first, nil, 0]
+[:first, nil, 0, 16]
+[:first, nil, 0, 16, 32]
+[:first, nil, 0, 16, 32, 48]
+[:first, "updated"]
+:nil_key
+3
+5
+[[nil, :nil_key], [0, 0], [16, 1], [32, 2], [64, 4], [96, 6], [112, 7], [128, 8], [144, 9], [160, 10], [176, 11], [48, :again]]
+[[nil, :nil_key], [0, :changed], [16, 1], [32, 2], [64, 4], [96, 6], [112, 7], [128, 8], [144, 9], [160, 10], [176, 11], [48, :again], [:last, 1]]
+:absent
+:present
+:absent
+[0, 32, 48]
+[:present, :present, :extra]
+[0, 32, 48, :more]
+:absent
+:present
+:absent
+[0, 32, 48, 64, 80, 96, 112]
+[:present, :present, :present, :present, :present, :present, :extra]
+[0, 32, 48, 64, 80, 96, 112, :more]
+4
+nil
+false
+8
+nil
+false

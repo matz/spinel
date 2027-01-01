@@ -2560,10 +2560,10 @@ static int emit_kind_array_find_ifnone(Compiler *c, int id, Buf *b, const NodeTa
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);
   if (fpoly)
-    buf_printf(g_pre, "if (!_tf%d && !sp_poly_nil_p(_t%d)) _t%d = ((void)sp_proc_call(sp_poly_to_proc(_t%d), 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d && !sp_poly_nil_p(_t%d)) _t%d = ((void)sp_proc_call(sp_poly_to_proc(_t%d), 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tfn, tres, tfn);
   else
-    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tres, tfn);
   buf_printf(b, "_t%d", tres);
   return 1;
@@ -4215,7 +4215,7 @@ int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (f_ifnone) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tres, tfn);
   }
   buf_printf(b, "_t%d", tres); return 1;
@@ -4585,7 +4585,7 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
       buf_printf(b, " { sp_oint _tl = ");
       if (repr_of(c, argv[2]).kind == RK_BOXED) { buf_puts(b, "sp_array_fill_offset_arg("); emit_expr(c, argv[2], b); buf_puts(b, ", 0)"); }
       else if (repr_of(c, argv[2]).big) { buf_puts(b, "sp_oint_of(sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[2], b); buf_puts(b, ")))"); }
-      else emit_oint_expr(c, argv[2], TY_INT, b);
+      else emit_fill_offset(c, argv[2], b);   /* (an object's to_int too) */
       emit_fill_end(b, ts, tn);
     }
     emit_fill_stores(b, fk, fsfx, t, ts, tn, tv, ti);
@@ -5554,12 +5554,12 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             buf_printf(b, " const char *_t%d = ", taR);
             emit_str_expr(c, argv[0], b);
             buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tbR, tbR);
-            buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)", tbR, taR);   /* the argument's encoding too */
+            buf_printf(b, " sp_String_replace_enc(_t%d, sp_str_arg_not_nil(_t%d)", tbR, taR);   /* the argument's encoding too */
           }
           else {
             buf_puts(b, " "); emit_root_boxed_node(c, argv[0], taR, " ", b);
             buf_printf(b, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tbR, tbR);
-            buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_poly_arg_str_chk(_t%d)", tbR, taR);
+            buf_printf(b, " sp_String_replace_enc(_t%d, sp_poly_arg_str_chk(_t%d)", tbR, taR);
           }
           /* marked to hand out the handle (`r = obj.buf.replace(x)`): the
              receiver itself, as for the appends */
@@ -8518,7 +8518,7 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
   for (int i = 0; i < c->nclasses; i++) {
     int k = i;
     while (k >= 0 && k != cid) k = c->classes[k].parent;
-    if (k == cid && obj_conv_method(c, node, ty_object(i), "to_str", TY_STRING, NULL) >= 0) return 1;
+    if (k == cid && (obj_conv_method(c, node, ty_object(i), "to_str", TY_STRING, NULL) >= 0 || cplan_conv_mm_helper(c, i, "to_str").mi >= 0)) return 1;
   }
   return 0;
 }
@@ -8732,19 +8732,65 @@ static int str_arms_int_promote(Compiler *c, int id, Buf *b, const char *name, i
   }
   return 1;
 }
+/* The keyword hash of a String#unpack the split left alone, the program
+   having its own `unpack` (kwb_defined): when each key is a literal Symbol and
+   one is not `offset:`, the message CRuby raises, the keys into `msg`. */
+static int unpack_unknown_keys(const NodeTable *nt, int kwh, Buf *msg) {
+  int n = 0, nu = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &n);
+  Buf keys = {0};
+  for (int i = 0; i < n; i++) {
+    int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) { free(keys.p); return 0; }
+    const char *kn = nt_str(nt, key, "value");
+    size_t len = nt_str_len(nt, key, "value");
+    int again = 0;   /* (by length: a Symbol can hold a NUL byte) */
+    for (int j = i + 1; j < n && !again; j++) {
+      int next = nt_kind(nt, el[j]) == NK_AssocNode ? nt_ref(nt, el[j], "key") : -1;
+      again = next >= 0 && nt_kind(nt, next) == NK_SymbolNode && nt_str_len(nt, next, "value") == len &&
+              !memcmp(nt_str(nt, next, "value"), kn, len);
+    }
+    if (nt_str_is(nt, key, "value", "offset") || again) continue;
+    size_t cap = len * 6 + 8;   /* (each byte escaped, the colon and the quotes) */
+    char *one = malloc(cap);
+    if (!one) { perror("malloc"); exit(1); }
+    kw_key_inspect_n(kn, len, 1, one, cap);
+    if (nu++) buf_puts(&keys, ", ");
+    buf_puts(&keys, one);
+    free(one);
+  }
+  if (nu) buf_printf(msg, "unknown keyword%s: %s", nu > 1 ? "s" : "", keys.p);
+  free(keys.p);
+  return nu > 0;
+}
 static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind a0, const char *r) {
+  Buf unk = {0};
   if (sp_streq(name, "bytes") && argc == 0)   buf_printf(b, "sp_str_bytes(%s)", r);
   else if (sp_streq(name, "codepoints") && argc == 0) buf_printf(b, "sp_str_codepoints(%s)", r);
   /* unpack(fmt, offset: n): a trailing KeywordHashNode carries the offset. */
   else if ((is_unpack_name(name) || sp_streq(name, "unpack1")) && argc == 2 &&
            nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
-           struct_kwarg_value(c, argv[1], "offset") >= 0) {
+           (unpack_unknown_keys(nt, argv[1], &unk) || struct_kwarg_value(c, argv[1], "offset") >= 0)) {
     int offv = struct_kwarg_value(c, argv[1], "offset");
     int one = sp_streq(name, "unpack1");
     TyKind u1t = one ? repr_as_ty(c, id) : TY_POLY;
     if (one && oint_kind(u1t)) { oint_open(c, id, u1t, b); buf_printf(b, "%s(", oint_unbox(u1t)); }
-    buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b);
-    buf_puts(b, ", "); emit_int_expr(c, offv, b); buf_puts(b, ")");
+    if (unk.p) {
+      /* the operands run, the call raises; what follows gives the type */
+      int n = 0;
+      const int *el = nt_arr(nt, argv[1], "elements", &n);
+      buf_printf(b, "({ (void)(%s); (void)(", r); emit_boxed(c, argv[0], b); buf_puts(b, "); ");
+      for (int i = 0; i < n; i++) {
+        buf_puts(b, "(void)("); emit_boxed(c, nt_ref(nt, el[i], "value"), b); buf_puts(b, "); ");
+      }
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); ", c_lit_text(unk.p));
+      buf_printf(b, "sp_str_unpack%s_off(%s, (&(\"\\xff\")[1]), 0); })", one ? "1" : "", r);
+    }
+    else {
+      buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b);
+      buf_puts(b, ", "); emit_int_expr(c, offv, b); buf_puts(b, ")");
+    }
+    free(unk.p);
     if (one && oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
   }
   else if (sp_streq(name, "unpack1") && argc == 1) {
@@ -9590,7 +9636,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       (sp_streq(name, "split") && argc == 1 && pat_cls && ty_is_object(repr_as_ty(c, argv[0])))) {
     /* a pattern that may be nil is named by what it holds at run time */
     int pat_run = pat_cls && (node_may_be_nil(c, argv[0]) || ty_is_object(repr_as_ty(c, argv[0])));
-    TyKind prty = repr_as_ty(c, id);
+    /* (partition is a name of the Enumerables too: a call with a block, or of a receiver known at run time only, may
+       have another type than the Array of Strings this arm answers) */
+    TyKind prty = is_partition_family(name) ? TY_STR_ARRAY : repr_as_ty(c, id);
     int prb = ++g_tmp;
     buf_printf(b, "({ (void)(%s); ", r);
     /* every argument evaluates in order before the raise, as a real
@@ -12405,7 +12453,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     *out = 1; return 1;
   }
   if (sp_streq(name, "to_h") && argc == 0) { emit_struct_to_h(c, id, sc, recv, b, nt); *out = 1; return 1; }
-  if (sp_streq(name, "values_at")) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
+  if (sp_streq(name, "values_at") && !sc->is_data) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
     emit_struct_hash_method(c, sc, recv, b);
     *out = 1; return 1;
@@ -13184,6 +13232,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
     /* (...a builtin's too: `A = Array`) */
     const char *held = target < 0 ? const_alias_builtin(c, argv[0]) : NULL;
     if (held) cn = held;
+    if (target < 0 && is_openstruct_class_name(cn)) target = comp_queue_base(c, cn);
     if (class_is_exc_subclass(c, cid)) {
       char qbuf[192];
       const char *qn = isa_exc_class_name(c, argv[0], qbuf, sizeof qbuf);
@@ -13541,7 +13590,7 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
   }
   char *head = nomethod_instance_head(SP_VIS_PUBLIC, name);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\",");
-  if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, c->classes[cid].name);
+  if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, class_ruby_name(c, cid));
   free(head);
   buf_puts(b, "); ");
   if (hold && ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))
@@ -17897,7 +17946,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "freeze",             P0_FREEZE,       0, 0, NULL,                         0 },
     { "__to_h_subject",     P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_subject",       0 },
     { "__to_h_key_subject", P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_key_subject",   0 },
-    { "__to_h_blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
+    { "__to_h#blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
   };
   const CallArmRow *arm = CALL_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {
@@ -20719,19 +20768,11 @@ static void emit_poly_match_call1(Compiler *c, int id, int recv, int arg, Buf *b
 /* Boxed 1-arg #clamp(range): handles literal Integer/Float ranges on their
    fast paths and any runtime Range (or non-Range TypeError) via sp_poly_clamp_val. */
 static void emit_poly_clamp1(Compiler *c, int recv, int arg, Buf *b) {
-  const NodeTable *nt = c->nt;
   TyKind at = repr_as_ty(c, arg);
   buf_puts(b, "({ ");
   int tv = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
-  if (nt_kind(nt, arg) == NK_RangeNode && at == TY_FLOAT_RANGE) {
-    int tf = ++g_tmp;
-    buf_printf(b, "sp_FloatRange _t%d = ", tf); emit_expr(c, arg, b);
-    buf_printf(b, "; sp_poly_recv_ck(_t%d, \"clamp\");"
-                  " if (_t%d.excl && !(_t%d.omitted & SP_FRANGE_NO_END))"
-                  " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");"
-                  " sp_num_clamp_open(_t%d, (_t%d.omitted & SP_FRANGE_NO_BEGIN) ? sp_box_nil() : sp_box_float(_t%d.first),"
-                  " (_t%d.omitted & SP_FRANGE_NO_END) ? sp_box_nil() : sp_box_float(_t%d.last)); })",
-               tv, tf, tf, tv, tf, tf, tf, tf);
+  if (emit_float_range_clamp(c, arg, tv, b)) {
+    buf_puts(b, "})");
     return;
   }
   if (at == TY_RANGE) {
@@ -20976,9 +21017,10 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM ||"
                         " (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id))) ? ",
                      tsv, tsv, tsv, tsv);
-          if (g_arm.builtin_arm) {
+          if (g_arm.builtin_arm || user_defines_or_reads(c, "[]")) {
             /* there the `[]` re-entry below would ask that class's `[]` too
-               and find no arm for an Array (#5114) */
+               and find no arm for an Array (#5114); and an Array subclass's
+               own `[]` is no slice */
             if (argc == 1) {
               buf_printf(b, "sp_poly_index_poly(_t%d, ", tsv); emit_boxed(c, argv[0], b); buf_puts(b, ")");
             }
@@ -21183,13 +21225,12 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     buf_puts(b, boxed ? "), SP_BUILTIN_ENUMERATOR)" : ")");
     return 1;
   }
-  /* zip with no argument: each element alone, on every owner and on a File or an IO, whose lines
-     sp_poly_arr_recv reads (no face arm takes one) */
+  /* The zero-argument helper roots the boxed receiver before any allocation. */
   if (kinds && argc == 0 && !has_blk && is_zip_name(name)) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
-    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_n(" : "sp_poly_zip_n(");
+    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_none(" : "sp_poly_zip_none(");
     emit_boxed(c, recv, b);
-    buf_puts(b, boxed ? ", sp_PolyArray_new()))" : ", sp_PolyArray_new())");
+    buf_puts(b, boxed ? "))" : ")");
     return 1;
   }
   int one = kinds && !(kinds & (kinds - 1)), misfit = one && face_args_misfit(c, id, kinds);
@@ -21930,6 +21971,21 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
          nothing was reported (#4071). The dispatch below builds the cls_id switch
          with an arm for the class and keeps a builtin one for the arrays. */
       if (!user_defines_or_reads(c, name)) {
+        /* (a list kept whole for a program's own `join` with a rest, splat_disp_build_else_arm: here it is the arguments) */
+        if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_SplatNode) {
+          int tr = ++g_tmp, tl = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+          if (boxed) buf_puts(b, "sp_box_str_new(");
+          buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b); buf_puts(b, "; ");
+          emit_gc_root_tmp(c, TY_POLY, tr, b);
+          buf_printf(b, " sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", tl);
+          emit_boxed(c, nt_ref(c->nt, argv[0], "expression"), b);
+          buf_puts(b, ")); ");
+          emit_gc_root_tmp(c, TY_POLY_ARRAY, tl, b);
+          buf_printf(b, " (void)sp_poly_ary_chk(_t%d, \"join\", 0); if (_t%d->len > 1) sp_raise_arity(_t%d->len, 0, 1, NULL);"
+                        " sp_poly_join_boxed(_t%d, _t%d->len ? _t%d->data[0] : sp_box_nil()); })", tr, tl, tl, tr, tl, tl);
+          if (boxed) buf_puts(b, ")");
+          return 1;
+        }
         /* ...but a NUMERIC argument cannot be a separator (Array#join(5) is a
            TypeError in CRuby), so it is Thread#join(limit) and answers the thread
            or nil rather than a string (#4287). */
@@ -22581,11 +22637,17 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
     buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && _u%d.cls_id == SP_BUILTIN_TIME && _u%d.v.p == (void *)_t%d)",
                t, t, t, t);
   }
-  else if (at == TY_POLY && kind == 2) {
+  else if ((at == TY_POLY && kind == 2) ||
+           /* (an object of a subclass of OpenStruct may be equal, builtins/ostruct.rb) */
+           (rt == TY_OPENSTRUCT && !is_equal && (at == TY_POLY || ty_is_object(at)) && comp_queue_base(c, "OpenStruct") >= 0)) {
     Buf rb; memset(&rb, 0, sizeof rb);
     char tref[24]; snprintf(tref, sizeof tref, "_t%d", t);
     emit_boxed_text(c, rt, tref, &rb);
-    buf_printf(b, "sp_RbVal _u%d = %s; ", t, a);
+    Buf ab; memset(&ab, 0, sizeof ab);
+    if (at == TY_POLY) buf_puts(&ab, a);
+    else emit_boxed_text(c, at, a, &ab);
+    buf_printf(b, "sp_RbVal _u%d = %s; ", t, ab.p ? ab.p : a);
+    free(ab.p);
     buf_printf(&test, "%s(%s, _u%d)", is_eql ? "sp_poly_eql" : "sp_poly_eq", rb.p ? rb.p : tref, t);
     free(rb.p);
   }

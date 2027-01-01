@@ -1,0 +1,19 @@
+private [:a, :b]
+public b
+:b
+private [:d]
+"private method 'a' called for an instance of K"
+2
+"protected method 'c' called for an instance of K"
+3
+"private method 'd' called for an instance of K"
+private [:e]
+"private method 'e' called for an instance of L"
+6
+hid 1
+"private method 'a' called for an instance of M"
+2
+a
+b
+1
+2

@@ -2414,22 +2414,24 @@ static int cf_local_proc_body(CF *f, int x, int *out) {
    instances run the block of `x.instance_exec { }` through that method,
    which may yield to it on its maker's self (ie_own_split_blocks), so the
    block's self is not bounded by x. Asked once per name. */
-static int cf_own_runner(CF *f, const char *pn) {
+static int cf_own_runner(CF *f, int call) {
+  const char *pn = nt_str(f->nt, call, "name");
   int *slot = &f->own_runner[sp_streq(pn, "instance_exec")];
   if (!*slot) {
     const Compiler *c = f->c;
     *slot = 1;
-    for (int s = an_scopes_named_first(f->c, pn); s >= 0 && *slot == 1; s = an_scopes_named_next(f->c, pn, s)) {
+    for (int s = an_scopes_named_first(f->c, pn); s >= 0 && *slot != 2; s = an_scopes_named_next(f->c, pn, s)) {
       const Scope *sc = &c->scopes[s];
-      if (sc->class_id >= 0 && !sc->is_cmethod && sc->def_node >= 0 && (sc->blk_param || sc->yields) &&
-          !is_builtin_reopen(c->classes[sc->class_id].name)) *slot = 2;
+      if (sc->class_id >= 0 && !sc->is_cmethod && sc->def_node >= 0 && (sc->blk_param || sc->yields))
+        *slot = is_builtin_reopen(c->classes[sc->class_id].name) ? 3 : 2;
     }
     /* (... or has the name as an alias of another method: cplan_ie_own_cands) */
-    int nk = 0; const int *ks = *slot == 1 ? cplan_ie_own_cands((Compiler *)c, pn, &nk) : NULL;
-    for (int q = 0; q < nk && *slot == 1; q++)
-      if (!is_builtin_reopen(c->classes[ks[q]].name) && !sp_streq(comp_resolve_alias((Compiler *)c, ks[q], pn), pn)) *slot = 2;
+    int nk = 0; const int *ks = *slot != 2 ? cplan_ie_own_cands((Compiler *)c, pn, &nk) : NULL;
+    for (int q = 0; q < nk && *slot != 2; q++)
+      if (!sp_streq(comp_resolve_alias((Compiler *)c, ks[q], pn), pn)) *slot = is_builtin_reopen(c->classes[ks[q]].name) ? 3 : 2;
   }
-  return *slot == 2;
+  /* (3: a builtin class alone does) */
+  return *slot == 2 || (*slot == 3 && !cplan_ie_plain(f->c, call));
 }
 static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
   const NodeTable *nt = f->nt;
@@ -2439,16 +2441,17 @@ static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
     int pr = nt_ref(nt, p, "receiver");
     const char *pn = nt_str(nt, p, "name");
     if (pr < 0 || nt_kind(nt, pr) == NK_SelfNode) return -1;
-    if (cf_own_runner(f, pn)) {
+    if (cf_own_runner(f, p)) {
+      /* (a builtin value's own method yields with the block's self) */
+      int takes = 0;
+      if (own && !cplan_ie_plain(f->c, p) && !ty_is_object(comp_ntype(f->c, pr)) && cplan_ie_own_any(f->c, p, &takes) && takes) *own = 1;
       int ps = cf_set_of(f, pr);
       if (ps == CF_ALL) return -1;
       Compiler *c = f->c;
       for (int k = cls_set_next(&f->pool[ps], -1); k >= 0 && k < c->nclasses; k = cls_set_next(&f->pool[ps], k)) {
         if (is_builtin_reopen(c->classes[k].name) || comp_class_is_module(c, &c->classes[k])) continue;
-        MethodLookup ml = { .def_class = -1 };
-        int mi = call_target(f->c, p, k, pn, 0, &ml);
-        if (mi >= 0 && ml.def_class >= 0 && !is_builtin_reopen(c->classes[ml.def_class].name) &&
-            (c->scopes[mi].blk_param || c->scopes[mi].yields)) {
+        int mi = cplan_ie_own_mi(f->c, p, k, pn);
+        if (mi >= 0 && (c->scopes[mi].blk_param || c->scopes[mi].yields)) {
           if (own) *own = 1;
           break;
         }
@@ -2470,7 +2473,7 @@ static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
       int traced[16], tn = cf_local_proc_body(f, nt_ref(nt, ba, "expression"), traced);
       if (tn < 0) tn = ie_trace_bodies(f->c, nt_ref(nt, ba, "expression"), traced, 16, 0);
       /* (an own runner may call the block on its maker's self: not bounded by the receiver, cf_own_runner) */
-      int known = pr >= 0 && nt_kind(nt, pr) != NK_SelfNode && !cf_own_runner(f, nt_str(nt, id, "name"));
+      int known = pr >= 0 && nt_kind(nt, pr) != NK_SelfNode && !cf_own_runner(f, id);
       for (int t = 0; t < tn; t++) {
         int tb = traced[t];
         if (tb < 0 || tb >= f->nnodes) continue;
@@ -5545,7 +5548,7 @@ static void cf_scal_build(CF *f) {
     { "__enumw_each_entry", "each_entry" }, { "__enumw_with_index", "with_index" },
     { "__enumw_str_chars_with_index", "with_index" }, { "__enumw_str_bytes_with_index", "with_index" },
     { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" },
-    { "__enumw_sum0", "sum" }, { "__enumw_sum1", "sum" } };
+    { "__enumw_sum0", "sum" }, { "__enumw_sum1", "sum" }, { "__enumw_sum_splat", "sum" } };
   for (size_t i = 0; CF_CLOSED(f) && i < sizeof enumw / sizeof enumw[0]; i++) {
     int mi = comp_method_index(c, enumw[i][0]);
     if (mi <= 0 || !cf_prelude_scope(f, mi)) continue;
@@ -6385,14 +6388,6 @@ static int cf_call_bare_kernel(CF *f, const NodeTable *nt, int v, int si, const 
     }
     return in_exec || args_dyn;
   }
-  int rk0 = is_raise_alias(nm) && argc >= 2 ? cf_is_class_const(f, argv[0]) : -1;
-  for (int i = rk0 >= 0 ? cls_set_next(&f->pool[f->desc[rk0]], -1) : -1; i >= 0;
-       i = cls_set_next(&f->pool[f->desc[rk0]], i)) {
-    int ms[VER_MAX_ARMS], ni = cf_inits(c, i, ms);
-    for (int q = 0; q < ni; q++)
-      for (int p = 0; p < c->scopes[ms[q]].nparams; p++)
-        cf_add_set(f, cf_param_el(f, ms[q], p), cf_bk_any(f));
-  }
   if (cplan_kernel_diverges(c, v, -1, -1)) {
     cf_runtime_sees(f, cf_self_recv(f, v, si, nm), argv, argc, blk);
     return in_exec || args_dyn;
@@ -6575,6 +6570,32 @@ static void cf_cvar_reflect(CF *f, int v, const char *nm, const int *argv, int a
   if (set) cf_flow(f, argv[1], el); else cf_flow(f, el, v);
 }
 
+/* `raise K, x` (on self, Kernel, a Thread or a Fiber) builds K from x, as
+   `K.new(x)` does: x is in the parameters of K's initialize, which a builtin
+   value may be in too. K a constant, or any exception class the value may
+   be. Returns 1 where a later round may add classes to that value. */
+static int cf_raise_builds(CF *f, const int *argv, int argc) {
+  Compiler *c = f->c;
+  int x = cf_is_class_const(f, argv[0]);
+  if (x >= 0) {
+    for (int i = cls_set_next(&f->pool[f->desc[x]], -1); i >= 0; i = cls_set_next(&f->pool[f->desc[x]], i)) {
+      int ms[VER_MAX_ARMS], ni = cf_inits(c, i, ms);
+      for (int q = 0; q < ni; q++)
+        for (int p = 0; p < c->scopes[ms[q]].nparams; p++)
+          cf_add_set(f, cf_param_el(f, ms[q], p), cf_bk_any(f));
+    }
+    cf_construct(f, -1, x, argv + 1, 1, -1, "new");
+    return 0;
+  }
+  if (nt_is_const_ref_kind(nt_kind(f->nt, argv[0]))) return 0;
+  int ps = cf_set_of(f, argv[0]);
+  for (int q = 0; q < f->nexc_cls; q++) {
+    int k = f->exc_cls[q];
+    if (ps == CF_ALL || cls_set_has(&f->pool[ps], c->nclasses + k)) cf_construct(f, -1, k, argv + 1, 1, -1, "new");
+  }
+  return ps != CF_ALL;
+}
+
 /* Returns 1 if call node v may produce new edges on a later round (and must
    remain in cf_solve's dynamic worklist), or 0 once all of its edges are
    permanently wired. */
@@ -6608,7 +6629,12 @@ static int cf_call(CF *f, int v) {
   CFByName *bn_slot = cf_byname_slot(f, nm);
   unsigned nf = bn_slot->nflags;
   int args_dyn = cf_call_args_dynamic(nt, argv, argc, blk);
+  if (argc >= 2 && is_raise_alias(nm) && cf_raise_builds(f, argv, argc)) args_dyn = 1;
   if (f->round == 0 && ((nf & CF_NF_SETTER) || is_index_assign(nm))) cf_add_set(f, v, cf_bk_any(f));
+  /* the value of `obj.x = v` is v: a store through it is one into v */
+  if (f->round == 0 && (nf & CF_NF_SETTER) && argc == 1 && call_is_setter_assign(nt, v) &&
+      nt_kind(nt, argv[0]) != NK_SplatNode && !an_value_dropped(c, f->par, v))
+    cf_flow(f, argv[0], v);
   if (f->round == 0 || args_dyn) cf_scal_bind(f, v, nm, r, argv, argc, blk);
   if (f->round == 0) cf_anon_struct_value(f, v), cf_to_set_value(f, v, nm, argc);
   { int site; if (cplan_class_new(c, v, &site) != CNEW_NONE) { cf_add_set(f, v, cf_classval(f, site)); return args_dyn; } }

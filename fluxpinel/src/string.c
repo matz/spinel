@@ -57,8 +57,10 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   if (!fx_builtin_call_1(r, plain, argc, argv, NULL, &t)) t = fx_send(r, plain, argc, argv);
   SP_GC_ROOT_RBVAL(t);
   const char *ts = sp_poly_recv_s(t, name);
-  int changed = !sp_str_eq(s, ts);
-  if (changed) sp_poly_str_become(r, ts);
+  /* tr! can change the coderange or encoding without changing any bytes. */
+  int translate = FX_IS("tr!") || FX_IS("tr_s!");
+  int changed = translate ? sp_str_tr_hit : !sp_str_eq(s, ts);
+  if (changed) sp_poly_str_become_ex(r, ts, translate);
   /* succ!, next! and reverse! answer self in any case */
   int self = FX_IS("succ!") || FX_IS("next!") || FX_IS("reverse!");
   *out = changed || self ? r : sp_box_nil();

@@ -1,5 +1,5 @@
 # Numeric, in Ruby: the methods CRuby's Numeric defines over the operators
-# a subclass gives (<=>, <, >, ==, +, -, *, /, -@, to_i, to_f, to_r,
+# a subclass gives (<=>, <, >, ==, +, -, *, /, coerce, to_i, to_f, to_r,
 # floor), for a program's own
 # subclass of Numeric. Integer and Float answer each of these names with
 # their own, so the file loads only when the program subclasses Numeric
@@ -71,8 +71,25 @@ class Numeric
   end
   def __num_modulo(other) = self - other * div(other)
 
+  # a value of the same class is left as it is, and any other pair becomes
+  # two Floats, self converted first
+  def coerce(other)
+    return [other, self] if other.class == self.class
+    x = Float(self)
+    [Float(other), x]
+  end
+  def -@
+    pair = coerce(0)
+    raise TypeError, "coerce must return [x, y]" unless pair.is_a?(Array) && pair.size == 2
+    pair[0] - pair[1]
+  end
+
   def eql?(other) = self.class == other.class && self == other
   # a Numeric is a value: a copy is itself
   def dup = self
-  def clone(freeze: true) = self
+  def clone(freeze: true)
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
+    raise ArgumentError, "can't unfreeze #{self.class}" if freeze == false
+    self
+  end
 end

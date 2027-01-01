@@ -2096,7 +2096,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef), ahead of a send's arms */
   if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   /* --defer-refusals: an identity Set's value checked where it arrives */
-  if (id == g_nsub_cast.node) {
+  if (id >= 0 && id == g_nsub_cast.node) {
     g_nsub_cast.node = -1;
     buf_printf(b, "((%s *)(", g_nsub_cast.type);
     emit_expr_mode(c, id, want_o, b);
@@ -7071,96 +7071,10 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
                           left, right, excl, b);
     return 1;
   }
-  /* (1.0..3.0): the distinct float range, endpoints kept as sp_float.
-     A missing bound uses -/+HUGE_VAL as the beginless/endless sentinel. */
+  /* Keep an Integer side in its own type, including when only the
+     runtime knows its type. Hold both sides in evaluation order. */
   if (r.range == TY_FLOAT) {
-    /* A bound written as absent and one written as Float::INFINITY are the
-       same value; record which it was so #inspect can tell them apart. */
-    /* A bound written as nil is the absent one, and a boxed bound is
-       decided at run time: nil leaves that side open, an Integer renders
-       as one (sp_poly_frange_bound and the run-time bits below). */
-    Repr lr = left >= 0 ? repr_of(c, left) : (Repr){ .as_ty = TY_UNKNOWN };
-    Repr rr = right >= 0 ? repr_of(c, right) : (Repr){ .as_ty = TY_UNKNOWN };
-    int lnil = left < 0 || lr.as_ty == TY_NIL;
-    int rnil = right < 0 || rr.as_ty == TY_NIL;
-    int lpoly = !lnil && lr.kind == RK_BOXED;
-    int rpoly = !rnil && rr.kind == RK_BOXED;
-    int om = (lnil ? 1 : 0) | (rnil ? 2 : 0);
-    /* Each endpoint renders as the user wrote it, so record which one was an
-       Integer: a mixed literal (1.5..5) inspects as "1.5..5" (#3896). */
-    if (!lnil && lr.as_ty == TY_INT) om |= 4;
-    if (!rnil && rr.as_ty == TY_INT) om |= 8;
-    Buf lpre = {0}, lb = {0}, rpre = {0}, rb = {0};
-    if (left >= 0) {
-      Buf *sv = cg_pre_capture(&lpre);
-      if (lpoly) emit_expr(c, left, &lb);
-      else if (lnil) emit_expr_for_effect(c, left, &lb);
-      else emit_float_expr(c, left, &lb);
-      cg_pre_restore(sv);
-    }
-    if (right >= 0) {
-      Buf *sv = cg_pre_capture(&rpre);
-      if (rpoly) emit_expr(c, right, &rb);
-      else if (rnil) emit_expr_for_effect(c, right, &rb);
-      else emit_float_expr(c, right, &rb);
-      cg_pre_restore(sv);
-    }
-    int in_order = (left >= 0 && right >= 0 &&
-                    ((subtree_has_side_effect(c, left) && !range_end_literal(nt, right)) ||
-                     (subtree_has_side_effect(c, right) && !range_end_literal(nt, left)))) ||
-                   (lnil && left >= 0 && subtree_has_side_effect(c, left)) ||
-                   (rnil && right >= 0 && subtree_has_side_effect(c, right));
-    int seq = lpoly || rpoly || in_order || lpre.p != NULL || rpre.p != NULL;
-    int tl = seq && left >= 0 && !lnil ? ++g_tmp : 0;
-    int tr = seq && right >= 0 && !rnil ? ++g_tmp : 0;
-    if (seq) {
-      buf_puts(b, "({ ");
-      buf_drain_to(&lpre, b);
-      if (lpoly) {
-        buf_printf(b, "sp_RbVal _t%d = %s; ", tl, (lb.p && lb.p[0]) ? lb.p : "sp_box_nil()");
-        buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tl);
-      }
-      else if (left >= 0 && lnil) buf_printf(b, "(void)(%s); ", (lb.p && lb.p[0]) ? lb.p : "0");
-      else if (left >= 0) buf_printf(b, "sp_float _t%d = %s; ", tl, (lb.p && lb.p[0]) ? lb.p : "SP_FLT(0.0)");
-      buf_drain_to(&rpre, b);
-      if (rpoly) {
-        buf_printf(b, "sp_RbVal _t%d = %s; ", tr, (rb.p && rb.p[0]) ? rb.p : "sp_box_nil()");
-        if (lpoly) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tr);
-      }
-      else if (right >= 0 && rnil) buf_printf(b, "(void)(%s); ", (rb.p && rb.p[0]) ? rb.p : "0");
-      else if (right >= 0) buf_printf(b, "sp_float _t%d = %s; ", tr, (rb.p && rb.p[0]) ? rb.p : "SP_FLT(0.0)");
-    }
-    buf_printf(b, "sp_frange_new%s(", (om || lpoly || rpoly) ? "_o" : "");
-    if (lpoly) buf_printf(b, "sp_poly_frange_bound(_t%d, -HUGE_VAL)", tl);
-    else if (left >= 0 && lnil) {
-      if (seq) buf_puts(b, "-HUGE_VAL");
-      else buf_printf(b, "((void)(%s), -HUGE_VAL)", (lb.p && lb.p[0]) ? lb.p : "0");
-    }
-    else if (left >= 0) {
-      if (seq) buf_printf(b, "_t%d", tl);
-      else buf_puts(b, (lb.p && lb.p[0]) ? lb.p : "SP_FLT(0.0)");
-    }
-    else buf_puts(b, "(-HUGE_VAL)");
-    buf_puts(b, ", ");
-    if (rpoly) buf_printf(b, "sp_poly_frange_bound(_t%d, HUGE_VAL)", tr);
-    else if (right >= 0 && rnil) {
-      if (seq) buf_puts(b, "HUGE_VAL");
-      else buf_printf(b, "((void)(%s), HUGE_VAL)", (rb.p && rb.p[0]) ? rb.p : "0");
-    }
-    else if (right >= 0) {
-      if (seq) buf_printf(b, "_t%d", tr);
-      else buf_puts(b, (rb.p && rb.p[0]) ? rb.p : "SP_FLT(0.0)");
-    }
-    else buf_puts(b, "HUGE_VAL");
-    buf_printf(b, ", %d", excl);
-    if (om || lpoly || rpoly) {
-      buf_printf(b, ", %d", om);
-      if (lpoly) buf_printf(b, " | sp_poly_frange_bits(_t%d, 1, 4)", tl);
-      if (rpoly) buf_printf(b, " | sp_poly_frange_bits(_t%d, 2, 8)", tr);
-    }
-    buf_puts(b, ")");
-    if (seq) buf_puts(b, "; })");
-    free(lpre.p); free(lb.p); free(rpre.p); free(rb.p);
+    emit_range_boxed_ends(c, "sp_frange_new_box", left, right, excl, b);
     return 1;
   }
   /* sp_Range holds sp_int bounds, so a Range OBJECT over user objects has

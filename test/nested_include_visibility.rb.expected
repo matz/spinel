@@ -1,0 +1,37 @@
+private method 'deep' called for an instance of C
+private method 'hidden_attr' called for an instance of C
+[:l3, :l1]
+:opened
+protected method 'prot' called for an instance of C
+:prot
+[:deep, :deep, nil]
+private method 'deep' called for class E
+:deep
+:deep
+[:g, :deep]
+true
+false
+true
+true
+false
+true
+[false, false]
+private method 'deep' called for an instance of C
+:deep
+2
+:pub
+[:one, :two]
+private method 'one_i' called for an instance of H
+protected method 'two_i' called for an instance of H
+private method 'one_i' called for an instance of I
+:one
+private method 'one_i' called for an instance of H
+false
+true
+false
+true
+true
+[true, false]
+[false, true]
+[true, false]
+nil

@@ -1450,9 +1450,6 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     int dpn = nt_ref(nt, kblk, "parameters");
     if (dpn >= 0 && nt_kind(nt, dpn) == NK_BlockParametersNode) {
       collect_def_params(c, dpn, ms);
-      int dps = nt_ref(nt, dpn, "parameters"), drn = 0;
-      if (dps >= 0) (void)nt_arr(nt, dps, "requireds", &drn);
-      ms->nrequired = drn;
     }
     int ms_idx = c->nscopes - 1;
     if (kbody >= 0) walk_scope_from(c, kbody, w, (ElabPos){ .e = -1 }, ms_idx, class_id, 0);
@@ -2359,6 +2356,7 @@ static int singleton_const_class(Compiler *c, int recv, int class_id) {
   if (ci < 0 && (is_builtin_class_name(name) || is_builtin_module_const_name(name))) {
     comp_class_new(c, name, -1);
     ci = c->nclasses - 1;
+    elab_core_class_made(c, ci);
   }
   return ci;
 }
@@ -4758,14 +4756,10 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
   int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
   int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
             ? nt_ref(c->nt, dm_pn, "parameters") : -1;
-  int dm_rn = 0, dm_kn = 0;
-  if (dm_ps >= 0) {
-    (void)nt_arr(c->nt, dm_ps, "requireds", &dm_rn);
-    (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
-  }
+  int dm_kn = 0;
+  if (dm_ps >= 0) (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
   if (dm_kn == 0) collect_def_params(c, dm_pn, dm_s);
   else collect_positional_params(c, dm_ps, dm_s);
-  dm_s->nrequired = dm_rn;
   scope_env_link(c, dm_s, scope_idx, dm_blk);
   *child_out = dm_new_idx;
 }
@@ -7490,6 +7484,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   dst->super_of = src->super_of;
   /* (a copy of a method the compiler wrote is one the program did not write either) */
   dst->unwritten = src->unwritten;
+  dst->else_super = src->else_super;
   dst->alias_of = src->alias_of ? sp_xstrdup(src->alias_of) : NULL;
   /* A copied &block has the same Proc-or-NULL ABI as the original. It is
      outside pnames, so copying the positional/keyword locals does not
@@ -7676,6 +7671,18 @@ static int sg_link_root(const Compiler *c, int k) {
   return k;
 }
 
+/* May a visibility word of the module of pending extend x run after the extend does (a later reopening's
+   `private :m`)? The copies carry each method's last visibility, which the calls before the word must not see. */
+static int sg_module_vis_later(Compiler *c, const SgExtend *x) {
+  ElabWindow w;
+  if (elab_call_window(c, x->node, &w) != ELAB_YES) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id == x->mod && !m->is_cmethod && m->name && elab_vis_word_after(c, x->mod, 0, m->name, &w)) return 1;
+  }
+  return 0;
+}
+
 /* Do the pending extends over class root leave a method's visibility to the run, with nothing of its own on any of
    those objects' links? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
    1 no, 2 yes). */
@@ -7686,7 +7693,7 @@ static int sg_root_takes_record(Compiler *c, int root, const int *roots, signed 
     int mod = g_sg_ext.v[j].mod;
     if (roots[j] != root) continue;
     if (!vis[mod]) vis[mod] = sg_module_vis_unsure(c, mod) ? 2 : 1;
-    if (vis[mod] == 2) return 1;
+    if (vis[mod] == 2 || sg_module_vis_later(c, &g_sg_ext.v[j])) return 1;
   }
   return 0;
 }
@@ -8064,14 +8071,24 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
   }
 }
 
+/* Is link ci one an `extend` or an include made, holding a module's copies? */
+static int sg_holds_module(Compiler *c, int ci) {
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && c->scopes[s].origin_module_ci) return 1;
+  return 0;
+}
+
 /* The method `name` of class ci or of a link its singleton chain stands on: 0 for none, 1 one of the object's own or
    of a module an `extend` put there, 2 one of the object's own where `node`, which defines it again, calls super */
 static int sg_chain_defines(Compiler *c, int ci, const char *name, int node) {
-  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
+  for (int top = ci; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
     int mi = comp_method_in_class(c, ci, name);
     if (mi < 0) continue;
-    return !c->scopes[mi].origin_module_ci &&
-           (nt_subtree_has_kind(c->nt, node, NK_SuperNode) || nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) ? 2 : 1;
+    if (!nt_subtree_has_kind(c->nt, node, NK_SuperNode) && !nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) return 1;
+    if (!c->scopes[mi].origin_module_ci) return 2;
+    /* (a module's under a link of the object's own: that link stands in front of the module already, and one more
+       would leave its defs under the new one, for the super of a def written again to reach) */
+    return sg_holds_module(c, top);
   }
   return 0;
 }
@@ -8086,6 +8103,29 @@ static int sg_body_replaces(Compiler *c, int node, int ci) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { int r = sg_body_replaces(c, _ch, ci); if (r > most) most = r; } }
   return most;
 }
+/* Does a method of class k, or of a class above it, give its object `class << self` accessors? */
+static int sg_makes_self_accessors(Compiler *c, int k) {
+  if (!c->n_self_attrs) return 0;
+  for (int id = 0; id < c->nt->count; id++) {
+    if (nt_kind(c->nt, id) != NK_SingletonClassNode || !nt_int(c->nt, id, "sg_self_attrs", 0)) continue;
+    int sc = id < c->node_cap ? c->nscope[id] : -1, of = sc >= 0 ? c->scopes[sc].class_id : -1;
+    for (int p = k, h = 0; of >= 0 && p >= 0 && h <= c->nclasses; h++, p = an_class_parent(c, p))
+      if (p == of) return 1;
+  }
+  return 0;
+}
+
+/* Is link ci one an `extend` or an include made, holding a module's copies, and singleton node `id` one that
+   defines a method? Ruby's singleton class stands above every module the object takes, so the def gets a link of
+   its own there: on the module's it would write over the copy that super is to reach. */
+static int sg_over_module_link(Compiler *c, int id, int ci, int k, int is_scls) {
+  if (is_scls && !nt_subtree_has_kind(c->nt, id, NK_DefNode)) return 0;
+  /* (an object with accessors its own method makes keeps the one link: a dispatch typed as the last link knows
+     only that link's accessor class, so a read between the extend and the def would find none) */
+  if (sg_makes_self_accessors(c, k)) return 0;
+  return sg_holds_module(c, ci);
+}
+
 /* Does singleton node `id` define again a method the object of write `wnode`,
    whose singleton chain ends at `ci`, has from an earlier one? The calls
    between the two run the first body, so the second gets a link of its own,
@@ -8571,7 +8611,8 @@ void register_singleton_defs(Compiler *c) {
     /* (the body's defs go on a link of their own, ahead of the modules the body includes) */
     int incl = is_scls ? sg_body_includes(c, &m, &ix, id, wnode, parent_ci) : -1;
     if (incl >= 0) newci = sg_chain_link(c, &m, wnode, parent_ci);
-    else newci = curci >= 0 && sg_replaces(c, id, wnode, curci, is_dsm, is_scls)
+    else newci = curci >= 0 && (sg_over_module_link(c, id, curci, parent_ci, is_scls) ||
+                                sg_replaces(c, id, wnode, curci, is_dsm, is_scls))
                ? sg_chain_link(c, &m, wnode, parent_ci) : sg_get_or_make(c, &m, wnode, parent_ci);
     sg_mark_activation(nt, id, newci);
     sg_own_link(nt, id, newci, is_scls);
@@ -8819,6 +8860,15 @@ static int cmethod_names_ivar(Compiler *c, int ci, const char *ivname) {
       if (si >= 0 && si < c->nscopes && c->scopes[si].is_cmethod &&
           c->scopes[si].class_id == ci && nm && sp_streq(nm, ivname)) return 1;
     }
+  /* (one of a name the run gives may be this one's) */
+  static const char *const by_name[] = { "instance_variable_get", "instance_variable_set", "instance_variable_defined?" };
+  for (size_t k = 0; k < sizeof by_name / sizeof by_name[0]; k++)
+    for (int id = an_calls_named_first(c, by_name[k]); id >= 0; id = an_calls_named_next(id)) {
+      const Scope *s = comp_scope_of(c, id);
+      if (!s || !s->is_cmethod || s->class_id != ci || nt_ref(nt, id, "receiver") >= 0) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (ac && nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
+    }
   return 0;
 }
 
@@ -9056,6 +9106,20 @@ static int alias_cmethod_known(const char *cls, const char *name) {
   return builtin_cmethod_known(cls, name) ||
          (cls && name && sp_streq(cls, "Random") && (sp_streq(name, "bytes") || sp_streq(name, "urandom")));
 }
+/* Is scope sc, of the class and the side asked, a definition of `od` an
+   alias may capture: one under the name, or one whose def is written under
+   it (a capture's rename hides the scope's name, not the def's)? A method
+   made of an accessor has a def no statement holds, which would stand after
+   every alias: the one a def replaces (attr_version) is in no table, and
+   the one another alias of the accessor keeps (`alias old size` ahead of
+   `def size`) answers to that alias's name alone. */
+static int alias_candidate(const NodeTable *nt, const Scope *sc, const char *od) {
+  if (sc->is_proc_form || sc->attr_version || !sc->name) return 0;
+  if (sp_streq(sc->name, od)) return 1;
+  if (sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode || sc->accessor_of || nt_int(nt, sc->def_node, "member_alias", 0)) return 0;
+  const char *dn = nt_str(nt, sc->def_node, "name");
+  return dn && sp_streq(dn, od);
+}
 static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
                                      const char *nw, const char *od, int alias_node, int cm) {
   if (!nw || !od || !cls->name) return 0;
@@ -9073,10 +9137,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
      then order only when selecting among multiple versions. */
   for (int si = 1; si < c->nscopes; si++) {
     Scope *sc = &c->scopes[si];
-    if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-    const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                     ? nt_str(nt, sc->def_node, "name") : NULL;
-    if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+    if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
     candidates++;
     lone = si;
   }
@@ -9084,10 +9145,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
   else {
     for (int si = 1; si < c->nscopes; si++) {
       Scope *sc = &c->scopes[si];
-      if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-      const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                       ? nt_str(nt, sc->def_node, "name") : NULL;
-      if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+      if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
       if (sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, alias_node, alias_node, "the alias reading") < 0) {
         if (before < 0 || prog_cmp_run(c, sc->def_node, c->scopes[before].def_node, alias_node, "the alias reading") > 0) before = si;
       }
@@ -11747,6 +11805,68 @@ void register_ffi_decls(Compiler *c) {
   ffi_order_sources(c);
   ffi_resolve_struct_specs(c);
   bare_c_func_calls(c);
+}
+
+/* Does module `mod` bind `name` to C: a function, a buffer, or an accessor? */
+static int ffi_module_binds(Compiler *c, const char *mod, const char *name) {
+  int si, fi;
+  return comp_native_find(c, mod, name) >= 0 || ffi_find_func(c, mod, name) >= 0 || ffi_find_buf(c, mod, name) >= 0 ||
+         ffi_find_reader(c, mod, name) >= 0 || ffi_find_writer(c, mod, name) >= 0 ||
+         ffi_struct_method(c, mod, name, &si, &fi) != FFI_SM_NONE;
+}
+
+/* `D = C; D.strlen(p)`: a binding is found by the name of the module that
+   declares it, so a call on another constant holding that module reads the
+   module itself. */
+void rewrite_ffi_alias_calls(Compiler *c) {
+  if (c->n_ffi_funcs + c->n_ffi_bufs + c->n_ffi_readers + c->n_ffi_writers + c->n_ffi_structs + c->n_native_funcs == 0) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  /* The aliases are read against the tree as it is: every new node would
+     have the index of constant writes built again. */
+  int *at = NULL, *to = NULL, n = 0, cap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    const char *key = const_key_at(c, recv);
+    if (!key || ffi_module_binds(c, key, name)) continue;
+    int ci = -1;
+    for (int d = 0; key && ci < 0 && d <= c->nconsts; d++) {
+      ci = resolve_class_alias_id(c, key);
+      key = const_alias_source(c, key);
+    }
+    if (ci < 0 || !c->classes[ci].name || !ffi_module_binds(c, c->classes[ci].name, name)) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 16;
+      at = sp_xrealloc(at, sizeof *at * (size_t)cap);
+      to = sp_xrealloc(to, sizeof *to * (size_t)cap);
+    }
+    at[n] = id; to[n++] = ci;
+  }
+  for (int i = 0; i < n; i++) {
+    int recv = ast_const_read(nt, c->classes[to[i]].name);
+    comp_node_set_class(c, recv, to[i]);
+    int id = at[i], alias = nt_ref(nt, id, "receiver");
+    if (!an_const_read_may_raise(c, alias)) {
+      nt_node_set_ref(nt, id, "receiver", recv);
+      continue;
+    }
+    /* an alias not yet assigned is a NameError ahead of the arguments:
+       `(D; C.strlen(p))` */
+    int call = nt_clone_node(nt, id);
+    nt_node_set_ref(nt, call, "receiver", recv);
+    int body[2] = { alias, call };
+    int stmts = ast_stmts(nt, body, 2);
+    nt_node_set_type(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    comp_stamp_scope_from(c, recv, id);
+  }
+  free(at); free(to);
 }
 
 /* Determine whether any ffi_callback is active in the program: every callback
@@ -18500,8 +18620,8 @@ static int cmethod_reaches_override(Compiler *c, int mi, int ci, int def_cls, in
    still pointed at the base class's slot (#4051). A `class << self` accessor
    (`self.x = v`) reads and writes such an @ivar as well. The depth cap bounds the walk
    and doubles as a cycle guard for mutually-recursive cmethods. */
-/* Is call id instance_variable_get, _set or _defined? of a literal `@x`? */
-static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
+/* Is call id instance_variable_get, _set or _defined? of a literal `@x`, or of a name the run gives? */
+static int is_ivar_reflection_call(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "instance_variable_get") && !sp_streq(nm, "instance_variable_set") &&
               !sp_streq(nm, "instance_variable_defined?"))) return 0;
@@ -18509,6 +18629,7 @@ static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
   if (!av || ac < 1) return 0;
   const char *iv = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                    nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
   return iv && iv[0] == '@' && iv[1] != '@';
 }
 static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, unsigned char *seen);
@@ -18532,10 +18653,9 @@ static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, un
     if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
         k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
         k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableTargetNode) return 1;
-    /* a receiverless instance_variable_get, _set or _defined? of a literal
-       name, which desugar_ivar_reflection_self_recv makes that access once
+    /* a receiverless instance_variable_get, _set or _defined?, which desugar_ivar_reflection_self_recv makes that access once
        this step has run */
-    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_literal_call(nt, id)) return 1;
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_call(nt, id)) return 1;
     /* a super runs the parent's method of the name with self the same
        class: its @ivars are the calling class's as well */
     if (nt_is_super_kind(k)) {
@@ -19687,6 +19807,8 @@ void specialize_inherited_cls_new(Compiler *c) {
           sp_streq(c->scopes[d].name, src->name) &&
           is_descendant(c, c->scopes[d].class_id, src->class_id)) { specialized = 1; break; }
     if (!specialized) continue;
+    /* (a guarded mixin's copy stays: its entry runs it by no call node of the program's) */
+    if (src->mixin_guarded) continue;
     /* keep it if some <Class>.<name> call still resolves HERE: the defining
        class itself, or a subclass that got no specialized copy of its own
        (`Sub2.describe` when only Sub needed one) -- that call is emitted
@@ -20348,6 +20470,29 @@ static int prepend_defines(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+/* Does a method stand for the accessor `name` (a writer's as `x=`) that
+   class or module k answers as the load phase ends: k's own later def or
+   alias, or, where k's body declares no accessor of the name, k's def in
+   front of a module's, or a def in the module that gave k the accessor
+   (`module W; attr_reader :cas; def cas(a) = a; end`), the last one k
+   includes that has the name? */
+static int attr_replaced_above(Compiler *c, int k, const char *name, int depth) {
+  if (elab_inst_attr_replaced(c, k, name)) return 1;
+  if (depth > 32 || elab_declares_accessor(c, k, name)) return 0;
+  int own = comp_method_in_class(c, k, name);
+  if (own >= 0 && !c->scopes[own].is_include_copy) return 1;
+  const ClassInfo *ki = &c->classes[k];
+  const char *base = name_is_plain_setter(name) ? setter_base(name) : NULL;
+  for (int j = ki->nincluded_mods - 1; j >= 0; j--) {
+    int m = ki->included_mods[j];
+    if (m < 0 || m >= c->nclasses || m == k) continue;
+    ClassInfo *mod = &c->classes[m];
+    if (base ? comp_is_writer(mod, base) : comp_is_reader(mod, name)) return attr_replaced_above(c, m, name, depth + 1);
+    if (comp_method_in_class(c, m, name) >= 0) return 1;
+  }
+  return 0;
+}
+
 /* Merge inherited ivar/reader/writer NAMES into subclasses so the struct
    layout is [parent ivars..., own ivars...] (cast-compatible). Types are
    propagated later in the fixpoint. Parent-first order. */
@@ -20516,7 +20661,7 @@ void inherit_members(Compiler *c) {
       for (int j = 0; j < pc->nundefs && !undeffed; j++) undeffed = sp_streq(pc->undefs[j], pc->readers[k]);
       /* a reader the parent's own later def (or alias) replaces is not the
          parent's method any more: the def answers the child too */
-      if (!ci->is_struct && elab_inst_attr_replaced(c, p, pc->readers[k])) continue;
+      if (!ci->is_struct && attr_replaced_above(c, p, pc->readers[k], 0)) continue;
       /* nor one a call may meet before it is made: its method, an entry's version, answers the child */
       if (!ci->is_struct && elab_inst_attr_late(c, p, pc->readers[k])) continue;
       /* nor is one a module the parent prepends defines: the module's
@@ -20528,7 +20673,7 @@ void inherit_members(Compiler *c) {
     for (int k = 0; k < pc->nwriters; k++) {
       char wn[300];
       snprintf(wn, sizeof wn, "%s=", pc->writers[k]);
-      if (!ci->is_struct && (elab_inst_attr_replaced(c, p, wn) || elab_inst_attr_late(c, p, wn) || prepend_defines(c, p, wn))) continue;
+      if (!ci->is_struct && (attr_replaced_above(c, p, wn, 0) || elab_inst_attr_late(c, p, wn) || prepend_defines(c, p, wn))) continue;
       if (!class_defines_member(c, i, wn)) comp_add_writer(ci, pc->writers[k]);
     }
     }

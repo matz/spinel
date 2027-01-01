@@ -940,7 +940,26 @@ CvCtor cplan_cv_ctor(Compiler *c, int id);
    in a class of the program's (not a reopened builtin)? A boxed receiver
    that may be one of its instances calls that method, not the builtin's
    splice. */
+/* Is call id, an instance_eval or instance_exec, to be compiled as if only the methods of the program's own classes counted
+   (the queries below answer so)? It is where it may run a method of the program's that has no use for its block, is not
+   marked by cplan_ie_note_defs, has a super that is the builtin's, may hand its block an Array or Hash on an unboxed self,
+   or is one of Comparable, Enumerable or an exception class beside exception classes of the program's. */
+int cplan_ie_plain(Compiler *c, int id);
+/* Mark each def of the two names, before a pass rewrites it, that stands in a class or module body or a class_eval's block
+   at the top level, in no condition, loop, method or other block, and takes no parameter apart: a call that may run another
+   one is plain (cplan_ie_plain), and so is one whose block has keyword parameters. */
+void cplan_ie_note_defs(Compiler *c);
+/* ...has the program such a method of the name? (a boxed receiver's call) */
+int cplan_ie_plain_name(Compiler *c, const char *name);
+/* ...the method such a call is proven to run on class k, -1 for none and
+   for a builtin class's that only a run-time condition puts there */
+int cplan_ie_target(Compiler *c, int id, int k, const char *name, unsigned flags, MethodLookup *out);
+int cplan_ie_bo_mi(Compiler *c, int id, const char *name);
+/* ...with the ones Object and BasicObject give it */
+int cplan_ie_own_mi(Compiler *c, int id, int k, const char *name);
 int cplan_ie_own_class(Compiler *c, int id, int k);
+/* May a class of the program have an instance_eval or instance_exec (name) of its own? */
+int cplan_ie_has_own(Compiler *c, const char *name);
 /* The classes that can be such a class for a method name, ascending: the
    classes with a method or an alias of the name and the classes under
    them, or every class where a module has one. Made once while the
@@ -957,6 +976,29 @@ int cplan_ie_own_any(Compiler *c, int id, int *takes_block);
    at run time (ie_own_split 2, build_ie_map): the builtin's splice then
    runs for every value. */
 int cplan_ie_poly_own(Compiler *c, int id);
+/* 1 when a boxed receiver resolves to a program-defined instance_eval or
+   instance_exec across BasicObject and Object (BasicObject defines the method,
+   or Object defines the method and each BasicObject subclass defines it too). */
+int cplan_ie_poly_all_own(Compiler *c, int id);
+/* 1 when a typed non-object receiver of type rt resolves to a program-defined
+   instance_eval or instance_exec (a class method, a reopen of the receiver's
+   builtin class, or a reopen of Numeric, Object, or BasicObject). */
+int cplan_ie_nonobj_own(Compiler *c, int id, const char *name, int recv, TyKind rt);
+/* 1 when a non-literal TY_BOOL receiver calls instance_eval or instance_exec
+   and exactly one of TrueClass and FalseClass defines the method, or a
+   TY_EXCEPTION one does and a class below Exception defines it: rebox so
+   emit_ie_own_split runs the program method for that side and BasicObject's
+   builtin for the other. */
+int cplan_ie_typed_split(Compiler *c, int id, const char *name, int recv, TyKind rt);
+/* What an instance_eval or instance_exec call runs on a receiver of type rt: the builtin's method, one of the
+   program's for each value, or one or the other by the value's class (a boxed receiver, a Boolean one side
+   has the method for, an object a subclass overrides it for). recv is the receiver's node, -1 for self. */
+enum { IE_RUN_BUILTIN = 0, IE_RUN_OWN, IE_RUN_SPLIT };
+int cplan_ie_recv(Compiler *c, int id, int recv, TyKind rt);
+/* Integer's own instance_eval or instance_exec (name) for a boxed Bignum at call id (-1: any call's): none, one that does
+   not read self, which the dispatch's Integer arm runs, or one that does, which no arm can. */
+enum { IE_BIG_NONE = 0, IE_BIG_FREE, IE_BIG_SELF };
+int cplan_ie_big(Compiler *c, int id, const char *name);
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id);
 /* ...whether a call of form f builds an instance of class k when its
    receiver holds k: a subclass of Array or Hash that runs no constructor of
@@ -967,6 +1009,10 @@ int cplan_cv_ctor_class(Compiler *c, int id, CvCtor f, int k);
 /* ...and whether class k is one call id builds: one cplan_cv_ctor_class
    takes that the receiver may hold (poly_cls_value_reaches) */
 int cplan_cv_ctor_builds(Compiler *c, int id, int k);
+/* Does `x[...]` (id) on a boxed value build an instance of class k, an Array
+   or Hash subclass, where x holds k itself? Only where the class fact knows
+   the values of x: an index of a value from anywhere builds none. */
+int cplan_boxed_aref_builds(Compiler *c, int id, int k);
 /* Does call id construct class k, when its receiver holds k, as `new`
    does (the class's initialize or a record's generated constructor taking
    the arguments)? A `new`, and a Class value's `[]` (cplan_cv_ctor) on a
@@ -1193,6 +1239,15 @@ int cplan_builtin_call(const Compiler *c, int id);
 int cplan_marked_builtin(const Compiler *c, int id);
 /* ...or is one the class facts alone leave the builtin's? */
 int cplan_facts_builtin(const Compiler *c, int id);
+/* Does the program's own method answer `name` on every value call id's receiver can hold, but a nil that has no method
+   of the name? Then no builtin of the name has a say in the call's type, whatever it answers on its own class. No,
+   unless the class facts list every class the receiver may be, none of them a builtin, a class value or a class
+   without a def of the name; nor for a name nil answers (`to_r`, `class`), nor for an operator but `[]`. */
+int cplan_recv_all_own(Compiler *c, int id, const char *name);
+/* ...and is the call's type one the builtin of the name does not answer? Its boxed dispatch then has no arm of a
+   builtin: no value takes it, and its answer does not fit the slot. A box takes any answer, and a builtin that answers
+   the same type keeps its arm. */
+int cplan_poly_own_only(Compiler *c, int id, const char *name, int argc);
 /* Does a class of the program give `name` (at `argc`) an arm of a boxed
    receiver's dispatch, a def or a reader? Then a boxed call of it runs the
    dispatch, whose default arm keeps the builtin's answer for every other
@@ -1768,6 +1823,9 @@ unsigned cplan_targets_drops(void);
    can only raise ArgumentError, and answers nothing. */
 TyKind cplan_poly_operator_ret(Compiler *c, int id);
 int cplan_target_binds(Compiler *c, int id, int mi);
+/* Does a program's comparison operator `name` answer a box or an object, in whichever class? The builtin comparison of
+   a boxed receiver then answers boxed too. */
+int cplan_cmp_answers_box(Compiler *c, int id, const char *name);
 /* Can method mi run with argc plain positional arguments (no keyword hash)?
    A def the program writes says (cplan_target_binds' judgement); anything
    else -- a define_method block, an accessor, a wrapper the compiler made --
@@ -1963,9 +2021,14 @@ typedef struct {
   char *own[2];      /* the classes that have a method of the name: public, and those include_all alone counts */
   int from;          /* the first top-level statement whose queries find it so (exc_order_from) */
 } ExcRespond;
-/* ...for query id. *held is 0 where a body that touches the name may run after the query: NULL then, but for a name
-   builtins/ gives some exceptions. */
-const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held);
+typedef struct {
+  CplanExcArm *arms;   /* freed by the caller */
+  int n, held;
+  const ExcRespond *table;
+} CplanExcRespond;
+/* Does a literal respond_to? use the exception tables instead of version cells?
+   Pass NULL when only the choice of plan is needed. */
+int cplan_exc_respond_plan(Compiler *c, int id, const char *name, int argc, CplanExcRespond *out);
 void exc_order_note(Compiler *c);   /* reads the program as written, ahead of each pass */
 void exc_order_free(Compiler *c);
 void exc_responds_free(Compiler *c);
@@ -2503,11 +2566,6 @@ int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *
 int cplan_string_may_undef(Compiler *c, const char *name);
 /* ...the same for the builtin class of core slot core */
 int cplan_builtin_may_undef(Compiler *c, int core, const char *name);
-/* While on, cplan_chain_undef (the undef of a name on a class's chain the
-   string questions above read) answers a class and name asked before as
-   it did: for a pass that asks it of many sites and changes no chain. Off
-   forgets the answers. */
-void cplan_chain_undef_hold(int on);
 /* Does this call's String arm reach the original builtin before a reopen,
    or after a guard has excluded the undef? */
 /* The pre-arm a boxed base String can take at this call. */
@@ -3692,6 +3750,16 @@ int cplan_self_builtin(Compiler *c, int id);
 /* The def node of the one version of class method `name` that call id meets on class cls (its own or a class
    above it), as the record answers where id runs: -2 where it surely meets none, -1 where the record cannot tell. */
 int cplan_cmethod_met_def(Compiler *c, int id, int cls, const char *name);
+/* Is reader `name`, which the tables give cls (its class side when sg), made wherever call id may meet it: from the first
+   instance of cls on, or from the first statement the call may run in? 0 where the record shows none there (an attr_*
+   call that runs later, or a removal ahead of the call); 1 where it cannot tell. CT_ATTR's ask reads the record only
+   for a name of more than one version. */
+int cplan_reader_live(Compiler *c, int id, int cls, const char *name, int sg);
+/* Is mi, what call_target finds for call id of instance method `name` on class cls, the method made of an attr_* call
+   that has not run at any run of the call (elab_inst_attr_late, elab_call_meet), with no other method of the name in a
+   class below cls, or, for a send that passes arguments, may not have (cplan_reader_live)? The name is then still a
+   builtin's to answer. */
+int cplan_accessor_unmade(Compiler *c, int id, int cls, const char *name, int mi);
 int cplan_alias_holder(Compiler *c, int id, int cls, const char *name, int sg, int *own_sg);
 /* Does a method no version of the program's gives answer `name` on cls's side
    sg (LR_MAIN's, -1, is Object's): a builtin's, a Struct or Data member, a
@@ -4524,9 +4592,12 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
    whether a program entry determined it, including visibility edits. */
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
+/* The name of the nearest builtin class on class ci's chain, ci itself first: a reopened one, or one a package
+   defines (Set). NULL for none. */
+const char *cplan_near_builtin(Compiler *c, int ci);
 int cplan_enum_subs_edited(Compiler *c);   /* does the program change Enumerator's, Enumerable's or its subclasses' methods */
 int cplan_enum_subs_hide(Compiler *c);     /* ...in a way that may take away or hide one of their methods */
-int cplan_respond_to_enum_split(Compiler *c, TyKind rt, const char *qm, int argc, int base, int ans[5]);   /* respond_to? read from an Enumerator's subclass flags */
+int cplan_respond_to_enum_split(Compiler *c, int id, TyKind rt, const char *qm, int argc, int base, int ans[5]);   /* respond_to? read from an Enumerator's subclass flags */
 int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt);
 
 /* Settled runtime protocol/hook dispatch target for a program class:
@@ -4572,6 +4643,9 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
    compared, or -1 when the comparison needs another dispatch. */
 typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
 CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
+int cplan_bsub_singleton_ne_arg(Compiler *c, int id);
+int cplan_bsub_desc_overrides_ne(Compiler *c, int id, TyKind rt);
+int cplan_time_compares(Compiler *c, int id, int cid, const char *name);
 CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
 int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
 /* Do rt and at name classes of one Struct family, one above the other or the same, with a class below the upper that
@@ -4642,6 +4716,14 @@ CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name);
 /* The _load class method Marshal calls for a `u` record of class i, -1 for none. */
 int cplan_marshal_load_hook(Compiler *c, int i);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
+/* The parameter of #to_json method m that takes the one argument json's
+   generate passes, its State: the required positional, else the first
+   optional one, else the rest; -1 where it has none. */
+int cplan_to_json_state_param(Compiler *c, Scope *m);
+/* Does the hook's call of #to_json method m leave a parameter to its default
+   or raise for one it does not give: a named keyword, or a positional beside
+   the State's? */
+int cplan_to_json_binds(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);
 int cplan_to_json_guarded(Compiler *c, const char *cn);
 CplanClassHook cplan_to_json_hook(Compiler *c, int cid);
@@ -4720,6 +4802,15 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 /* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
+/* The bindings a native call with a splat chooses from by its count of arguments: one per fixed count, and the :rest one */
+typedef struct {
+  NativeMethod *rest, *arm[16];
+  int counts[16], nc, mn, mx;
+} NativeSplat;
+int cplan_native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s);
+int cplan_native_splat_slot_ok(const char *spec);
+int cplan_native_splat_switch_ok(const NativeSplat *s, int self_cls, int kind, TyKind ret, int voidret, int boxed);
+int cplan_poly_native_splat_fits(Compiler *c, int k, int nk, const char *name, TyKind ret, int voidret);
 /* Do a call's splat arguments and keywords (kwh, -1 for none) go to a native class's bindings as one list? Keywords
    do as its last element, a Hash, where the one splat is the last positional: the dispatch holds that list. */
 int cplan_native_splat_listed(const NodeTable *nt, const int *argv, int pos_argc, int kwh);
@@ -4765,4 +4856,19 @@ int exc_own_method_name(const char *name, int ar);
    and codegen_stmt. */
 enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
 int cplan_is_ver_cell_write(const NodeTable *nt, int st);
+
+/* Pure poly-dispatch, keyword-splat, and exception-reentry queries (call_plan.c). */
+/* A `**` operand of a kind that is no Hash but can still be nil at run time
+   -- a nilable Integer or Float slot's nil, a pointer-backed kind's
+   NULL -- or that is true or false, which CRuby's TypeError names by value:
+   its conversion is checked on the boxed value, as a boxed one is. */
+int kw_splat_checked_boxed(Compiler *c, int node);
+/* A `**` operand that raises its TypeError whatever it holds: true or
+   false, or a kind that is no Hash and cannot be nil. */
+int kw_splat_raises(Compiler *c, int node);
+int kw_splat_operand_nilable(Compiler *c, int node, TyKind t);
+LocalVar *poly_anon_kwrest(Compiler *c, int node);
+int poly_kw_empty_literal(const NodeTable *nt, int src);
+int poly_kw_brings_none(Compiler *c, int src);
+int exc_um_skip_swap(int id);
 #endif

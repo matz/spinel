@@ -923,6 +923,8 @@ int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int i
    short by a raise, in no body), so that the record's answer at a point is
    the visibility there? */
 int elab_method_vis_words_sure(Compiler *c, const char *name);
+/* ...and of cls's own history of instance method `name` alone */
+int elab_history_words_sure(Compiler *c, int cls, const char *name);
 /* ...does a visibility word of `name` stand under a condition the run decides, with a write that keeps the name's
    visibility cell (lr_vis_cellable), so that a call and a reader read that cell? The name's one def is versioned for
    it alone: a face entry over the def, whose arm tests the cell. Of the instance side's histories: a class method's
@@ -1562,6 +1564,9 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* The initial visibility of an inherited method before a conditional
+   override, or -1 without a proven initial visibility word. */
+int elab_initial_word_vis(Compiler *c, const ElabVersion *ev);
 /* Does another version, an undef or a removal end the version of cls's method `name` that node makes? *end is its point. */
 int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass
@@ -2598,6 +2603,7 @@ int an_program_names_path_exc(Compiler *c);   /* the program names LoadError, Sy
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
 const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);
+int an_program_reads_enum_block_shape(Compiler *c);
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_enum_each_source(Compiler *c, int recv);   /* the Enumerator an `each { }` on recv walks, or -1 */
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
@@ -2894,6 +2900,7 @@ void anh_add(ANameHash *st, const char *nm);
 void anh_free(ANameHash *st);
 void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
 void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
+const char *cext_numeric_to_int_route(Compiler *c, const char *cn, int bit);
 
 /* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
    takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile

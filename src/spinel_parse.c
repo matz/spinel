@@ -3230,6 +3230,20 @@ static int flatten_literal_node(pm_node_type_t t, const pm_node_t *node, int id,
     I("flags", n->base.flags);
     break;
   }
+  case PM_FLIP_FLOP_NODE: {
+    pm_flip_flop_node_t *n = (pm_flip_flop_node_t *)node;
+    /* (an Integer literal as an end is compared with $., which no read sets here) */
+    if ((n->left && PM_NODE_TYPE_P(n->left, PM_INTEGER_NODE)) || (n->right && PM_NODE_TYPE_P(n->right, PM_INTEGER_NODE))) {
+      N(UnsupportedNode);
+      S("kind", "FlipFlopNode");
+      break;
+    }
+    N(FlipFlopNode);
+    R("left", n->left);
+    R("right", n->right);
+    I("flags", n->base.flags);
+    break;
+  }
   case PM_X_STRING_NODE:
     N(XStringNode);
     emit_pm_string(id, "content", &((pm_x_string_node_t *)node)->unescaped);
@@ -8903,7 +8917,8 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
       if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if (sp_names_has(facts, "x:original_message") && !strcmp(b->lib, "builtins/did_you_mean")) continue;
       /* (its names are a socket's: a file read by now, or a library loaded on a later round, requires that) */
-      if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
+      if ((!strcmp(b->lib, "builtins/socket_ancillary_data") || !strcmp(b->lib, "builtins/socket_open") ||
+           !strcmp(b->lib, "builtins/socket_server")) && !sp_feature_required("socket")) continue;
       b->loaded = changed = 1;
       int from = g->nfile;
       if (b->rides) sp_graph_addon_load(g, b);
@@ -10899,7 +10914,8 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
       if (!strcmp(b->lib, "builtins/enumerator_lazy") ? 0 : !sp_boot_lib_named(&facts, b, dyn)) continue;
       if ((sp_boot_prog.w_ruby || sp_names_has(&facts, "w:Ruby")) && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if ((sp_boot_prog.x_orig_msg || sp_names_has(&facts, "x:original_message")) && !strcmp(b->lib, "builtins/did_you_mean")) continue;
-      if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
+      if ((!strcmp(b->lib, "builtins/socket_ancillary_data") || !strcmp(b->lib, "builtins/socket_open") ||
+           !strcmp(b->lib, "builtins/socket_server")) && !sp_feature_required("socket")) continue;
       /* A `-I` feature-root override may contain `require`/`require_relative`,
          `autoload`, or inline RBS that require full graph loading. */
       if (b->tier != SP_LIB_BUILTIN) {

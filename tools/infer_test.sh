@@ -983,6 +983,8 @@ part_2a() {
 }
 
 part_2b() {
+  "$SPINEL" test/object_list_beside_own_each.rb --emit-types -o "$tmp/olbe.json" >/dev/null 2>&1 &&
+    grep -q '"line":27,.*"kind":"RequiredParameterNode","name":"child","type":"obj_Child"' "$tmp/olbe.json" || { echo "infer-test: FAIL (a list of one class lost its element type to another class's yielding each: oa_program_yields_under)"; ok=0; };
   "$SPINEL" test/infer/emit_types_fields.rb --emit-types -o "$tmp/et.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on emit_types_fields)"; return 1; };
   grep -q '"line":13,"col":5,"end_line":13,"end_col":8,"kind":"LocalVariableReadNode","name":"pts"' "$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a node's span, kind and name)"; ok=0; };
   grep -q '"line":13,"col":5,"end_line":13,"end_col":36,"kind":"CallNode","name":"map"' "$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: the enclosing call span)"; ok=0; };
@@ -1553,6 +1555,12 @@ part_3b() {
 }
 
 part_3c() {
+  compile_c test/infer/own_method_of_builtin_name.rb omb.c || return 1
+  for m in 'sp_Forest_step(sp_Forest \*self, sp_int lv_x)' 'sp_Ones_pow(sp_Ones \*self, sp_int lv_x)' 'sp_Bag_include_p(sp_Bag \*self, sp_IntArray \* lv_x)' 'sp_Pea_pop(sp_Pea \*self, sp_String \* lv_s)'; do
+    grep -q "$m" "$tmp/omb.c" || { echo "infer-test: FAIL (a call every class of its receiver defines joined the answer of a builtin of the name, and stayed boxed: $m)"; ok=0; };
+  done;
+  compile_c test/infer/own_method_of_builtin_name_partial.rb omp.c || return 1
+  grep -q 'sp_Has_sample(sp_Has \*self, sp_RbVal lv_x)' "$tmp/omp.c" || { echo "infer-test: FAIL (a call one class of its receiver does not define left out the answer of the builtin of the name)"; ok=0; };
   compile_c test/infer/inline_force_fanout.rb iff.c || return 1
   grep -q 'SP_ALWAYS_INLINE [^(]* sp_f4(' "$tmp/iff.c" && { echo "infer-test: FAIL (forced inlining copied a small-method chain past the size budget)"; ok=0; };
   compile_c test/infer/inline_force_send_arms.rb ifa.c || return 1
@@ -1681,6 +1689,11 @@ part_3c() {
     got=0; grep -qE 'sp_ssl_set_(alpn|sni|verify)_dispatcher\(&' "$tmp/oso.c" && got=1;
     [ $got = $want ] || { echo "infer-test: FAIL ($f: a call registering an OpenSSL callback is written: $got, want $want. The callback is package_only, so a setter reached by mistake no longer refuses the test's offload: true)"; ok=0; };
   done;
+  compile_c test/infer/or_raise_keeps_left.rb ork.c || return 1
+  for m in 'sp_int sp_At_at(' 'sp_String \* sp_Named_at(' 'sp_Conn \* sp_Pool_conn(' 'sp_int sp_Chain_at('; do
+    grep -q "$m" "$tmp/ork.c" || { echo "infer-test: FAIL (the right side of \`v || raise(...)\`, which gives no value, boxed it: $m)"; ok=0; };
+  done;
+  grep -q 'sp_RbVal sp_Own_at(' "$tmp/ork.c" || { echo "infer-test: FAIL (a raise the class defines was taken for Kernel's, which gives no value)"; ok=0; };
 }
 
 # Unified atomic-mkdir bounded worker pool.

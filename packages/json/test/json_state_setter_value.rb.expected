@@ -1,0 +1,95 @@
+nil
+nil
+false
+nil
+nil
+false
+nil
+nil
+false
+nil
+nil
+false
+nil
+0
+nil
+5
+nil
+3
+nil
+0
+nil
+"  "
+nil
+""
+nil
+" "
+nil
+""
+nil
+" "
+nil
+""
+nil
+"\n"
+nil
+""
+nil
+"\n"
+nil
+""
+nil
+1024
+nil
+2048
+nil
+true
+nil
+Proc
+[1, 1]
+[nil, nil]
+true
+[1, 1]
+[nil, nil]
+true
+[1, 1]
+[nil, nil]
+true
+[1, 1]
+[nil, nil]
+true
+[7, 7]
+[nil, nil]
+7
+[2, 2]
+[nil, nil]
+2
+["\t", "\t"]
+[nil, nil]
+"\t"
+[" ", " "]
+[nil, nil]
+" "
+[" ", " "]
+[nil, nil]
+" "
+["\n", "\n"]
+[nil, nil]
+"\n"
+["\n", "\n"]
+[nil, nil]
+"\n"
+[512, 512]
+[nil, nil]
+512
+true
+[nil, nil]
+true
+[TypeError, "wrong argument type Float (expected Integer)"]
+[TypeError, "no implicit conversion of nil into Proc"]
+1
+"  "
+4
+false
+2048
+true

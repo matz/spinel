@@ -1,0 +1,24 @@
+"stop"
+"stop"
+"stop"
+nil
+127.0.0.1
+block
+127.0.0.1
+3
+block
+block
+Socket
+Socket
+TCPSocket
+Socket
+false
+:mine
+[:other, 1]
+[:own, 2]
+[:unix, 2]
+TCPSocket
+Socket
+true
+[false]
+Errno::EADDRINUSE

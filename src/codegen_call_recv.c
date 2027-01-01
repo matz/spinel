@@ -10147,16 +10147,17 @@ static int emit_scalar_early_arms(Compiler *c, int id, Buf *b, const NodeTable *
       return 1;
   }
   if (rt == TY_STRING && str_partition_shared(c, id, b, name, recv, argc, argv)) return 1;
-  /* `x.to_s(base)` on an Integer that may be nil: nil's to_s takes no
-     argument, so a nil one is its ArgumentError, the receiver and the base run first */
-  if (rt == TY_INT && is_to_s_name(name) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      a0 == TY_INT && cmp_operand_may_be_nil(c, recv) && repr_opt_producer(c, recv) &&
+  /* Integer#inspect and #to_s take a radix. On nil, evaluate the argument
+     but raise the arity error before converting it to an Integer. */
+  if (rt == TY_INT && is_text_conversion(name) && argc == 1 &&
+      cmp_operand_may_be_nil(c, recv) && repr_opt_producer(c, recv) &&
       cplan_user(c, id).mi < 0 && cplan_user(c, id).dispatch == CP_NONE) {
     int tr = ++g_tmp, tb = ++g_tmp;
+    char base[48];
     buf_printf(b, "({ sp_oint _t%d = ", tr); emit_oint_expr(c, recv, TY_INT, b);
-    buf_printf(b, "; sp_int _t%d = ", tb); emit_int_expr(c, argv[0], b);
+    emit_base_arg(c, argv[0], tb, base, sizeof base, b);
     buf_printf(b, "; if (_t%d.nil) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); "
-                  "sp_int_to_s_base(_t%d.v, _t%d); })", tr, tr, tb);
+                  "sp_int_to_s_base(_t%d.v, %s); })", tr, tr, base);
     return 1;
   }
   /* an encoding mutator over a call that hands on a handle takes that handle alone */
@@ -13570,8 +13571,12 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
       buf_printf(b, "_u%d = (void *)SPL(\"%s\"); else ", ht, is_inspect_name(name) ? "nil" : "");
     else buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for nil\"); ", c_lit_text(name));
   }
-  char *head = nomethod_instance_head(SP_VIS_PUBLIC, name);
-  buf_puts(b, "sp_raise_cls(\"NoMethodError\",");
+  /* (a bare `name` on self: CRuby's NameError) */
+  int vcall = nt_vcall(nt, id);
+  Buf vh = {0};
+  if (vcall) buf_printf(&vh, "undefined local variable or method '%s' for an instance of ", c_lit_text(name));
+  char *head = vcall ? vh.p : nomethod_instance_head(SP_VIS_PUBLIC, name);
+  buf_printf(b, "sp_raise_cls(\"%s\",", vcall ? "NameError" : "NoMethodError");
   if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, class_ruby_name(c, cid));
   free(head);
   buf_puts(b, "); ");
@@ -17442,8 +17447,8 @@ static void emit_poly0_box_call(Compiler *c, int recv, const char *fn,
   buf_puts(b, box_fn ? "))" : ")");
 }
 
-/* Stage-1 builtin_ops fallback for zero-arg boxed calls not in poly0_arms. */
-static int emit_poly0_builtin_op_fallback(Compiler *c, int id, int recv, TyKind rt,
+/* Stage-1 builtin_ops fallback for boxed calls outside poly0_arms. */
+static int emit_poly_builtin_op_fallback(Compiler *c, int id, int recv, TyKind rt,
                                           const char *name, Buf *b) {
   /* String/Symbol transforms registered in builtin_ops.c (stage 1): skip
      when a user class owns the name so a member/method wins via dispatch. */
@@ -17936,7 +17941,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   };
   const CallArmRow *arm = CALL_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {
-    if (!emit_poly0_builtin_op_fallback(c, id, recv, rt, name, b)) return 0;
+    if (!emit_poly_builtin_op_fallback(c, id, recv, rt, name, b)) return 0;
     *out = 1; return 1;
   }
   switch (arm->op) {
@@ -21513,11 +21518,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
         for (int k = 0; k < c->nclasses && !has_user; k++)
           if (comp_poly_arm_defines_n(c, k, name, argc)) has_user = 1;
         if (!has_user || g_arm.builtin_arm) {
-          buf_puts(b, "sp_poly_case_eq_match(");
-          emit_expr(c, recv, b);
-          buf_puts(b, ", ");
-          emit_boxed(c, argv[0], b);
-          buf_puts(b, ")");
+          emit_poly_cmp_ordered(c, "sp_poly_case_eq_match", recv, argv[0], b);
           return 1;
         }
       }
@@ -21740,7 +21741,9 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       }
       Buf rcn;
       int ccn = hold_recv_open(c, recv, TY_POLY, b, &rcn);
-      int counted = repr_of(c, argv[0]).as_ty == TY_INT;
+      /* (an Integer that may be nil, a parameter's `n = nil`, is no count then) */
+      Repr count = repr_of(c, argv[0]);
+      int counted = count.as_ty == TY_INT && count.kind != RK_OPT;
       buf_printf(b, "sp_poly_cycle_%s(%s, ", counted ? "n" : "arg", rcn.p);
       if (counted) emit_int_expr(c, argv[0], b);
       else emit_boxed(c, argv[0], b);
@@ -21856,6 +21859,8 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       }
       break;
     case PC_SCRUB:
+      if (rt == TY_POLY && nt_ref(nt, id, "block") >= 0)
+        return emit_poly_builtin_op_fallback(c, id, recv, rt, name, b);
       if (rt == TY_POLY && !user_defines_or_reads(c, name)) {
         buf_puts(b, "sp_box_str_new(");
         emit_poly_str_transform(c, recv, argc, argv, name, "scrub", 0, b);

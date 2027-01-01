@@ -74,7 +74,7 @@ void view_set_codegen_hooks(void (*refuse_fn)(Compiler *, int, const char *),
   g_view_one_face_hook = one_face_fn;
 }
 
-ArmCtx g_arm = { -1, -1, 0, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1, 0, -1, NULL };
+ArmCtx g_arm = { -1, -1, 0, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1, -1, 0, -1, NULL };
 
 /* ---- Argument-hoist override table ---- */
 static int argov_node0[2 * MAX_ARG_OVERRIDE];
@@ -431,6 +431,12 @@ int view_push_root_arm(int cid) {
 int view_push_at_checked(int id) {
   int tok = view_save_arm();
   g_arm.at_checked = id;
+  return tok;
+}
+
+int view_push_effect(int id) {
+  int tok = view_save_arm();
+  g_arm.effect_id = id;
   return tok;
 }
 

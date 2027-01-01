@@ -186,6 +186,12 @@ static void kw_plan_clear(KwPlan *P, int kwh) {
   P->args_first = 0;
 }
 
+/* What the keyword hash kwh is to callee m (KwPlan.role), which declares keywords or not, whatever keys it holds */
+static KwhRole kw_role(Compiler *c, const Scope *m, int kwh, int declares) {
+  if (kwh < 0) return KWH_NONE;
+  if (scope_refuses_keywords(c, m)) return KWH_REFUSED;
+  return declares || m->kwrest_idx >= 0 ? KWH_KEYWORDS : KWH_POSITIONAL;
+}
 void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
   const NodeTable *nt = c->nt;
   kw_plan_clear(P, kwh);
@@ -211,13 +217,8 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
      spread or reporting a keyword error. Keep those evaluations ahead of
      any checks that need the run-time hash. */
   if (P->spread && declares) P->args_first = 1;
-  if (kwh < 0) P->role = KWH_NONE;
-  else if (scope_refuses_keywords(c, m)) P->role = KWH_REFUSED;
-  else if (declares || m->kwrest_idx >= 0) P->role = KWH_KEYWORDS;
-  else {
-    P->role = KWH_POSITIONAL;
-    P->count = P->literal ? KWC_ONE : KWC_NONEMPTY;
-  }
+  P->role = kw_role(c, m, kwh, declares);
+  if (P->role == KWH_POSITIONAL) P->count = P->literal ? KWC_ONE : KWC_NONEMPTY;
   if (!declares) return;
   int kn = 0; const int *kws = nt_arr(nt, pn, "keywords", &kn);
   /* A spread or computed key could still supply a required keyword. */
@@ -269,9 +270,8 @@ int kw_plan_error(const KwPlan *P, char *msg, size_t n) {
 
 static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh) {
   if (kwh < 0 || !m) return 0;
-  KwPlan P;
-  kw_plan(c, m, kwh, &P);
-  return P.role == KWH_KEYWORDS || P.role == KWH_REFUSED;
+  KwhRole role = kw_role(c, m, kwh, callee_declares_kwargs(c, m));
+  return role == KWH_KEYWORDS || role == KWH_REFUSED;
 }
 
 /* When a braceless hash binds positionally, find its slot as the last

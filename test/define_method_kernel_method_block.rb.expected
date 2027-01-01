@@ -1,0 +1,33 @@
+6
+Enumerator
+5
+8
+6
+"no block given (yield)"
+:next
+:broke
+1
+:early
+42
+:secret
+8
+3
+"private method 'secret' calle"
+"wrong number of arguments (given 1, expected 0)"
+true
+false
+false
+6
+false
+true
+true
+false
+true
+3
+[3, 4]
+3
+#<struct Pair a=1, b=2>
+false
+true
+true
+false

@@ -49,12 +49,50 @@ check(host.(%w[rb_funcall], computed: true) == {"closed" => false, "open" => ["a
       "a computed ID opens the host")
 check(CextRecord.scan("rb_funcall(obj, rb_sym2id(name), 0);")[2]["computed_ids"], "rb_sym2id marks computed IDs")
 check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["computed_ids"], "SYM2ID marks computed IDs")
+['rb_intern(name);', 'rb_intern(kind(op));', 'rb_intern2(name, 2);', 'rb_intern2("abc", size);'].each do |call|
+  ids, _, bridge = CextRecord.scan(call)
+  check(ids.empty? && bridge["computed_ids"], "#{call} is a computed ID")
+end
+# (the names of interest alone: a parameter list gives its types' as well)
+stub_ids = ->(c) { used, literal, open = CextRecord.stub_ids(c); [used, literal, (open & %w[a b c d id n o s]).sort] }
+check(stub_ids.('static ID a, b = 0; void f(VALUE o, const ID c) { a = rb_intern("@a"); b = rb_intern(n); if (a == b) g(&d); ' \
+                          'rb_ivar_get(o, a); rb_ivar_set(o, b, c); rb_ivar_get(o, rb_intern("@z")); rb_const_get(o, e[0]); }') ==
+      [["a", "b", ""], ["a"], %w[b c d o]], "stub IDs are followed by variable")
+{
+  'rb_ivar_get(o, rb_intern2("@x", 2));' => [[], [], []],
+  'rb_ivar_get(o, rb_intern("@" "x")); rb_ivar_get(o, (rb_intern("@y")));' => [[], [], []],
+  'rb_ivar_get(o, rb_intern2("@xy", n)); rb_ivar_get(o, rb_intern(p));' => [[""], [], []],
+  'a = rb_intern2("@x", 2); b = (rb_intern("@" "y")); c = rb_intern2("@x", n);' => [[], %w[a b], %w[c]],
+  '((id) = rb_intern("@x")); rb_ivar_get(o, id);' => [%w[id], %w[id], []],
+  'id = rb_intern("@x"); ((id) = rb_intern(sp(text))); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[id]],
+  '((s->id) = rb_intern(p)); if ((a) == b || (a) <= b) (a) = 0;' => [[], [], %w[id]],
+  's.id = rb_intern("@x"); change(&s.id, p); rb_ivar_get(o, s.id); rb_ivar_get(o, q->id);' => [[""], %w[id], %w[s]],
+  'id = rb_intern("@x"); change(&(id), p); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[id]],
+  's.id = rb_intern("@x"); s = make(p); rb_ivar_get(o, s.id);' => [[""], %w[id], %w[s]],
+  'a = b = rb_intern("@x"); c = n ? rb_intern("@x") : d;' => [[], %w[b], %w[a c]],
+  'id = rb_intern("@x"); id += n; a <<= 1; b++; --(c); if (d <= n || o >= n || s - n) {}' => [[], %w[id], %w[a b c id]],
+  'id = rb_intern("@x"); VALUE g(VALUE o, ID (id)) { return rb_ivar_get(o, id); }' => [%w[id], %w[id], %w[id o]],
+  'id = rb_intern("@x"); _Generic(0, int: id, default: d) = rb_intern(p); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[d id]],
+  'id = rb_intern("@x"); *(n ? &a : &b) = c; (*d) = 0; if (o && id) g(id + +1, id - -n, o && &s);' => [[], %w[id], %w[a b d n s]],
+  'ID (id) = rb_intern("@x"); ID ((a)) = rb_intern(p); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[a]],
+  'ID id __attribute__((unused)) = rb_intern(p); ID a __asm__("a") __attribute__((unused)) = rb_intern("@x"); rb_ivar_get(o, id);' => [%w[id], %w[a], %w[id]],
+  'id = rb_intern("@x"); if (id) { rb_ivar_get(o, id); } while (id) {} g(id);' => [%w[id], %w[id], []],
+}.each { |c, ids| check(stub_ids.("void f(void) { #{c} }") == ids, "stub IDs of #{c}: #{stub_ids.(c)}") }
+check(stub_ids.('static ID id; static char w[sizeof(id)]; void f(void) { id = rb_intern("@x"); rb_ivar_get(o, id); }') == [%w[id], %w[id], []],
+      "a sizeof at file scope declares no parameter")
+# a parameter holds what a caller gives, however it is spelled
+[
+  "ID id", "ID const id", "const volatile st_data_t id", "ID id __attribute__((unused))", "__attribute__((unused)) ID id",
+  "ID (id)", "__typeof__(ID) id", "ID id, ...", "ID id[1]", "struct t { int x; } *t, ID id"
+].map { |p| "static VALUE f(VALUE o, #{p}) {" }.push("static VALUE f(o, id) VALUE o; ID id; {").each do |f|
+  ids = stub_ids.("#{f} return rb_ivar_get(o, id); } void g(void) { ID id = rb_intern(\"@x\"); }")
+  check(ids == [%w[id], %w[id], %w[id o]], "stub IDs of #{f}: #{ids}")
+end
+check(!CextRecord.scan('rb_intern("a"); rb_intern2("abc", 2);')[2]["computed_ids"], "a literal ID is not a computed one")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")
 check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a literal rb_funcallv count is no spread send")
 {
-  'rb_intern2(name, 2)' => "rb_intern",
-  'rb_intern2("abc", size)' => "length",
   'rb_intern2("abc", 4)' => "exceeds",
   'rb_funcall(obj, id, argc)' => "arity",
   'rb_apply(obj, id)' => "argument count",
@@ -118,10 +156,13 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "environment" => ['getenv("HOME");', "getenv"],
     "clock" => ['time(0);', "time"],
     "file" => ['fopen("forbidden", "r");', "fopen"],
-    "dynamic ID" => ['const char *name = "strip"; rb_intern(name);', "rb_intern"],
     "computed string ID" => ['extern ID rb_check_id(VALUE *); rb_check_id(0);', "runtime-computed"],
     "dynamic eval" => ['const char *code = "1"; rb_eval_string(code);', "literal"],
     "dynamic ivar" => ['const char *name = "@x"; rb_iv_get(rb_cObject, name);', "literal"],
+    "computed ivar ID" => ['const char *name = "@x"; rb_ivar_get(rb_cObject, rb_intern(name));', "beside a computed rb_intern"],
+    "computed ivar ID in a variable" => ['const char *name = "@x"; ID id = rb_intern("@y"); id = rb_intern(name); rb_ivar_set(rb_cObject, id, Qnil);', "beside a computed rb_intern"],
+    "computed constant ID" => ['const char *name = "X"; rb_const_get(rb_cObject, rb_intern(name));', "beside a computed rb_intern"],
+    "computed constant ID of a name used elsewhere" => ['ID name = rb_intern("Known"); } static VALUE look(VALUE o, const char *name) { return rb_const_get(o, rb_intern(name));', "beside a computed rb_intern"],
     "ivar read after write" => ['VALUE m=rb_define_module("M"); rb_iv_set(m, "@x", Qtrue); rb_iv_get(m, "@x");', "rb_iv_get"],
     "ivar on unresolved constant" => ['rb_iv_set(rb_const_get(rb_cObject, rb_intern("External")), "@x", Qnil);', "rb_iv_set"],
     "hidden ivar during Init" => ['rb_iv_set(rb_cObject, "-state", Qnil);', "rb_iv_set"],
@@ -133,6 +174,9 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "API address" => ['ID (*intern)(const char *) = rb_intern; intern("strip");', "rb_intern"],
     "dynamic arity" => ['int argc = 0; rb_funcall(rb_cObject, rb_intern("name"), argc);', "rb_funcall"],
     "layout" => ['RBASIC(rb_cObject);', "object layout"],
+    "pointer after export" => ['VALUE s=rb_str_new_cstr("x"); rb_define_const(rb_cObject,"S",s); RSTRING_PTR(s);', "RSTRING_PTR"],
+    "export after pointer" => ['VALUE s=rb_str_new_cstr("x"); RSTRING_PTR(s); rb_define_const(rb_cObject,"S",s);', "exposed string"],
+    "non-string length" => ['RSTRING_LEN(rb_cObject);', "expected string"],
     "late freeze" => ['VALUE m=rb_define_module("M"); VALUE s=rb_str_new_cstr("x"); rb_define_const(m,"S",s); rb_str_freeze(s);', "rb_str_freeze"],
     "wrong superclass" => ['rb_define_class("C",rb_cObject); rb_define_class("C",rb_cString);', "superclass mismatch"],
     "wrong kind" => ['rb_define_class("C",rb_cObject); rb_define_module("C");', "kind mismatch"],
@@ -143,6 +187,27 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "hung Init" => ['for (;;) {}', "exceeded 10 seconds"],
     "unknown API" => ['extern void unavailable(void); unavailable();', "unavailable"]
   }
+  # in C++ a reference may change any ID variable; an extension that makes no ivar or constant call from one records
+  {
+    'return ID2SYM(id);' => nil,
+    'return rb_ivar_get(self, rb_intern("@x"));' => nil,
+    'return rb_ivar_get(self, id);' => "beside a computed rb_intern",
+  }.each do |body, refusal|
+    cxx = File.join(dir, "ids.cpp")
+    File.write(cxx, <<~CXX)
+      #include <ruby.h>
+      static void intern_id(ID &out, const char *name) { out = rb_intern(name); }
+      static VALUE look(VALUE self, VALUE name) { ID id = rb_intern("@x"); intern_id(id, StringValueCStr(name)); #{body} }
+      extern "C" void Init_ids(void) { rb_define_method(rb_define_class("Ids", rb_cObject), "look", RUBY_METHOD_FUNC(look), 1); }
+    CXX
+    said = begin
+      CextRecord.record(name: "ids", init: "Init_ids", sources: [cxx], output: File.join(dir, "ids.json"))
+      nil
+    rescue CextRecord::Refusal => e
+      e.message
+    end
+    check(refusal ? said&.include?(refusal) : said.nil?, "C++ #{body}: #{said.inspect}")
+  end
   # what Init defines on a class from rb_struct_define would be lost: each way is refused by its function's name
   struct = 'VALUE s=rb_struct_define(NULL,"a",NULL); VALUE m=rb_define_module("M"); VALUE (*f)(ANYARGS)=(VALUE (*)(ANYARGS))Init_sample; '
   {

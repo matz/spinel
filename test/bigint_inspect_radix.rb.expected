@@ -1,0 +1,15 @@
+base
+ArgumentError
+invalid
+ArgumentError
+base
+"1"
+invalid
+TypeError
+base
+"8000000000000000"
+invalid
+TypeError
+to_s
+ArgumentError
+"argument"

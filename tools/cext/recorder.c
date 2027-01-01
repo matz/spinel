@@ -37,7 +37,7 @@ SP_CEXT_BUILTINS(SP_CEXT_DEFINE)
 #undef SP_CEXT_DEFINE
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError, rb_eLoadError;
+VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
@@ -141,6 +141,7 @@ void sp_cext_record_begin(const char *name) {
     BUILTIN(rb_eRuntimeError, "RuntimeError", 0); BUILTIN(rb_eTypeError, "TypeError", 0);
     BUILTIN(rb_eArgError, "ArgumentError", 0); BUILTIN(rb_eRangeError, "RangeError", 0);
     BUILTIN(rb_eNoMemError, "NoMemoryError", 0); BUILTIN(rb_eSystemCallError, "SystemCallError", 0);
+    BUILTIN(rb_eNameError, "NameError", 0);
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
     BUILTIN(rb_eLoadError, "LoadError", 0);
     BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
@@ -206,6 +207,7 @@ static void method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a, const cha
     fprintf(events, ",\"arity\":%d,\"function\":%u", a, function_index++); end();
 }
 void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_method"); method(o,n,f,a,"instance","public"); }
+void rb_define_protected_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_protected_method"); method(o,n,f,a,"instance","protected"); }
 void rb_define_private_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_private_method"); method(o,n,f,a,"instance","private"); }
 void rb_define_singleton_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_singleton_method"); method(o,n,f,a,"singleton","public"); }
 void rb_define_module_function(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) {
@@ -233,13 +235,23 @@ void rb_undef_alloc_func(VALUE o) {
     if (owner(o,"rb_undef_alloc_func")->module == 1) refuse("rb_undef_alloc_func","expected a class");
     event("undef_allocator",o); end();
 }
+/* Keep ordinary IDs above the character IDs used by compiled extensions. */
+static const char *const operators[128] = {
+    ['+']="+", ['-']="-", ['*']="*", ['/']="/", ['%']="%", ['<']="<", ['>']=">",
+    ['!']="!", ['~']="~", ['^']="^", ['&']="&", ['|']="|", ['`']="`"
+};
 ID rb_intern(const char *s) {
-    for (size_t i=0;i<symbol_count;i++) if (!strcmp(s,symbols[i])) return i+1;
+    unsigned ch = (unsigned char)s[0];
+    if (ch < 128 && operators[ch] && !s[1]) return ch;
+    for (size_t i=0;i<symbol_count;i++) if (!strcmp(s,symbols[i])) return i+128;
     char **next = realloc(symbols,(symbol_count+1)*sizeof(*next));
     if (!next) refuse("rb_intern","out of memory");
-    symbols=next; symbols[symbol_count++]=copy(s); return symbol_count;
+    symbols=next; symbols[symbol_count++]=copy(s); return symbol_count+127;
 }
-const char *rb_id2name(ID id) { return id && id<=symbol_count ? symbols[id-1] : NULL; }
+const char *rb_id2name(ID id) {
+    if (id < 128 && operators[id]) return operators[id];
+    return id>=128 && id-128<symbol_count ? symbols[id-128] : NULL;
+}
 static const char *required_id_name(ID id) {
     const char *name=rb_id2name(id);
     if (!name) refuse("rb_id2name","unknown ID");
@@ -339,6 +351,10 @@ VALUE rb_const_get(VALUE value,ID id) {
 /* From the extension's own definitions and the builtins it knows, never from
  * the program's Ruby: the run-time bridge answers from the same facts, so
  * both runs of Init take the same path and define the same things. */
+int rb_const_defined_at(VALUE value,ID id) {
+    const char *name=rb_id2name(id);constant_name(name);
+    return binding(value,name)!=NULL;
+}
 int rb_const_defined(VALUE value,ID id) {
     const char *name=required_id_name(id);constant_name(name);
     if(binding(value,name))return 1;
@@ -354,6 +370,7 @@ VALUE rb_enc_sprintf(rb_encoding *e,const char *s,...) { (void)e;(void)s;DENIED(
 void rb_enc_raise(rb_encoding *e,VALUE v,const char *s,...) { (void)e;(void)v;(void)s;DENIED("rb_enc_raise"); }
 void rb_memerror(void) { DENIED("rb_memerror"); }
 void ruby_malloc_size_overflow(size_t c,size_t n) { (void)c;(void)n;DENIED("ruby_malloc_size_overflow"); }
+void rb_name_error(ID id,const char *s,...) { (void)id;(void)s;DENIED("rb_name_error"); }
 void rb_raise(VALUE v,const char *s,...) { (void)v;(void)s;DENIED("rb_raise"); }
 void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_make_backtrace(void) { DENIED("rb_make_backtrace"); }
@@ -398,9 +415,11 @@ void rb_loaderror(const char *fmt,...) { (void)fmt;DENIED("rb_loaderror"); }
 void rb_bug(const char *s,...) { (void)s;DENIED("rb_bug"); }
 void rb_fatal(const char *s,...) { (void)s;DENIED("rb_fatal"); }
 void rb_gc_adjust_memory_usage(ssize_t n) { (void)n;DENIED("rb_gc_adjust_memory_usage"); }
+int rb_during_gc(void) { return 0; }
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }
 void rb_gc_mark_locations(const VALUE *a,const VALUE *b) { (void)a;(void)b;DENIED("rb_gc_mark_locations"); }
 void rb_check_frozen(VALUE v) { (void)v;DENIED("rb_check_frozen"); }
+VALUE rb_io_taint_check(VALUE v) { (void)v;DENIED("rb_io_taint_check"); }
 void rb_error_frozen_object(VALUE v) { (void)v;DENIED("rb_error_frozen_object"); }
 void rb_error_frozen(const char *what) { (void)what;DENIED("rb_error_frozen"); }
 VALUE rb_obj_init_copy(VALUE v,VALUE orig) { (void)v;(void)orig;DENIED("rb_obj_init_copy"); }
@@ -458,6 +477,7 @@ long rb_str_offset(VALUE v,long pos) { (void)v;(void)pos;DENIED("rb_str_offset")
 VALUE rb_str_replace(VALUE v,VALUE f) { (void)v;(void)f;DENIED("rb_str_replace"); }
 VALUE rb_str_export_locale(VALUE v) { (void)v;DENIED("rb_str_export_locale"); }
 VALUE rb_str_encode_ospath(VALUE v) { (void)v;DENIED("rb_str_encode_ospath"); }
+VALUE rb_str_export(VALUE v) { (void)v;DENIED("rb_str_export"); }
 VALUE rb_str_dup(VALUE v) { (void)v;DENIED("rb_str_dup"); }
 VALUE rb_str_new_shared(VALUE v) { (void)v;DENIED("rb_str_new_shared"); }
 VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
@@ -480,12 +500,19 @@ int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;
 VALUE rb_hash_new(void) { DENIED("rb_hash_new"); }
 char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
+int rb_cloexec_open(const char *p,int f,mode_t m) { (void)p;(void)f;(void)m;DENIED("rb_cloexec_open"); }
+int rb_cloexec_dup(int fd) { (void)fd;DENIED("rb_cloexec_dup"); }
+int rb_cloexec_fcntl_dupfd(int fd,int n) { (void)fd;(void)n;DENIED("rb_cloexec_fcntl_dupfd"); }
+void rb_fd_fix_cloexec(int fd) { (void)fd;DENIED("rb_fd_fix_cloexec"); }
 void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }
 void rb_fd_set(int fd,rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_set"); }
 int rb_fd_isset(int fd,const rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_isset"); }
 int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct timeval *t) { (void)n;(void)r;(void)w;(void)e;(void)t;DENIED("rb_thread_fd_select"); }
-void *sp_cext_allocv(VALUE *v,size_t s,size_t n) { (void)v;(void)s;(void)n;DENIED("RB_ALLOCV_N"); }
+void *rb_alloc_tmp_buffer(volatile VALUE *v,long n) { (void)v;(void)n;DENIED("rb_alloc_tmp_buffer"); }
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *v,size_t n,size_t c) { (void)v;(void)n;(void)c;DENIED("rb_alloc_tmp_buffer_with_count"); }
+void rb_free_tmp_buffer(volatile VALUE *v) { (void)v;DENIED("rb_free_tmp_buffer"); }
+void *sp_cext_allocv(volatile VALUE *v,size_t s,size_t n) { (void)v;(void)s;(void)n;DENIED("RB_ALLOCV_N"); }
 rb_encoding *rb_ascii8bit_encoding(void) { DENIED("rb_ascii8bit_encoding"); }
 VALUE rb_enc_associate(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_enc_associate"); }
 int rb_enc_str_asciicompat_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciicompat_p"); }
@@ -549,11 +576,15 @@ VALUE rb_ary_concat(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_ary_concat"
 VALUE rb_ary_replace(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_ary_replace"); }
 VALUE rb_hash_aref(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_aref"); }
 VALUE rb_hash_lookup(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_lookup"); }
+int rb_get_kwargs(VALUE h,const ID *ids,int req,int opt,VALUE *out) {
+    (void)h;(void)ids;(void)req;(void)opt;(void)out;DENIED("rb_get_kwargs");
+}
 VALUE rb_hash_lookup2(VALUE h,VALUE k,VALUE d) { (void)h;(void)k;(void)d;DENIED("rb_hash_lookup2"); }
 VALUE rb_hash_fetch(VALUE hash, VALUE key) { (void)hash; (void)key; DENIED("rb_hash_fetch"); }
 VALUE rb_hash_delete(VALUE hash, VALUE key) { (void)hash; (void)key; DENIED("rb_hash_delete"); }
 VALUE rb_hash_dup(VALUE h) { (void)h;DENIED("rb_hash_dup"); }
 VALUE rb_hash_set_ifnone(VALUE hash, VALUE value) { (void)hash; (void)value; DENIED("rb_hash_set_ifnone"); }
+VALUE rb_extract_keywords(VALUE *hash) { (void)hash;DENIED("rb_extract_keywords"); }
 VALUE rb_hash_clear(VALUE h) { (void)h;DENIED("rb_hash_clear"); }
 VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
 void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }
@@ -586,6 +617,7 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     DENIED("rb_funcallv");
 }
 VALUE rb_io_path(VALUE io) { (void)io; DENIED("rb_io_path"); }
+VALUE rb_io_print(int n,const VALUE *a,VALUE io) { (void)n;(void)a;(void)io;DENIED("rb_io_print"); }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
 VALUE rb_iv_set(VALUE v, const char *s, VALUE a) {
     Node *n=owner(v,"rb_iv_set");
@@ -599,6 +631,8 @@ VALUE rb_ivar_defined(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_defined
 VALUE rb_proc_new(rb_block_call_func_t f,VALUE d) { (void)f;(void)d;DENIED("rb_proc_new"); }
 VALUE rb_block_call(VALUE v, ID id, int n, const VALUE *a, rb_block_call_func_t f, VALUE d) { (void)v;(void)id;(void)n;(void)a;(void)f;(void)d;DENIED("rb_block_call"); }
 void rb_set_end_proc(void (*fn)(VALUE),VALUE data) { (void)fn;(void)data; }
+VALUE rb_catch_obj(VALUE t,rb_block_call_func_t f,VALUE d) { (void)t;(void)f;(void)d;DENIED("rb_catch_obj"); }
+void rb_throw_obj(VALUE t,VALUE v) { (void)t;(void)v;DENIED("rb_throw_obj"); }
 VALUE rb_catch(const char *t,rb_block_call_func_t f,VALUE d) { (void)t;(void)f;(void)d;DENIED("rb_catch"); }
 void rb_throw(const char *t,VALUE v) { (void)t;(void)v;DENIED("rb_throw"); }
 void rb_iter_break(void) { DENIED("rb_iter_break"); }
@@ -636,6 +670,8 @@ struct timeval rb_time_interval(VALUE v) { (void)v;DENIED("rb_time_interval"); }
 VALUE rb_Float(VALUE v) { (void)v;DENIED("rb_Float"); }
 double rb_big2dbl(VALUE v) { (void)v;DENIED("rb_big2dbl"); }
 double rb_float_value(VALUE v) { (void)v;DENIED("rb_float_value"); }
+double rb_cstr_to_dbl(const char *s, int mode) { (void)s;(void)mode;DENIED("rb_cstr_to_dbl"); }
+double rb_str_to_dbl(VALUE v, int mode) { (void)v;(void)mode;DENIED("rb_str_to_dbl"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
 VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }
@@ -677,6 +713,8 @@ VALUE rb_str_plus(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_plus"); }
 int rb_str_cmp(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_cmp"); }
 VALUE rb_str_equal(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_equal"); }
 int rb_proc_arity(VALUE v) { (void)v;DENIED("rb_proc_arity"); }
+VALUE rb_str_to_str(VALUE v) { (void)v;DENIED("rb_str_to_str"); }
+VALUE rb_String(VALUE v) { (void)v;DENIED("rb_String"); }
 VALUE sp_cext_to_str(VALUE v,VALUE c) { (void)v;(void)c;DENIED("StringValue"); }
 int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) { (void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args"); }
 void *ruby_xmalloc(size_t n) { return alloc(n); }
@@ -720,6 +758,10 @@ VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n
 /* a constant of the build, as the bridge answers it */
 int rb_ascii8bit_encindex(void) { return 0; }
 
+void *rb_thread_call_with_gvl(void *(*fn)(void *), void *data) {
+    (void)fn; (void)data;
+    DENIED("rb_thread_call_with_gvl");
+}
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {
     (void)fn; (void)data; (void)ubf; (void)ubf_data;

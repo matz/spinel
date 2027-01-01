@@ -1,4 +1,4 @@
-# spinel: not-cruby -- GC.stat["threshold"] and ["bytes"] are Spinel's own counters; CRuby has neither
+# spinel: not-cruby -- GC.stat[:threshold] and [:bytes] are Spinel's own counters; CRuby has neither
 # SPINEL_GC_HEADROOM_KB bounds the threshold at the survivors plus the
 # headroom, also when fewer bytes survive than the headroom allows. A sweep
 # that freed little (under a quarter of the heap) sets the threshold at twice
@@ -16,7 +16,7 @@ Thread.new { 1 + 1 }.join
 keep = []
 90.times { |i| keep << Array.new(4096, i * 1.0) }   # about 3 MB live
 GC.start
-live = GC.stat["bytes"]
+live = GC.stat[:bytes]
 
 # About 0.8 MB of garbage: under the room the last collection left, so no
 # collection runs before GC.start, and under a quarter of the heap.
@@ -28,7 +28,7 @@ GC.start
 st = GC.stat
 
 p live < 4096 * 1024
-p st["bytes"] < live + 512 * 1024
-p st["threshold"] - st["bytes"] <= 4096 * 1024
+p st[:bytes] < live + 512 * 1024
+p st[:threshold] - st[:bytes] <= 4096 * 1024
 
 p keep.length

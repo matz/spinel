@@ -3,7 +3,8 @@ GET /posts/2
 GET /posts/2/
 GET /posts/9
 GET /posts/new
-POST /posts/9 title=Nine
+POST /posts/9 title=Nine+%26+Ten%21
+PUT /posts/2
 GET /pages/2
 GET /old/3
 GET /admin/stats

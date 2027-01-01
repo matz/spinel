@@ -1,0 +1,9 @@
+true
+true
+true
+"\e[3;6H\e[3A\a\e[2D\e[4D\e[8G\e[2;2H\e[0K\e[0K\e[3J\e[2J\e[1;1H\e[2S\e[3T"
+[ArgumentError, "wrong line erase mode: 3"]
+[ArgumentError, "wrong screen erase mode: -1"]
+[ArgumentError, "wrong line erase mode: 1"]
+[ArgumentError, "expected 2D coordinate"]
+1

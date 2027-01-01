@@ -1,0 +1,22 @@
+false
+true
+true
+false
+true
+[Base, true, true, true, true, true, true, true, true]
+[Base, true, false, true, false, false]
+[Base, true, false, true, true]
+Base::Parser
+[Plain, false, false, true, false, false, true, false, true]
+[Plain, false, true, false, false, false]
+[Plain, true, true, false, true]
+:none
+[Own, true, true, true, true, true, true, true, true]
+[Own, true, false, true, false, false]
+[Own, true, false, true, true]
+Own::Parser
+true
+false
+"wrong constant name limit"
+flag
+false

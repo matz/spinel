@@ -35269,6 +35269,86 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   return changed;
 }
 
+static int name_made_by_call(const NodeTable *nt, int n0, const char *nm, int dynamic);
+static int an_def_named(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", nm)) return 1;
+  return 0;
+}
+/* May def d answer a call a class body makes on itself: a singleton's, one of a module, which a class may extend, or of
+   Module or Class, or of a class under one? An instance method of any other class does not, nor a top-level one, which
+   Module's own comes ahead of. */
+static int def_may_answer_class_body(const NodeTable *nt, const int *par, int d) {
+  if (nt_ref(nt, d, "receiver") >= 0) return 1;
+  for (int p = par[d]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BlockNode || k == NK_DefNode) return 1;
+    if (k != NK_ClassNode) continue;
+    const char *cn = class_def_name(nt, p);
+    return nt_ref(nt, p, "superclass") >= 0 || !cn || sp_streq(cn, "Module") || sp_streq(cn, "Class");
+  }
+  return 0;
+}
+static int dmo_text_has_word(const char *t, const char *x);
+/* Does a class_eval's String text, grafted after this pass, define a method by one of names? */
+static int eval_text_defines(const NodeTable *nt, const char *const *names) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an = 0, pn = 1;
+    const char *nm = nt_str(nt, id, "name");
+    const int *av = nm && is_class_eval_text_name(nm) ? nt_call_args(nt, id, &an) : NULL, *pv = av;
+    if (an < 1) continue;
+    if (nt_kind(nt, av[0]) == NK_InterpolatedStringNode) pv = nt_arr(nt, av[0], "parts", &pn);
+    for (int i = 0; pv && i < pn; i++) {
+      const char *t = nt_kind(nt, pv[i]) == NK_StringNode ? nt_str(nt, pv[i], "content") : NULL;
+      if (!t || !(strstr(t, "def") || strstr(t, "alias"))) continue;
+      for (int q = 0; names[q]; q++) if (dmo_text_has_word(t, names[q])) return 1;
+    }
+  }
+  return 0;
+}
+/* Is self, at the receiverless call id, a class or module its body is open on: a statement of a class, module or
+   `class << x` body, or of a Class.new, Module.new or class_eval block? (Not in a def, whose self is an instance, nor
+   in another block that may have a self of its own: a builder's.) */
+static int body_self_is_module(const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id], hops = 0; p >= 0 && hops < nt->count; p = par[p], hops++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+    if (k == NK_DefNode || k == NK_LambdaNode) return 0;
+    if (k != NK_BlockNode) continue;
+    int call = par[p], r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
+    const char *nm = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+    if (!nm) return 0;
+    if (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec"))
+      return !an_def_named(nt, nm) && !name_made_by_call(nt, nt->count, nm, 0);   /* (one of the program's own may run the block on any self) */
+    return sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+           (nt_str_is(nt, r, "name", "Class") || nt_str_is(nt, r, "name", "Module"));
+  }
+  return 0;
+}
+/* `attr :x, true`, attr's old form with a flag: attr_accessor :x, and with false attr_reader :x, which make the same
+   methods and answer the same names. Not where the program gives a class one of the three itself. */
+void desugar_attr_flag(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_str_is(nt, id, "name", "attr") || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    NodeKind k = an == 2 ? nt_kind(nt, av[1]) : NK_NONE;
+    if ((k != NK_TrueNode && k != NK_FalseNode) || nt_kind(nt, av[0]) == NK_SplatNode) continue;
+    if (!par) {
+      static const char *const own[] = { "attr", "attr_accessor", "attr_reader", NULL };
+      for (int q = 0; own[q]; q++) if (name_made_by_call(nt, nt->count, own[q], 1)) return;
+      if (eval_text_defines(nt, own)) return;
+      par = nt_parents(nt);
+      NT_FOREACH_KIND(nt, NK_DefNode, d)
+        if (str_in(nt_str(nt, d, "name"), own) && def_may_answer_class_body(nt, par, d)) return;
+    }
+    if (!body_self_is_module(nt, par, id)) continue;
+    int name = av[0];
+    nt_node_set_str(nt, id, "name", k == NK_TrueNode ? "attr_accessor" : "attr_reader");
+    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &name, 1);
+  }
+}
+
 /* `include Math` in a class or module body makes Math's module functions
    private instance methods of it, which a call with a receiver reaches by
    name: `obj.send(:sqrt, x)`, `respond_to?(:sqrt, true)`, `method(:sqrt)`,

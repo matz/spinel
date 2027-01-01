@@ -35,7 +35,8 @@ VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);
     X(rb_cRange, "Range", 0) \
     X(rb_cProc, "Proc", 0) \
     X(rb_cStruct, "Struct", 0) \
-    X(rb_cThread, "Thread", 0)
+    X(rb_cThread, "Thread", 0) \
+    X(rb_cEncoding, "Encoding", 0)
 #define SP_CEXT_DECLARE(var, name, module) extern VALUE var;
 SP_CEXT_BUILTINS(SP_CEXT_DECLARE)
 #undef SP_CEXT_DECLARE
@@ -124,6 +125,13 @@ VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_struct_aref(s, key) rb_funcall((s), rb_intern("[]"), 1, (key))
 #define rb_struct_aset(s, key, v) rb_funcall((s), rb_intern("[]="), 2, (key), (v))
 #define rb_struct_getmember(s, id) rb_struct_aref((s), ID2SYM(id))
+/* initialize, sent as CRuby's rb_obj_call_init sends it, without the C
+   method's block */
+#define rb_obj_call_init(obj, argc, argv) ((void)rb_funcallv((obj), rb_intern("initialize"), (argc), (argv)))
+/* Thread.current and its fiber-local values */
+#define rb_thread_current() rb_funcall(rb_cThread, rb_intern("current"), 0)
+#define rb_thread_local_aref(thread, id) rb_funcall((thread), rb_intern("[]"), 1, ID2SYM(id))
+#define rb_thread_local_aset(thread, id, value) rb_funcall((thread), rb_intern("[]="), 2, ID2SYM(id), (value))
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
 static inline VALUE rb_define_class_id(ID id, VALUE super) {

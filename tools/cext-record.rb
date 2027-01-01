@@ -172,7 +172,8 @@ module CextRecord
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
-    rb_define_protected_method
+    rb_define_protected_method rb_call_super rb_range_beg_len
+    rb_enc_str_new_cstr rb_to_encoding
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbcput rb_enc_strlen
@@ -301,6 +302,16 @@ module CextRecord
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
     names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; interned = false; spread = false
+    # a computed rb_intern that names the method of a spread send and nothing
+    # else (nokogiri's XPath handlers): only the computed spread stub is needed,
+    # not one __send__ per literal arity over every method of the program
+    computed_spread = false; spread_ids = {}; spread_names = []
+    # Which literal name a send of which arity can carry: a send's stubs are
+    # made for the (name, arity) pairs the extension can reach, and only an
+    # arity whose ID the scan cannot follow (open) takes every literal name,
+    # as all of them did. A send names its method by a literal rb_intern, or
+    # by a variable every assignment of which is one (nokogiri's id_* IDs).
+    pairs = []; id_assigns = Hash.new { |h, k| h[k] = [] }; id_other = []; open_arities = []
     paths = []; host_open = []
     constructors = []
     tokens.each_with_index do |t, i|
@@ -315,12 +326,15 @@ module CextRecord
         # StringValue in the bridge can send both calls.
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])
+        pairs.concat(%w[respond_to? to_str].product([0, 1]))
       when "rb_str_append", "rb_str_buf_append"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])
+        pairs.concat(%w[respond_to? to_str].product([0, 1]))
       when "rb_str_format"   # (its format converts as rb_str_to_str does, its arguments as String#%'s)
         names.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
         arities.concat([0, 1, 2])
+        pairs.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?].product([0, 1, 2]))
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
         count = Integer(args[0].join, 10)
@@ -329,11 +343,23 @@ module CextRecord
       when "rb_intern", "rb_intern2"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_intern2" ? 2 : 1)
         # An ID made of a name the C code has at run time is a computed one, as SYM2ID's is.
+        # As the method of a spread send alone (nokogiri's XPath handlers) it takes the
+        # computed spread stub; ID2SYM of it is a Symbol value, not a send.
         unless !args[0].empty? && args[0].all? { |a| a.start_with?('"') } && (t == "rb_intern" || args[1].length == 1 && args[1][0] =~ /\A[0-9]+\z/)
-          computed = true; interned = true
+          interned = true
+          if spread_ids[i]
+            computed_spread = true
+          elsif !(i >= 3 && tokens[i-3] == "VALUE" && tokens[i-2] == ")" && tokens[i-1] == "(")
+            computed = true
+          end
           next
         end
         value = c_string(args[0], t)
+        if t == "rb_intern" && i >= 2 && tokens[i-1] == "=" && tokens[i-2] =~ /\A[A-Za-z_]\w*\z/ && tokens[i-3] != "="
+          id_assigns[tokens[i-2]] << value
+        elsif t == "rb_intern" && i >= 4 && tokens[i-1] == "=" && tokens[i-2] == ")" && tokens[i-4] == "(" && tokens[i-3] =~ /\A[A-Za-z_]\w*\z/
+          id_assigns[tokens[i-3]] << value   # CONST_ID(var, "name")
+        end
         if t == "rb_intern2"
           size = args[1]
           raise Refusal, "rb_intern2: length must be a nonnegative integer literal" unless size.length == 1 && size[0] =~ /\A[0-9]+\z/
@@ -351,7 +377,25 @@ module CextRecord
         # what SQLite gave it) is a spread send: the stub takes the arguments
         # as one Array, as rb_apply's does
         if vector && args.length == 4 && !(a && a.length == 1 && a[0] =~ /\A[0-9]+\z/)
-          spread = true
+          # the method's ID argument starts at the token after the receiver's comma:
+          # a literal name (rb_obj_call_init's initialize) needs its own spread
+          # stub alone, a computed one the computed spread stub; any other ID
+          # (one held in a variable) a spread stub for every literal name
+          id_arg = args[1] || []
+          if id_arg.length >= 4 && id_arg[0] == "rb_intern" && id_arg[1] == "(" && id_arg[-1] == ")" && id_arg[2..-2].all? { |a| a.start_with?('"') }
+            spread_names << c_string(id_arg[2..-2])
+          elsif !(id_arg[0] == "rb_intern")
+            spread = true
+          end
+          if args[1] && args[1][0] == "rb_intern"
+            depth = 0; j = i + 2
+            while j < tokens.length
+              depth += 1 if tokens[j] == "("; depth -= 1 if tokens[j] == ")"
+              break if depth == 0 && tokens[j] == ","
+              j += 1
+            end
+            spread_ids[j + 1] = true if tokens[j + 1] == "rb_intern"
+          end
           next
         end
         raise Refusal, "#{t}: arity must be a nonnegative integer literal" unless a && a.length == 1 && a[0] =~ /\A[0-9]+\z/
@@ -359,25 +403,41 @@ module CextRecord
         expected = t == "rb_funcall" ? 3 + arity : vector ? 4 : 6
         raise Refusal, "#{t}: argument count does not match literal arity" unless args.length == expected
         arities << arity
+        id_arg = args[1] || []
+        if id_arg.length >= 4 && id_arg[0] == "rb_intern" && id_arg[1] == "(" && id_arg[-1] == ")" && id_arg[2..-2].all? { |x| x.start_with?('"') }
+          pairs << [c_string(id_arg[2..-2]), arity]
+        elsif id_arg.length == 1 && (op = operator_id(id_arg[0]))
+          pairs << [op, arity]   # an operator's ID as a C character ('+')
+        elsif id_arg.length == 1 && id_arg[0] =~ /\A[A-Za-z_]\w*\z/
+          pairs << [:var, id_arg[0], arity]
+        else
+          open_arities << arity
+        end
       when "rb_Integer"
         names.concat(%w[respond_to? to_int to_str to_i])
         arities.concat([0, 2])
+        pairs.concat(%w[respond_to? to_int to_str to_i].product([0, 2]))
       when "rb_to_symbol"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 2])
+        pairs.concat(%w[respond_to? to_str].product([0, 2]))
       when "rb_range_values"
         names.concat(%w[respond_to? begin end exclude_end?])
         arities.concat([0, 1])
+        pairs.concat(%w[respond_to? begin end exclude_end?].product([0, 1]))
       when "rb_ary_each"
         names << "each"
         arities << 0
+        pairs << ["each", 0]
       when "rb_Float"
         names.concat(%w[respond_to? to_f])
         arities.concat([0, 2])
+        pairs.concat(%w[respond_to? to_f].product([0, 2]))
       when "rb_obj_dup", "rb_obj_clone"
         # The compiler retains initialize_dup and initialize_clone for these sends.
         names << (t == "rb_obj_dup" ? "dup" : "clone")
         arities << 0
+        pairs << [names.last, 0]
       when "rb_apply"
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
@@ -421,6 +481,19 @@ module CextRecord
         end
       end
     end
+    # a variable assigned anything but a literal rb_intern (or whose address
+    # is taken) holds an ID the scan cannot follow: its sends stay open
+    ops = %w[= ! < > + - * / % & | ^]
+    tokens.each_with_index do |t, i|
+      if t == "&" && tokens[i+1] =~ /\A[A-Za-z_]\w*\z/ && !(tokens[i-1] =~ /\A\w+\z/ || tokens[i-1] == ")" || tokens[i-1] == "]")
+        id_other << tokens[i+1]
+      end
+      next unless t == "=" && tokens[i+1] != "=" && !ops.include?(tokens[i-1])
+      lhs = tokens[i-1] == ")" && tokens[i-3] == "(" ? tokens[i-2] : tokens[i-1]
+      next unless lhs =~ /\A[A-Za-z_]\w*\z/
+      literal = tokens[i+1] == "rb_intern" && tokens[i+2] == "(" && tokens[i+3].to_s.start_with?('"') && tokens[i+4] == ")"
+      id_other << lhs unless literal
+    end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
     # include @name but keep class variable IDs (@@name) out of the ivar list.
     ivars.concat(names.select { |n| n.start_with?("@") && !n.start_with?("@@") })
@@ -430,7 +503,10 @@ module CextRecord
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
       "computed_interns" => (true if interned), "operator_ids" => (true if tokens.any? { |token| operator_id(token) }),
+      "computed_spread" => (true if computed_spread), "spread_names" => (spread_names.uniq unless spread_names.empty?),
       "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?),
+      "pairs" => (pairs unless pairs.empty?), "id_assigns" => (id_assigns.transform_values(&:uniq) unless id_assigns.empty?),
+      "id_other" => (id_other.uniq unless id_other.empty?), "open_arities" => (open_arities.uniq unless open_arities.empty?),
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
   end
 
@@ -768,7 +844,8 @@ module CextRecord
     Dir.mktmpdir("spinel-cext-record-") do |dir|
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
-      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; computed_interns = false; spread_sends = false; constructors = []; callable = []
+      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; computed_interns = false; computed_spread = false; spread_names = []; spread_sends = false;
+      send_pairs = []; id_assigns = Hash.new { |h, k| h[k] = [] }; id_other = []; open_arities = []; constructors = []; callable = []
       paths = []; host_open = []; ids_used = []; ids_literal = []; ids_open = []; cxx_ids = false; operators = false
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
@@ -803,6 +880,12 @@ module CextRecord
         cxx_ids ||= cxx?(source)
         ids_used.concat(used); ids_literal.concat(literal); ids_open.concat(open)
         operators ||= bridge["operator_ids"]
+        computed_spread ||= bridge["computed_spread"]
+        spread_names.concat(bridge.fetch("spread_names", []))
+        send_pairs.concat(bridge.fetch("pairs", []))
+        bridge.fetch("id_assigns", {}).each { |k, v| id_assigns[k].concat(v) }
+        id_other.concat(bridge.fetch("id_other", []))
+        open_arities.concat(bridge.fetch("open_arities", []))
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
@@ -896,6 +979,20 @@ module CextRecord
       if undefined.include?("rb_each")
         names << "each"
         arities << 0
+        send_pairs << ["each", 0]
+      end
+      # the pairs of name and arity the sends reach (a variable's, by what
+      # every assignment of it names), and the arities left open
+      funcall_pairs = []
+      send_pairs.each do |pr|
+        if pr[0] == :var
+          var, arity = pr[1], pr[2]
+          if id_assigns.key?(var) && !id_other.include?(var) then id_assigns[var].each { |n| funcall_pairs << [n, arity] }
+          else open_arities << arity
+          end
+        else
+          funcall_pairs << pr
+        end
       end
       if undefined.include?("rb_check_funcall")
         names.concat(CHECKED)
@@ -924,6 +1021,10 @@ module CextRecord
       manifest["constructors"] = constructors.uniq.sort unless constructors.empty?
       manifest["computed_ids"] = true if computed_ids
       manifest["operator_ids"] = true if operators
+      manifest["funcall_pairs"] = funcall_pairs.uniq.sort_by { |n, a| [n, a] }
+      manifest["open_arities"] = open_arities.uniq.sort
+      manifest["computed_spread"] = true if computed_spread && !computed_ids
+      manifest["spread_names"] = spread_names.uniq.sort if !spread_sends && !spread_names.empty?
       manifest["spread_sends"] = true if spread_sends
       # (the Ruby API the extension calls: what its own objects leave undefined, not what the recorder defines)
       manifest["host"] = host_facts(undefined.uniq - own, paths, host_open, computed_ids, constructors)
@@ -1025,7 +1126,17 @@ module CextRecord
     lines << "__cext_constant_reads()" if manifest["constant_reads"]
     manifest["literal_ids"].each do |name|
       next if name.start_with?("@") || name.match?(HIDDEN_IVAR)
-      manifest["funcall_arities"].each { |arity| lines << "__cext_stub(0, #{name.dump}, #{arity})" }
+      # the arities a send of this name is made with, and the open ones
+      # (every arity, from a manifest that does not pair them)
+      # (a name a spread send carries -- rb_obj_call_init's initialize, with
+      # the C method's own count -- keeps a stub for every arity besides its
+      # spread stub, which reaches a subclass's inherited method less surely)
+      stub_arities = if manifest.key?("funcall_pairs") && !manifest.fetch("spread_names", []).include?(name)
+        (manifest["funcall_pairs"].select { |n, _| n == name }.map { |_, a| a } + manifest.fetch("open_arities", [])).uniq.sort
+      else
+        manifest["funcall_arities"]
+      end
+      stub_arities.each { |arity| lines << "__cext_stub(0, #{name.dump}, #{arity})" }
       if manifest["constant_reads"] && name =~ /\A[A-Z][A-Za-z_0-9]*\z/
         lines << "__cext_stub(3, #{name.dump}, 0)"
       end
@@ -1049,10 +1160,14 @@ module CextRecord
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)
         lines << "__cext_stub(6, #{name.dump}, 1)"
       end
+    else
+      manifest.fetch("spread_names", []).each { |name| lines << "__cext_stub(6, #{name.dump}, 1)" }
     end
     if manifest["computed_ids"]
       manifest["funcall_arities"].each { |arity| lines << "__cext_stub(5, \"\", #{arity})" }
       lines << "__cext_stub(7, \"\", 1)" if manifest["spread_sends"]
+    elsif manifest["computed_spread"]
+      lines << "__cext_stub(7, \"\", 1)"
     end
     lines.join("\n") + "\n"
   end

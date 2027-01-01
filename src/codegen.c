@@ -34359,7 +34359,16 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
                  ext->init, x, ext->slots ? ext->slots : 1, x, ext->constants ? ext->constants : 1,
                  x, ext->init, x, ext->slots, x, ext->constants);
       emit_str_literal(b, ext->name);
-      buf_printf(b, ", _sp_cext_fn_names_%d, _sp_cext_const_names_%d};\n", x, x);
+      buf_printf(b, ", _sp_cext_fn_names_%d, _sp_cext_const_names_%d", x, x);
+      if (ext->supers) {
+        /* rb_call_super's table: per slot, the super method's slot and arity */
+        buf_puts(b, ", .supers = (const int[]){");
+        for (int s = 0; s < (ext->slots ? ext->slots : 1); s++)
+          buf_printf(b, "%s%d, %d", s ? ", " : "", s < ext->nsupers ? ext->supers[2 * s] : -1,
+                     s < ext->nsupers ? ext->supers[2 * s + 1] : -1);
+        buf_puts(b, "}");
+      }
+      buf_puts(b, "};\n");
     }
   }
   /* the frozen literals' file-scope objects go here, once the unit is done */

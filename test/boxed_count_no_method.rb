@@ -22,3 +22,10 @@ count_in({ a: 1 }, [:a, 1])
 count_in(1..3, 2)
 count_in("banana", "a")
 count_in([3, 3].each, 3)
+count_in(1..2.5, 2)
+count_in(1...3.0, 3)
+# Process.times, a Struct of the core's own
+t = Process.times
+count_in(t, :absent)
+def has(v, x) = v.count(x) > 0
+p has(t, t.utime), has([1], 2)

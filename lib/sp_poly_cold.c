@@ -14573,6 +14573,9 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = s
       return sp_SymPolyHash_values((sp_SymPolyHash *)h.v.p);
     }
   }
+  /* Process.times, a Struct of the core's own: its four members */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TMS && v.v.p)
+    return sp_poly_to_poly_array(sp_box_obj(sp_tms_deconstruct(*(sp_Tms *)v.v.p), SP_BUILTIN_FLT_ARRAY));
   /* an Enumerator read out of a container drains like the typed receiver does */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
     return sp_enum_to_a_boxed(v);

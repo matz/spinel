@@ -33986,6 +33986,39 @@ static int fwd_named_cmp(const void *a, const void *b) {
   int d = strcmp(p->name, q->name);
   return d ? d : (p->def > q->def) - (p->def < q->def);
 }
+static void fwd_named_add(FwdCtx *fx, int *cap, const char *nm, int def) {
+  if (fx->nnamed == *cap) {
+    *cap = *cap ? *cap * 2 : 64;
+    fx->named = sp_xrealloc(fx->named, sizeof *fx->named * (size_t)*cap);
+  }
+  fx->named[fx->nnamed++] = (FwdNamed){ nm, def };
+}
+/* The aliases of a body's own defs, each the def it copies under the new name: a receiver whose class is not known may
+   answer the name by one, as by a def written with it */
+static void fwd_named_aliases(FwdCtx *fx, int *cap) {
+  const NodeTable *nt = fx->nt;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
+    int bn = 0; const int *body = nt_arr(nt, sn, "body", &bn);
+    for (int i = 1; i < bn; i++) {
+      const char *to = NULL, *from = NULL;
+      if (nt_kind(nt, body[i]) == NK_AliasMethodNode) {
+        to = an_literal_name(nt, nt_ref(nt, body[i], "new_name"));
+        from = an_literal_name(nt, nt_ref(nt, body[i], "old_name"));
+      }
+      else if (nt_kind(nt, body[i]) == NK_CallNode && nt_ref(nt, body[i], "receiver") < 0 &&
+               sp_streq(nt_str(nt, body[i], "name"), "alias_method")) {
+        int ac = 0; const int *av = nt_call_args(nt, body[i], &ac);
+        if (ac == 2) { to = sym_or_str_literal(nt, av[0]); from = sym_or_str_literal(nt, av[1]); }
+      }
+      if (!to || !from || sp_streq(to, from)) continue;
+      for (int j = i - 1; j >= 0; j--) {
+        if (nt_kind(nt, body[j]) != NK_DefNode || nt_ref(nt, body[j], "receiver") >= 0 || !sp_streq(nt_str(nt, body[j], "name"), from)) continue;
+        fwd_named_add(fx, cap, to, body[j]);
+        break;
+      }
+    }
+  }
+}
 static void fwd_ctx_init(FwdCtx *fx, Compiler *c) {
   const NodeTable *nt = c->nt;
   int cap = 0;
@@ -33993,13 +34026,9 @@ static void fwd_ctx_init(FwdCtx *fx, Compiler *c) {
   fx->c = c; fx->nt = nt;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *nm = nt_str(nt, d, "name");
-    if (!nm) continue;
-    if (fx->nnamed == cap) {
-      cap = cap ? cap * 2 : 64;
-      fx->named = sp_xrealloc(fx->named, sizeof *fx->named * (size_t)cap);
-    }
-    fx->named[fx->nnamed++] = (FwdNamed){ nm, d };
+    if (nm) fwd_named_add(fx, &cap, nm, d);
   }
+  fwd_named_aliases(fx, &cap);
   if (fx->nnamed) qsort(fx->named, (size_t)fx->nnamed, sizeof *fx->named, fwd_named_cmp);
   fx->shape = sp_xcalloc((size_t)fx->nnamed + 1, 1);
 }

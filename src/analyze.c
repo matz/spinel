@@ -38539,7 +38539,7 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
     "to_h", "with", "members", "deconstruct", "deconstruct_keys", NULL };
   static const char *const struct_native[] = {
     "to_h", "to_a", "values", "members", "size", "length",
-    "dig", "deconstruct", "deconstruct_keys", "each_pair", NULL };
+    "dig", "deconstruct", "deconstruct_keys", "values_at", "each", "each_pair", "each_with_index", NULL };
   static const char *const comparable_native[] = { "clamp", "between?", NULL };
   NodeTable *ntm = (NodeTable *)c->nt;
   int nend = ntm->count;
@@ -38558,8 +38558,10 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
       /* a member accessor of that name beats the inherited builtin */
       if (comp_ivar_index(&c->classes[s->class_id], ivar_name_of(nm)) >= 0) continue;
     }
-    /* a user method of that name is dispatched directly, not as self.builtin */
-    if (call_target(c, id, s->class_id, nm, 0, NULL) >= 0) continue;
+    /* a user method of that name is dispatched directly, not as self.builtin. (The generated walk only yields: with no
+       block the call answers an Enumerator, as one on a receiver does) */
+    int um = call_target(c, id, s->class_id, nm, 0, NULL);
+    if (um >= 0 && (!scope_is_struct_synth(c, um) || nt_ref(ntm, id, "block") >= 0)) continue;
     int an = 0;
     const int *av = nt_call_args(ntm, id, &an);
     if (comparable && nt_argv_has_splat(ntm, av, an)) {

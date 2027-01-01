@@ -5419,6 +5419,13 @@ void cm_fold_new_arm(int id, int k) {
     if (r->differ == 3 && r->host_call == id && r->target == k) r->done = 1;
   }
 }
+/* The arms written for call id are thrown away: no copy may count on them. */
+void cm_fold_new_arms_undo(int id) {
+  for (int i = 0; i < g_cmf.narm; i++) {
+    CmFoldArm *r = &g_cmf.arm[i];
+    if (r->differ == 3 && r->host_call == id) r->done = 0;
+  }
+}
 static int cm_fold_ready(int d) { return cm_fold_ready_d(d, 0); }
 
 /* A function's text from its signature sig on, sig as SIG, each marked call
@@ -18024,20 +18031,18 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ";\n");
       continue;
     }
-    if (mi < 0) {
-      /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's;
-         the runtime's question whether the class answers to_ary at all (a
-         value with no payload, which Array#== asks before it compares, as
-         CRuby's respond_to? does) is still yes, as the arm above answers it */
-      if (msg[0])
-        buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
-      continue;
-    }
-    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
+    if (mi < 0 && !msg[0]) continue;
     /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
        the class is known to have) */
     buf_printf(b, "    case %d: ", i);
     emit_conv_row_mm(c, i, "to_ary", "sp_box_nil()", b);
+    if (mi < 0) {
+      /* A live method that requires an argument still answers the
+         presence query. Only an actual conversion raises. */
+      buf_printf(b, "if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", msg);
+      continue;
+    }
+    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
     buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */
@@ -26146,12 +26151,12 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
 }
 
 /* Can a hash table's call run this #hash: it answers a kind the table reads,
-   any other (true, a String: CRuby's TypeError of the answer,
-   sp_hash_answer_word), or it needs an argument (a parameter or a keyword
+   any other (true, nil, a String: CRuby's TypeError of the answer,
+   sp_hash_answer_word) or none, as it raises, or it needs an argument (a parameter or a keyword
    with no default), where the call raises whatever it answers? */
 static int hash_method_emits(const Scope *s) {
   if (s->ret == TY_INT || s->ret == TY_POLY || s->nrequired > 0) return 1;
-  if (s->ret != TY_UNKNOWN && !ty_is_nil_or_void(s->ret)) return 1;
+  if (s->ret != TY_UNKNOWN) return 1;
   for (int i = 0; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx && (!s->pdefault || s->pdefault[i] < 0)) return 1;
   return 0;
@@ -26399,6 +26404,8 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
   else if (m->ret == TY_POLY)
     buf_printf(b, "return sp_hash_answer_word(%s(%s%s));", mc_method(c, m), self, ha);
+  else if (m->ret == TY_VOID)
+    buf_printf(b, "%s(%s%s); return sp_hash_answer_word(sp_box_nil());", mc_method(c, m), self, ha);
   else {
     Buf callb = {0}, boxb = {0};
     buf_printf(&callb, "%s(%s%s)", mc_method(c, m), self, ha);
@@ -27142,10 +27149,12 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
     if (program_has_exc_mod_match(c))
       buf_puts(b, "  sp_user_exc_mod_match_fn = sp_user_exc_mod_match;\n");
   }
-  /* an unoptimised build runs its fibers on 1 MB stacks (see g_opt_level);
+  /* an unoptimised build runs its fibers on 8 MB stacks (see g_opt_level),
+     the usual limit of a main thread's: one frame of a large program's
+     dispatch can pass 1 MB there. 1 MB where addresses are 32 bits.
      SPINEL_FIBER_STACK in the environment still wins */
   if (g_opt_level < 2)
-    buf_puts(b, "  sp_fiber_stack_hint((size_t)1 << 20);\n");
+    buf_puts(b, "  sp_fiber_stack_hint((size_t)(sizeof(void *) >= 8 ? 8 : 1) << 20);\n");
   /* Replace the runtime's hook with the superset that also marks this
      program's heap-typed globals/constants/class-ivars (it chains to
      sp_re_mark_globals itself). Skipped when there are none or under
@@ -34203,6 +34212,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
 
 static void prepare_program_emission(Compiler *c) {
   codegen_util_init_refuse_hooks();
+  codegen_view_init();
   g_scopes_settled = 1;   /* scope_is_shadowed may answer from its table now */
   comp_freeze_top_level_names(c);
   emit_types_spliced_reset();

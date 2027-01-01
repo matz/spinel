@@ -1158,6 +1158,14 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_proc_block_arg.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_proc_class_from_included_module.rb [default] rc=1
+spinel: test/reject/class_eval_proc_class_from_included_module.rb:17: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_included_module.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_class_from_included_module.rb:17: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_superclass.rb [default] rc=1
+spinel: test/reject/class_eval_proc_class_from_superclass.rb:16: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_superclass.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_class_from_superclass.rb:16: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_proc_module_aliased_class_new.rb [default] rc=1
 spinel: test/reject/class_eval_proc_module_aliased_class_new.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_proc_module_aliased_class_new.rb [promote] rc=1
@@ -3948,12 +3956,6 @@ spinel: test/reject/forward_args_counts_delete_cap_wrapper.rb:4: `...` forwarded
 spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_counts_delete_splat_first.rb [promote] rc=1
 spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_counts_inject.rb [default] rc=1
-spinel: test/reject/forward_args_counts_inject.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
-== test/reject/forward_args_counts_inject.rb [promote] rc=1
-spinel: test/reject/forward_args_counts_inject.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
 == test/reject/forward_args_counts_ivar_get.rb [default] rc=1
 spinel: test/reject/forward_args_counts_ivar_get.rb:5: unsupported expression: node N (ForwardingArgumentsNode)
 spinel: 1 refusal, nothing written
@@ -4263,6 +4265,12 @@ spinel: test/reject/lazy_chain_forced_by_eager.rb:5: unsupported a lazy chain fo
 spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_forced_by_eager.rb [promote] rc=1
 spinel: test/reject/lazy_chain_forced_by_eager.rb:5: unsupported a lazy chain forced by `eager` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `eager`) recv=CallNode/ty0 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/lazy_held_stage_block_argument.rb [default] rc=1
+spinel: test/reject/lazy_held_stage_block_argument.rb:11: unsupported a lazy chain held in a local with a stage given this block argument (it may be nil, or written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force the chain where it is built: node N (CallNode `map`) recv=CallNode/ty0 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/lazy_held_stage_block_argument.rb [promote] rc=1
+spinel: test/reject/lazy_held_stage_block_argument.rb:11: unsupported a lazy chain held in a local with a stage given this block argument (it may be nil, or written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force the chain where it is built: node N (CallNode `map`) recv=CallNode/ty0 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_with_index_float_offset.rb [default] rc=1
 spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
@@ -5804,10 +5812,6 @@ spinel: test/reject/subclass_array_class_new_call.rb:5: Class.new(Array) without
 spinel: test/reject/subclass_hash_class_new.rb:5: Class.new(Hash) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Hash`
 == test/reject/subclass_hash_class_new.rb [promote] rc=1
 spinel: test/reject/subclass_hash_class_new.rb:5: Class.new(Hash) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Hash`
-== test/reject/subclass_hash_zsuper_fwd_counts.rb [default] rc=1
-spinel: test/reject/subclass_hash_zsuper_fwd_counts.rb:7: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/subclass_hash_zsuper_fwd_counts.rb [promote] rc=1
-spinel: test/reject/subclass_hash_zsuper_fwd_counts.rb:7: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/subclass_hash_zsuper_keyword.rb [default] rc=1
 spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword parameters are not known is not supported yet; pass the arguments explicitly
 == test/reject/subclass_hash_zsuper_keyword.rb [promote] rc=1
@@ -6187,6 +6191,18 @@ spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_through_send.rb [promote] rc=1
 spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_builtin_above.rb [default] rc=1
+spinel: test/reject/table_loop_inherited_builtin_above.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_builtin_above.rb [promote] rc=1
+spinel: test/reject/table_loop_inherited_builtin_above.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_extended.rb [default] rc=1
+spinel: test/reject/table_loop_inherited_extended.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_extended.rb [promote] rc=1
+spinel: test/reject/table_loop_inherited_extended.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_inherited_hook.rb [default] rc=1
 spinel: test/reject/table_loop_inherited_hook.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)

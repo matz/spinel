@@ -342,3 +342,5 @@ src/compiler.c comp_own_sub_classes which builtin subclasses answer the name, fo
 src/analyze_desugar.c mm_class_hook_classes a survey of every class for a class-side method_missing it may answer with, with no call behind it
 src/call_plan.c sg_answering_class comp_method_in_class whether an object's singleton class says anything of the name itself, asked inside call_target to choose the class it asks
 src/analyze_scope.c class_below_has_hook comp_cmethod_in_class registration-time survey of the classes below one for a class-side method_missing, asked before a late prepend is guarded, with no call behind it
+src/codegen_call_refl.c refl_extended_vis_unsure comp_method_in_class asks whether the object's singleton class has its own def of a listed name, not where a call goes
+src/call_plan.c md_module_brings comp_method_in_class whether a module the class includes has a method of the name, beside the class's own later definition, with no target taken from it

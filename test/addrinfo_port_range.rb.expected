@@ -1,0 +1,14 @@
+tcp, -1: Socket::ResolutionError
+udp, -1: Socket::ResolutionError
+getaddrinfo, -1: Socket::ResolutionError
+past an int: RangeError
+65535: #<Addrinfo: 127.0.0.1:65535 TCP>
+0: #<Addrinfo: 127.0.0.1 TCP>
+70000: #<Addrinfo: 127.0.0.1:4464 TCP (:70000)>
+70000, ip_unpack: ["127.0.0.1", 4464]
+65536: #<Addrinfo: 127.0.0.1 UDP (:65536)>
+65536, IPv6: #<Addrinfo: [::1]:1 UDP (:65537)>
+the same address: true
+getaddrinfo: [#<Addrinfo: 127.0.0.1:4464 TCP (:70000)>]
+family_addrinfo: #<Addrinfo: 127.0.0.1:4464 TCP (:70000)>
+family_addrinfo, -1: Socket::ResolutionError

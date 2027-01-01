@@ -101,7 +101,7 @@ module CextBuild
     File.open(target + '.lock', 'w') do |lock|
       lock.flock(File::LOCK_EX)
       artifacts = %w[complete extension.a extension_mt.a manifest.json manifest_mt.json]
-      artifacts << File.join('load', recipe.fetch('require') + '.rb')
+      artifacts << File.join('load', recipe.fetch('require') + '.so.rb')
       complete = artifacts.all? { |name| File.file?(File.join(target, name)) }
       complete &&= File.read(File.join(target, 'complete')).strip == key
       unless complete
@@ -124,6 +124,9 @@ module CextBuild
               %w[literal_ids funcall_arities ivars evals].each do |field|
                 plain[field] = (plain.fetch(field) + manifest.fetch(field)).uniq.sort
               end
+              if manifest['link_flags']
+                plain['link_flags'] = plain.fetch('link_flags', []) | manifest['link_flags']
+              end
               plain['constant_reads'] ||= manifest['constant_reads']
               plain['spread_sends'] = true if manifest['spread_sends']
             else
@@ -132,7 +135,7 @@ module CextBuild
           end
           File.write(File.join(scratch, 'manifest.json'), JSON.pretty_generate(plain) + "\n")
           File.write(File.join(scratch, 'declarations.rb'), CextRecord.render(plain))
-          loader = File.join(scratch, 'load', recipe.fetch('require') + '.rb')
+          loader = File.join(scratch, 'load', recipe.fetch('require') + '.so.rb')
           FileUtils.mkdir_p(File.dirname(loader))
           FileUtils.cp(File.join(scratch, 'declarations.rb'), loader)
           File.write(File.join(scratch, 'complete'), key + "\n")
@@ -144,7 +147,7 @@ module CextBuild
       end
     end
     {'directory' => target, 'include' => File.join(target, 'load'),
-     'archive' => File.join(target, 'extension.a'), 'libs' => recipe.fetch('libs')}
+     'archive' => File.join(target, 'extension.a'), 'libs' => recipe.fetch('libs') + JSON.parse(File.read(File.join(target, 'manifest.json'))).fetch('link_flags', [])}
   rescue CextRecord::Refusal => error
     raise Refusal, error.message
   end
@@ -169,7 +172,7 @@ module CextBuild
       libs = result.fetch('libs').select do |lib|
         lib.start_with?('-l') || lib.match?(/\A-Wl,-U,_[A-Za-z_][A-Za-z_0-9]*\z/)
       end.map { |lib| lib.delete_prefix('-l') }.join(';')
-      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.rb'))
+      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.so.rb'))
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)
     end

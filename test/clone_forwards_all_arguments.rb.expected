@@ -1,0 +1,10 @@
+[false, true]
+[true, false, [1, :rest, :rest]]
+[false, true]
+[true, false, [2]]
+[false, true]
+[true, false, [3]]
+[false, true]
+[true, false, [4]]
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 2, expected 0)"

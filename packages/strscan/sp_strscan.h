@@ -40,6 +40,7 @@ typedef struct sp_StringScanner_s {
                                              differs from last_pos after scan_until */
   int64_t                   charpos_byte; /* lazy UTF-8 charpos checkpoint: byte offset */
   int64_t                   charpos_char; /* lazy UTF-8 charpos checkpoint: char offset */
+  uint32_t                  charpos_gen;  /* generation of the bytes counted so far */
   int                       matched_p;    /* int (not sp_bool) -- keep layout compact; 0/1 */
   int                       fixed_anchor; /* StringScanner.new(str, fixed_anchor: true): `^`, `\A`
                                              and lookbehind read the whole string, not the rest */

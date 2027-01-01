@@ -2436,6 +2436,15 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
      chain is made from runs here, though, once, as in CRuby, and the
      variable keeps it for the force sites to read (lazy_alias_src_hoist). */
   if (lazy_alias_write_suppressible(c, id)) {
+    /* (a stage's `&pr` that desugar_reduce_proc_arg left has no body to fuse: it would be passed over) */
+    for (int s = v; s >= 0 && nt_kind(c->nt, s) == NK_CallNode; s = nt_ref(c->nt, s, "receiver")) {
+      int sb = nt_ref(c->nt, s, "block");
+      if (sb < 0 && nt_name_is(c->nt, s, SYM_LAZY)) break;   /* (the source's calls are no stages) */
+      if (sb >= 0 && nt_kind(c->nt, sb) == NK_BlockArgumentNode && nt_kind(c->nt, nt_ref(c->nt, sb, "expression")) != NK_SymbolNode)
+        unsupported(c, s, "a lazy chain held in a local with a stage given this block argument (it may be nil, or "
+                          "written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force "
+                          "the chain where it is built");
+    }
     int src = lazy_alias_src_hoist(c, id);
     if (src < 0) return;
     emit_indent(b, indent);
@@ -4930,6 +4939,12 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
 /* Emit the match condition for a pattern into buf as a C boolean expression.
    Returns 1 if a condition was emitted (requires a runtime check),
    0 if the pattern always matches (no condition needed). */
+/* Does C's == compare a subject of kind pt with a value of kind vt as Ruby's does: two numbers, or two of one kind that
+   is a C number? */
+static int pm_c_eq(TyKind pt, TyKind vt) {
+  if (ty_is_int_or_float(pt) && ty_is_int_or_float(vt)) return 1;
+  return pt == vt && (pt == TY_SYMBOL || pt == TY_BOOL || pt == TY_NIL || pt == TY_UNKNOWN);
+}
 /* Emit `<value-node> === _t<scrut>`, for a value whose === is ==, as a C
    boolean, dispatching on the scrutinee's static type (poly: rb_equal with
    the value boxed). The value is the receiver, so it is the left operand. */
@@ -4970,9 +4985,10 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
      program object on either side, whose == the program may define (an
      Integer's === asks the object's ==), as a `when` arm asks it. The value
      is rooted across the comparison, whose == may allocate. Object#===, which
-     these inherit, is rb_equal: the very object matches before its == runs */
-  else if (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BIGINT || ty_is_object(pt) ||
-           (repr_of(c, valnode).kind != RK_BOXED && ty_is_object(repr_of(c, valnode).as_ty))) {
+     these inherit, is rb_equal: the very object matches before its == runs.
+     Every other pair that no C == compares goes this way too: a Time or a Class
+     subject and an Integer, any subject and a boxed pin */
+  else if (!pm_c_eq(pt, vt)) {
     char sn[24]; snprintf(sn, sizeof sn, "_t%d", t);
     int tp = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tp);
@@ -5002,23 +5018,8 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
     emit_int_flt_rel(b, pt == TY_INT ? sv : cv, pt == TY_INT ? cv : sv, 1, "==");
     buf_puts(b, "; })");
   }
-  /* a Float scrutinee against a boxed value (an Integer pin promote mode
-     boxed): unboxed as a Float, the Integer was no Float and never equal */
-  else if (pt == TY_FLOAT && repr_of(c, valnode).kind == RK_BOXED) {
-    buf_printf(b, "sp_poly_eq(sp_box_float(_t%d), ", t);
-    emit_expr(c, valnode, b);
-    buf_puts(b, ")");
-  }
   else {
-    buf_printf(b, "(_t%d == ", t);
-    if (repr_of(c, valnode).kind == RK_BOXED) {
-      /* a pinned poly value (e.g. `in ^x` with x widened) against a scalar
-         scrutinee: unbox it to the scrutinee's type so the C `==` typechecks. */
-      Buf vb; memset(&vb, 0, sizeof vb); emit_expr(c, valnode, &vb);
-      emit_unbox_text(c, pt, vb.p ? vb.p : "", b); free(vb.p);
-    }
-    else emit_expr(c, valnode, b);
-    buf_puts(b, ")");
+    buf_printf(b, "(_t%d == ", t); emit_expr(c, valnode, b); buf_puts(b, ")");
   }
 }
 
@@ -9662,6 +9663,10 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
          struct takes no `== 0`, and the C did not build) */
       else if (pt == TY_CLASS && nt_kind(c->nt, cond) == NK_NilNode) {
         buf_printf(b, "sp_class_nil_p(_t%d)", t);
+      }
+      /* a Rational or Complex subject equals no value but a number, and C compares no struct */
+      else if (pt == TY_RATIONAL || pt == TY_COMPLEX) {
+        buf_puts(b, "((void)("); emit_expr_for_effect(c, cond, b); buf_puts(b, "), 0)");
       }
       else {
         buf_printf(b, "(_t%d == ", t); emit_expr(c, cond, b); buf_puts(b, ")");
@@ -18043,7 +18048,7 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
     return;
   }
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
-  buf_printf(b, ")->cls_id = %d", ci);
+  buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
@@ -20628,18 +20633,10 @@ static void masgn_emit_poly_rhs(const MasgnScalarCtx *M, TyKind st) {
       int tgt = M->rights[j];
       NodeKind lk = nt_kind(nt, tgt);
       if (lk == NK_NONE) continue;
-      const char *rlvn = nt_str(nt, tgt, "name");
-      if (lk == NK_LocalVariableTargetNode && !rlvn) continue;
       int tix = masgn_emit_post_idx(M, len_expr, j);
       char rgx[128];
       snprintf(rgx, sizeof rgx, "(_t%d >= _t%d ? sp_box_nil() : sp_poly_massign_get(_t%d, _t%d))", tix, tn, tarr, tix);
-      if (lk != NK_LocalVariableTargetNode) {
-        emit_massign_poly_target(c, M->id, M->mt, tgt, rgx, TY_POLY, -1, M->indent, b);
-        continue;
-      }
-      emit_indent(b, M->indent);
-      emit_local_ref(c, tgt, rlvn, b);
-      buf_printf(b, " = %s;\n", rgx);
+      emit_massign_poly_target(c, M->id, M->mt, tgt, rgx, TY_POLY, -1, M->indent, b);
     }
   }
 }
@@ -22257,7 +22254,8 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       if (ty_is_object(yrt)) {
         int ycid = ty_object_class(yrt);
         int ymi = ycid >= 0 ? call_target(c, id, ycid, ycn, 0, NULL) : -1;
-        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id) && !sn_guard_pending(c, id))
+        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id) && !sn_guard_pending(c, id) &&
+            !call_yield_target_has_pf(c, id))
           unsupported_feature(c, id,
             "a block-driving call to a method that yields could not be inlined "
             "(a yielding method has no standalone function to call)");

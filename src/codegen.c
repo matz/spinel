@@ -5419,6 +5419,13 @@ void cm_fold_new_arm(int id, int k) {
     if (r->differ == 3 && r->host_call == id && r->target == k) r->done = 1;
   }
 }
+/* The arms written for call id are thrown away: no copy may count on them. */
+void cm_fold_new_arms_undo(int id) {
+  for (int i = 0; i < g_cmf.narm; i++) {
+    CmFoldArm *r = &g_cmf.arm[i];
+    if (r->differ == 3 && r->host_call == id) r->done = 0;
+  }
+}
 static int cm_fold_ready(int d) { return cm_fold_ready_d(d, 0); }
 
 /* A function's text from its signature sig on, sig as SIG, each marked call
@@ -7204,6 +7211,14 @@ static int method_noinline_sjlj(Compiler *c, Scope *s) {
   int si = (int)(s - c->scopes);
   if (si < 0 || si >= cg->sjn_nscopes) return 0;
   return cg->sjn_state[si] == 1;
+}
+
+/* The class id an object moved to singleton class k is stamped with: one of the family whose methods give it
+   accessors of its own keeps its accessor class (register_self_accessors), which is below k. */
+int sg_self_variant(Compiler *c, int k) {
+  for (int s = 0; c->n_self_attrs && s < c->nclasses; s++)
+    if (c->classes[s].sg_self == 2 && c->classes[s].is_singleton_of == k + 1) return s;
+  return k;
 }
 
 /* The cls_id a fresh instance is stamped with. A synthesized singleton subclass
@@ -10280,7 +10295,9 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
    barriers are: many emitters write the accesses and the calls. */
 typedef struct { const char *name; size_t len; int is_void; } NpFn;
 typedef struct { NpFn *fn; size_t n, cap; } NpFns;
-static int np_ident(char ch) { return ch == '_' || (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); }
+/* Generated identifiers retain UTF-8 bytes. Both the definition scan
+   and call scan must include them when walking back from '('. */
+static int np_ident(char ch) { return (unsigned char)ch >= 0x80 || poll_is_ident(ch); }
 static int np_fn_cmp(const void *a, const void *b) {
   const NpFn *x = a, *y = b;
   int d = memcmp(x->name, y->name, x->len < y->len ? x->len : y->len);
@@ -18012,20 +18029,18 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ";\n");
       continue;
     }
-    if (mi < 0) {
-      /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's;
-         the runtime's question whether the class answers to_ary at all (a
-         value with no payload, which Array#== asks before it compares, as
-         CRuby's respond_to? does) is still yes, as the arm above answers it */
-      if (msg[0])
-        buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
-      continue;
-    }
-    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
+    if (mi < 0 && !msg[0]) continue;
     /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
        the class is known to have) */
     buf_printf(b, "    case %d: ", i);
     emit_conv_row_mm(c, i, "to_ary", "sp_box_nil()", b);
+    if (mi < 0) {
+      /* A live method that requires an argument still answers the
+         presence query. Only an actual conversion raises. */
+      buf_printf(b, "if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", msg);
+      continue;
+    }
+    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
     buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */
@@ -18884,9 +18899,11 @@ static void emit_reopen_ran_test(Compiler *c, const char *conv, const char *g, B
     const int *av = nt_call_args(nt, marked ? nt_ref(nt, pred, "left") : pred, &ac);
     if (ac != 1 || !sp_streq(nt_str(nt, av[0], "name") ? nt_str(nt, av[0], "name") : "", g) || nt_int(nt, f, "mo_builtin", 0)) continue;
     if (!marked) { free(t.p); return; }
-    av = nt_call_args(nt, nt_ref(nt, pred, "right"), &ac);
+    /* (__reopen_ran(mark) reads its mark; a version slot is the whole `$slot == n`) */
+    int ran = nt_ref(nt, pred, "right");
+    if (nt_ref(nt, ran, "receiver") < 0) ran = nt_call_args(nt, ran, &ac)[0];
     buf_printf(&t, "%s", n++ ? " || " : "");
-    buf_puts(&t, "sp_poly_truthy("); emit_boxed(c, av[0], &t); buf_puts(&t, ")");
+    buf_puts(&t, "sp_poly_truthy("); emit_boxed(c, ran, &t); buf_puts(&t, ")");
   }
   if (n) buf_printf(b, " && (%s)", t.p);
   free(t.p);
@@ -21334,6 +21351,15 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
     emit_root_new(b, "sp_PolyArray", ct, " ");
     for (int i = 0; i < n; i++) {
       int op = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+      if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {   /* (`**k` of an empty k passes nothing) */
+        int tk = ++g_tmp;
+        Buf kb; memset(&kb, 0, sizeof kb);
+        emit_boxed(c, av[i], &kb);
+        emit_root_rbval(b, tk, kb.p ? kb.p : "sp_box_nil()", " ");
+        buf_printf(b, "if (sp_poly_length(_t%d)) sp_PolyArray_push(_t%d, _t%d); ", tk, ct, tk);
+        free(kb.p);
+        continue;
+      }
       buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
       if (op >= 0) emit_splat_operand_array(c, op, b);
       else emit_boxed(c, av[i], b);
@@ -23075,7 +23101,7 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
 
 static void emit_super_object_init(Compiler *c, int id, Scope *s, int fwd, Buf *b) {
   /* A named rest or an explicit splat needs a runtime arity check. */
-  int rest = fwd && s->rest_idx >= 0 && s->pnames[s->rest_idx];
+  int rest = fwd && s->rest_idx >= 0 && s->pnames[s->rest_idx] && !zsuper_has_keywords(c, s);
   int gather = !rest && (fwd ? s->nparams > 0 : nt_ref(c->nt, id, "arguments") >= 0);
   if (rest) (void)emit_zsuper_gather(c, s, NULL);
   if (gather) {
@@ -26134,12 +26160,12 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
 }
 
 /* Can a hash table's call run this #hash: it answers a kind the table reads,
-   any other (true, a String: CRuby's TypeError of the answer,
-   sp_hash_answer_word), or it needs an argument (a parameter or a keyword
+   any other (true, nil, a String: CRuby's TypeError of the answer,
+   sp_hash_answer_word) or none, as it raises, or it needs an argument (a parameter or a keyword
    with no default), where the call raises whatever it answers? */
 static int hash_method_emits(const Scope *s) {
   if (s->ret == TY_INT || s->ret == TY_POLY || s->nrequired > 0) return 1;
-  if (s->ret != TY_UNKNOWN && !ty_is_nil_or_void(s->ret)) return 1;
+  if (s->ret != TY_UNKNOWN) return 1;
   for (int i = 0; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx && (!s->pdefault || s->pdefault[i] < 0)) return 1;
   return 0;
@@ -26387,6 +26413,8 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
   else if (m->ret == TY_POLY)
     buf_printf(b, "return sp_hash_answer_word(%s(%s%s));", mc_method(c, m), self, ha);
+  else if (m->ret == TY_VOID)
+    buf_printf(b, "%s(%s%s); return sp_hash_answer_word(sp_box_nil());", mc_method(c, m), self, ha);
   else {
     Buf callb = {0}, boxb = {0};
     buf_printf(&callb, "%s(%s%s)", mc_method(c, m), self, ha);
@@ -27130,10 +27158,12 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
     if (program_has_exc_mod_match(c))
       buf_puts(b, "  sp_user_exc_mod_match_fn = sp_user_exc_mod_match;\n");
   }
-  /* an unoptimised build runs its fibers on 1 MB stacks (see g_opt_level);
+  /* an unoptimised build runs its fibers on 8 MB stacks (see g_opt_level),
+     the usual limit of a main thread's: one frame of a large program's
+     dispatch can pass 1 MB there. 1 MB where addresses are 32 bits.
      SPINEL_FIBER_STACK in the environment still wins */
   if (g_opt_level < 2)
-    buf_puts(b, "  sp_fiber_stack_hint((size_t)1 << 20);\n");
+    buf_puts(b, "  sp_fiber_stack_hint((size_t)(sizeof(void *) >= 8 ? 8 : 1) << 20);\n");
   /* Replace the runtime's hook with the superset that also marks this
      program's heap-typed globals/constants/class-ivars (it chains to
      sp_re_mark_globals itself). Skipped when there are none or under
@@ -32788,6 +32818,28 @@ static int cext_package_data(Compiler *c, int k) {
   return 0;
 }
 
+static int cext_warn_redirect(Compiler *c) {
+  HolderRef h;
+  return (holder_gvar(c, "VERBOSE", &h) && h.r.as_ty == TY_POLY) || holder_gvar(c, "stderr", &h);
+}
+
+static void emit_cext_warn(Compiler *c, Buf *b) {
+  HolderRef h;
+  buf_puts(b, "static void _sp_cext_warn(const char *line) {\n");
+  if (holder_gvar(c, "VERBOSE", &h) && h.r.as_ty == TY_POLY)
+    buf_puts(b, "if (sp_poly_nil_p(gv_VERBOSE)) return;\n");
+  if (std_stream_boxed(c, "$stderr")) {
+    int sio = comp_core_class(c, CORE_STRINGIO);
+    if (sio >= 0)
+      buf_printf(b, "if (gv_stderr.tag == SP_TAG_OBJ && gv_stderr.cls_id == %d) { "
+                    "sp_StringIO_write((sp_StringIO *)gv_stderr.v.p, line); return; }\n", sio);
+    buf_puts(b, "sp_upl_warn_write(line, sp_poly_warn_fp(gv_stderr));\n");
+  } else if (holder_gvar(c, "stderr", &h) && h.r.as_ty == TY_IO)
+    buf_puts(b, "sp_upl_warn_write(line, gv_stderr);\n");
+  else buf_puts(b, "sp_upl_warn_write(line, NULL);\n");
+  buf_puts(b, "}\n");
+}
+
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
     buf_puts(b, "static const char *_sp_cext_mod_name(sp_Class c) { return sp_str_frozen_name(sp_class_name_or_nil(c)); }\n");
@@ -32883,6 +32935,8 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_ancestors_fn = sp_class_ancestors;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
     if (package_data) buf_puts(b, "sp_cext_package_data_fn = _sp_cext_package_data;\n");
+    if (cext_warn_redirect(c))
+      buf_puts(b, "sp_cext_warn_fn = _sp_cext_warn;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");
 }
@@ -33959,6 +34013,7 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   if (g_gc_none) buf_puts(b, "void (*sp_gc_collect_fn)(void) = NULL;   /* --gc=none */\n");
   if (c->n_cext_extensions) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
+    if (cext_warn_redirect(c)) buf_puts(b, "static void _sp_cext_warn(const char *);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
       emit_cext_names(b, "fn", x, ext->slot_names, ext->slots);
@@ -34076,6 +34131,7 @@ static void emit_program_declarations(Compiler *c, Buf *b) {
   emit_top_statics(c, b, &marks);
   emit_exc_subclass_table(c, b);
   emit_global_marker(c, b, &marks);
+  if (c->n_cext_extensions && cext_warn_redirect(c)) emit_cext_warn(c, b);
   free(marks.p);
 
   prepare_program_hooks(c);

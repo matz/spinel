@@ -7,6 +7,15 @@ static VALUE run(VALUE self, VALUE receiver) {
     (void)self;
     return rb_catch("cext_jump", step, receiver);
 }
+static VALUE run_tag(VALUE self, VALUE tag, VALUE receiver) {
+    (void)self;
+    return rb_catch_obj(tag, step, receiver);
+}
+static VALUE jump(VALUE self, VALUE tag, VALUE value) {
+    (void)self;
+    rb_throw_obj(tag, value);
+    return Qnil;
+}
 static VALUE throw_value(VALUE self, VALUE value) {
     (void)self;
     rb_throw("ruby_jump", value);
@@ -34,6 +43,8 @@ static VALUE first_above(VALUE self, VALUE receiver, VALUE limit) {
 }
 void Init_catch_throw(void) {
     VALUE mod = rb_define_module("CextCatch");
+    rb_define_module_function(mod, "run_tag", run_tag, 2);
+    rb_define_module_function(mod, "jump", jump, 2);
     rb_define_module_function(mod, "run", run, 1);
     rb_define_module_function(mod, "throw_value", throw_value, 1);
     rb_define_module_function(mod, "first_two", first_two, 1);

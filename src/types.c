@@ -1024,6 +1024,14 @@ TyKind ty_unify(TyKind a, TyKind b) {
   return TY_POLY;
 }
 
+/* Does an Array or Hash seed meet a block value of another kind, `inject([1]) { |a, b| a.size + b }`? (An Array beside
+   an Array of another kind is the kinds' own join; nil is the empty slot; an untyped or a boxed value is asked of
+   elsewhere.) */
+int fold_value_leaves_container(TyKind seed, TyKind value) {
+  if (value == TY_UNKNOWN || value == TY_NIL || value == TY_VOID || value == TY_POLY) return 0;
+  return ty_is_array(seed) ? !ty_is_array(value) : ty_is_hash(seed) && !ty_is_hash(value);
+}
+
 /* A fold passes the seed, then the previous block result. An object
    returned by the block can be a nullable element, even when it has
    the seed's class. Keep the boxed parameter and slot in agreement. */
@@ -1036,8 +1044,8 @@ TyKind fold_accumulator_type(TyKind seed, TyKind value) {
   if (value != TY_UNKNOWN && value != TY_NIL && value != seed &&
       (ty_is_numeric(seed) || seed == TY_STRING || seed == TY_SYMBOL || seed == TY_BOOL))
     return TY_POLY;
-  /* (nor an Array's or a Hash's a comparison's answer) */
-  if (value == TY_BOOL && (ty_is_array(seed) || ty_is_hash(seed))) return TY_POLY;
+  /* (nor an Array's or a Hash's) */
+  if (fold_value_leaves_container(seed, value)) return TY_POLY;
   return seed;
 }
 

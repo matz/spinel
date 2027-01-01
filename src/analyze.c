@@ -15877,7 +15877,7 @@ static int demr_str_array_end_alias(Compiler *c, NodeTable *nt, int id, DemrRecv
 }
 
 /* Phase 1: blockless `e.with_object(memo)` on an Enumerator and
-   `hash.{map,each,collect}.{with_index,with_object}` chains. */
+   `hash.{map,each,collect}.with_object` chains. */
 static int demr_rewrite_with_chain(Compiler *c, NodeTable *nt, int id, const char *nm,
                                    DemrRecvTy *rty, int *changed) {
   /* e.with_object(memo) with no block on an Enumerator is its
@@ -15890,11 +15890,9 @@ static int demr_rewrite_with_chain(Compiler *c, NodeTable *nt, int id, const cha
       return 1;
     }
   }
-  /* hash.map.with_index { } / hash.each.with_index { }: interpose to_a so
-     the pair-array enumerator chain (which the array machinery serves)
-     carries it -- h.to_a.map.with_index. Type-aware, hence here and not in
-     the one-shot pre-pass. */
-  if (!sp_streq(nm, "with_index") && !sp_streq(nm, "with_object")) return 0;
+  /* with_index uses the Hash walk itself (desugar_hash_iter_with_index).
+     Only with_object still needs the pair Array. */
+  if (!sp_streq(nm, "with_object")) return 0;
   int wrecv = rty->recv;
   if (wrecv < 0 || nt_kind(nt, wrecv) != NK_CallNode || nt_ref(nt, wrecv, "block") >= 0) return 0;
   const char *wrn = nt_str(nt, wrecv, "name");
@@ -15905,46 +15903,11 @@ static int demr_rewrite_with_chain(Compiler *c, NodeTable *nt, int id, const cha
   int toa = an_interpose_recv_call(c, wrecv, "to_a", -1);
   if (toa < 0) return 0;
   nt_node_set_int(nt, toa, "made_to_a", 1);
-  int wrapped_paren = 0;
-  /* `h.each.with_index { }` answers the original receiver h on normal
-     completion and preserves any `break <v>` value:
-     (__hwi = h; __hwi.to_a.each.with_index { }) with enum_self_result = __hwi.
-     Capturing h once before the block runs ensures reassigning h inside the
-     block still returns the original Hash. */
-  if (sp_streq(nm, "with_index") && sp_streq(wrn, "each") && nt_ref(nt, id, "block") >= 0) {
-    int base = nt->count;
-    int inner = nt_new_node(nt, "CallNode");
-    int st = nt_new_node(nt, "StatementsNode");
-    int pre = nt_new_node(nt, "LocalVariableWriteNode");
-    int r1 = nt_new_node(nt, "LocalVariableReadNode");
-    Scope *hs = comp_scope_of(c, id);
-    if (inner >= 0 && st >= 0 && pre >= 0 && r1 >= 0 && hs) {
-      char tn[64]; snprintf(tn, sizeof tn, "__hwi_%s", comp_node_tag(c, id));
-      nt_node_set_str(nt, pre, "name", tn); nt_node_set_ref(nt, pre, "value", hrecv);
-      nt_node_set_str(nt, r1, "name", tn);
-      nt_node_set_ref(nt, toa, "receiver", r1);
-      scope_local_intern(hs, tn);
-      nt_node_set_str(nt, inner, "name", "with_index");
-      nt_node_set_ref(nt, inner, "receiver", wrecv);
-      nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
-      nt_node_set_ref(nt, inner, "block", nt_ref(nt, id, "block"));
-      nt_node_set_int(nt, inner, "enum_self_result", r1);
-      int items[2] = { pre, inner };
-      nt_node_set_arr(nt, st, "body", items, 2);
-      nt_node_set_type(nt, id, "ParenthesesNode");
-      nt_node_set_ref(nt, id, "body", st);
-      nt_node_set_ref(nt, id, "receiver", -1);
-      nt_node_set_ref(nt, id, "arguments", -1);
-      nt_node_set_ref(nt, id, "block", -1);
-      comp_stamp_scope_from(c, base, id);
-      wrapped_paren = 1;
-    }
-  }
   comp_grow_node_arrays(c);
   c->nscope[toa] = c->nscope[wrecv];
   rty->have_rt = 0;
   *changed = 1;
-  return wrapped_paren;
+  return 0;
 }
 
 /* Phase 1: `each`/`each_entry` rename/un-rename, `.times.each` and `.each.each`
@@ -31639,14 +31602,23 @@ static const char *psb_call_parts(const NodeTable *nt, int call, char *nb, size_
   const char *cn = nt_str(nt, call, "name");
   *recv = nt_ref(nt, call, "receiver");
   *av = nt_call_args(nt, call, an);
-  if (!cn || *recv >= 0 || strncmp(cn, "__enum_", 7) != 0) return cn;
-  const char *sep = strstr(cn + 7, "__");
-  if (!sep || *an < 1 || (size_t)(sep - cn - 7) >= cap) return NULL;
-  memcpy(nb, cn + 7, (size_t)(sep - cn - 7)); nb[sep - cn - 7] = 0;
+  if (!cn || *recv >= 0) return cn;
+  /* Stepwise Enumerator helpers take the receiver first, without a site suffix. */
+  if (strncmp(cn, "__enumw_", 8) == 0) {
+    if (*an < 1) return NULL;
+    cn += 8;
+  }
+  else if (strncmp(cn, "__enum_", 7) == 0) {
+    const char *sep = strstr(cn + 7, "__");
+    if (!sep || *an < 1 || (size_t)(sep - cn - 7) >= cap) return NULL;
+    memcpy(nb, cn + 7, (size_t)(sep - cn - 7)); nb[sep - cn - 7] = 0;
+    cn = nb;
+  }
+  else return cn;
   *recv = (*av)[0];
   (*av)++;
   --*an;
-  return nb;
+  return cn;
 }
 static void psb_pip_add(Compiler *c, struct PsbIndex *ix, int call, int blk) {
   static const char *const items[] = { "each", "each_pair", "map", "collect", "flat_map", "collect_concat", "filter_map", "find",

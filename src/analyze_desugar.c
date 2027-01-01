@@ -9838,7 +9838,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (!m || src < 0) continue;
     TyKind st = infer_type(c, src);
     int pair = ty_is_hash(st) &&
-               (sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
+               (is_map_alias(m) || sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
                 sp_streq(m, "find_all") || sp_streq(m, "filter_map") || sp_streq(m, "each") ||
                 sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index"));
     /* (a boxed receiver too: a Hash at run time, since no method of the
@@ -46520,8 +46520,8 @@ int desugar_quant_callable_pattern(Compiler *c) {
    Enumerator itself even when the block broke. The helpers walk the
    receiver with `each`, which drives it one element at a time, and a
    `break` leaves the helper with its value, as it leaves the method in Ruby.
-   Only a block that can break is moved: without one the walk runs to the
-   end either way, and the typed emitters are the faster path. */
+   A non-breaking block also needs the walk when the steps execute code
+   or the block can change a collection before the next yield. */
 /* The LR_ENUM_WALK row call `id` has the shape of but for its block's
    break: the name, the count of plain arguments and a literal block. (The
    rows that ask the receiver's own call, with_index's, stay the breaking
@@ -46617,6 +46617,20 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
         call_target(c, n, -1, nm, CT_TOP, NULL) < 0) return VO_STOP_0;
     if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
       return VO_STOP_0;
+    /* A block may change an element the walk has yet to yield. A saved
+       Enumerator follows the same origin walk as a generator. */
+    int indices = sp_streq(nm, "each_index");
+    if (blk < 0 && r >= 0 && (indices || is_each_or_pair(nm) || is_hash_key_value_each(nm) || is_with_index_alias(nm) || is_map_alias(nm))) {
+      int argc;
+      nt_call_args(nt, n, &argc);   /* to_enum may have an empty argument node */
+      TyKind t = infer_type(c, r);
+      /* with_index adds a counter to the same walk, even with an offset. */
+      int with_index = sp_streq(nm, "with_index");
+      if (t == TY_ENUMERATOR && is_with_index_alias(nm) && argc <= (with_index ? 1 : 0))
+        return vo_walk_node(w, r, depth + 1) ? VO_STOP_1 : VO_STOP_0;
+      if (!with_index && !argc && (ty_is_hash(t) || (t == TY_POLY && !is_map_alias(nm)) ||
+                                   (ty_is_array(t) && (indices || is_each_name(nm))))) return VO_STOP_0;
+    }
     if (!ew_no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
     if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {
       int rg = nt_paren_single(nt, r);
@@ -46664,13 +46678,11 @@ static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int d
   if (!seen) res = 1;
   return vo_pred_leave(vo_walk_memo(w), &fr, res);
 }
-/* Is the Enumerator `recv` a generator's, or one with no end, wherever it
-   comes from? Those are walked one step at a time by a block that does not
-   break too. Any other keeps the emitters that read it first: a
-   container's own steps (`a.each_slice(2)`, `5.times`) come out the same
-   either way, with their element types kept, and so do the Enumerators
-   whose block form is not a walk of their steps (a blockless take_while's,
-   a to_enum of a method of several values). */
+/* Does every origin of recv need a step at a time, even without break?
+   A generator may run code, a range may have no end, and each over an
+   Array or Hash can observe edits by the block. Keep the typed emitters
+   for other origins, including methods whose block form is not a walk
+   of their steps (a blockless take_while, for example). */
 static int enum_walk_steps_code(Compiler *c, int recv) {
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY | VO_LOCAL_BAIL_OP | VO_FOLLOW_CALLS,
@@ -46684,7 +46696,7 @@ static int enum_walk_steps_code(Compiler *c, int recv) {
   };
   return !vo_walk_run(c, &cfg, recv, c);
 }
-/* The same question of a boxed receiver: is every Enumerator it may hold a generator's, or one with no end? */
+/* The same question of a boxed receiver: does every Enumerator it may hold need a step at a time? */
 static int enum_walk_steps_code_poly(Compiler *c, int recv) {
   ew_poly_walk = 1;
   int r = enum_walk_steps_code(c, recv);
@@ -46935,6 +46947,17 @@ int desugar_enum_walk_calls(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
+    /* Leave an inherited method the program replaced to Enumerable
+       dispatch, before either a boxed split or a direct walk. */
+    if ((rt == TY_ENUMERATOR || rt == TY_POLY) &&
+        an_enum_reopen_serves(c, id, TY_ENUMERATOR, nt_str(nt, id, "name"))) continue;
+    /* The indexed Array map emitter already reads each element at yield
+       time. Keep the chain intact so inference can type the result. */
+    if (stepped && rt == TY_ENUMERATOR && is_map_alias(r->name) &&
+        nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
+      int arr = an_indexed_each_source(nt, recv);
+      if (arr >= 0 && ty_is_array(infer_type(c, arr))) continue;
+    }
     int zip0 = sp_streq(r->name, "zip") && an == 0;
     if (zip0) {
       hn = enum_walk_zip_none_helper(c, id, recv, rt);
@@ -46942,8 +46965,8 @@ int desugar_enum_walk_calls(Compiler *c) {
       stepped = 0;
     }
     ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
-    /* a boxed receiver that may hold an Enumerator the walk takes: any for a block that leaves the walk, else one
-       whose Enumerators are all generators or endless ones: a test of the value at the run */
+    /* Test a boxed receiver at run time if the block can leave the walk,
+       or if every possible Enumerator needs a step at a time. */
     /* (zip's helper reads the other side by index: an Array, which the run tells of a boxed one) */
     int ary_arg = 0;
     if (rt == TY_POLY && sp_streq(hn, "__enumw_zip1") && nt_kind(nt, av[0]) == NK_SplatNode) continue;

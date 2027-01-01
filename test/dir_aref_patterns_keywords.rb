@@ -11,6 +11,11 @@ begin
   p Dir["v*", "b*", sort: false, base: dir].sort
   p Dir["v*", "a*", base: dir, sort: true]
   Dir.chdir(dir) do
+    # Dir[] takes any number of patterns, even without keywords.
+    p Dir[]
+    p Dir["v*", "b*", "v*"]
+    p Dir["b*", "a", "v*", "a"]
+    p Dir["v*", "b*", "v*", base: ".", sort: false]
     p Dir["v*", "b*", base: nil]
     p Dir["v*", "b*", sort: true]
   end
@@ -20,6 +25,11 @@ begin
     p e.message
   end
   # Dir.glob's second argument is its flags, with a block or without
+  begin
+    Dir.glob("v*", "b*", "v*")
+  rescue ArgumentError => e
+    p e.message
+  end
   begin
     Dir.glob("v*", "b*", base: dir) { |f| p f }
   rescue TypeError => e

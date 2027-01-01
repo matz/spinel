@@ -1100,6 +1100,10 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       else buf_puts(b, "0; })");
       return 1;
     }
+    if (argc == 0 && nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
+      buf_puts(b, "sp_StrArray_new()");
+      return 1;
+    }
     const ModArm *arm = MOD_ARM_FIND(k_dir_arms, name, argc);
     if (arm) {
       if (emit_mod_simple_arm(c, arm, argv, b)) return 1;

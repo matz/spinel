@@ -13902,6 +13902,8 @@ static int hash_counted(Compiler *c, int id, const char *cls, const char *name, 
    (cplan_hash_positionals). Nothing says: not counted. */
 static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char *name,
                                 int with_block, int *argc, int kwh, char *exp, size_t n) {
+  /* Dir[] lowers to glob but takes any number of patterns. */
+  if (nt_pass_flag(c->nt, id, NT_PF_DIR_AREF)) name = "[]";
   const char *owner = is_new_name(name) ? NULL : bop_class_owner(cls, name);
   const char *a = cls;
   for (int i = 0; a; a = builtin_ancestor_above_at(cls, i++)) {

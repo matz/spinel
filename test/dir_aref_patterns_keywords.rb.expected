@@ -2,9 +2,14 @@
 ["visible", "b.txt"]
 ["b.txt", "visible"]
 ["visible", "a", "a-b"]
+[]
+["visible", "b.txt", "visible"]
+["b.txt", "a", "visible", "a"]
+["visible", "b.txt", "visible"]
 ["visible", "b.txt"]
 ["visible", "b.txt"]
 "expected true or false as sort: 3"
+"wrong number of arguments (given 3, expected 1..2)"
 TypeError
 TypeError
 ["visible", "b.txt"]

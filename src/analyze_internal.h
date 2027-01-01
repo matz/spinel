@@ -298,6 +298,8 @@ int main_ivar_seeded_before_methods(Compiler *c, const char *name);
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
+int an_setter_empty_open(Compiler *c, int id, int mi);
+int an_setter_empty_read(Compiler *c, int id, int mi);
 int an_literal_int_rows(Compiler *c, int arr);
 int an_empty_container_disagrees(int kind, TyKind other);
 TyKind an_unify_value(Compiler *c, TyKind other, int v);
@@ -492,6 +494,7 @@ int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int an_user_defines_method_any_side(Compiler *c, const char *name);
 int an_core_class_defines(const NodeTable *nt, const char *cls, const char *name);
 void an_note_meta_symbol(Compiler *c, const char *nm, int is_alias);
 int an_prog_touches_method(Compiler *c, const char *name);
@@ -744,6 +747,7 @@ typedef struct {
 } ElabPos;
 enum { EP_NODE, EP_SPINE, EP_LIST, EP_NEW };
 ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp);
+int elab_may_freeze_class(Compiler *c);   /* a method-table edit can raise FrozenError */
 int elab_write_value_kind(NodeKind k, int *may);   /* a write whose value the load walk places where the write stands */
 int elab_ref_last(const NodeTable *nt, int id, int ref);
 int elab_walk_enter(Compiler *c, int ch, ElabPos *pos);
@@ -1167,7 +1171,6 @@ int desugar_to_hash_splat(Compiler *c);
 int desugar_kernel_array_conv(Compiler *c);
 int desugar_splat_to_a(Compiler *c);
 int desugar_builtin_splat_forward(Compiler *c);
-int kwh_never_empty(const NodeTable *nt, int kwh);
 int desugar_callable_index_splat(Compiler *c);
 int desugar_boxed_splat_arity_raise(Compiler *c);
 int desugar_boxed_lazy_ignored_block(Compiler *c);
@@ -1368,6 +1371,7 @@ int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
+int desugar_class_side_self_class_new(Compiler *c);
 int desugar_class_new_singletons(Compiler *c);
 int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
@@ -1418,6 +1422,7 @@ int desugar_table_loop_defines(Compiler *c);
 int desugar_define_method_numbered_params(Compiler *c);
 int desugar_errpos_gvar(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
+int attr_splat_may_name(Compiler *c, int call, int splat, const char *name);
 int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
 int desugar_self_accessors(Compiler *c);
@@ -1791,11 +1796,10 @@ int desugar_reopened_visibility_words(Compiler *c);
 /* Write each attr word of a class body that makes a name of h as its defs, `def e = @e`: 1 where one is written so */
 int attr_cond_worded_defs(Compiler *c, int call, int **defs, int *nd);   /* the defs attr_* call `call` stands for, where a visibility word under a condition names one of them; 0 for none */
 int attr_words_to_defs(Compiler *c, const ANameHash *h);
+int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap);   /* class or module node k's full name */
 /* Write the accessors h names of the members of record call rec as defs, `def a = <the member>` and `def a=(val)`, which a later
    def or visibility word of the program's has versions of: in its block where node at gives a constant the class (`S =
    Struct.new(:a)`), in the class's body where at is a class over it (`class S < Struct.new(:a)`). 1 if any was. */
-int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap);   /* constant p's text, `A::B`: 0 where it is not all constants */
-int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap);   /* class or module node k's full name */
 int record_members_to_defs(Compiler *c, int at, int rec, const ANameHash *h);
 int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
@@ -2094,6 +2098,7 @@ int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it 
 int sym_proc_poly_pair_view(Compiler *c, int id);
 int desugar_to_h_block(Compiler *c);
 int to_h_block_walked(const NodeTable *nt, int id);
+int desugar_hash_brackets_value(Compiler *c);
 int desugar_ffi_library_functions(Compiler *c);
 int desugar_native_func_defs(Compiler *c);
 int comp_ffi_library_module(const NodeTable *nt, const char *mn);
@@ -2423,7 +2428,6 @@ int proc_has_rest(Compiler *c, int create);
 const char *proc_rest_name(Compiler *c, int create);
 /* shared by analyze_desugar.c and analyze_desugar_sce.c (a class body elaborated at compile time) */
 int sce_program_owns_class_eval(const Compiler *c, const NodeTable *nt);
-int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted);
 void bsc_mark_toplevel(NodeTable *nt, int n, char *top);
 int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, char *buf, size_t cap);
 int fw_classify_exact_const(const NodeTable *nt, const int *par, int par_n, const char *cand, int depth);
@@ -2524,6 +2528,7 @@ extern int g_sce_npend;
 extern int me_order_skipped;
 int engine_const(const NodeTable *nt, int id, const char *name);
 int engine_lexically_nested(NodeTable *nt, int id);
+int engine_exclusive_arms(NodeTable *nt, int a, int b);
 int engine_parent_is_object(NodeTable *nt, int path);
 int mo_def_is_toplevel(NodeTable *nt, int def);
 void pre_nt_record_dead_locals(NodeTable *nt, int cond_id, int dead_id);

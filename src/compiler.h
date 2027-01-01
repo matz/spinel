@@ -3532,8 +3532,11 @@ typedef struct {
   int always;
 } ConstDefinedPresence;
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own);
-ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own);
-int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own);
+/* A qualified leaf is present on a match, or on a fallback unless shadowed. */
+typedef struct {
+  ConstDefinedPresence match, shadow, fallback;
+} ConstDefinedLeaf;
+ConstDefinedLeaf const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own);
 int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own, int first_seg, int *out, int cap);
 void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);
@@ -3805,7 +3808,9 @@ int        ext_def_in_builtins(const NodeTable *nt, int d);
 const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block);
 int ext_fwd_kw(const char *name);
 int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);
+LocalVar  *ext_fwd_param_of(Compiler *c, int class_id, int si, int p);
 LocalVar  *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p);
+int        ext_param_ty_checked(TyKind t);
 int        comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at);
 /* Is method mi (the one the plan answered for a call, -1 for none) an
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?

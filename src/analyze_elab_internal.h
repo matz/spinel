@@ -171,6 +171,7 @@ struct LoadRecord {
   unsigned char hold_dirty;  /* 1 when nodes changed/extended while held, forcing refresh after outermost release */
   unsigned long placed;      /* the nodes the registration's walk and its lookups have placed (elab_ref_memo_state) */
   /* the histories (elab_program) */
+  struct { unsigned ver; unsigned long edits; int count, answer; } freeze_scan;   /* elab_may_freeze_class: 0 unknown, 1 no, 2 yes */
   int recorded;
   int frontier;              /* the statements recorded so far, in seq order: while the walk records, a query at p is complete for p.seq <= frontier (lr_ready) */
   struct ElabRec *rec;       /* the record's state while elab_program makes it */

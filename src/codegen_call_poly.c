@@ -2905,8 +2905,10 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
   }
   free(rb.p);
   /* Blockless transform_keys! / transform_values! on a boxed Hash returns a
-     mutating Enumerator holding the receiver (sp_enum_bang_new). */
-  if (recv >= 0 && name && is_hash_transform_bang(name) &&
+     mutating Enumerator holding the receiver (sp_enum_bang_new), and so do the
+     in-place iterators that store only what the receiver holds. */
+  if (recv >= 0 && name && (is_hash_transform_bang(name) || is_select_reject_bang(name) || sp_streq(name, "keep_if") ||
+                            sp_streq(name, "delete_if") || sp_streq(name, "sort_by!")) &&
       argc == 0 && nt_ref(c->nt, id, "block") < 0 && (ret == TY_POLY || ret == TY_ENUMERATOR)) {
     buf_printf(b, "%s _t%d = %ssp_enum_bang_new(_t%d, SPL(\"%s\"))%s; break;",
                label ? " default:" : "", tr,
@@ -6221,10 +6223,11 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   }
   const char *wbase = NULL;
   int wr_kw = argc == 1 && ps.pos_argc == 0 && ps.kwh >= 0;
-  /* (one the analysis typed as the general Hash, as the attributes are then, is stored as it is: the builtin default
-     would build another) */
+  /* (one the analysis typed as the general Array or Hash, as the attributes are then, is stored as it is: the builtin
+     default would build another) */
   int wr_empty = D.is_setter_val && ps.pos_argc == 1 && D.splat_a < 0 &&
-                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_POLY_HASH) && an_bare_empty_container(c, argv[0]);
+                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_ARRAY || D.atmp_ty[0] == TY_POLY_POLY_HASH) &&
+                 an_bare_empty_container(c, argv[0]);
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, ps.pos_argc, ps.kwh, D.splat_a, D.ret,
                                       ps.pos_argc == 1 ? poly_arg_temp_ty(c, name, ps.pos_argc, argv[0]) : TY_POLY,
                                       D.is_setter_val && !wr_empty, &wbase);

@@ -1,0 +1,12 @@
+"NoMethodError: undefined method 'foo' for an instance of S"
+"NameError: undefined local variable or method 'foo' for an instance of S"
+"NameError: undefined local variable or method 'foo' for an instance of S"
+5
+5
+"NameError: undefined local variable or method 'foo' for an instance of V"
+"NameError: undefined local variable or method 'foo' for an instance of V"
+"NoMethodError: super: no superclass method 'foo' for an instance of W"
+"NoMethodError: super: no superclass method 'foo' for an instance of W"
+5
+"NoMethodError: undefined method 'foo' for an instance of Y"
+"NoMethodError: undefined method 'foo' for an instance of Y"

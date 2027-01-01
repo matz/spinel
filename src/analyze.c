@@ -13763,7 +13763,12 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
     ewi_obj = ty_is_object(ot) && comp_enum_reaches(c, ty_object_class(ot)) &&
               !call_answers(c, er, ty_object_class(ot), "each_with_index", 0, NULL);
   }
-  if (!wo_poly && !wo_enum && !ewi_obj && demr_recv_ty(c, rty) != TY_ENUMERATOR) return 0;
+  /* a Range's `r.filter_map.each { }`, `r.partition.each { }`: the blockless walk has no type of its own there */
+  int rng = wrn && nt_ref(nt, er, "arguments") < 0 && poly_blockless_walk_enum_name(wrn) &&
+            infer_type(c, nt_ref(nt, er, "receiver")) == TY_RANGE && an_reopen_owner(c, er, CORE_RANGE) < 0 &&
+            !an_enum_reopen_serves(c, er, TY_RANGE, wrn) &&
+            comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, "each") < 0;   /* (an Enumerator#each of the program's) */
+  if (!wo_poly && !wo_enum && !ewi_obj && !rng && demr_recv_ty(c, rty) != TY_ENUMERATOR) return 0;
   const char *ern = wrn;
   if (!ern || sp_streq(ern, "lazy") || sp_streq(ern, "+")) return 0;   /* (nor does Enumerator#+ run a block) */
   /* (Enumerator.product answers nil with a block, and its product's each the product) */
@@ -17500,39 +17505,84 @@ int is_socket_constructor_class(const char *n) {
    block -> .new: the same constructor by another name, which otherwise
    reached the private Kernel#open. With a block, which gets the socket
    closed after it -> IO.__sp_socket_open(TCPSocket.new(host, port)) { }
-   (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows). A program defining a
-   class method named open on a class of its own with one of these names
-   keeps its call too. */
+   (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows), and so are
+   Socket.tcp, .unix and .tcp_server_sockets with a block. A program defining
+   a class method of the name on a class of its own with one of these names
+   keeps its call too. An Addrinfo's #connect, #listen and the like with a block are lowered
+   the same way (LR_ADDRINFO_OPEN's rows), to a method that takes the block
+   for a Socket alone, as the receiver's class is not known here. */
 int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
-  if (!sp_feature_required("socket")) return 0;
+  return sp_feature_required("socket");
+}
+/* The socket class node n reads, or NULL: not a class of that name under another */
+static const char *socket_class_read(Compiler *c, int n) {
+  const char *cn = top_level_const_name(c->nt, n);
+  return is_socket_constructor_class(cn) && !const_reads_nested_class(c, n) ? cn : NULL;
+}
+/* Is class cn the socket class cls, or the one above it, whose class methods it has? */
+static int socket_class_or_above(const char *cn, const char *cls) {
+  return cn && (sp_streq(cn, cls) || (sp_streq(cls, "TCPServer") && sp_streq(cn, "TCPSocket")) ||
+                (sp_streq(cls, "UNIXServer") && sp_streq(cn, "UNIXSocket")));
+}
+/* Does the program define the class method call id names for the socket class that is its receiver: in the body of a
+   reopening, or as `def TCPSocket.open`? */
+static int socket_class_own_method(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int own = 0;
-  for (int id = 0; id < lc->n0 && !own; id++) {
-    if (nt_kind(nt, id) != NK_DefNode) continue;
-    const char *dn = nt_str(nt, id, "name");
-    if (dn && nt_ref(nt, id, "receiver") >= 0 && sp_streq(dn, "open")) own = 1;
-  }
-  if (!own) return 1;
-  const int *par = comp_parent_map(c);
-  for (int id = 0; id < lc->n0; id++) {
-    if (nt_kind(nt, id) != NK_ClassNode) continue;
-    int cp = nt_ref(nt, id, "constant_path");
-    if (cp < 0 || !is_socket_constructor_class(key_name(c, cp))) continue;
+  const char *nm = nt_str(nt, id, "name"), *cls = top_level_const_name(nt, nt_ref(nt, id, "receiver"));
+  if (!nm || !cls) return 0;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), nm)) continue;
+    int r = nt_ref(nt, d, "receiver");
+    if (r >= 0 && socket_class_or_above(socket_class_read(c, r), cls)) return 1;
+    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+    if (!par && !(par = comp_parent_map(c))) return 1;
+    int p = par[d], meta = r >= 0, of = -1;
+    for (; p >= 0 && of < 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p])
+      if (nt_kind(nt, p) == NK_SingletonClassNode) {
+        meta = 1;
+        of = nt_paren_single(nt, nt_ref(nt, p, "expression"));
+        if (nt_kind(nt, of) == NK_SelfNode) of = -1;
+      }
+    /* (`class << TCPSocket`: that class's, wherever it is written) */
+    if (of >= 0) {
+      if (socket_class_or_above(socket_class_read(c, of), cls)) return 1;
+      continue;
+    }
+    int cp = p >= 0 && meta && nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "constant_path") : -1;
+    if (cp < 0 || !socket_class_or_above(key_name(c, cp), cls)) continue;
     /* (not a class of that name under another, `module Cable; class Socket`: it is not the builtin's reopening) */
     int nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
-    for (int p = par ? par[id] : -1; p >= 0 && !nested; p = par[p])
+    for (p = par[p]; p >= 0 && !nested; p = par[p])
       if (nt_is_class_or_mod_kind(nt_kind(nt, p))) nested = 1;
-    if (!nested) return 0;
+    if (!nested) return 1;
   }
-  return 1;
+  return 0;
+}
+/* A call with a block that is an Addrinfo's where its receiver is one: the
+   receiver is written as an Addrinfo's constructor, or no object of the
+   program can have a method of the name. */
+static int addrinfo_open_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!lower_row_nt(nt, id, LR_ADDRINFO_OPEN) || !lower_row_spliced(nt, LR_ADDRINFO_OPEN) || nt_safe_nav(nt, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  static const char *const makers[] = { "new", "tcp", "udp", "ip", "unix", NULL };
+  const char *made = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+  const char *of = made && str_in(made, makers) ? top_level_const_name(nt, nt_ref(nt, recv, "receiver")) : NULL;
+  return (of && sp_streq(of, "Addrinfo") && !const_reads_nested_class(c, nt_ref(nt, recv, "receiver"))) || !prog_may_own_name(nt, nt_str(nt, id, "name"), -1);
 }
 int desugar_socket_open_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !sp_streq(nm, "open")) return 0;
-  if (!is_socket_constructor_class(top_level_const_name(nt, nt_ref(nt, id, "receiver")))) return 0;
-  return nt_ref(nt, id, "block") < 0 ||
-         (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK));
+  if (!nm) return 0;
+  if (!sp_streq(nm, "open"))
+    return addrinfo_open_call(c, id) ||
+           (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK) &&
+            socket_class_read(c, nt_ref(nt, id, "receiver")) && !socket_class_own_method(c, id));
+  if (!socket_class_read(c, nt_ref(nt, id, "receiver"))) return 0;
+  return (nt_ref(nt, id, "block") < 0 ||
+          (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK))) &&
+         !socket_class_own_method(c, id);
 }
 int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_socket_open_left(c, lc, id)) return 0;
@@ -17541,14 +17591,29 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_str(nt, id, "name", "new");
     return 1;
   }
-  int mk = ast_call(nt, nt_ref(nt, id, "receiver"), "new", nt_ref(nt, id, "arguments"));
+  const char *nm = nt_str(nt, id, "name");
+  const LowerRow *row = lower_row_nt(nt, id, addrinfo_open_call(c, id) ? LR_ADDRINFO_OPEN : LR_SOCKET_OPEN_BLOCK);
+  /* (`Socket.tcp(h, p, &handler(x))`: what the `&` is given runs after the arguments and before the socket is made) */
+  int *pre = NULL, np = 0, base = nt->count, at = id, blk = nt_ref(nt, id, "block");
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode && !sd_quiet_operand(nt, blk) && (np = sd_hold_call_all(c, id, &pre)) > 0) {
+    int call = bo_shallow_copy(nt, id);
+    nt_pass_flag_clear(nt, call, NT_PF_NODE_IN_PLACE);
+    pre[np] = call;
+    int body = ast_stmts(nt, pre, np + 1);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    id = call;
+  }
+  free(pre);
+  int mk = ast_call(nt, nt_ref(nt, id, "receiver"), sp_streq(nm, "open") ? "new" : nm, nt_ref(nt, id, "arguments"));
   int io = ast_const_read(nt, "IO");
   int args = mk >= 0 ? ast_args(nt, &mk, 1) : -1;
   if (io < 0 || args < 0) return 0;
   nt_copy_loc(nt, mk, id);
   nt_node_set_ref(nt, id, "receiver", io);
   nt_node_set_ref(nt, id, "arguments", args);
-  nt_node_set_str(nt, id, "name", lower_row_of(LR_SOCKET_OPEN_BLOCK)->target);
+  nt_node_set_str(nt, id, "name", row->target);
+  if (np > 0) comp_stamp_scope_from(c, base, at);
   return 1;
 }
 
@@ -35231,6 +35296,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_hook_defs", desugar_hook_defs(c));   /* hooks << proc { def m }; k.class_eval(&h) -> the def in a method with an arm per class */
   AN_STEP_V("refuse_instance_eval_defs", refuse_instance_eval_defs(c));   /* K.instance_eval { def m } on an unnamed receiver: refused */
   AN_STEP_V("desugar_self_class_eval_blocks", desugar_self_class_eval_blocks(c));   /* class_eval { tag n } in def self.m -> self.instance_exec { tag n } */
+  AN_STEP_V("desugar_builtin_class_eval_body", desugar_builtin_class_eval_body(c));   /* String.class_eval { p name } -> String.instance_eval { p name } */
   AN_STEP_V("desugar_self_eval_block_args", desugar_self_eval_block_args(c));       /* instance_eval(&b) / K.class_eval(&b) in def self.m -> self.instance_eval(&b) */
   desugar_class_reopen(c);               /* class Class / Class.class_eval -> a module */
   AN_STEP_V("desugar_inline_struct_blocks", desugar_inline_struct_blocks(c));      /* Struct.new(:x) { .. } -> (__spinel_struct_1 = Struct.new(:x) { .. }) */
@@ -36225,7 +36291,7 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
    resolve. The SelfNode inherits the call's scope so self infers as the
    instance (mirrors the instance_variable_get rewrite above). Likewise
    Comparable's named methods in a class that includes it. */
-static void desugar_struct_builtin_self_recv(Compiler *c) {
+static int desugar_struct_builtin_self_recv(Compiler *c) {
   /* Data and Struct expose different inherited surfaces: `with` is Data-only,
      while to_a/values/size/length/dig/each_pair are Struct-only. Rewriting a
      name the class does not actually inherit would turn a correct NameError
@@ -36241,7 +36307,8 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
   int *self_ids = NULL, *self_scopes = NULL, *splats = NULL, npend = 0, cap = 0, nsplat = 0;
   for (int id = 0; id < nend; id++) {
     if (nt_kind(ntm, id) != NK_CallNode) continue;
-    if (nt_ref(ntm, id, "receiver") >= 0) continue;
+    if (nt_ref(ntm, id, "receiver") >= 0 || nt_int(ntm, id, "defined_bare", 0)) continue;
+    if (id < c->node_cap && ie_class_of(c, id) >= 0) continue;
     const char *nm = nt_str(ntm, id, "name");
     if (!nm) continue;
     Scope *s = comp_scope_of(c, id);
@@ -36273,6 +36340,7 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
   /* (a splat is spread by the receiver, which the call had none of until now) */
   for (int k = 0; k < nsplat; k++) expand_static_splat_args(c, splats[k], splats[k] + 1);
   free(self_ids); free(self_scopes); free(splats);
+  return npend > 0;
 }
 /* (a growing list, not a fixed 64: a forward past the cap went unrecorded, and its forwarder was inlined with no block to hand on) */
 static void fwd_edge_add(int **from, int **to, int *n, int *cap, int f, int t) {
@@ -38017,6 +38085,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
   FP_MUT(undo_enum_direct_calls, ANPF_NONE),  /* __enum_m(x, a) { } -> x.m(a) { }, x boxed since */
   FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self, ahead of the pass that gives an Enumerable call its self */
+  FP_TREE(desugar_struct_builtin_self_recv),  /* Struct/Data/Comparable builtins on implicit self (incl. after send) -> self.m */
   FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
   FP_TREE(give_native_self_calls_a_receiver),  /* native class: implicit self -> self.m */
   FP_TREE(give_exception_self_calls_a_receiver),  /* exception class: message on implicit self -> self.message */
@@ -43632,7 +43701,7 @@ static int reconcile_call_hits_widened(Compiler *c, int cid, int recv, const cha
     else if (nt_kind(c->nt, recv) == NK_CallNode && nt_name_is(c->nt, recv, SYM_CLASS)) {
       int robj = nt_ref(c->nt, recv, "receiver");
       TyKind rot = comp_ntype(c, robj);
-      if (ty_is_object(rot)) rci = ty_object_class(rot);
+      if (ty_is_object(rot) && !comp_own_class_method_below(c, recv, ty_object_class(rot))) rci = ty_object_class(rot);
     }
     if (rci >= 0) {
       int t = call_target(c, cid, rci, cn, CT_CMETHOD, NULL);

@@ -4699,16 +4699,19 @@ static const char *sp_sock_tcp_gai_name(const char *host) {
   const char *h = sp_net_host_name(host);
   return h && (inet_pton(AF_INET, h, abuf) == 1 || inet_pton(AF_INET6, h, abuf) == 1) ? "getaddrinfo" : "getaddrinfo(3)";
 }
+static SP_NORETURN void sp_sock_tcp_socket_failed(const char *host, sp_int port) {SP_GC_ROOT_STR(host);
+  extern int sp_net_connect_failed_addr(void *out, int cap);
+  struct sockaddr_storage ss;
+  int len = sp_net_connect_failed_addr(&ss, (int)sizeof ss);
+  if (len > 0) sp_sock_raise_errno_sa("connect(2)", (const char *)&ss, len);
+  sp_sock_raise_errno_host_port("connect(2)", host, port);
+}
 sp_File *sp_sock_tcp_socket(const char *host, sp_int port) {SP_GC_ROOT_STR(host);
   extern int sp_net_connect(const char *host, int port);
-  extern int sp_net_connect_failed_addr(void *out, int cap);
   int fd = sp_net_connect(host, (int)port);
   if (fd < 0) {
     sp_sock_raise_if_unresolved("getaddrinfo");
-    struct sockaddr_storage ss;
-    int len = sp_net_connect_failed_addr(&ss, (int)sizeof ss);
-    if (len > 0) sp_sock_raise_errno_sa("connect(2)", (const char *)&ss, len);
-    sp_sock_raise_errno_host_port("connect(2)", host, port);
+    sp_sock_tcp_socket_failed(host, port);
   }
   sp_File *f = sp_io_fdopen_sock(fd, SPL("tcp"));
   f->mode = SPL("socket");
@@ -4744,31 +4747,61 @@ sp_int sp_sock_port_arg_tcp(sp_RbVal v);
    a failed lookup raises what TCPSocket.new(host, port) raises for it. A
    nil timeout is no limit. A local host or port that is not nil is bound
    first. The timeout converts last, as CRuby reads it after the addresses. */
-sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
-                                  sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
+static int sp_sock_tcp_fd_from(const char *host, sp_int port, const char *lh, int has_lh, sp_RbVal local_port, sp_int *lp,
+                               sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_STR(lh);SP_GC_ROOT_RBVAL(timeout);
   extern double sp_sock_connect_seconds(sp_RbVal v);
+  int bound = has_lh || local_port.tag != SP_TAG_NIL;
+  *lp = bound ? sp_sock_port_arg_tcp(local_port) : 0;
+  int lport = bound ? sp_sock_int_arg(*lp) : 0;
+  double timeout_s = sp_sock_connect_seconds(timeout);
+  return sp_net_connect_from(host, (int)port, lh, bound ? &lport : NULL, timeout_s);
+}
+/* Where the last connect gave up, as the error of that names it; NULL when it did not */
+static const char *sp_sock_connect_timeout_text(void) {
   extern int sp_net_take_connect_timeout(void);
   extern int sp_net_connect_timeout_ip(char *ipbuf, int cap);
+  if (!sp_net_take_connect_timeout()) return NULL;
+  char ip[64] = "";
+  int p = sp_net_connect_timeout_ip(ip, (int)sizeof ip);
+  return sp_sprintf(strchr(ip, ':') ? "user specified timeout for [%s]:%d" : "user specified timeout for %s:%d", ip, p);
+}
+sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
+                                  sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
   const char *lh = sp_sock_host_arg(local_host);
   SP_GC_ROOT_STR(lh);
-  int bound = local_host.tag != SP_TAG_NIL || local_port.tag != SP_TAG_NIL;
-  sp_int lp = bound ? sp_sock_port_arg_tcp(local_port) : 0;
-  int lport = bound ? sp_sock_int_arg(lp) : 0;
-  double timeout_s = sp_sock_connect_seconds(timeout);
-  int fd = sp_net_connect_from(host, (int)port, lh, bound ? &lport : NULL, timeout_s);
-  if (fd < 0 && sp_net_take_connect_timeout()) {
-    char ip[64] = "";
-    int p = sp_net_connect_timeout_ip(ip, (int)sizeof ip);
-    sp_raise_cls("IO::TimeoutError", sp_sprintf(strchr(ip, ':') ? "user specified timeout for [%s]:%d"
-                                                               : "user specified timeout for %s:%d", ip, p));
-  }
+  sp_int lp;
+  int fd = sp_sock_tcp_fd_from(host, port, lh, local_host.tag != SP_TAG_NIL, local_port, &lp, timeout);
   if (fd < 0) {
+    const char *late = sp_sock_connect_timeout_text();
+    if (late) sp_raise_cls("IO::TimeoutError", late);
     int at_local = sp_net_take_local_failed();
     sp_sock_raise_if_unresolved(at_local ? "getaddrinfo" : sp_sock_tcp_gai_name(host));
     if (at_local) sp_sock_raise_errno_host_port("bind(2)", lh, lp);
     sp_sock_raise_errno_host_port("connect(2)", host, port);
   }
   return sp_io_fdopen_sock(fd, SPL("tcp"));
+}
+/* Socket.tcp of the same arguments: a Socket, and an error that names each
+   address in Socket's way */
+sp_File *sp_sock_tcp_socket_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
+                                 sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
+  const char *lh = sp_sock_host_arg(local_host);
+  SP_GC_ROOT_STR(lh);
+  sp_int lp;
+  int fd = sp_sock_tcp_fd_from(host, port, lh, local_host.tag != SP_TAG_NIL, local_port, &lp, timeout);
+  if (fd < 0) {
+    const char *late = sp_sock_connect_timeout_text();
+    if (late) sp_raise_cls("Errno::ETIMEDOUT", sp_sprintf("%s - %s", strerror(ETIMEDOUT), late));
+    int at_local = sp_net_take_local_failed(), e = errno;
+    sp_sock_raise_if_unresolved("getaddrinfo");
+    errno = e;
+    if (at_local && e == EAFNOSUPPORT) sp_raise_cls("SocketError", "no appropriate local address");
+    if (at_local) sp_sock_raise_errno(sp_sprintf("bind(2) for %s", lh ? lh : "localhost"));
+    sp_sock_tcp_socket_failed(host, port);
+  }
+  sp_File *f = sp_io_fdopen_sock(fd, SPL("tcp"));
+  f->mode = SPL("socket");
+  return f;
 }
 
 /* BasicSocket#do_not_reverse_lookup and its writer: a socket's own, so a

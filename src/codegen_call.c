@@ -10718,12 +10718,13 @@ static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
 
 static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
+  const char *name = view_call_name(c, id);
   int argc;
   const int *argv = call_args(nt, id, &argc);
-  Repr rr = repr_of(c, recv >= 0 ? recv : -1);
-  TyKind rt = recv >= 0 ? rr.as_ty : TY_UNKNOWN;
+  Repr rr = repr_of(c, recv);
+  TyKind rt = rr.as_ty;
   Repr a0r = repr_of(c, argc >= 1 ? argv[0] : -1);
   TyKind a0 = argc >= 1 ? a0r.as_ty : TY_UNKNOWN;
   MethodLookup ml = { .def_class = -1 };
@@ -19696,6 +19697,12 @@ static int emit_cls_accessor_only(Compiler *c, int id, int recv, const char *nm,
 static void cls_dispatch_miss(Compiler *c, int id, int tv, const char *nm, int argc, const int *argv, Buf *out) {
   if (cplan_asks_respond_to_missing(c, id)) { buf_puts(out, "sp_box_bool(0)"); return; }   /* (Kernel's answer) */
   const char *written = cls_value_raise_name(c->nt, id, nm);
+  /* (a name written bare in an instance_eval block: the NameError emit_missing_value raises) */
+  if (written == nm && argc == 0 && nt_bare_miss(c->nt, id) && nt_ref(c->nt, id, "block") < 0) {
+    buf_printf(out, "sp_raise_nomethod(({ sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or "
+                    "method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); (const char *)0; }))", c_lit_text(nm), tv, tv);
+    return;
+  }
   /* A call rewritten to method_missing has the written arguments
      after the name. Read the already hoisted values. */
   int from = cls_value_raise_mm(c->nt, id, nm);
@@ -20210,7 +20217,7 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   else nm = cls_side_plain(name);
   /* (a variable-like call on the self a rebinding gave a literal, ie_rself_give_self: CRuby's NameError, naming
      that self, as emit_poly_last_default's arm has it) */
-  if (nm == name && argc == 0 && recv >= 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) &&
+  if (nm == name && argc == 0 && recv >= 0 && nt_bare_miss(nt, id) &&
       nt_ref(nt, id, "block") < 0) {
     int t = ++g_tmp;
     /* (a boxed answer leads with the sp_raise_nomethod token the coercions know: its argument raises first) */
@@ -20401,7 +20408,7 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
     self_named = nd > 0;
   }
   /* (a name written bare in an instance_eval block is the NameError emit_missing_value raises) */
-  int bare = argc == 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) && nt_ref(nt, id, "block") < 0;
+  int bare = argc == 0 && nt_bare_miss(nt, id) && nt_ref(nt, id, "block") < 0;
   if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named || bare) {
     emit_missing_value(c, id, recv, grt, name, dflt, b);
     return;
@@ -23738,11 +23745,14 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
     return 0;
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
-  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) ||
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
       g_argov.n + argc + 2 > MAX_ARG_OVERRIDE)
     return 0;
   int valued = cplan_core_aref_class_valued(c);
-  if (!valued) return 0;
+  if (nt_argv_has(nt, argv, argc, NT_ARG_KEYWORDS)) valued &= ~2;   /* (`Dir[pat, base: d]` has its own arm) */
+  int nsub = 0;
+  for (int k = 0; c->has_arysub && k < c->nclasses; k++) nsub += cplan_boxed_aref_builds(c, id, k) && cv_container_fits(c, k);
+  if (!nsub && !valued) return 0;
   /* The holds and the call's own statements are written into buffers of
      this expression's, not the statement's prelude: the call may be an
      operand that an enclosing emitter renders inside its own `({ })`,
@@ -23778,6 +23788,24 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
      dispatch, which runs that def: only the other class's builtin []) */
   int test_a = !core_class_own_aref(c, id, CORE_ARRAY), test_h = !core_class_own_aref(c, id, CORE_HASH);
   char cond[256];
+  /* (each Array or Hash subclass the value may be builds one of its own) */
+  if (nsub) {
+    int rt = ++g_tmp;
+    Buf sw = {0};
+    for (int k = 0; k < c->nclasses; k++)
+      if (cplan_boxed_aref_builds(c, id, k) && cv_container_fits(c, k)) {
+        char an[24];
+        snprintf(an, sizeof an, "%d", argc);
+        emit_cv_ctor_arm(c, id, k, an, ab.p, rt, &sw);
+      }
+    Buf own = {0};
+    buf_printf(&own, "({ int _bx%d = 1; sp_RbVal _t%d = sp_box_nil(); if (%s.tag == SP_TAG_CLASS) switch (%s) { %s"
+                     "default: _bx%d = 0; } else _bx%d = 0; if (!_bx%d) _t%d = ({ %s%s; }); _t%d; })",
+               rt, rt, tvn, key, sw.p, rt, rt, rt, rt, ip.p ? ip.p : "", eb.p ? eb.p : "sp_box_nil()", rt);
+    free(sw.p); free(ip.p); free(eb.p);
+    memset(&ip, 0, sizeof ip);
+    eb = own;
+  }
   if (valued & 2) {
     int kd = comp_builtin_class_named(c, "Dir");
     if (kd < 0) kd = builtin_class_id("Dir");

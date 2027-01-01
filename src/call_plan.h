@@ -1009,6 +1009,10 @@ int cplan_cv_ctor_class(Compiler *c, int id, CvCtor f, int k);
 /* ...and whether class k is one call id builds: one cplan_cv_ctor_class
    takes that the receiver may hold (poly_cls_value_reaches) */
 int cplan_cv_ctor_builds(Compiler *c, int id, int k);
+/* Does `x[...]` (id) on a boxed value build an instance of class k, an Array
+   or Hash subclass, where x holds k itself? Only where the class fact knows
+   the values of x: an index of a value from anywhere builds none. */
+int cplan_boxed_aref_builds(Compiler *c, int id, int k);
 /* Does call id construct class k, when its receiver holds k, as `new`
    does (the class's initialize or a record's generated constructor taking
    the arguments)? A `new`, and a Class value's `[]` (cplan_cv_ctor) on a

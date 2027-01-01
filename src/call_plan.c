@@ -18672,6 +18672,18 @@ int cplan_cv_ctor_builds(Compiler *c, int id, int k) {
   return cplan_cv_ctor_class(c, id, cplan_cv_ctor(c, id), k) && poly_cls_value_reaches(c, id, k);
 }
 
+int cplan_boxed_aref_builds(Compiler *c, int id, int k) {
+  const NodeTable *nt = c->nt;
+  if (!c->has_arysub || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_AREF)) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || cplan_held_type(c, recv) != TY_POLY) return 0;
+  if (cls_fact_idx(c, recv) < 0 || cls_fact_unbounded(c, recv) || cls_fact_excludes_class_value(c, recv, k)) return 0;
+  const int *argv = call_args(nt, id, &argc);
+  return !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+         cplan_cv_ctor_class(c, id, CVC_AREF, k) && call_target(c, id, k, "[]", CT_CMETHOD, NULL) < 0 &&
+         poly_cls_value_reaches(c, id, k);
+}
+
 int cplan_as_new(Compiler *c, int id, int k) {
   if (nt_kind(c->nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(c->nt, id, "name");
@@ -26219,6 +26231,8 @@ CplanClassSwitch cplan_class_switch(Compiler *c, int id, int obj, int cid, const
      receiver to class-value dispatch, including its missing-method arm. */
   if (nil_fact_node(c, obj)) return p;
   if (cid < 0 || cid >= c->nclasses || !name) return p;
+  /* (a `class` of the program's own answers any class: the call is on the value it gives) */
+  if (comp_own_class_method_below(c, nt_ref(c->nt, id, "receiver"), cid)) return p;
   int base = call_target(c, id, cid, name, CT_CMETHOD, NULL);
   if (base < 0) return p;
   int nd = 0;

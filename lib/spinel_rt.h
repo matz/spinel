@@ -1888,6 +1888,7 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v);
 /* The first n of them, all a receiver of n elements reads: an endless Range
    or Enumerator stops there. */
 sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n);
+sp_PolyArray *sp_zip_arg_row(sp_RbVal v, sp_int n);
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
 sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 static inline int sp_poly_is_user_obj(sp_RbVal v);
@@ -9219,6 +9220,8 @@ sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recvfrom_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
+/* a boxed Addrinfo's or Socket's bind, connect and listen, of one argument or none */
+sp_RbVal sp_sock_or_addrinfo_call(sp_RbVal v, const char *m, int argc, sp_RbVal arg);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
@@ -14251,6 +14254,7 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v);
 /* Block zip snapshots Array operands and bounds Enumerator preparation by
    the initial receiver length. A Range is read one element at a time. */
 sp_RbVal sp_zip_block_arg(sp_RbVal v, sp_int n);
+sp_RbVal sp_zip_block_arg_row(sp_RbVal v, sp_int n);
 sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_int n);
 /* The boxed-receiver entry points the poly surface above forwards to: an
    Enumerator read out of a container answers #to_a / #next like the typed

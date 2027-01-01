@@ -21966,7 +21966,21 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
   }
   return sp_int_bit_range(n, r.first, sp_range_bit_width(r, r.first));
 }
+/* (CRuby reads a Bignum's field as the begin, the width and their sum, each a
+   64-bit signed word, and raises where the sum does not fit: `n[1, 2**63 - 1]`.
+   A value in Fixnum range takes CRuby's shift and mask instead, which has no
+   such check: an sp_Bigint can hold one, as `x - x + 5` does.) */
+static void sp_bigint_field_end_check(sp_Bigint *n, sp_int start, sp_int len) {
+  if (len < 0 || (int64_t)start <= INT64_MAX - (int64_t)len) return;
+  if (sp_bigint_bit_length(n) <= 62) return;
+  sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+}
+static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len);
 sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
+  sp_bigint_field_end_check(n, start, len);
+  return sp_bigint_bit_field(n, start, len);
+}
+static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len) {
   SP_GC_ROOT(n);
   /* (a field below bit 0 holds only the zeros a left shift brings in, and 0
      has no set bit; the most negative start has no positive shift, and CRuby
@@ -21986,6 +22000,7 @@ sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
 }
 sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len) {
   if (len <= 0 || len > 63) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range(n, start, len));
+  sp_bigint_field_end_check(n, start, len);
   uint64_t mask = ((uint64_t)1 << len) - 1, w;
   if (start >= 0) w = sp_bigint_low_u64(sp_bigint_shr(n, (int64_t)start));
   else w = start <= -64 ? 0 : sp_bigint_low_u64(n) << -start;
@@ -22009,6 +22024,8 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
     sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
   }
   if (r.noend || r.last < r.first) return sp_bigint_bit_range(n, r.first, -1);
+  /* (`n[i..i]` reads the one bit i, with no sum to check) */
+  if (r.last == r.first && !r.excl) return sp_bigint_bit_field(n, r.first, 1);
   /* (the width checked before the inclusive end adds 1, which can wrap it) */
   uintptr_t d = (uintptr_t)r.last - (uintptr_t)r.first;
   if (d > (uintptr_t)INTPTR_MAX - (r.excl ? 0 : 1)) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
@@ -22017,7 +22034,7 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
 }
 sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r) {
   /* (the typed int field is a literal Range of a begin and an end, at most 31 bits) */
-  if (r.nobeg || r.noend || r.last < r.first) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range_of(n, r));
+  if (r.nobeg || r.noend || r.last <= r.first) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range_of(n, r));
   return sp_bigint_bit_range_i(n, r.first, (sp_int)((uintptr_t)r.last - (uintptr_t)r.first + (r.excl ? 0 : 1)));
 }
 
@@ -23017,6 +23034,35 @@ sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_
   sp_int len, flags;
   sp_String *out = sp_sock_recv_list(a, 0, &len, &flags);
   return sp_sock_recvfrom_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
+}
+
+/* bind, connect and listen (m) with `argc` arguments, none or one, on a value
+   known only at run time: an Addrinfo's open a socket, and a Socket's take
+   the address or the backlog and answer 0. */
+sp_RbVal sp_sock_or_addrinfo_call(sp_RbVal v, const char *m, int argc, sp_RbVal arg) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(arg);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ADDRINFO && v.v.p) {
+    sp_Addrinfo *a = (sp_Addrinfo *)v.v.p;
+    int kw = argc && arg.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(arg.cls_id);
+    if (m[0] != 'l' && argc && !(kw && m[0] == 'c')) sp_arity_check(argc, 0, 0, NULL);
+    sp_File *made = m[0] == 'l' ? sp_addrinfo_listen(a, arg)
+                  : m[0] == 'c' ? sp_addrinfo_connect(a, arg) : sp_addrinfo_bind(a);
+    return sp_box_obj(made, SP_BUILTIN_IO);
+  }
+  sp_File *f = sp_poly_as_io(v, m);
+  SP_GC_ROOT(f);
+  if (!argc) {
+    const char *k = sp_io_kind_name(f);
+    int any = strcmp(k, "Socket") == 0, udp = strcmp(k, "UDPSocket") == 0;
+    int server = strcmp(k, "TCPServer") == 0 || strcmp(k, "UNIXServer") == 0;
+    if (any || (m[0] == 'l' ? server : udp)) sp_arity_check(0, udp ? 2 : 1, udp ? 2 : 1, NULL);
+    sp_raise_nomethod(sp_nomethod_msg(m, v));
+  }
+  if (m[0] == 'l') return sp_box_int(sp_sock_listen(f, sp_int_to_cint(sp_poly_arg_int_chk(arg))));
+  const char *sa = sp_sock_addr_arg(arg);
+  SP_GC_ROOT_STR(sa);
+  sp_int len = (sp_int)sp_str_byte_len(sa);
+  return sp_box_int(m[0] == 'b' ? sp_sock_bind_sa(f, sa, len) : sp_sock_connect_sa(f, sa, len));
 }
 
 /* builtins/socket_ancillary_data.rb's lambda, which makes a
@@ -24490,6 +24536,15 @@ sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n) {
     return sp_IntArray_to_poly(a);
   }
   return sp_zip_arg(v);
+}
+
+/* ...beside an Array receiver with no row: Array#zip does not ask nil for
+   #each there, which Enumerable#zip does */
+sp_PolyArray *sp_zip_arg_row(sp_RbVal v, sp_int n) {
+  return !n && v.tag == SP_TAG_NIL ? sp_PolyArray_new() : sp_zip_arg_n(v, n);
+}
+sp_RbVal sp_zip_block_arg_row(sp_RbVal v, sp_int n) {
+  return !n && v.tag == SP_TAG_NIL ? sp_box_poly_array(sp_PolyArray_new()) : sp_zip_block_arg(v, n);
 }
 
 sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise) {

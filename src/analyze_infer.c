@@ -7644,7 +7644,10 @@ static int infer_poly_socket_fallback(Compiler *c, int id, const NodeTable *nt,
     { "recvfrom",              1, 2,          APR_NO_SPLAT, TY_POLY_ARRAY },
     { "bind",                  2, 2,          APR_NO_SPLAT, TY_INT        },
     { "connect",               2, 2,          APR_NO_SPLAT, TY_INT        },
-    { "listen",                1, 1,          APR_NO_SPLAT, TY_INT        },
+    /* (an Addrinfo's answers a socket, and a Socket's 0) */
+    { "bind",                  0, 1,          APR_NO_SPLAT, TY_POLY       },
+    { "connect",               0, 1,          APR_NO_SPLAT, TY_POLY       },
+    { "listen",                0, 1,          APR_NO_SPLAT, TY_POLY       },
     { "local_address",         0, 0,          APR_NO_SPLAT, TY_ADDRINFO   },
     { "remote_address",        0, 0,          APR_NO_SPLAT, TY_ADDRINFO   },
     { "connect_address",       0, 0,          APR_NO_SPLAT, TY_ADDRINFO   },
@@ -9127,7 +9130,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       static const AnCoreCMethodRule AN_SOCKET_CMETHODS[] = {
         { CORE_SOCKET, "gethostname",        0, 0,          0,            TY_STRING     },
         { CORE_SOCKET, "unix",               1, 1,          0,            TY_IO         },
-        { CORE_SOCKET, "tcp",                2, 2,          0,            TY_IO         },
+        { CORE_SOCKET, "tcp",                2, 5,          0,            TY_IO         },
         { CORE_SOCKET, "pair",               2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "socketpair",         2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
@@ -11576,7 +11579,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
         nt_name_is(nt, recv, SYM_CLASS)) {
       int robj = nt_ref(nt, recv, "receiver");
       TyKind rrt = robj >= 0 ? infer_type(c, robj) : TY_UNKNOWN;
-      if (ty_is_object(rrt)) {
+      if (ty_is_object(rrt) && !comp_own_class_method_below(c, recv, ty_object_class(rrt))) {
         int cid = ty_object_class(rrt);
         int mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
         if (mi >= 0) {

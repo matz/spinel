@@ -68,3 +68,33 @@ class LocalAlias
 end
 p LocalAlias.public_method_defined?(:via_alias)
 p LocalAlias.new.via_alias
+
+# A skipped constant write does not turn the nested class into a reopening.
+class ConditionalOwner
+  private def read = 9
+  public :read
+  module Other
+    ConditionalOwner = ::ConditionalOwner unless ARGV.empty?
+    class ConditionalOwner
+      def read = 10
+      private :read
+    end
+  end
+  alias distinct read if ARGV.empty?
+end
+p ConditionalOwner.public_method_defined?(:distinct)
+
+# A visibility word in a possible reopening can still affect the source.
+class PossibleOwner
+  def read = 11
+  private :read
+  module Other
+    PossibleOwner = ::PossibleOwner if ARGV.empty?
+    class PossibleOwner
+      public :read
+    end
+  end
+  alias changed read if ARGV.empty?
+end
+p PossibleOwner.public_method_defined?(:changed)
+p PossibleOwner.new.changed

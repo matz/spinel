@@ -40985,7 +40985,8 @@ static int cdef_alias_rebind(Compiler *c, int node, const char *name) {
   }
   return cdef_alias_vis_names(nt, av, an, name, -1) != 0;
 }
-typedef struct { Compiler *c; ScgQual owners; int nodes, taken; } CdefAliasVis;
+static char **inh_header_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper, char **possible);
+typedef struct { Compiler *c; char **owner, **possible; int nodes, taken; } CdefAliasVis;
 static int cdef_alias_edit(CdefAliasVis *vis, int node, const char *name, const CondDef *src);
 /* Another namespace can contain a reopening of the source class.
    Look through it for such bodies, ignoring its own visibility words. */
@@ -40995,13 +40996,27 @@ static int cdef_alias_reopened(CdefAliasVis *vis, int node, const char *name, co
   if (nt_is_class_or_mod_kind(nt_kind(nt, node))) {
     /* The headers still have their written names. Resolve their owners
        once across the pass, so C::Other::C and ::C stay distinct. */
-    if (!vis->owners.qn) {
+    if (!vis->owner) {
       vis->nodes = nt->count;
-      scg_qual_build(nt, nt_parents(nt), vis->nodes, &vis->owners);
+      vis->possible = sp_xcalloc((size_t)vis->nodes, sizeof(char *));
+      vis->owner = inh_header_names(nt, nt_parents(nt), vis->nodes, NULL, vis->possible);
     }
-    const int *grp = vis->owners.grp;
-    if (node >= vis->nodes || grp[src->cls] < 0 || grp[node] < 0 || grp[src->cls] == grp[node])
+    if (node >= vis->nodes || src->cls >= vis->nodes) return 1;
+    const char *owner = vis->owner[src->cls];
+    if (!owner || !vis->owner[node] || sp_streq(owner, vis->owner[node]))
       return cdef_alias_edit(vis, class_def_body(nt, node), name, src) != 0;
+    /* A visibility word in a possible reopening can refer to the
+       original method. After a local definition it names that method
+       instead. Look for the first edit in execution order. */
+    if (vis->possible[node] && sp_streq(owner, vis->possible[node])) {
+      int n = 0;
+      const int *body = nt_arr(nt, class_def_body(nt, node), "body", &n);
+      for (int i = 0; i < n; i++) {
+        int edit = cdef_alias_edit(vis, body[i], name, src);
+        if (edit > 0) return 1;
+        if (edit < 0) break;
+      }
+    }
   }
   int child;
   for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
@@ -41182,7 +41197,8 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, const CondDef *v, 
     nt_node_set_type(nt, a, "NilNode");
     made = 1;
   }
-  if (scan.owners.qn) scg_qual_free(&scan.owners, scan.nodes);
+  for (int j = 0; j < scan.nodes; j++) { free(scan.owner[j]); free(scan.possible[j]); }
+  free(scan.owner); free(scan.possible);
   return made;
 }
 /* An alias of a name that an attr_* call or a def under a case, a loop, a rescue, an `&&` or a ternary's parentheses
@@ -69744,6 +69760,38 @@ static void inh_add_name(ANameHash *h, const char *q) {
   }
 }
 
+/* A write under a branch or block can supply a constant to later
+   headers in that body, but not to a header outside it. A negative
+   region means the write is unconditional. */
+static int inh_alias_region(const NodeTable *nt, const int *parent, int id) {
+  for (int child = id, p = parent[id]; p >= 0; child = p, p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return -1;
+    if (k == NK_StatementsNode) continue;
+    if ((nt_is_class_or_mod_kind(k) || k == NK_ParenthesesNode) && child == nt_ref(nt, p, "body")) continue;
+    if (k == NK_ElseNode && child == nt_ref(nt, p, "statements")) continue;
+    if (nt_is_cond_kind(k)) {
+      int truth = nt_pred_const(nt, nt_ref(nt, p, "predicate"));
+      if (truth < 0) return child;
+      int take = k == NK_IfNode ? truth : !truth;
+      const char *other = k == NK_IfNode ? "subsequent" : "else_clause";
+      if (child == nt_ref(nt, p, take ? "statements" : other)) continue;
+    }
+    return child;
+  }
+  return id;
+}
+typedef struct { char *target; int region; } InhAlias;
+typedef struct { ANameHash known, alias, anc, inner; InhAlias *binding; int cap; } InhNames;
+
+static const char *inh_alias_at(const InhNames *r, const int *parent, int id, const char *name) {
+  for (int a = anh_find(&r->alias, name); a >= 0; a = r->alias.next[a]) {
+    const InhAlias *b = &r->binding[a];
+    if (b->region < 0 || nt_within(parent, id, b->region)) return b->target;
+  }
+  return NULL;
+}
+
 /* The name each class and module node defines, by node: the path its header
    writes (`A::Foo`, not just Foo), placed where its first segment resolves.
    As in CRuby, that segment is looked up in the scopes around the header,
@@ -69755,7 +69803,6 @@ static void inh_add_name(ANameHash *h, const char *q) {
    innermost scope. `*lexical` (when given) is set when the first segment is
    found in a scope around the header, not at the top level: there no
    ancestor can supply another one. */
-typedef struct { ANameHash known, alias, anc, inner; char **target; int ntarget; } InhNames;
 static void inh_resolve_path(InhNames *r, char **qn, const NodeTable *nt, const int *parent,
                              int id, int path, int ref, char *q, size_t cap, int *lexical) {
   char w[512], head[1024];
@@ -69775,13 +69822,13 @@ static void inh_resolve_path(InhNames *r, char **qn, const NodeTable *nt, const 
     for (int t = s; t >= 0 && !found; t = inh_scope_of(nt, parent, t)) {
       if (!qn[t]) continue;
       snprintf(head, sizeof head, "%s::%s", qn[t], first);
-      if (anh_has(&r->known, head)) found = qn[t];
+      if (anh_has(&r->known, head) || inh_alias_at(r, parent, id, head)) found = qn[t];
     }
     if (found) { in = found; if (lexical) *lexical = 1; }
-    else if (anh_has(&r->known, first)) in = "";
+    else if (anh_has(&r->known, first) || inh_alias_at(r, parent, id, first)) in = "";
     snprintf(head, sizeof head, "%s%s%s", in, *in ? "::" : "", first);
-    int a = anh_find(&r->alias, head);
-    if (a >= 0) { snprintf(q, cap, "%s%s", r->target[a], sep); return; }
+    const char *target = inh_alias_at(r, parent, id, head);
+    if (target) { snprintf(q, cap, "%s%s", target, sep); return; }
   }
   snprintf(q, cap, "%s%s%s", in, *in ? "::" : "", p);
 }
@@ -69842,13 +69889,12 @@ static void inh_inner_names(ANameHash *h, const NodeTable *nt, const int *parent
   }
 }
 char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper) {
-  char **qn = calloc((size_t)(n0 > 0 ? n0 : 1), sizeof(char *));
-  if (!qn) return NULL;
-  /* and, by class node, the class its superclass names, resolved the same
-     way from where the header stands */
-  char **qs = calloc((size_t)(n0 > 0 ? n0 : 1), sizeof(char *));
-  if (!qs) { free(qn); return NULL; }
-  *qsuper = qs;
+  return inh_header_names(nt, parent, n0, qsuper, NULL);
+}
+static char **inh_header_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper, char **possible) {
+  size_t n = (size_t)(n0 > 0 ? n0 : 1);
+  char **qn = sp_xcalloc(n, sizeof(char *));
+  if (qsuper) *qsuper = sp_xcalloc(n, sizeof(char *));
   InhNames r; memset(&r, 0, sizeof r);
   inh_inner_names(&r.inner, nt, parent, n0);
   for (int id = 0; id < n0; id++) {
@@ -69858,30 +69904,29 @@ char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char 
       int v = nt_ref(nt, id, "value");
       NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
       const char *nm = nt_str(nt, id, "name");
-      if (!nm || (!nt_is_const_ref_kind(vk))) continue;
+      if (!nm || !nt_is_const_ref_kind(vk)) continue;
       char target[1024];
       inh_resolve_path(&r, qn, nt, parent, id, v, 1, target, sizeof target, NULL);
       if (!anh_has(&r.known, target)) continue;   /* not a class or module */
       int s = inh_scope_of(nt, parent, id);
       snprintf(q, sizeof q, "%s%s%s", s >= 0 && qn[s] ? qn[s] : "", s >= 0 && qn[s] ? "::" : "", nm);
-      if (anh_has(&r.alias, q)) continue;
-      char **t = realloc(r.target, sizeof(char *) * (size_t)(r.ntarget + 1));
-      char *qd = sp_xstrdup(q), *td = sp_xstrdup(target);
-      if (!t || !qd || !td) { free(qd); free(td); if (t) r.target = t; break; }
-      r.target = t;
-      r.target[r.ntarget++] = td;
-      anh_add(&r.alias, qd);
-      inh_add_name(&r.known, q);
+      SP_VEC_ENSURE(r.binding, r.cap, r.alias.n + 1, 8);
+      r.binding[r.alias.n] = (InhAlias){ sp_xstrdup(target), inh_alias_region(nt, parent, id) };
+      anh_add(&r.alias, sp_xstrdup(q));
       continue;
     }
     if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
     int sc = class_def_super(nt, id);
-    if (sc >= 0) qs[id] = inh_resolve_super(&r, qn, nt, parent, id, sc);
+    if (qsuper && sc >= 0) (*qsuper)[id] = inh_resolve_super(&r, qn, nt, parent, id, sc);
     inh_resolve_path(&r, qn, nt, parent, id, class_def_path(nt, id), 0, q, sizeof q, NULL);
     /* A header opens the constant in its own namespace. Follow an
        alias there, without searching enclosing scopes for a bare name. */
-    int a = anh_find(&r.alias, q);
-    if (a >= 0) snprintf(q, sizeof q, "%s", r.target[a]);
+    const char *target = inh_alias_at(&r, parent, id, q);
+    if (possible) {
+      int a = anh_find(&r.alias, q);
+      if (a >= 0 && r.binding[a].target != target) possible[id] = sp_xstrdup(r.binding[a].target);
+    }
+    if (target) snprintf(q, sizeof q, "%s", target);
     qn[id] = sp_xstrdup(q);
     if (!qn[id]) break;
     inh_add_name(&r.known, q);
@@ -69892,10 +69937,12 @@ char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char 
     }
   }
   for (int k = 0; k < r.known.n; k++) free((char *)r.known.key[k]);
-  for (int k = 0; k < r.alias.n; k++) free((char *)r.alias.key[k]);
+  for (int k = 0; k < r.alias.n; k++) {
+    free((char *)r.alias.key[k]);
+    free(r.binding[k].target);
+  }
   for (int k = 0; k < r.anc.n; k++) free((char *)r.anc.key[k]);
-  for (int k = 0; k < r.ntarget; k++) free(r.target[k]);
-  free(r.target);
+  free(r.binding);
   anh_free(&r.known); anh_free(&r.alias); anh_free(&r.anc); anh_free(&r.inner);
   return qn;
 }

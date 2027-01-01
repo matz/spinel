@@ -1,0 +1,24 @@
+{1 => :a, 2 => "b"}
+{2 => 1}
+{a: 1, "b" => 2}
+{1 => 2}
+{}
+{a: 1, b: 2}
+{3 => 4}
+true
+TypeError: wrong element type Integer at 0 (expected array)
+NoMethodError: undefined method 'to_h' for an instance of String
+Enumerator
+2
+#<Enumerator: {a: 2, "b" => 3}:transform_values!>
+{a: 2, "b" => 3}
+true
+{a: 20, "b" => 30}
+{"a0" => 20, "b1" => 30}
+#<Enumerator: {a: 20, b: 30}:transform_values!>
+{a: 20, b: 30}
+{a: 20, b: 30}
+{"a" => 20, "b" => 30}
+{"a" => 20, "b" => 30}
+#<Enumerator: {a: 1}:transform_values!>
+can't modify frozen Hash: {a: 1}

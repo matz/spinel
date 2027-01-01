@@ -5465,18 +5465,16 @@ static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const 
      TCPSocket.new(host, port), which connect_timeout: bounds. The handle
      IS an sp_File with a socket-kind mode label (#2922). */
   if (sp_streq(cn, "TCPServer") && argc >= 1) {
-    buf_puts(b, "sp_sock_tcp_server(");
-    if (argc >= 2) { emit_native_value_arg(c, "string?", argv[0], b); buf_puts(b, ", "); emit_sock_port_arg(c, argv[1], b); }
-    else { buf_puts(b, "NULL, "); emit_sock_port_arg(c, argv[0], b); }
-    buf_puts(b, ")");
+    int th, tp;
+    buf_puts(b, "({ "); emit_sock_host_port(c, argc >= 2 ? argv[0] : -1, argv[argc >= 2], "_tcp", &th, &tp, b);
+    buf_printf(b, "sp_sock_tcp_server(_t%d, _t%d); })", th, tp);
     return 1;
   }
   if (sp_streq(cn, "TCPSocket") && argc >= 2) {
-    if (emit_tcp_connect_timeout(c, argc, argv, b)) return 1;
-    buf_puts(b, "sp_sock_tcp_client(");
-    emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
-    emit_sock_port_arg(c, argv[1], b);
-    buf_puts(b, ")");
+    if (emit_tcp_connect_from(c, argc, argv, b)) return 1;
+    int th, tp;
+    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "_tcp", &th, &tp, b);
+    buf_printf(b, "sp_sock_tcp_client(_t%d, _t%d); })", th, tp);
     return 1;
   }
   /* UDPSocket.new / UDPSocket.new(Socket::AF_INET6) */

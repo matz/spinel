@@ -3425,6 +3425,7 @@ static int sp_bt_is_runtime(const char *n) {
     "poly_case_eq", "obj_conv", "poly_kernel_rational1", 0
   };
   static const char *exact[] = {
+    "cext_backtrace", "cext_invoke",
     "File_reopen_poly", "catch_tag_of", "throw", "throw_boxed",
     "brk_stack_init", "brk_throw", "proc_return", "cmperr_desc",
     "time_clamped", "cmp_eq_outer", "poly_slice_groups", "poly_Integer_big",
@@ -4456,28 +4457,67 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
    and that thread may need a GC before it can unlock. So we leave the
    world while we wait, like a `blocking: true` FFI call, and the GC
    doesn't wait for us. EINTR retries instead of failing. */
+void sp_sig_after_wait(void);
+int sp_sig_trap_set(void);
+extern volatile int sp_sig_pending_flag;
+static int sp_sig_blocking_run(sp_File *file, int (*try_call)(int fd, void *ctx),
+                               void (*on_exc)(void *ctx), void *ctx);
+
+static int sp_sig_wait_pending(void) {
+  return SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE) &&
+         !SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST);
+}
+
+/* Short interruptible sleep for single-threaded lock and FIFO waits.
+   POSIX nanosleep(2) returns EINTR on signal delivery under SA_RESTART,
+   and SP_SIG_BLOCKING raises default SIGINT / SIGTERM immediately. */
+static int sp_sig_wait_slice(int us) {
+  struct timespec req;
+  req.tv_sec = us / 1000000;
+  req.tv_nsec = (long)(us % 1000000) * 1000L;
+  return SP_SIG_BLOCKING(nanosleep(&req, NULL));
+}
+
 sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
+  SP_GC_ROOT(f);
+  SP_IO_OPEN(f);
   SP_STACK_ASK(2048);
-  int fd = sp_io_fd_use(f);
   int r;
-  if (op & LOCK_NB) {
+  if ((op & LOCK_NB) || !(op & (LOCK_SH | LOCK_EX))) {
+    int fd = sp_io_fd_use(f);
     r = flock(fd, (int)op);
     sp_io_fd_unuse(f);
   }
-  else if (!sp_sched_other_threads_live()) {
-    /* One thread: a trap proc runs while the wait goes on, and the default
-       SIGINT / SIGTERM raises in it, as in a read or a sleep: no use of the
-       handle is held, which the raise would leave counted */
-    sp_io_fd_unuse(f);
-    do { r = SP_SIG_TRAPWAIT(flock(fd, (int)op)); } while (r != 0 && errno == EINTR);
-  }
   else {
-    sp_native_enter();
-    while ((r = flock(fd, (int)op)) != 0 && errno == EINTR) {}
-    int e = errno;   /* sp_native_leave may run GC work that changes it */
-    sp_native_leave();
-    sp_io_fd_unuse(f);
-    errno = e;
+    int mt = sp_sched_other_threads_live();
+    if (!mt) {
+      /* One thread: poll LOCK_NB between bounded interruptible sleeps so
+         Signal.trap procs run on the normal stack, default SIGINT / SIGTERM
+         raises while f has zero uses, and closing f in a trap raises IOError
+         on the next check. */
+      int us = 1000;
+      for (;;) {
+        sp_sig_after_wait();
+        if (sp_sched_other_threads_live()) { mt = 1; break; }
+        int fd = sp_io_fd_use(f);
+        r = flock(fd, (int)op | LOCK_NB);
+        sp_io_fd_unuse(f);
+        if (r == 0 || (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR)) break;
+        if (errno == EINTR) { us = 1000; continue; }
+        if (sp_sig_wait_pending()) continue;
+        if (sp_sig_wait_slice(us) < 0 && errno == EINTR) us = 1000;
+        else if (us < 10000) us = us * 2 > 10000 ? 10000 : us * 2;
+      }
+    }
+    if (mt) {
+      int fd = sp_io_fd_use(f);
+      sp_native_enter();
+      while ((r = flock(fd, (int)op)) != 0 && errno == EINTR) {}
+      int e = errno;   /* sp_native_leave may run GC work that changes it */
+      sp_native_leave();
+      sp_io_fd_unuse(f);
+      errno = e;
+    }
   }
   if (r == 0) return sp_box_int(0);
   /* a LOCK_NB request on a held lock answers false, as CRuby's does */
@@ -4505,6 +4545,25 @@ size_t sp_io_fcntl_len(sp_int cmd) {
   default: return 256;
   }
 }
+typedef struct {
+  sp_File *file;
+  sp_int cmd;
+  char *buf;
+  int r;
+  int err;
+} sp_fcntl_call_ctx;
+
+static int sp_fcntl_try_call(int fd, void *p) {
+  sp_fcntl_call_ctx *c = (sp_fcntl_call_ctx *)p;
+  if (SP_ATOMIC_LOAD(&c->file->closed, __ATOMIC_ACQUIRE)) return 1;
+  int r = fcntl(fd, (int)c->cmd, c->buf);
+  int e = errno;
+  if (r == -1 && e == EINTR) return 1;
+  c->r = r;
+  c->err = e;
+  return 0;
+}
+
 int sp_io_fcntl_buf(sp_File *f, sp_int cmd, char *buf) {
   SP_GC_ROOT(f);
   SP_IO_OPEN(f);
@@ -4512,23 +4571,31 @@ int sp_io_fcntl_buf(sp_File *f, sp_int cmd, char *buf) {
   /* (the flags are a number, the address here as in CRuby: what the handle knows of O_NONBLOCK follows them) */
   if (cmd == F_SETFL) return (int)sp_File_fcntl(f, cmd, (sp_int)(intptr_t)buf);
   SP_STACK_ASK(2048);
-  /* (a trap that is due runs first, and may close the handle) */
+  /* F_SETLKW waits. With one thread, run the real kernel fcntl(2) under
+     sp_sig_blocking_run so kernel EDEADLK detection is preserved while
+     Signal.trap procs run on the normal guarded stack, default SIGINT /
+     SIGTERM raises cleanly, and closing f in a trap raises IOError. With
+     others a GC goes on without this thread. Each command goes this way:
+     a 32-bit Linux kernel also waits for the old number 7, where F_SETLKW
+     is 14 here (64-bit offsets), and macOS for F_SETLKWTIMEOUT. */
   if (!sp_sched_other_threads_live()) {
-    (void)SP_SIG_TRAPWAIT(0);
-    SP_IO_OPEN(f);
+    sp_fcntl_call_ctx c = { f, cmd, buf, -1, 0 };
+    if (!sp_sig_blocking_run(f, sp_fcntl_try_call, NULL, &c)) {
+      if (c.r != -1) SP_IO_OPEN(f);
+      errno = c.err;
+      return c.r;
+    }
+    /* A trap proc spawned another thread: fall through to the mt path. */
   }
-  int fd = sp_io_fd_use(f), r;
-  /* F_SETLKW waits. With one thread a trap proc runs meanwhile, and no use of the handle is held, as in flock: the
-     wait goes on after it (CRuby's ends with Errno::EINTR). With others a GC goes on without this thread. */
-  if (!sp_sched_other_threads_live()) {
-    sp_io_fd_unuse(f);
-    return SP_SIG_TRAPWAIT(fcntl(fd, (int)cmd, buf));
-  }
+  int fd = sp_io_fd_use(f);
   sp_native_enter();
-  r = fcntl(fd, (int)cmd, buf);
+  int r;
+  while ((r = fcntl(fd, (int)cmd, buf)) == -1 && errno == EINTR &&
+         !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_ACQUIRE)) {}
   int e = errno;
   sp_native_leave();
   sp_io_fd_unuse(f);
+  if (r == -1 && e == EINTR) SP_IO_OPEN(f);
   errno = e;
   return r;
 #else
@@ -4897,21 +4964,55 @@ static int sp_fifo_opened(int fd) {
   return fd;
 }
 
+typedef struct {
+  const char *path;
+  int fl;
+  int perm;
+  volatile int fd;
+  int err;
+} sp_fifo_call_ctx;
+
+static int sp_fifo_try_open(int unused_fd, void *p) {
+  (void)unused_fd;
+  sp_fifo_call_ctx *c = (sp_fifo_call_ctx *)p;
+  int fd = open(c->path, c->fl, (mode_t)c->perm);
+  if (fd >= 0) {
+    c->fd = fd;
+    c->err = 0;
+    return 0;
+  }
+  int e = errno;
+  if (e == EINTR) return 1;
+  c->fd = -1;
+  c->err = e;
+  return 0;
+}
+
+static void sp_fifo_open_on_exc(void *p) {
+  sp_fifo_call_ctx *c = (sp_fifo_call_ctx *)p;
+  if (c->fd >= 0) {
+    close(c->fd);
+    c->fd = -1;
+  }
+}
+
 /* A read-only open of a FIFO waits for a writer, as CRuby's does: the
    non-blocking form returns at once with or without one, and a read then
    meets the end of the file where CRuby's reader gets the writer's bytes.
-   With no other green thread alive the blocking open waits, in a native
-   section so a collection does not wait for it; nothing else runs here
-   anyway. With one alive the thread sleeps until the descriptor turns
-   readable (below). */
+   With one thread the real blocking open(2) runs under sp_sig_blocking_run,
+   so it completes as soon as a writer connects (even before writing bytes)
+   while Signal.trap procs run on the normal guarded stack and switch to the
+   multi-threaded wait path if a trap spawns a thread. */
 static int sp_fifo_open_read(const char *path, int fl, int perm) {
+  SP_GC_ROOT_STR(path);
   SP_STACK_ASK(2048);
   if (!sp_sched_other_threads_live()) {
-    /* (a trap proc runs while the open waits, and the default SIGINT /
-       SIGTERM raises in it: SP_SIG_TRAPWAIT) */
-    int fd;
-    while ((fd = SP_SIG_TRAPWAIT(open(path, fl, (mode_t)perm))) < 0 && errno == EINTR) {}
-    return fd;
+    sp_fifo_call_ctx c = { path, fl, perm, -1, 0 };
+    if (!sp_sig_blocking_run(NULL, sp_fifo_try_open, sp_fifo_open_on_exc, &c)) {
+      errno = c.err;
+      return c.fd;
+    }
+    /* A trap proc spawned another thread: fall through to the mt path. */
   }
   /* (opened once and asked again on the one descriptor, as CRuby's reader
      holds the FIFO from its open on: a retry of the open by path met
@@ -7800,16 +7901,82 @@ void sp_sig_poll_raise(void) {
 #ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_pending_exc_obj;
 #endif
+/* Single-threaded bare blocking syscalls (fcntl F_SETLKW, blocking FIFO open)
+   need kernel semantics (EDEADLK, writer-connect wakeup) while still running
+   Signal.trap procs on the normal guarded stack with no delivery gap.
+   While armed, trapped signals temporarily drop SA_ONSTACK and SA_RESTART so
+   a signal arriving just before or during the syscall lands on the normal
+   stack (after SP_STACK_ASK(8192)), restores SA_ONSTACK and SA_RESTART,
+   restores the pre-signal mask, and runs sp_sig_run_pending() on the normal
+   stack. Clearing SA_RESTART ensures an interrupted syscall returns EINTR. */
+typedef struct sp_sig_blocking_frame {
+  struct sp_sig_blocking_frame *prev;
+  sp_File *file;
+  int (*try_call)(int fd, void *ctx);
+  void *ctx;
+  int saved_async;
+  volatile sig_atomic_t active;
+  volatile sig_atomic_t native;
+  volatile sig_atomic_t armed;
+#ifndef SP_NO_SIGNALS
+  sigset_t saved_mask;
+#endif
+  unsigned char sigs[SP_SIG_MAX];
+  int held;
+  int parked;
+  int fd;
+  int mt;
+} sp_sig_blocking_frame;
+
+static volatile sig_atomic_t sp_sig_in_blocking;
+static sp_sig_blocking_frame *volatile sp_sig_blocking_cur;
+#if defined(SP_THREADS) && !defined(SP_NO_SIGNALS)
+static pthread_t sp_sig_blocking_tid;
+#endif
+
+static void sp_sig_blocking_restore_handlers(sp_sig_blocking_frame *fr) {
+#ifndef SP_NO_SIGNALS
+  if (!fr->armed) return;
+  fr->armed = 0;
+  for (int no = 1; no < SP_SIG_MAX; no++) {
+    if (!fr->sigs[no]) continue;
+    fr->sigs[no] = 0;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = sp_sig_c_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+#ifdef SA_ONSTACK
+    sa.sa_flags |= SA_ONSTACK;
+#endif
+    sigaction(no, &sa, NULL);
+  }
+#else
+  (void)fr;
+#endif
+}
+
+static sp_sig_blocking_frame *sp_sig_blocking_suspend(void) {
+  if (!SP_ATOMIC_EXCHANGE(&sp_sig_in_blocking, 0, __ATOMIC_ACQ_REL)) return NULL;
+  sp_sig_blocking_frame *fr = sp_sig_blocking_cur;
+  if (!fr) return NULL;
+  sp_sig_blocking_cur = fr->prev;
+  sp_sig_blocking_restore_handlers(fr);
+  return fr;
+}
+
 /* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler
    below; sp_sig_install_defaults installs it as sp_sig_default_raiser). */
 SP_NORETURN void sp_sig_default_raise(int no) {
   sp_sig_async_ok = 0;
+  (void)sp_sig_blocking_suspend();
   if (no == SIGINT) sp_raise_cls("Interrupt", sp_exc_no_msg);   /* the message is empty, as the interrupt CRuby raises for the signal */
   sp_pending_exc_obj = sp_signal_exc_new(sp_box_int((sp_int)no));
   sp_raise_cls("SignalException", "SIGTERM");
 }
 #ifdef SP_THREADS
 static int sp_sig_wake[2] = { -1, -1 };
+static int sp_sig_thread_started;
 /* SPINEL_WORKERS=1 (sp_sig_thread_start): the trap thread runs only when
    main pumps, in a wait, so a signal that comes while main computes is
    flagged for main's next poll as well, where the proc then runs on main,
@@ -7817,28 +7984,13 @@ static int sp_sig_wake[2] = { -1, -1 };
    whichever comes first runs the proc and the other finds none. */
 static volatile int sp_sig_flag_main_too;
 #endif
-/* Nonzero while the program waits in a call SP_SIG_TRAPWAIT marks: with
-   no trap thread, the handler runs the trap procs itself */
-volatile int sp_sig_trap_inline;
-void sp_sig_run_pending(void);
-static void sp_sig_trap_inline_run(void) {
-  int sv = sp_sig_trap_inline;
-  sp_sig_trap_inline = 0;   /* (a wait of the proc's own runs its procs as usual) */
-  sp_sig_run_pending();
-  sp_sig_trap_inline = sv;
-}
-/* SP_SIG_TRAPWAIT's entry: a delivery recorded before the call runs first,
-   and the handler runs the procs from here until the call returns */
-void sp_sig_trap_inline_begin(void) {
-  if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
-  sp_sig_trap_inline++;
-}
 static unsigned char sp_sig_thr_dflt[SP_SIG_MAX];   /* (beside sp_sig_threads_default) */
 /* Fluxpinel's watch of a host build (fluxpinel/src/walk.c): the first is told
    of a default SIGINT or SIGTERM in the handler, the second runs in the child
    of a fork. NULL in a program that spinel compiles. */
 void (*sp_sig_dflt_told_fn)(int);
 void (*sp_sig_fork_child_fn)(void);
+void sp_sig_run_pending(void);
 void sp_sig_c_handler(int no) {
   if (no <= 0 || no >= SP_SIG_MAX) return;
   int e = errno;
@@ -7854,12 +8006,247 @@ void sp_sig_c_handler(int no) {
     SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_SEQ_CST);
     SP_ATOMIC_STORE(&sp_safepoint_flag, 1, __ATOMIC_SEQ_CST);
   }
-  if (wfd < 0 && sp_sig_trap_inline > 0 && !sp_sched_other_threads_live()) sp_sig_trap_inline_run();
 #else
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
-  if (sp_sig_trap_inline > 0) sp_sig_trap_inline_run();
 #endif
   errno = e;
+}
+
+static int sp_sig_blocking_can_arm(void) {
+#ifdef SP_NO_SIGNALS
+  return 0;
+#else
+  if (sp_sched_other_threads_live()) return 0;
+#ifdef SP_THREADS
+  if (sp_sig_thread_started) return 0;
+  if (SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE) >= 0) return 0;
+#endif
+  return sp_sig_trap_set();
+#endif
+}
+
+static void sp_sig_blocking_handler(int no);
+
+#ifndef SP_NO_SIGNALS
+/* Mask currently trapped signals plus SIGINT and SIGTERM, install
+   sp_sig_blocking_handler with SA_ONSTACK and SA_RESTART cleared on currently
+   trapped signals, and publish fr as the active blocking frame. */
+static void sp_sig_blocking_arm_masked(sp_sig_blocking_frame *fr, sigset_t *old_mask) {
+  sigset_t mask;
+  sigemptyset(&mask);
+  sigaddset(&mask, SIGINT);
+  sigaddset(&mask, SIGTERM);
+  memset(fr->sigs, 0, sizeof fr->sigs);
+  for (int no = 1; no < SP_SIG_MAX; no++) {
+    if (sp_trap_proc[no]) {
+      fr->sigs[no] = 1;
+      sigaddset(&mask, no);
+    }
+  }
+#ifdef SP_THREADS
+  pthread_sigmask(SIG_BLOCK, &mask, old_mask);
+#else
+  sigprocmask(SIG_BLOCK, &mask, old_mask);
+#endif
+  for (int no = 1; no < SP_SIG_MAX; no++) {
+    if (!fr->sigs[no]) continue;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = sp_sig_blocking_handler;
+    sa.sa_mask = mask;
+    sa.sa_flags = 0;
+    sigaction(no, &sa, NULL);
+  }
+  fr->armed = 1;
+  fr->prev = sp_sig_blocking_cur;
+  sp_sig_blocking_cur = fr;
+#ifdef SP_THREADS
+  sp_sig_blocking_tid = pthread_self();
+#endif
+  SP_ATOMIC_STORE(&sp_sig_in_blocking, 1, __ATOMIC_SEQ_CST);
+}
+#endif
+
+/* Installed on trapped signals during single-threaded blocking fcntl and FIFO
+   open (after SP_STACK_ASK(8192)), with SA_ONSTACK and SA_RESTART cleared.
+   Records the signal via sp_sig_c_handler, restores SA_ONSTACK, SA_RESTART,
+   and the pre-signal mask, runs pending traps on the normal guarded stack,
+   and re-arms fr while signals remain masked so sigreturn atomically unblocks
+   them before resuming. */
+static void sp_sig_blocking_handler(int no) {
+  int e = errno;
+#if defined(SP_THREADS) && !defined(SP_NO_SIGNALS)
+  if (SP_ATOMIC_LOAD(&sp_sig_in_blocking, __ATOMIC_ACQUIRE) &&
+      !pthread_equal(pthread_self(), sp_sig_blocking_tid)) {
+    pthread_kill(sp_sig_blocking_tid, no);
+    errno = e;
+    return;
+  }
+#endif
+  sp_sig_c_handler(no);
+#ifndef SP_NO_SIGNALS
+  if (!SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST) &&
+      SP_ATOMIC_LOAD(&sp_sig_in_blocking, __ATOMIC_ACQUIRE)) {
+    sp_sig_blocking_frame *fr = sp_sig_blocking_suspend();
+    if (fr) {
+      int saved_async = sp_sig_async_ok;
+      sp_sig_async_ok = 0;
+#ifdef SP_THREADS
+      pthread_sigmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#else
+      sigprocmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#endif
+      for (;;) {
+        sp_sig_run_pending();
+        if (fr->file && SP_ATOMIC_LOAD(&fr->file->closed, __ATOMIC_ACQUIRE))
+          sp_raise_cls("IOError", "closed stream");
+        if (sp_sig_default_pending[0] | sp_sig_default_pending[1])
+          sp_sig_blocking_raise();
+        if (sp_sched_other_threads_live()) {
+          fr->native = 1;
+          sp_native_enter();
+          break;
+        }
+        if (fr->active && sp_sig_blocking_can_arm()) {
+          sp_sig_blocking_arm_masked(fr, NULL);
+          sp_sig_async_ok = saved_async;
+          if ((sp_sig_default_pending[0] | sp_sig_default_pending[1]) ||
+              sp_sig_wait_pending()) {
+            (void)sp_sig_blocking_suspend();
+            sp_sig_async_ok = 0;
+#ifdef SP_THREADS
+            pthread_sigmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#else
+            sigprocmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#endif
+            continue;
+          }
+          break;
+        }
+        sigset_t dmask;
+        sigemptyset(&dmask);
+        sigaddset(&dmask, SIGINT);
+        sigaddset(&dmask, SIGTERM);
+#ifdef SP_THREADS
+        pthread_sigmask(SIG_BLOCK, &dmask, NULL);
+#else
+        sigprocmask(SIG_BLOCK, &dmask, NULL);
+#endif
+        sp_sig_async_ok = saved_async;
+        if (sp_sig_default_pending[0] | sp_sig_default_pending[1]) {
+          sp_sig_async_ok = 0;
+#ifdef SP_THREADS
+          pthread_sigmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#else
+          sigprocmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#endif
+          sp_sig_blocking_raise();
+          sp_sig_async_ok = saved_async;
+        }
+        break;
+      }
+    }
+  }
+#endif
+  errno = e;
+}
+
+static int sp_sig_blocking_enter(sp_sig_blocking_frame *fr) {
+  fr->prev = NULL;
+  fr->native = 0;
+  fr->armed = 0;
+  memset(fr->sigs, 0, sizeof fr->sigs);
+  fr->saved_async = sp_sig_async_ok;
+  fr->active = 1;
+#ifndef SP_NO_SIGNALS
+  if (sp_sig_blocking_can_arm()) {
+    sp_sig_blocking_arm_masked(fr, &fr->saved_mask);
+    sp_sig_async_ok++;
+    int pending = (sp_sig_default_pending[0] | sp_sig_default_pending[1]) ||
+                  sp_sig_wait_pending();
+    if (pending) {
+      (void)sp_sig_blocking_suspend();
+      sp_sig_async_ok = fr->saved_async;
+    }
+#ifdef SP_THREADS
+    pthread_sigmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#else
+    sigprocmask(SIG_SETMASK, &fr->saved_mask, NULL);
+#endif
+    if (pending || fr->native) return 0;
+    return 1;
+  }
+#endif
+  sp_sig_async_ok++;
+  if (sp_sig_default_pending[0] | sp_sig_default_pending[1])
+    sp_sig_blocking_raise();
+  return 1;
+}
+
+static void sp_sig_blocking_leave(sp_sig_blocking_frame *fr) {
+  if (!fr->active) return;
+  int e = errno;
+  if (fr->armed) {
+    if (SP_ATOMIC_EXCHANGE(&sp_sig_in_blocking, 0, __ATOMIC_ACQ_REL)) {
+      if (sp_sig_blocking_cur == fr) sp_sig_blocking_cur = fr->prev;
+    }
+    sp_sig_blocking_restore_handlers(fr);
+  }
+  if (sp_sig_blocking_cur == fr) sp_sig_blocking_cur = fr->prev;
+  sp_sig_async_ok = fr->saved_async;
+  fr->active = 0;
+  if (fr->native) {
+    fr->native = 0;
+    sp_native_leave();
+  }
+  errno = e;
+}
+
+static void sp_sig_blocking_run_body(void *p) {
+  sp_sig_blocking_frame *fr = (sp_sig_blocking_frame *)p;
+  for (;;) {
+    sp_sig_after_wait();
+    if (sp_sched_other_threads_live()) { fr->mt = 1; return; }
+    if (fr->file) {
+      SP_IO_OPEN(fr->file);
+      fr->fd = sp_io_fd_park_use(fr->file, &fr->parked);
+      fr->held = 1;
+    }
+    if (!sp_sig_blocking_enter(fr) || fr->native) {
+      sp_sig_blocking_leave(fr);
+      if (fr->held) { sp_io_fd_park_unuse(fr->file, fr->parked); fr->held = 0; }
+      continue;
+    }
+    int retry = fr->try_call(fr->fd, fr->ctx);
+    int e = errno;
+    sp_sig_blocking_leave(fr);
+    if (fr->held) { sp_io_fd_park_unuse(fr->file, fr->parked); fr->held = 0; }
+    errno = e;
+    if (retry) continue;
+    return;
+  }
+}
+
+static int sp_sig_blocking_run(sp_File *file, int (*try_call)(int fd, void *ctx),
+                               void (*on_exc)(void *ctx), void *ctx) {
+  SP_STACK_ASK(8192);
+  sp_sig_blocking_frame fr;
+  memset(&fr, 0, sizeof fr);
+  fr.file = file;
+  fr.try_call = try_call;
+  fr.ctx = ctx;
+  fr.fd = -1;
+  sp_exc_guard_state ex;
+  if (sp_exc_call_guarded(sp_sig_blocking_run_body, &fr, &ex)) {
+    sp_sig_blocking_leave(&fr);
+    if (fr.held) {
+      sp_io_fd_park_unuse(file, fr.parked);
+      fr.held = 0;
+    }
+    if (on_exc) on_exc(ctx);
+    sp_exc_replay(&ex);
+  }
+  return fr.mt;
 }
 /* The count of sp_sig_run_pending calls between their read of sp_sig_hold
    and their take of a recorded signal. A take adds to the count and then
@@ -7978,6 +8365,11 @@ static void sp_sig_run_one(int no, sp_Proc *p) {
    proc instead of nesting on it; sp_trap_call unblocks it when the proc
    leaves by a raise or a throw. */
 void sp_sig_run_pending(void) {
+  /* Raise SystemStackError before claiming sp_sig_taking / sp_sig_active or
+     blocking the signal in sp_sig_run_one: a guard-page fault between those
+     steps and setjmp in sp_trap_call would leave the signal blocked and
+     sp_sig_active[no] set. */
+  sp_stack_ask(4096);
   if (!sp_sig_take_begin()) { sp_gc_poll_run(); return; }
   int here = sp_sig_procs_here();
   if (here) SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
@@ -8116,6 +8508,7 @@ void sp_sig_hold_end_run(void) {
   for (int no = 1; sp_sig_nclaimed && no < SP_SIG_MAX; no++) {
     if (!sp_sig_claimed[no]) continue;
     if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_trap_check_depth(); return; }
+    if (sp_stack_lacks(4096)) { sp_sig_claims_drop(); sp_stack_too_deep(); }
     sp_sig_claimed[no] = 0;
     sp_sig_nclaimed--;
     /* (read after the collection above, which could free a proc that another
@@ -8131,6 +8524,8 @@ void sp_sig_hold_end_run(void) {
 void sp_sig_fork_child(void) {
   SP_ATOMIC_STORE(&sp_sig_hold, 0, __ATOMIC_SEQ_CST);
   SP_ATOMIC_STORE(&sp_sig_taking, 0, __ATOMIC_SEQ_CST);
+  SP_ATOMIC_STORE(&sp_sig_in_blocking, 0, __ATOMIC_SEQ_CST);
+  sp_sig_blocking_cur = NULL;
   if (sp_sig_fork_child_fn) sp_sig_fork_child_fn();
 }
 /* Is a proc set for a signal (EXIT aside)? A child wait of a program with
@@ -8166,7 +8561,6 @@ static void sp_sig_thread_body(sp_Fiber *f) {
     sp_sched_sleep(0.05);
   }
 }
-static int sp_sig_thread_started;
 static void sp_sig_thread_start(void) {
   if (sp_sig_thread_started) return;
   int pf[2];
@@ -8255,6 +8649,7 @@ void sp_sig_default_handler(int no) {
     SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
     return;
   }
+  sp_sig_async_ok = 0;
   sp_sig_unblock(no, 0);
   sp_sig_default_raise(no);
 }
@@ -8324,6 +8719,9 @@ static void sp_sig_thr_arm(int no) {
   sa.sa_handler = sp_sig_c_handler;
   sigemptyset(&sa.sa_mask);
   sa.sa_flags = SA_RESTART;
+#ifdef SA_ONSTACK
+  sa.sa_flags |= SA_ONSTACK;
+#endif
   sigaction(no, &sa, NULL);
 }
 void sp_sig_threads_default(void (*raiser)(int)) {
@@ -8391,6 +8789,9 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
       sa.sa_handler = sp_sig_c_handler;
       sigemptyset(&sa.sa_mask);
       sa.sa_flags = SA_RESTART;
+#ifdef SA_ONSTACK
+      sa.sa_flags |= SA_ONSTACK;
+#endif
       sigaction(no, &sa, NULL);
     }
   }
@@ -8682,6 +9083,9 @@ sp_StrIntHash *sp_gc_stat(void) {
   sp_StrIntHash_set(stats, SPL("threshold"), (sp_int)sp_gc_threshold);
   sp_StrIntHash_set(stats, SPL("cycle"), (sp_int)sp_gc_cycle);
   sp_StrIntHash_set(stats, SPL("full_runs"), (sp_int)sp_gc_full_runs);
+  /* CRuby's names for the two kinds (GC.start(full_mark: false) asks for a minor one) */
+  sp_StrIntHash_set(stats, SPL("minor_gc_count"), (sp_int)(sp_gc_cycle - sp_gc_full_runs));
+  sp_StrIntHash_set(stats, SPL("major_gc_count"), (sp_int)sp_gc_full_runs);
   sp_StrIntHash_set(stats, SPL("retired_bytes"), (sp_int)sp_fd_retired_held());
   sp_StrIntHash_set(stats, SPL("remembered"), (sp_int)sp_gc_nremembered);
   sp_StrIntHash_set(stats, SPL("remembered_peak"), (sp_int)sp_gc_rem_peak);
@@ -8870,10 +9274,7 @@ void *sp_rangesub_set(void *p, sp_RbVal rng) {
 }
 /* dup / clone: the ends are shared, as a Range's copy shares them; the copy
    is frozen as its mode says (1: as the receiver is, 3: frozen, else not) */
-void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
-  *d = *o;
-  if (d->kind == SP_BUILTIN_OBJ_RANGE) { d->u.o.wbuf = NULL; d->u.o.wcur = sp_box_nil(); d->u.o.wnext = 0; d->u.o.wdone = 0; }
-  int fz = mode == 1 ? sp_gc_is_frozen((void *)o) : mode == 3;
+void sp_rangesub_set_frozen(sp_RangeSub *d, int fz) {
   switch (d->kind) {
     case SP_BUILTIN_RANGE: d->u.i.unfrozen = !fz; break;
     case SP_BUILTIN_FLOAT_RANGE: d->u.f.unfrozen = !fz; break;
@@ -8883,6 +9284,11 @@ void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
     default: break;
   }
   if (fz) ((sp_gc_hdr *)((char *)d - sizeof(sp_gc_hdr)))->frozen = 1;
+}
+void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
+  *d = *o;
+  if (d->kind == SP_BUILTIN_OBJ_RANGE) { d->u.o.wbuf = NULL; d->u.o.wcur = sp_box_nil(); d->u.o.wnext = 0; d->u.o.wdone = 0; }
+  sp_rangesub_set_frozen(d, mode == 1 ? sp_gc_is_frozen((void *)o) : mode == 3);
 }
 
 /* `Range#include?`/`#cover?` on the boxed (SP_TAG_OBJ cls_id
@@ -9268,29 +9674,44 @@ int sp_load_failed(const int *loaded) {
   SP_FAILED_LOADS_UNLOCK();
   return found;
 }
+/* Is there a file `<base>.rb`, one the program was not compiled with? */
+static int sp_require_on_disk(const char *base) {
+  char file[4096]; struct stat st;
+  return snprintf(file, sizeof file, "%s.rb", base) < (int)sizeof file && stat(file, &st) == 0 && S_ISREG(st.st_mode);
+}
 int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel, int unplaced,
                       int (*require)(const char *, int *, void (*)(void))) {
   SP_GC_ROOT_STR(path);   /* (a temporary no frame roots, and the expansion allocates) */
   char p[4096];   /* no String header: sp_file_expand_path would look for one before it */
   snprintf(p, sizeof p, "%s", path ? path : "");
   size_t pl = strlen(p);
-  if (pl > 3 && strcmp(p + pl - 3, ".rb") == 0) p[pl -= 3] = 0;
+  int ruby_only = pl > 3 && strcmp(p + pl - 3, ".rb") == 0;
+  if (ruby_only) p[pl -= 3] = 0;
   const sp_LoadCand *c = NULL;
-  if (p[0] == '/' || rel || (p[0] == '.' && (p[1] == '/' || (p[1] == '.' && p[2] == '/')))) {
-    c = sp_require_cand(sp_file_expand_path_tilde(p, p[0] == '/' ? NULL : rel ? dir : NULL, 1), cands, n);
-  }
-  else {
-    /* the entries of $LOAD_PATH as the program has left them, in order: each
-       names a file of the program by its absolute path, and the compiler's
-       feature root also the features the compiler maps to a file */
-    sp_StrArray *lp = sp_get_load_path();
-    for (sp_int k = 0; !c && k < sp_StrArray_length(lp); k++) {
-      const char *entry = sp_StrArray_get(lp, k);
-      if (!entry) continue;
-      c = sp_require_cand(sp_file_expand_path_tilde(p, entry, 1), cands, n);
-      if (!c && sp_load_seed_root && strcmp(entry, sp_load_seed_root) == 0)
-        for (int i = 0; i < n && !c; i++)
-          if (cands[i].bare && sp_require_has(cands[i].bare, p)) c = &cands[i];
+  /* (a name no Ruby file has, compiled or not, is a C extension's, whose loader is `<name>.so.rb`) */
+  int exts = ruby_only || pl + sizeof ".so" > sizeof p ? 1 : 2;
+  for (int ext = 0; !c && ext < exts; ext++) {
+    if (ext) snprintf(p + pl, sizeof p - pl, ".so");
+    if (p[0] == '/' || rel || (p[0] == '.' && (p[1] == '/' || (p[1] == '.' && p[2] == '/')))) {
+      const char *base = sp_file_expand_path_tilde(p, p[0] == '/' ? NULL : rel ? dir : NULL, 1);
+      c = sp_require_cand(base, cands, n);
+      if (!c && sp_require_on_disk(base)) exts = 1;
+    }
+    else {
+      /* the entries of $LOAD_PATH as the program has left them, in order: each
+         names a file of the program by its absolute path, and the compiler's
+         feature root also the features the compiler maps to a file */
+      sp_StrArray *lp = sp_get_load_path();
+      for (sp_int k = 0; !c && k < sp_StrArray_length(lp); k++) {
+        const char *entry = sp_StrArray_get(lp, k);
+        if (!entry) continue;
+        const char *base = sp_file_expand_path_tilde(p, entry, 1);
+        c = sp_require_cand(base, cands, n);
+        if (!c && sp_require_on_disk(base)) exts = 1;
+        if (!c && sp_load_seed_root && strcmp(entry, sp_load_seed_root) == 0)
+          for (int i = 0; i < n && !c; i++)
+            if (cands[i].bare && sp_require_has(cands[i].bare, p)) c = &cands[i];
+      }
     }
   }
   if (!c) sp_raise_load_error(path);

@@ -11240,8 +11240,8 @@ static int binding_hands_computed_name(VoWalk *w, Compiler *c, int arg, const ch
   const int *par = comp_parent_map(c);
   if (!par || depth > 10 || c->send_slices_read == 1) return 0;   /* (list_hands_outside_name) */
   Scope *s = comp_scope_of(c, arg);
-  for (int t = lw_first(c, 1, vn); t >= 0; t = an_local_writes_named_next(t)) {
-    if (nt_kind(nt, t) != NK_LocalVariableTargetNode || comp_scope_of(c, t) != s) continue;
+  for (int t = s ? comp_lvw_first_sc(c, (int)(s - c->scopes), vn) : -1; t >= 0; t = comp_lvw_next_sc(c, t)) {
+    if (nt_kind(nt, t) != NK_LocalVariableTargetNode || !name_eq(nt, t, vn) || comp_scope_of(c, t) != s) continue;
     int p = par[t];
     NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_DefNode;
     int list = -1;   /* what it is handed an element of */

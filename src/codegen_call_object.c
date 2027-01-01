@@ -3059,7 +3059,8 @@ static int emit_obj_proc_case_eq(Compiler *c, int id, int pr, const char *pn,
     buf_printf(&pb3, "; sp_penum_call1((sp_Proc *)_t%d.v.p, _t%d); }", tp3, th3);
   }
   else {
-    buf_printf(&pb3, "sp_penum_call1((sp_Proc *)_t%d.v.p, ", tp3);
+    buf_printf(&pb3, "%s((sp_Proc *)_t%d.v.p, ",
+               nt_kind(c->nt, pv[0]) == NK_KeywordHashNode ? "sp_penum_call_kw" : "sp_penum_call1", tp3);
     buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()");
   }
   free(hb3.p);

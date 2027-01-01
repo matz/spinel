@@ -10378,12 +10378,18 @@ static void emit_when_proc_test(Compiler *c, int cond, int typed_t, TyKind typed
      argument slot. Keep it alive while its body runs. */
   int fn = ++g_tmp;
   buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_Proc", cond, fn, " ", b);
+  /* (a Hash is the matcher's positional argument, not its keywords) */
+  if (typed_pt == TY_POLY || ty_is_hash(typed_pt)) {
+    buf_printf(b, "sp_poly_truthy(sp_penum_call1(_t%d, ", fn);
+    if (typed_pt == TY_POLY) buf_puts(b, subj);
+    else emit_boxed_text(c, typed_pt, subj, b);
+    buf_puts(b, ")); })");
+    return;
+  }
   buf_puts(b, "_sp_proc_poly_args[0] = ");
-  if (typed_pt == TY_POLY) buf_puts(b, subj);
-  else emit_boxed_text(c, typed_pt, subj, b);
+  emit_boxed_text(c, typed_pt, subj, b);
   buf_printf(b, "; sp_poly_truthy(((void)sp_proc_call(_t%d, 1, (sp_int[16]){", fn);
-  if (typed_pt == TY_POLY) buf_printf(b, "sp_poly_slot_arg(%s)", subj);
-  else if (typed_pt == TY_FLOAT || proc_slot_via_poly(c, typed_pt)) buf_puts(b, "0");
+  if (typed_pt == TY_FLOAT || proc_slot_via_poly(c, typed_pt)) buf_puts(b, "0");
   else if (typed_pt == TY_PROC || proc_slot_is_ptr(typed_pt)) buf_printf(b, "(sp_int)(uintptr_t)%s", subj);
   else buf_puts(b, subj);
   buf_puts(b, "}), _sp_proc_poly_ret)); })");

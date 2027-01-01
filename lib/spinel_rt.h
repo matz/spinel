@@ -14877,6 +14877,17 @@ static SP_O0_INLINE sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v) { v = sp_a
   sp_int a[16] = {0};
   a[0] = (v.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)v.v.p
                                                       : sp_poly_slot_arg(v);
+  /* (a Hash yielded or tested is a positional, no keywords: _sp_proc_kwpos) */
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) _sp_proc_kwpos = 1;
+  _sp_proc_poly_args[0] = v;
+  _sp_proc_poly_ret = sp_box_nil();
+  sp_proc_call(blk, 1, a);
+  return _sp_proc_poly_ret;
+}
+/* `pr.===(a: 1)`: the Hash v holds the keywords written in the call */
+static SP_O0_INLINE sp_RbVal sp_penum_call_kw(sp_Proc *blk, sp_RbVal v) {
+  sp_int a[16] = { (sp_int)(uintptr_t)v.v.p };
+  _sp_proc_kwpos = 2;
   _sp_proc_poly_args[0] = v;
   _sp_proc_poly_ret = sp_box_nil();
   sp_proc_call(blk, 1, a);
@@ -14888,6 +14899,7 @@ static SP_O0_INLINE sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w
                                                       : sp_poly_slot_arg(v);
   a[1] = (w.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)w.v.p
                                                       : sp_poly_slot_arg(w);
+  if (w.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(w.cls_id)) _sp_proc_kwpos = 1;
   _sp_proc_poly_args[0] = v;
   _sp_proc_poly_args[1] = w;
   _sp_proc_poly_ret = sp_box_nil();

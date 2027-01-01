@@ -93421,10 +93421,20 @@ static int vwa_walk_block(const NodeTable *nt, int st) {
   int l = cn && (is_each_walk_or_with_index(cn) || is_map_alias(cn) || is_tap_alias(cn)) ? nt_ref(nt, b, "body") : -1;
   return l >= 0 && nt_kind(nt, l) == NK_StatementsNode ? l : -1;
 }
-/* The statement lists of a statement that run where it stands: a begin's, an if's, a walk's block's */
+/* The statement lists of a statement that run where it stands: a begin's, an if's, a case's, a walk's block's */
+#define VWA_LISTS 64
 static int vwa_inner_lists(const NodeTable *nt, int st, int *out, int cap) {
   int n = 0, walk = vwa_walk_block(nt, st);
   if (walk >= 0) { out[0] = walk; return 1; }
+  if (nt_kind(nt, st) == NK_CaseNode) {
+    int wn = 0, el = nt_ref(nt, st, "else_clause");
+    const int *ws = nt_arr(nt, st, "conditions", &wn);
+    for (int i = 0; i <= wn; i++) {
+      int l = i < wn ? nt_ref(nt, ws[i], "statements") : el >= 0 ? nt_ref(nt, el, "statements") : -1;
+      if (l >= 0 && nt_kind(nt, l) == NK_StatementsNode && n < cap) out[n++] = l;
+    }
+    return n;
+  }
   for (int hop = 0; st >= 0 && hop < 64; hop++) {
     NodeKind k = nt_kind(nt, st);
     if (k != NK_BeginNode && k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode) break;
@@ -93467,8 +93477,8 @@ static void vwa_names_of(const NodeTable *nt, int st, int cm, int upto, VwaNames
     for (int j = 0; j < n; j++) if (nt_kind(nt, av[j]) == NK_DefNode) vwa_names_of(nt, av[j], cm, -1, out);
   }
   else {
-    int l[8];
-    n = vwa_inner_lists(nt, st, l, 8);
+    int l[VWA_LISTS];
+    n = vwa_inner_lists(nt, st, l, VWA_LISTS);
     for (int j = 0; j < n; j++) vwa_names_of(nt, l[j], cm, -1, out);
   }
 }
@@ -93818,6 +93828,21 @@ static int vwa_sent_word(Compiler *c, int st, int *taken) {
   free(args);
   return call;
 }
+/* The arguments of word call st with the names of each `*[:a, :b]` among them in its place. No names at all would be
+   the bare word, which sets the default: left as written. */
+static int vwa_open_splats(NodeTable *nt, int st) {
+  int a = nt_ref(nt, st, "arguments"), an = 0, n = 0, open = 0, cap = 0, *out = NULL;
+  const int *av = nt_arr(nt, a, "arguments", &an);
+  for (int i = 0; i < an; i++) {
+    int x = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1, en = 1;
+    const int *ev = &av[i];
+    if (nt_kind(nt, x) == NK_ArrayNode && vn_literal(nt, x)) { ev = nt_arr(nt, x, "elements", &en); open = 1; }
+    for (int k = 0; k < en; k++) { SP_VEC_ENSURE(out, cap, n + 1, 8); out[n++] = ev[k]; }
+  }
+  if (open && n) nt_node_set_arr(nt, a, "arguments", out, n);
+  free(out);
+  return open && n;
+}
 /* The words of statement list body, of class or module d's body (up: where the list stands in it) */
 static int vwa_list(Compiler *c, int d, int body, const VwaAt *up, VwaRun *run) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -93834,7 +93859,16 @@ static int vwa_list(Compiler *c, int d, int body, const VwaAt *up, VwaRun *run) 
       st = sent;
       changed = 1;
     }
-    int inner[8], ni = vwa_inner_lists(nt, st, inner, 8);
+    /* (in a branch `private(*[:a, :b])` and `[:a, :b].each { |m| private m }` are the word of those names, which
+       desugar_visibility_names reads in the body itself) */
+    if (up && nt_kind(nt, st) == NK_CallNode) {
+      int r = nt_ref(nt, st, "receiver");
+      if (run->taken < 0) run->taken = vn_taken(nt, nt->count);
+      if (vn_word(nt, st, run->taken)) changed |= nt_ref(nt, st, "arguments") >= 0 && vwa_open_splats(nt, st);
+      else if (nt_kind(nt, r) == NK_ArrayNode && vn_literal(nt, r) && sp_streq(nt_str(nt, st, "name"), "each") && !(run->taken & 8))
+        changed |= vn_each_word(nt, st, r, run->taken);
+    }
+    int inner[VWA_LISTS], ni = vwa_inner_lists(nt, st, inner, VWA_LISTS);
     for (int k = 0; k < ni; k++) changed |= vwa_list(c, d, inner[k], &at, run);
     if (ni) bb = nt_arr(nt, body, "body", &bn);
     const char *sn = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;

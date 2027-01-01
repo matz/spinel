@@ -1,0 +1,9 @@
+private method 'a' called for an instance of Splat
+private method 'b' called for an instance of Splat
+1
+private method 'b' called for an instance of Each
+protected method 'c' called for an instance of Each
+[:a, :b]
+3
+1
+private method 'b' called for an instance of TwoDefs

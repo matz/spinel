@@ -1,0 +1,15 @@
+[5, :over]
+[[1, 5], [2, 5]]
+String
+[[1, String], [2, String]]
+[:a]
+[:a, :a=, :a?, :b, :b=, :b?]
+[[:a, :base], 1]
+[:b, :base]
+[:a, :b, :base]
+:old
+[:x, Store]
+[:y, Store]
+false
+"animal Cat"
+"odd"

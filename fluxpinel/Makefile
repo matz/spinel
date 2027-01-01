@@ -507,9 +507,9 @@ $(BUILD)/prelude.inc: src/prelude.rb tools/prelude_gen.rb
 	mkdir -p $(BUILD)
 	$(RUBY) tools/prelude_gen.rb src/prelude.rb > $@
 
-$(BUILD)/responds.inc: tools/responds_gen.rb src/fx_tu.c
+$(BUILD)/responds.inc: tools/responds_gen.rb $(SPINEL)/lib/sp_builtin_classes.h src/fx_tu.c
 	mkdir -p $(BUILD)
-	$(RUBY) --disable-gems tools/responds_gen.rb src/fx_tu.c > $@
+	$(RUBY) --disable-gems tools/responds_gen.rb $(SPINEL)/lib/sp_builtin_classes.h src/fx_tu.c > $@
 else
 $(BUILD)/prelude.inc: $(PREGEN)/prelude.inc
 	mkdir -p $(BUILD)

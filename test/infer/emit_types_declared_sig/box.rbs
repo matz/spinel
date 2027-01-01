@@ -1,0 +1,6 @@
+class Box
+  attr_reader value: untyped
+  def initialize: (untyped value) -> void
+  def on?: (bool? flag) -> Integer
+  def unused: (untyped x) -> String
+end

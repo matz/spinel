@@ -497,8 +497,11 @@ def probe_calls(label, mname, counts, build_recv, own: nil, elems: false, own_ro
   counts.each do |n|
     shapes = argument_shapes(n, elems, fills, plain)
     # a container of the receiver's own shape as the one argument: two
-    # containers compare element by element (Hash#== asks a value's ==)
-    shapes << [->(mk) { [like.(mk)] }, nil] if like && n == 1 && %w[== != eql? ===].include?(mname.to_s)
+    # containers compare element by element (Hash#== and Hash#<= ask a value's ==)
+    shapes << [->(mk) { [like.(mk)] }, nil] if like && n == 1 && %w[== != eql? === <= >= <=> subset? superset?].include?(mname.to_s)
+    # strict subset/superset short-circuit unless the argument is strictly larger or smaller
+    shapes << [->(mk) { [like.(mk).tap { |c| c.is_a?(Hash) ? c[3] = mk.(:elem) : (c << 1 if c.is_a?(Set)) }] }, nil] if like && n == 1 && %w[< proper_subset?].include?(mname.to_s)
+    shapes << [->(mk) { [like.(mk).then { |c| c.is_a?(Hash) ? c.first(1).to_h : (c.is_a?(Set) ? Set[c.first] : c) }] }, nil] if like && n == 1 && %w[> proper_superset?].include?(mname.to_s)
     # a Range that excludes an end past the receiver's is covered when its
     # greatest member is: cover? walks it by succ (r_cover_range_p's max), or
     # as Strings where the ends have a to_str

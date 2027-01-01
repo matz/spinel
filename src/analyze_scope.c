@@ -19687,6 +19687,8 @@ void specialize_inherited_cls_new(Compiler *c) {
           sp_streq(c->scopes[d].name, src->name) &&
           is_descendant(c, c->scopes[d].class_id, src->class_id)) { specialized = 1; break; }
     if (!specialized) continue;
+    /* (a guarded mixin's copy stays: its entry runs it by no call node of the program's) */
+    if (src->mixin_guarded) continue;
     /* keep it if some <Class>.<name> call still resolves HERE: the defining
        class itself, or a subclass that got no specialized copy of its own
        (`Sub2.describe` when only Sub needed one) -- that call is emitted

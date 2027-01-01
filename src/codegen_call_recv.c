@@ -66,9 +66,10 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
     return;
   }
   emit_block_lead(c, body, bn - 1, b, 0);
-  /* a block that ends in `return` leaves the method there: the return is
-     a statement, and the value after it is never read */
-  if (bn > 0 && nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode) {
+  /* a block that ends in `return` leaves the method there, and one that
+     only raises gives no value of the slot's type: the tail is a statement,
+     and the value after it is never read */
+  if (bn > 0 && (nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode || (vt != TY_POLY && miss_block_gives_no_value(c, blk)))) {
     emit_stmt(c, bb[bn - 1], b, 0);
     buf_printf(b, "%s; })", empty);
     return;
@@ -6866,8 +6867,9 @@ static void emit_blk_value_as(Compiler *c, int blk, TyKind vt, int want_h, Buf *
   Buf *saved_pre = g_pre; g_pre = b;
   emit_block_lead(c, bbody, bn - 1, b, 0);
   /* a block that ends in `return` leaves the method there (the inlined
-     body's own return): a statement, after which no value is read */
-  if (bval >= 0 && nt_kind(nt, bval) == NK_ReturnNode) {
+     body's own return), and one that only raises gives no value of the
+     slot's type: a statement, after which no value is read */
+  if (bval >= 0 && (nt_kind(nt, bval) == NK_ReturnNode || (vt != TY_POLY && miss_block_gives_no_value(c, blk)))) {
     emit_stmt(c, bval, b, 0);
     g_pre = saved_pre;
     buf_printf(b, "%s; })", want_h ? "(sp_String *)NULL" : vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt));
@@ -8043,7 +8045,7 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
      box both arms so the ternary produces a consistent sp_RbVal --
      and so for the caller's literal an inlined `&blk` stands for,
      which the call's type (boxed) was given without reading */
-  int mismatch = vt != TY_POLY && (bvt != vt || repr_of(c, id).kind == RK_BOXED);
+  int mismatch = vt != TY_POLY && ((bvt != vt && !miss_block_gives_no_value(c, blk)) || repr_of(c, id).kind == RK_BOXED);
   /* a hash whose values may be nil answers an oint (the node's form) */
   int fvo = !mismatch && oint_kind(vt) && repr_opt_producer(c, id);
   int fvo_tail = fvo && bval >= 0 && repr_of(c, bval).kind == RK_OPT && !iter_step_needs_frame(c, blk);

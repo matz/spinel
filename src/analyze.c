@@ -21200,7 +21200,7 @@ static int desugar_rangesub_splat(Compiler *c) {
 /* The frame a `for` writes its locals in: the nearest def, block, lambda,
    class body or program around it (a block for_each_block made is the
    frame's own code, not a frame). */
-static int for_frame_of(const NodeTable *nt, const int *par, int id) {
+int for_frame_of(const NodeTable *nt, const int *par, int id) {
   for (int a = par[id]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
     if (k == NK_BlockNode && nt_int(nt, a, "for_block", 0)) continue;

@@ -1140,7 +1140,8 @@ static void cr_live_add(CrLive *lv, int s, int kind, const char *nm, const char 
 /* A send's Symbol or String names the method it calls, and `method(:m)`'s the one it
    takes */
 static const char *cr_live_call_name(const NodeTable *nt, int id) {
-  const char *call = nt_str(nt, id, "name");
+  const char *call = nt_str(nt, id, "name"), *side = cls_side_name(call);
+  if (side) return side;
   if (call && (is_send_family(call) ||
                sp_streq(call, "method") || sp_streq(call, "public_method") || sp_streq(call, "singleton_method"))) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
@@ -3424,7 +3425,7 @@ void compute_instantiated(Compiler *c, int early) {
       continue;
     }
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *name = nt_str(nt, id, "name");
+    const char *name = call_node_own_name(nt, id);
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
     /* Marshal.load / Marshal.restore -> any class can be minted. Only from a
@@ -15444,6 +15445,7 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   else {
     for (int ci = 0; ci < c->nclasses; ci++)
       if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
+    if (cls_value_block_waits(c, id)) return 0;   /* (a class's own to_h takes the call first) */
     if (enum_stream_split(c, id, ctx)) return 1;
   }
   /* The block runs on each element as the runtime walks the value (sp_poly_to_h_blk): a Hash's and a Struct's or
@@ -24828,6 +24830,11 @@ static int pf_local_write_boxed(Compiler *c, int recv) {
 static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   const NodeTable *nt = c->nt;
   if (pf_method_obj(c, name)) return 1;
+  if (asker && asker->is_cmethod) {   /* (a call of the class method alone, on a class known only at run time) */
+    char side[256];
+    snprintf(side, sizeof side, CLS_SIDE_PFX "%s", name);
+    if (an_calls_named_first(c, side) >= 0) return 1;
+  }
   /* A capture names the dispatcher but keeps the selected def. */
   const char *base = asker->def_node >= 0 ? nt_str(nt, asker->def_node, "cond_base") : NULL;
   if (base && pf_method_obj(c, base)) return 1;
@@ -36365,6 +36372,8 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   if (!brackets && !time_maker && cplan_hook_target(c, id, k, "initialize", NULL) >= 0) return;
   /* (a private one raises as any class's does) */
   if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !cplan_cmethod_visible(c, id, k, nm)) return;
+  /* (one an undef of the class side takes away does too) */
+  if (elab_name_has_undef(c, nm) && cplan_sg_cm_absent_at(c, id, k, nm, 0) == 2) return;
   int args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
   int an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
@@ -37562,6 +37571,7 @@ static void an_phase_desugar_register(Compiler *c) {
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_extend_enumerable", desugar_extend_enumerable(c, &hs));
   host_end(c, &hs);
+  AN_STEP_V("desugar_cls_side_helpers", desugar_cls_side_helpers(c));   /* def self.map: the names desugar_cls_value_blocks splits */
   /* class A < Set -> include SubclassCompatible in its body */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_set_subclass_compat", desugar_set_subclass_compat(c, &hs));
@@ -39515,7 +39525,7 @@ static int an_reach_any_name_missing(Compiler *c) {
    name only the run knows may be sent; any_name: one may be handed to a method_missing (an_reach_any_name_missing) */
 static const char *an_reach_sent(Compiler *c, int id, int any_name, int *computed) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = call_node_own_name(nt, id);
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
   int sends = nm && ac > 0 && is_send_family(nm), makes = nm && ac > 0 && is_method_object_maker(nm);
@@ -39534,7 +39544,7 @@ static void an_reach_names_at(Compiler *c, int id, int follow_all, ANameHash *na
     for (int i = 0; i < nr && i < 8; i++) if (rows[i].name && !anh_has(names, rows[i].name)) anh_add(names, rows[i].name);
     return;
   }
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = call_node_own_name(nt, id);
   if (!nm) return;
   /* (respond_to? runs no method of the name, only respond_to_missing?, which its name reaches; a call of
      these names with no argument is a method of the name, as `req.method` is) */
@@ -40054,6 +40064,7 @@ static const AnFixpointPass an_fp_passes[] = {
      after the ivar narrowing so a table read out of an ivar is already
      typed when the local reading it is derived. */
   FP_INF_N("narrow_object_arrays", narrow_object_arrays_framed, ANPF_REINFER_WRITES),
+  FP_MUT(desugar_cls_value_blocks, ANPF_NONE),  /* t.map { } on a value that may be a class with a map -> split on is_a?(Module) */
   /* Enumerable over a Hash/Range with only an Array arm: route through to_a
      (needs the receiver kind, so it runs inside the fixpoint). */
   FP_MUT(desugar_enumerable_via_to_a, ANPF_REINFER_WRITES),

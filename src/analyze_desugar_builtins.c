@@ -2541,7 +2541,6 @@ static const LowerRow *enum_walk_row_unbroken(const NodeTable *nt, int id) {
    method of the program's what it answers; anything else is not known to
    be one. */
 static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int depth);
-static int enum_is_a_named(Compiler *c, const char *rn, const char *cls);
 /* Walk context for enum_not_generator_node:
    - poly_walk: asking of a boxed receiver; any non-Enumerator concrete type takes the call as written
    - no_gsub: the call's helper answers a gsub's steps less well than the emitters do (enum_walk_gsub_kept) */
@@ -3011,7 +3010,7 @@ int desugar_enum_walk_calls(Compiler *c) {
 }
 
 /* `rn.is_a?(Cls)` for a builtin class named `cls` */
-static int enum_is_a_named(Compiler *c, const char *rn, const char *cls) {
+int enum_is_a_named(Compiler *c, const char *rn, const char *cls) {
   NodeTable *nt = (NodeTable *)c->nt;
   int pr = nt_new_node(nt, "LocalVariableReadNode");
   int cr = nt_new_node(nt, "ConstantReadNode");
@@ -5498,7 +5497,7 @@ static int class_value_answers_otherwise(Compiler *c, int id, const char *qn) {
    program: is there a class with one of the name in its chain whose Class
    value the receiver may hold (poly_cls_value_reaches)? 2: only ones that
    run no block (class_walks_empty_gem_registry). */
-static int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
+int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
   if (!qn) return 0;
   int gem = 0;
   for (int k = 0; k < c->nclasses; k++) {
@@ -6078,7 +6077,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
   } else if (rt == TY_POLY) {
     const char *cq = bec_orig_name(nt, id, name);
     ok = 1;
-    s->cls_arm = bec_cmethod_lookup(c, nt, cm, mt_pass, calls, ncalls, q, n0, chained, id, cq);
+    if (!nt_int(nt, id, "cls_split", 0)) s->cls_arm = bec_cmethod_lookup(c, nt, cm, mt_pass, calls, ncalls, q, n0, chained, id, cq);
   }
   if (!ok) return 0;
   /* (an Array or a Hash whose #each the program reopened walks its elements in a method of its own, Array#any?) */
@@ -6286,6 +6285,7 @@ static void bec_keep_split_marks(NodeTable *nt, int id, int own) {
   if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT)) nt_pass_flag_set(nt, own, NT_PF_ENUM_STREAM_SPLIT);
   int arm = (int)nt_int(nt, id, "enum_ver_arm", 0);
   if (arm) nt_node_set_int(nt, own, "enum_ver_arm", arm);
+  if (nt_int(nt, id, "cls_split", 0)) nt_node_set_int(nt, own, "cls_split", 1);   /* (nor by csb_split) */
 }
 /* Where the empty gem registry alone has a class method of the name (cls_arm 2), a call with a literal block runs
      if rn.is_a?(Module)
@@ -6669,7 +6669,8 @@ static int split_class_own_iterators(Compiler *c) {
     const char *name = nt_str(nt, id, "name");
     if (recv < 0 || !name || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_safe_nav(nt, id) || nt_int(nt, id, "dyn_arm", 0)) continue;
     while (w < NN && !(has[w] && sp_streq(names[w], name))) w++;
-    if (w == NN || cplan_builtin_call(c, id) || infer_type(c, recv) != TY_POLY || poly_recv_cmethod_answers(c, id, names[w]) != 1) continue;
+    if (w == NN || nt_int(nt, id, "cls_split", 0) || cls_value_block_waits(c, id)) continue;   /* (desugar_cls_value_blocks splits it, or did) */
+    if (cplan_builtin_call(c, id) || infer_type(c, recv) != TY_POLY || poly_recv_cmethod_answers(c, id, names[w]) != 1) continue;
     SP_VEC_ENSURE(site, cap, nsite + 1, 16);
     site[nsite].id = id;
     site[nsite++].w = w;

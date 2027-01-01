@@ -3984,6 +3984,16 @@ static int dmu_list_const(void *host, int node, Mv *out) {
   *out = v;
   return 1;
 }
+/* May a read of a Hash hand its key to a block of the program's: a `Hash.new { |h, k| }`, a default_proc? */
+static int dmu_hash_default_runs(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || nt_int(nt, id, "node_bi", 0)) continue;
+    if (sp_streq(nm, "default_proc=") || (sp_streq(nm, "new") && nt_ref(nt, id, "block") >= 0 && nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))) &&
+                                          sp_streq(nt_str(nt, nt_ref(nt, id, "receiver"), "name"), "Hash"))) return 1;
+  }
+  return 0;
+}
 /* Does every read of the loop's variable nm under node only look at the String it holds, so that a copy of it in each
    place is as good: interpolated, the name a definition takes, the key of a read, the receiver of a reader? */
 static int dmu_str_only_read(const NodeTable *nt, const int *par, int blk, const char *nm) {
@@ -4001,7 +4011,11 @@ static int dmu_str_only_read(const NodeTable *nt, const int *par, int blk, const
     if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == v && str_in(nt_str(nt, p, "name"), on) &&
         !core_method_redefined(nt, "String", nt_str(nt, p, "name"))) continue;
     if (up >= 0 && nt_kind(nt, p) == NK_ArgumentsNode && nt_kind(nt, up) == NK_CallNode && str_in(nt_str(nt, up, "name"), given) &&
-        nt_call_args(nt, up, &an)[0] == v && !prog_defines_method_named(nt, nt_str(nt, up, "name"))) continue;
+        nt_call_args(nt, up, &an)[0] == v && !prog_defines_method_named(nt, nt_str(nt, up, "name"))) {
+      /* (`h.fetch(n) { |k| }` and a default block are given the String itself) */
+      const char *un = nt_str(nt, up, "name");
+      if (!(sp_streq(un, "fetch") && nt_ref(nt, up, "block") >= 0) && !(sp_streq(un, "[]") && dmu_hash_default_runs(nt))) continue;
+    }
     return 0;
   }
   return 1;
@@ -4012,7 +4026,7 @@ static int dmu_strings_told_apart(const NodeTable *nt) {
   static const char *const names[] = { "<<", "concat", "replace", "insert", "prepend", "clear", "setbyte", "force_encoding",
     "encode!", "slice!", "squeeze!", "tr!", "tr_s!", "delete!", "sub!", "gsub!", "upcase!", "downcase!", "capitalize!", "swapcase!",
     "reverse!", "succ!", "next!", "chomp!", "chop!", "strip!", "lstrip!", "rstrip!", "delete_prefix!", "delete_suffix!",
-    "unicode_normalize!", "scrub!", "append_as_bytes", "equal?", "object_id", "__id__", "compare_by_identity", "frozen?", "freeze",
+    "unicode_normalize!", "scrub!", "append_as_bytes", "bytesplice", "equal?", "object_id", "__id__", "compare_by_identity", "frozen?", "freeze",
     "instance_variable_set", NULL };
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -4032,6 +4046,11 @@ static int dmu_strings_told_apart(const NodeTable *nt) {
       const char *s = ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
       if (ak != NK_SymbolNode && (!s || str_in(s, names))) return 1;
     }
+    /* (one writes into the String it is given: `pack(t, buffer: s)`, `read(n, s)`, `StringIO.new(s)`) */
+    static const char *const fills[] = { "pack", "read", "readpartial", "sysread", "pread", "read_nonblock", "recv", NULL };
+    if (an >= 2 && str_in(nm, fills)) return 1;
+    if (an >= 1 && (sp_streq(nm, "new") || sp_streq(nm, "open")) && nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))) &&
+        sp_streq(nt_str(nt, nt_ref(nt, id, "receiver"), "name"), "StringIO")) return 1;
     if (iw) { if (an != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 1; continue; }
     if (sp_streq(nm, "[]=") ? (an != 2 || nt_kind(nt, av[0]) != NK_SymbolNode) : str_in(nm, names)) {
       /* (a constant's table that is frozen where it is written is no String) */

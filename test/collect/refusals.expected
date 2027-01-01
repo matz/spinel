@@ -3572,6 +3572,18 @@ spinel: test/reject/define_method_body_nested_definer_captures.rb:7: Module#defi
 spinel: test/reject/define_method_body_yields.rb:6: Module#define_method in a method body with a block that yields to that method's block is not supported (see docs/limitations.md)
 == test/reject/define_method_body_yields.rb [promote] rc=1
 spinel: test/reject/define_method_body_yields.rb:6: Module#define_method in a method body with a block that yields to that method's block is not supported (see docs/limitations.md)
+== test/reject/define_method_computed_list_bytesplice.rb [default] rc=1
+spinel: test/reject/define_method_computed_list_bytesplice.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_bytesplice.rb [promote] rc=1
+spinel: test/reject/define_method_computed_list_bytesplice.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_fetch_block.rb [default] rc=1
+spinel: test/reject/define_method_computed_list_fetch_block.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_fetch_block.rb [promote] rc=1
+spinel: test/reject/define_method_computed_list_fetch_block.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/define_method_computed_list_op_write.rb [default] rc=1
 spinel: test/reject/define_method_computed_list_op_write.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

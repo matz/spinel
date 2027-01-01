@@ -299,7 +299,7 @@ static inline void sp_String_replace_enc(sp_String*s,const char*t){
   if(!s->binary)s->ascii_name=tasc;
 }
 /* The encoding `s << t` leaves s in, read before t's tl bytes go in, as
-   CRuby's compatibility rule picks it (sp_str_cat_binary): an ASCII-only
+   CRuby's compatibility rule picks it (sp_str_cat_mode): an ASCII-only
    operand keeps the receiver's, an ASCII-only receiver takes the operand's
    -- `+"hdr" << png.b` is ASCII-8BIT -- and two runs with high bytes in
    different encodings cannot be joined: Encoding::CompatibilityError, raised

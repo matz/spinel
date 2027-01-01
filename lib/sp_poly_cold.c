@@ -25182,7 +25182,7 @@ const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init) {
   s0 = init ? init : sp_str_empty;
   size_t off = sp_str_byte_len(s0);
   if (off > 0) memcpy(r, s0, off);
-  int st = sp_str_is_binary(s0);
+  int st = sp_str_encoding_mode_of(s0);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal e = a->data[i];
     if (sp_rbval_is_string(e)) {
@@ -25191,14 +25191,13 @@ const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init) {
         size_t el = sp_str_byte_len(es);
         if (el > 0) {
           memcpy(r + off, es, el);
-          st = sp_str_enc_step_i(st, r, off, es, el, sp_str_is_binary(es));
+          st = sp_str_enc_step_i(st, r, off, es, el, sp_str_encoding_mode_of(es));
           off += el;
         }
       }
     }
   }
-  if (st == 1) sp_str_mark_binary(r);
-  return r;
+  return st == SP_STR_UTF8 ? r : sp_str_apply_encoding(r, st);
 }
 sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init) {
   SP_GC_ROOT(a);
@@ -30489,17 +30488,17 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
         if (!s0) s0 = sp_str_empty;
         size_t off = sp_str_byte_len(s0);
         if (off > 0) memcpy(r, s0, off);
-        int st = sp_str_is_binary(s0);
+        int st = sp_str_encoding_mode_of(s0);
         for (sp_int k = 0; k < run; k++) {
           const char *es = sa->data[k]->data;
           size_t el = sp_str_byte_len(es);
           if (el > 0) {
             memcpy(r + off, es, el);
-            st = sp_str_enc_step_i(st, r, off, es, el, sp_str_is_binary(es));
+            st = sp_str_enc_step_i(st, r, off, es, el, sp_str_encoding_mode_of(es));
             off += el;
           }
         }
-        if (st == 1) sp_str_mark_binary(r);
+        if (st != SP_STR_UTF8) sp_str_apply_encoding(r, st);
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);
@@ -30528,19 +30527,19 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
         if (!s0) s0 = sp_str_empty;
         size_t off = sp_str_byte_len(s0);
         if (off > 0) memcpy(r, s0, off);
-        int st = sp_str_is_binary(s0);
+        int st = sp_str_encoding_mode_of(s0);
         for (sp_int k = 0; k < run; k++) {
           const char *es = sp_rbval_string_bytes(pa->data[k]);
           if (es) {
             size_t el = sp_str_byte_len(es);
             if (el > 0) {
               memcpy(r + off, es, el);
-              st = sp_str_enc_step_i(st, r, off, es, el, sp_str_is_binary(es));
+              st = sp_str_enc_step_i(st, r, off, es, el, sp_str_encoding_mode_of(es));
               off += el;
             }
           }
         }
-        if (st == 1) sp_str_mark_binary(r);
+        if (st != SP_STR_UTF8) sp_str_apply_encoding(r, st);
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);

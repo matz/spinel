@@ -332,17 +332,27 @@ int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part
     }
   return state;
 }
-/* Whether a + b is binary, as CRuby's compatibility rule picks it: the
+/* The encoding of a + b, as CRuby's compatibility rule picks it: the
    operands' shared encoding, else the one an ASCII-only operand gives way
    to -- `String.new + "\u00e9"` is UTF-8 -- else neither gives way and the
-   two cannot be joined (see above). */
-static int sp_str_cat_binary(const char *a, const char *b) {
-  int ab = sp_str_is_binary(a), bb = sp_str_is_binary(b);
-  if (ab == bb) return ab;
-  if (sp_str_ascii_only(b)) return ab;
-  if (sp_str_ascii_only(a)) return bb;
-  sp_str_enc_incompatible(ab);
-  return 1;
+   two cannot be joined (see above). UTF-8 beside US-ASCII, both with high
+   bytes, is UTF-8, as sp_str_enc_step has it. */
+static int sp_str_cat_mode(const char *a, const char *b) {
+  int am = sp_str_encoding_mode_of(a);
+  if (sp_str_is_ascii7(b)) return am;
+  int bm = sp_str_encoding_mode_of(b);
+  if (SP_LIKELY(am == bm)) return am;
+  if (sp_str_ascii_only(b)) return am;
+  if (sp_str_ascii_only(a)) return bm;
+  if (am == SP_STR_BINARY || bm == SP_STR_BINARY) sp_str_enc_mismatch(am, bm);
+  return SP_STR_UTF8;
+}
+/* ...put on the fresh r, which holds their bytes */
+static inline void sp_str_cat_mark(char *r, int mode) {
+  if (SP_UNLIKELY(mode != SP_STR_UTF8)) {
+    if (mode == SP_STR_BINARY) sp_str_mark_binary(r);
+    else sp_str_apply_encoding(r, mode);
+  }
 }
 /* The result r of a substitution of rep into s: binary as s + rep is, since
    CRuby gives a substitution the encoding its receiver and replacement
@@ -367,18 +377,18 @@ static int sp_str_bin_fold(const char *r, size_t pl, int bin, const char *s) {
   for (size_t i = 0; i < pl; i++) if ((unsigned char)r[i] >= 0x80) sp_str_enc_incompatible(bin);
   return sb;
 }
-const char*sp_str_concat(const char*a,const char*b){SP_GC_ROOT_STR(a);SP_GC_ROOT_STR(b);if(!a)a=sp_str_empty;if(!b)b=sp_str_empty;size_t la=sp_str_byte_len(a),lb=sp_str_byte_len(b);char*r=sp_str_alloc(la+lb);memcpy(r,a,la);memcpy(r+la,b,lb);if(sp_str_cat_binary(a,b))sp_str_mark_binary(r);if((la==0||sp_str_is_ascii7(a))&&(lb==0||sp_str_is_ascii7(b)))sp_str_mark_ascii7(r);return r;}
+const char*sp_str_concat(const char*a,const char*b){SP_GC_ROOT_STR(a);SP_GC_ROOT_STR(b);if(!a)a=sp_str_empty;if(!b)b=sp_str_empty;size_t la=sp_str_byte_len(a),lb=sp_str_byte_len(b);char*r=sp_str_alloc(la+lb);memcpy(r,a,la);memcpy(r+la,b,lb);sp_str_cat_mark(r,sp_str_cat_mode(a,b));if((la==0||sp_str_is_ascii7(a))&&(lb==0||sp_str_is_ascii7(b)))sp_str_mark_ascii7(r);return r;}
 /* String#prepend's text: a + b, where b is the receiver. An incompatible
    pair raises with the receiver's encoding first, as CRuby's message is. */
 const char *sp_str_prepend_concat(const char *a, const char *b) {
   SP_GC_ROOT_STR(a); SP_GC_ROOT_STR(b);
   if (!a) a = sp_str_empty;
   if (!b) b = sp_str_empty;
-  int bin = sp_str_cat_binary(b, a);
+  int mode = sp_str_cat_mode(b, a);
   size_t la = sp_str_byte_len(a), lb = sp_str_byte_len(b);
   char *r = sp_str_alloc(la + lb);
   memcpy(r, a, la); memcpy(r + la, b, lb);
-  if (bin) sp_str_mark_binary(r);
+  sp_str_cat_mark(r, mode);
   if ((la == 0 || sp_str_is_ascii7(a)) && (lb == 0 || sp_str_is_ascii7(b))) sp_str_mark_ascii7(r);
   return r;
 }
@@ -431,7 +441,7 @@ const char*sp_str_plus(const char*a,const char*b){SP_GC_ROOT_STR(a);SP_GC_ROOT_S
   return sp_str_concat(a,b);
 }
 /* `str + "lit"`: the codegen knows the literal's byte length, and a source
-   literal is never BINARY, so this skips the literal's header decode and
+   literal is UTF-8, so this skips the literal's header decode and
    encoding check, the nil-to-empty fixups, and the second call frame
    sp_str_plus spends before sp_str_concat. */
 const char *sp_str_plus_lit(const char *a, const char *lit, size_t ll) {
@@ -443,12 +453,16 @@ const char *sp_str_plus_lit(const char *a, const char *lit, size_t ll) {
   memcpy(r + la, lit, ll);
   /* a binary receiver keeps its encoding unless it is ASCII-only and the
      literal is not: then the result is the literal's UTF-8, as CRuby picks;
-     high bytes on both sides cannot be joined (sp_str_cat_binary) */
+     high bytes on both sides cannot be joined (sp_str_cat_mode) */
   int lit_ascii = -1;
   if (sp_str_is_binary(a)) {
     lit_ascii = sp_bytes_all_ascii(lit, ll);
     if (!lit_ascii && !sp_str_ascii_only(a)) sp_str_enc_incompatible(1);
     if (lit_ascii) sp_str_mark_binary(r);
+  }
+  else if (SP_UNLIKELY(sp_str_ascii_name(a))) {
+    lit_ascii = sp_bytes_all_ascii(lit, ll);
+    if (lit_ascii) sp_str_apply_encoding(r, SP_STR_US_ASCII);
   }
   if ((la == 0 || sp_str_is_ascii7(a)) && (lit_ascii == 1 || (lit_ascii < 0 && ll <= 64 && sp_bytes_all_ascii(lit, ll))))
     sp_str_mark_ascii7(r);
@@ -725,7 +739,7 @@ static void sp_str_bsp_span(const char*s,sp_int*beg,sp_int*len){
    result is BINARY. */
 int sp_str_splice_encoding(const char *s, const char *val) {
   sp_str_check_compatible_encoding(s, val);
-  return sp_str_cat_binary(s,val);
+  return sp_str_cat_mode(s, val) == SP_STR_BINARY;
 }
 int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,sp_int*vstart,sp_int*vlen){
   sp_str_bsp_span(s,start,len);sp_str_bsp_span(val,vstart,vlen);

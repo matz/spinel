@@ -525,6 +525,7 @@ int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
 int an_enum_prog_call(Compiler *c, int id, const char *nm);
 int an_enum_reopen_ran(Compiler *c, int id);
+int an_enum_reopen_takes_sub(Compiler *c, int id, TyKind rt, const char *nm);
 int enum_def_supers(const NodeTable *nt, int n);
 /* Split call id, whose name a reopening of Enumerable defines that may run after it, by whether it has: the reopening's
    copy, or the builtin's own (on an object, its class's method or Enumerable's). The first arm, -1 where the order is told. */

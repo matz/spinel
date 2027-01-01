@@ -388,25 +388,9 @@ module JSON
       rescue NameError => e
         raise ArgumentError, "can't get const #{path}: #{e}"
       end
-      # (json's test, with a Struct's class counted as answering json_create:
-      # see below)
-      struct = klass.is_a?(Class) && klass < Struct && Struct.respond_to?(:json_create)
-      # (the String may be one on_load has handed the program, whose
-      # json_creatable? below could change it; written so, the copy runs no
-      # initialize_copy of a String subclass's)
-      path = "#{path}" if struct
-      creatable = klass.respond_to?(:json_creatable?) ? klass.json_creatable? : (klass.respond_to?(:json_create) || struct)
+      creatable = klass.respond_to?(:json_creatable?) ? klass.json_creatable? : klass.respond_to?(:json_create)
       return v unless creatable
-      return klass.json_create(v) if klass.respond_to?(:json_create)
-      # json/add/struct's Struct.json_create, which a class Struct.new
-      # makes does not inherit in spinel: delegate to json/add/struct so
-      # requiring json alone does not carry a dynamic splat `klass.new(*v)`
-      # that widens every user class's initialize parameters. It takes the
-      # path: a class handed to a method may be any class.
-      if struct
-        return Struct.__json_create_for(path, v)
-      end
-      v
+      klass.json_create(v)
     end
 
     # json/add/exception for a core exception class: spinel's core classes

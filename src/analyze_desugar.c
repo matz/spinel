@@ -33993,28 +33993,38 @@ static void fwd_named_add(FwdCtx *fx, int *cap, const char *nm, int def) {
   }
   fx->named[fx->nnamed++] = (FwdNamed){ nm, def };
 }
+/* The names an `alias` or `alias_method` statement gives: 1 with the new one in *to and the old one in *from */
+static int fwd_alias_names(const NodeTable *nt, int st, const char **to, const char **from) {
+  *to = *from = NULL;
+  if (nt_kind(nt, st) == NK_AliasMethodNode) {
+    *to = an_literal_name(nt, nt_ref(nt, st, "new_name"));
+    *from = an_literal_name(nt, nt_ref(nt, st, "old_name"));
+  }
+  else if (nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 &&
+           sp_streq(nt_str(nt, st, "name"), "alias_method")) {
+    int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+    if (ac == 2) { *to = sym_or_str_literal(nt, av[0]); *from = sym_or_str_literal(nt, av[1]); }
+  }
+  return *to && *from;
+}
 /* The aliases of a body's own defs, each the def it copies under the new name: a receiver whose class is not known may
-   answer the name by one, as by a def written with it */
+   answer the name by one, as by a def written with it. The old name is what the statements before say it is, a def or
+   an alias of one. */
 static void fwd_named_aliases(FwdCtx *fx, int *cap) {
   const NodeTable *nt = fx->nt;
   NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
     int bn = 0; const int *body = nt_arr(nt, sn, "body", &bn);
     for (int i = 1; i < bn; i++) {
-      const char *to = NULL, *from = NULL;
-      if (nt_kind(nt, body[i]) == NK_AliasMethodNode) {
-        to = an_literal_name(nt, nt_ref(nt, body[i], "new_name"));
-        from = an_literal_name(nt, nt_ref(nt, body[i], "old_name"));
-      }
-      else if (nt_kind(nt, body[i]) == NK_CallNode && nt_ref(nt, body[i], "receiver") < 0 &&
-               sp_streq(nt_str(nt, body[i], "name"), "alias_method")) {
-        int ac = 0; const int *av = nt_call_args(nt, body[i], &ac);
-        if (ac == 2) { to = sym_or_str_literal(nt, av[0]); from = sym_or_str_literal(nt, av[1]); }
-      }
-      if (!to || !from || sp_streq(to, from)) continue;
+      const char *to, *from;
+      if (!fwd_alias_names(nt, body[i], &to, &from) || sp_streq(to, from)) continue;
       for (int j = i - 1; j >= 0; j--) {
-        if (nt_kind(nt, body[j]) != NK_DefNode || nt_ref(nt, body[j], "receiver") >= 0 || !sp_streq(nt_str(nt, body[j], "name"), from)) continue;
-        fwd_named_add(fx, cap, to, body[j]);
-        break;
+        const char *t2, *f2;
+        if (nt_kind(nt, body[j]) == NK_DefNode) {
+          if (nt_ref(nt, body[j], "receiver") >= 0 || !sp_streq(nt_str(nt, body[j], "name"), from)) continue;
+          fwd_named_add(fx, cap, to, body[j]);
+          break;
+        }
+        if (fwd_alias_names(nt, body[j], &t2, &f2) && sp_streq(t2, from)) from = f2;
       }
     }
   }

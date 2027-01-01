@@ -43,3 +43,23 @@ class Front
   def member?(...) = @t.member?(...)
 end
 p Front.new([1, 2]).include?(2), Front.new(Shop.new).include?(3)
+# an alias of a name another alias took from its def, and one of a name a later def takes
+class Turned
+  def a(x) = x
+  def b(x, k: 1) = [x, k]
+  alias a b
+  alias target a
+  def c(x) = [:c, x]
+  alias d c
+  alias_method :e, :d
+  def d(x, y = 2) = [:d, x, y]
+  alias f d
+end
+class Ahead
+  def initialize(t) = @t = t
+  def target(...) = @t.target(...)
+  def e(...) = @t.e(...)
+  def f(...) = @t.f(...)
+end
+w = Ahead.new(Turned.new)
+p w.target(3, k: 4), w.e(1), w.f(1), w.f(1, 5)

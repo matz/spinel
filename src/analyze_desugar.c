@@ -53857,6 +53857,7 @@ static void copy_nscope_along(Compiler *c, int orig, int copy) {
    unused). Over an Array, a Hash, a Range or an Enumerator, whose inject is
    the builtin. late: for a boxed receiver in a program with a method_missing, after the
    passes that send the call as written to one (desugar_missing_splat_args). */
+static int iter_name_class_method(Compiler *c, const char *nm);
 static int reduce_splat_args(Compiler *c, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -53878,6 +53879,15 @@ static int reduce_splat_args(Compiler *c, int late) {
         if (nt_ref(nt, av[k], "expression") < 0) splat = -1;
         else if (splat == 0) splat = 1;
       }
+    /* (`inject(init, sym) { }`, its method_missing receivers sent the block by now: a builtin never calls it, and the
+       fold of a boxed value is the one with no block. desugar_reduce_runtime_symbol left it for them) */
+    if (late && !splat && argc == 2 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode && !ty_is_object(infer_type(c, recv)) &&
+        !nt_argv_has(nt, av, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) && !an_user_recv_defines_method(c, nm) &&
+        !an_native_defines_method(c, nm) && !iter_name_class_method(c, nm)) {
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+      continue;
+    }
     if (splat <= 0) continue;
     TyKind rt = infer_type(c, recv);
     /* (a receiver of any class too, where no method of the program's or a

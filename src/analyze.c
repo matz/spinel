@@ -12310,6 +12310,17 @@ static int rrs_program_names_reduce(const NodeTable *nt) {
   }
   return 0;
 }
+/* Does the program define a method_missing? */
+static int rrs_program_missing(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), "method_missing")) return 1;
+  return 0;
+}
+/* Is a receiver written as an Array, a Hash or a Range? */
+static int rrs_builtin_literal(const NodeTable *nt, int recv) {
+  NodeKind k = nt_kind(nt, nt_paren_single(nt, recv));
+  return k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode;
+}
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1, missing = -1, n0 = nt->count;
@@ -12329,11 +12340,7 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
           nt_kind(nt, av[1]) == NK_ForwardingArgumentsNode) continue;
       if (own < 0) own = rrs_program_names_reduce(nt);
       if (own) break;
-      if (missing < 0) {
-        missing = 0;
-        NT_FOREACH_KIND(nt, NK_DefNode, d)
-          if (sp_streq(nt_str(nt, d, "name"), "method_missing")) { missing = 1; break; }
-      }
+      if (missing < 0) missing = rrs_program_missing(nt);
       if (missing) continue;
       nt_node_set_ref(nt, id, "block", -1);
       changed = 1;
@@ -12347,6 +12354,9 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
       own = rrs_program_names_reduce(nt);
     }
     if (own) break;
+    /* (an object's method_missing is handed the operator as written: a receiver that may be one keeps the call) */
+    if (missing < 0) missing = rrs_program_missing(nt);
+    if (missing && !rrs_builtin_literal(nt, nt_ref(nt, id, "receiver"))) continue;
     if (lit) {
       reduce_string_to_symbol(nt, id, av, an);
       changed = 1;

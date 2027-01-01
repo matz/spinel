@@ -1,0 +1,35 @@
+[:first, [], {k: 2}, nil]
+[:fetch, [1], {k: 2}, nil]
+[:fetch, [], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}, nil]
+[:fetch, [], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}, nil]
+[:first, [], {k: 2}, nil]
+[:fetch, [], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}, nil]
+7
+"8"
+"9"
+11
+[:throw, [], {k: 2}, nil]
+[:throw, [1, 2], {k: 2}, nil]
+[:sprintf, [], {k: 2}, nil]
+[:sprintf, [1, 2], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}]
+[:fetch, [1, 2], {k: 2}, nil]
+[:fetch, [], {k: 2}]
+[:fetch, [1, 2], {k: 2}]
+2
+20
+20
+20
+[:first, [], {k: 2}, 4]
+[:first, [], {k: 2}, nil]
+[:first, [1, 2], {k: 3}, 4]
+[:last, [], {k: 2}, nil]
+[:last, [1, 2], {k: 3}, 4]
+[:first, [], {k: 4}, nil]
+[:first, [1], {k: 4}, nil]
+[10]
+[:rest, [1, 2]]
+[:first, [1], {k: 4}, nil]

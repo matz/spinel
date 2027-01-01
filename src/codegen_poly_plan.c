@@ -1416,9 +1416,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
 
 /* Does the program give Hash (`hash` set) or Array, or one of its
    subclasses, its own method `name`: a reopen's def, or a module it
-   includes or prepends? A reopen's def that calls super is left out: its
-   super does not reach the builtin method on this path, so the helper
-   answers it as before. */
+   includes or prepends? */
 /* Which boxed values of the kind (a Hash, `hash`, or an Array) a method of
    the program answers `name` for: 1 a plain one (the reopened class's own
    def, or a module it includes or prepends), 2 a subclass's instance; OR'd.
@@ -1436,7 +1434,6 @@ static int poly_builtin_kind_owns(Compiler *c, int id, int hash, const char *nam
     MethodLookup ml; memset(&ml, 0, sizeof ml); ml.def_class = -1;
     int mi = cplan_method_target(c, id, k, name, 0, &ml);
     if (mi < 0) continue;
-    if (bci >= 0 && ml.def_class == bci && scope_calls_super(c, mi)) continue;
     if (k == bci) own |= 1;
     else if (*nsubs < 16) { own |= 2; subs[(*nsubs)++] = k; }
     else own |= 1;  /* (too many to list: every value takes the switch) */

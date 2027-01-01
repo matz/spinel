@@ -39619,6 +39619,30 @@ int elab_name_stays(Compiler *c, const char *name) {
   }
   return 1;
 }
+/* May a builtin module run hook nm (`included`) of the program's when it is mixed in: one of Module, Object or Kernel?
+   A `def self.included` is its own module's alone. */
+static int lr_core_module_hook(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!lr_named(c, nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), nm) && nt_kind(nt, nt_ref(nt, d, "receiver")) != NK_SelfNode) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (sp_streq(nt_str(nt, y, "value"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (sp_streq(nt_str(nt, y, "content"), nm)) return 1;
+  return 0;
+}
+/* Is node a mixin of builtin modules the program leaves alone (`include Comparable`), which runs no code of the
+   program's? It is opaque for the names of its modules' methods, which a search asks for by name
+   (lr_opaque_node_defines). */
+static int lr_core_mixin_runs_nothing(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *nm = node >= 0 && nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  int ac = 0;
+  if (!nm || !is_mixin_call(nm) || nt_ref(nt, node, "block") >= 0 || lr_mixin_may_take_another(c) ||
+      lr_core_module_hook(c, sp_streq(nm, "include") ? "included" : sp_streq(nm, "extend") ? "extended" : "prepended")) return 0;
+  const int *av = nt_call_args(nt, node, &ac);
+  for (int i = 0; i < ac; i++) if (!lr_unreopened_builtin_mixin_ref(c, av[i])) return 0;
+  return ac > 0;
+}
 /* ...leaving out a class-body macro call the walk ran and left as written,
    whose run wrote the class's instance variables alone (ct_state_note marks
    it ct_state_only): the record keeps it as code it does not follow, and
@@ -39630,6 +39654,7 @@ int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, const char *
   if (writes) *writes = 0;
   for (int i = 0; h && i < h->n; i++) {
     if (h->v[i].node >= 0 && nt_int(c->nt, h->v[i].node, "ct_state_only", 0)) continue;
+    if (lr_core_mixin_runs_nothing(c, h->v[i].node)) continue;
     /* ...and, asked with `writes`, code that writes instance variables or
        class variables and no more (LR_OPAQUE_WRITES): the run then takes
        none of self's instance variables for known (*writes), so what it

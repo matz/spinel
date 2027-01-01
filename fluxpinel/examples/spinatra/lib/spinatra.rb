@@ -119,7 +119,8 @@ module Spinatra
     def initialize(verb, path, query)
       @request_verb = verb
       @request_path = path
-      @params = {}
+      # the keys are Strings; params[:id] reads params["id"]
+      @params = Hash.new { |hash, key| key.is_a?(Symbol) ? hash[key.to_s] : nil }
       query.split("&").each do |pair|
         key, value = pair.split("=", 2)
         @params[key] = value.to_s unless key.nil? || key.empty?

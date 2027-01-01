@@ -292,6 +292,7 @@ static inline void sp_io_ahead_fill(sp_File *f) {
 }
 /* The bytes held that are a buffer in CRuby too. */
 static inline size_t sp_io_ahead_split(sp_File *f) {
+  if (f->own_buf) return sp_io_held(f);   /* (ahead counts stdio's: a reopen can leave one) */
   size_t h = sp_io_held(f), a = SP_ATOMIC_LOAD(&f->ahead, __ATOMIC_RELAXED);
   return h > a ? h - a : h == a ? 0 : h;
 }
@@ -302,6 +303,10 @@ static inline void sp_io_ahead_read(sp_File *f, size_t buffered, size_t n, int f
   if (buffered && n < buffered) return;
   size_t a = buffered && n > buffered && fills ? 0 : sp_io_held(f);
   SP_ATOMIC_STORE(&f->ahead, a, __ATOMIC_RELAXED);
+}
+/* After a line read of got bytes: past the buffer, CRuby filled another. */
+static inline void sp_io_ahead_line(sp_File *f, size_t buffered, size_t got) {
+  if (got > buffered) SP_ATOMIC_STORE(&f->ahead, 0, __ATOMIC_RELAXED);
 }
 static inline int sp_io_getc(sp_File *f) {
   if (f->own_buf) return sp_io_rbuf_getc(f);
@@ -349,7 +354,9 @@ static inline ssize_t sp_io_getdelim(sp_File *f, char **buf, size_t *cap, int de
   FILE *fp = sp_io_enter(f);
   sp_io_clear_stale(fp);
   sp_io_ahead_fill(f);
+  size_t buffered = sp_io_ahead_split(f);
   ssize_t got = SP_SIG_BLOCKING(getdelim(buf, cap, delim, fp));
+  if (got > 0) sp_io_ahead_line(f, buffered, (size_t)got);
   /* glibc returns a partial line with the error set */
   int e = sp_io_read_errno(f);
   sp_io_leave(f);
@@ -368,7 +375,9 @@ static inline char *sp_io_fgets(sp_File *f, char *buf, int size) {
   FILE *fp = sp_io_enter(f);
   sp_io_clear_stale(fp);
   sp_io_ahead_fill(f);
+  size_t buffered = sp_io_ahead_split(f);
   char *r = SP_SIG_BLOCKING(fgets(buf, size, fp));
+  if (r) sp_io_ahead_line(f, buffered, strlen(r));
   int e = r ? 0 : sp_io_read_errno(f);
   sp_io_leave(f);
   if (e) sp_io_raise_read_error(f, e, 1);

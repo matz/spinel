@@ -61,6 +61,29 @@ t("file read, a long sysread") do
   [f.sysread(9000).size, f.pos]
 end
 
+# a line read past the buffer fills another
+def long_line
+  File.binwrite(PATH, "x" * 4097 + "\n" + "y" * 8190)
+  f = File.open(PATH)
+  f.read(2)
+  f.ungetc("z")
+  f
+end
+t("read, ungetc, a long gets") { f = long_line; f.gets; f.sysread(1) }
+t("read, ungetc, a long gets, sysseek") { f = long_line; f.gets; f.sysseek(0) }
+t("read, ungetc, gets to a limit") { f = long_line; f.gets("\n\n", 4099); f.sysread(1) }
+
+# a file reopened as a pipe
+t("read, reopen, getc") { f = file; f.read(11); f.reopen(r = pipe); f.getc; f.sysread(1) }
+t("read, reopen") { f = file; f.read(11); f.reopen(r = pipe); f.sysread(1) }
+def short_pipe
+  r, w = IO.pipe
+  w << "XY"
+  w.close
+  r
+end
+t("read, reopen, getc, one left") { f = file; f.read(11); f.reopen(r = short_pipe); f.getc; f.sysread(1) }
+
 # what lets go of the buffer
 t("seek") { f = file; f.gets; f.seek(1); f.sysread(3) }
 t("rewind") { f = file; f.gets; f.rewind; f.sysread(3) }

@@ -4305,6 +4305,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     FILE *fp = sp_io_enter(f);
     int e = 0;
     sp_io_ahead_fill(f);
+    size_t buffered = sp_io_ahead_split(f);
     for (;;) {
       sp_io_clear_stale(fp);
       ch = SP_SIG_BLOCKING(fgetc(fp));
@@ -4337,6 +4338,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
         break;
       }
     }
+    sp_io_ahead_line(f, buffered, len);
     sp_io_leave(f);
     if (e) sp_io_raise_read_error(f, e, 1);
   }

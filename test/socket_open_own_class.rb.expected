@@ -3,7 +3,9 @@
 [:cable, "a"]
 2
 [:mine, 2]
+[:custom, "unused"]
 :custom
 TCPSocket
+Socket
 TCPSocket
 Socket

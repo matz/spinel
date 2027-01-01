@@ -26,6 +26,11 @@ Errno::EADDRINUSE
 true hello
 :left
 false
+-- accept_loop on a TCPServer and a UNIXServer
+TCPSocket
+nil
+UNIXSocket
+nil
 -- udp_server_sockets
 [[Socket, "127.0.0.1", false]]
 1

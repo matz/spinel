@@ -3676,7 +3676,7 @@ static int lexical_class_def(const NodeTable *nt, const int *par, int at, const 
   return lexical_def_depth(nt, par, at, path, is_abs, 0, NULL);
 }
 /* Is n a bare constant that reads a class inside another (`module Cable; class Socket; end; Socket`), and not the
-   top-level one of that name? */
+   top-level one of that name? `Socket = ::Socket` in the module is the top-level one again. */
 int const_reads_nested_class(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_kind(nt, n) == NK_ConstantReadNode ? nt_str(nt, n, "name") : NULL;
@@ -3684,7 +3684,11 @@ int const_reads_nested_class(Compiler *c, int n) {
   if (!par) return 0;
   int d = lexical_class_def(nt, par, n, nm, 0);
   char q[600];
-  return d == -2 || (d >= 0 && def_qualified(nt, par, d, q, sizeof q) && !sp_streq(q, nm));
+  if (d == -2) return 1;
+  if (d < 0 || !def_qualified(nt, par, d, q, sizeof q) || sp_streq(q, nm)) return 0;
+  int v = nt_kind(nt, d) == NK_ConstantWriteNode ? nt_paren_single(nt, nt_ref(nt, d, "value")) : -1;
+  return !(v >= 0 && const_path_root_kind(nt, v) == 1 && sp_streq(nt_str(nt, v, "name"), nm) &&
+           (nt_ref(nt, v, "parent") < 0 || nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode));
 }
 
 static int class_qualified_super(const NodeTable *nt, const int *par, int def, int *owner_out) {

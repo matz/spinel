@@ -5,16 +5,17 @@
 # Socket::UDPSource, the sender a UDP loop's block replies to. A loop runs
 # until its block leaves it, and closes the sockets it opened then.
 class Socket
-  # Each connection to any of the listening sockets, with its Addrinfo
+  # Each connection to any of the listening sockets, with its Addrinfo where
+  # the listener is a Socket (a TCPServer and a UNIXServer give none)
   def self.accept_loop(*sockets)
     sockets.flatten!(1)
     raise ArgumentError, "no sockets" if sockets.empty?
     loop do
       readable, = IO.select(sockets)
       readable.each do |server|
-        accepted = server.accept_nonblock(exception: false)
-        next if accepted == :wait_readable   # (another process took it)
-        yield accepted[0], accepted[1]
+        sock, addr = server.accept_nonblock(exception: false)
+        next if sock == :wait_readable   # (another process took it)
+        yield sock, addr
       end
     end
   end

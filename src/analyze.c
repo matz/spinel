@@ -20213,20 +20213,21 @@ static int socket_class_own_method(Compiler *c, int id) {
 /* A call with a block that is an Addrinfo's where its receiver is one: the
    receiver is written as an Addrinfo's constructor, or no object of the
    program can have a method of the name. */
-static int addrinfo_open_call(const NodeTable *nt, int id) {
+static int addrinfo_open_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
   if (!lower_row_nt(nt, id, LR_ADDRINFO_OPEN) || !lower_row_spliced(nt, LR_ADDRINFO_OPEN) || nt_safe_nav(nt, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   static const char *const makers[] = { "new", "tcp", "udp", "ip", "unix", NULL };
   const char *made = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
   const char *of = made && str_in(made, makers) ? top_level_const_name(nt, nt_ref(nt, recv, "receiver")) : NULL;
-  return (of && sp_streq(of, "Addrinfo")) || !prog_may_own_name(nt, nt_str(nt, id, "name"), -1);
+  return (of && sp_streq(of, "Addrinfo") && !const_reads_nested_class(c, nt_ref(nt, recv, "receiver"))) || !prog_may_own_name(nt, nt_str(nt, id, "name"), -1);
 }
 int desugar_socket_open_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
   if (!sp_streq(nm, "open"))
-    return addrinfo_open_call(nt, id) ||
+    return addrinfo_open_call(c, id) ||
            (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK) &&
             socket_class_read(c, nt_ref(nt, id, "receiver")) && !socket_class_own_method(c, id));
   if (!socket_class_read(c, nt_ref(nt, id, "receiver"))) return 0;
@@ -20242,7 +20243,7 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
     return 1;
   }
   const char *nm = nt_str(nt, id, "name");
-  const LowerRow *row = lower_row_nt(nt, id, addrinfo_open_call(nt, id) ? LR_ADDRINFO_OPEN : LR_SOCKET_OPEN_BLOCK);
+  const LowerRow *row = lower_row_nt(nt, id, addrinfo_open_call(c, id) ? LR_ADDRINFO_OPEN : LR_SOCKET_OPEN_BLOCK);
   /* (`Socket.tcp(h, p, &handler(x))`: what the `&` is given runs after the arguments and before the socket is made) */
   int *pre = NULL, np = 0, base = nt->count, at = id, blk = nt_ref(nt, id, "block");
   if (nt_kind(nt, blk) == NK_BlockArgumentNode && !sd_quiet_operand(nt, blk) && (np = sd_hold_call_all(c, id, &pre)) > 0) {

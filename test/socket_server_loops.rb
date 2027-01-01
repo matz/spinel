@@ -97,6 +97,23 @@ Dir.mktmpdir do |dir|
   p loop_thread.value, File.exist?(path)
 end
 
+puts "-- accept_loop on a TCPServer and a UNIXServer"
+Dir.mktmpdir do |dir|
+  path = "#{dir}/accept"
+  servers = [TCPServer.new("127.0.0.1", 0), UNIXServer.new(path)]
+  port = servers[0].addr[1]
+  2.times do |i|
+    client = i == 0 ? TCPSocket.new("127.0.0.1", port) : UNIXSocket.new(path)
+    Socket.accept_loop(servers) do |sock, from|
+      p sock.class, from
+      sock.close
+      break
+    end
+    client.close
+  end
+  servers.each(&:close)
+end
+
 puts "-- udp_server_sockets"
 p Socket.udp_server_sockets("127.0.0.1", 0) { |s| s.map { |u| [u.class, u.local_address.ip_address, u.closed?] } }
 sockets = Socket.udp_server_sockets(0)

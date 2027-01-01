@@ -19,22 +19,31 @@ module Cable
   def self.tcp = Socket.tcp(1, 2)
   def self.unix = Socket.unix("a")
 end
+module Alias
+  Socket = ::Socket
+  def self.tcp(port) = Socket.tcp("127.0.0.1", port) { |x| x.class }
+end
+module Info
+  class Addrinfo
+    def connect = yield(:custom)
+  end
+  def self.connect = Addrinfo.new.connect { |x| x }
+end
 class Socket
   class << (self)
-    def udp_server_sockets(*)
-      yield :custom
-    end
+    def unix(path) = yield([:custom, path])
   end
 end
 
 p Cable.own, Cable.tcp, Cable.unix
 p Cable::TCPSocket.open(2) { |x| x }
 p UNIXSocket.open("a", 1) { 2 }
-p Socket.udp_server_sockets("unused") { |v| v }
+p Socket.unix("unused") { |v| v }
+p Info.connect
 
 server = TCPServer.new("127.0.0.1", 0)
 port = server.addr[1]
-p Cable.builtin(port)
+p Cable.builtin(port), Alias.tcp(port)
 p TCPSocket.open("127.0.0.1", port) { |x| x.class }
 p Socket.tcp("127.0.0.1", port) { |x| x.class }
 server.close

@@ -16,11 +16,12 @@
 # a VPN's split DNS included, which CRuby's resolver does not consult -- and
 # the addresses come in the system's order.
 #
-# Reverse lookup is limited to Resolv::Hosts. DNS record queries
-# (getresource and the Resource classes) and Resolv::MDNS are still absent.
-# Address lookups return Strings.
+# Resolv::DNS::Resource provides TXT, HINFO and CAA values. Reverse lookup is
+# limited to Resolv::Hosts. Record queries (getresource) and Resolv::MDNS are
+# still absent. Address lookups return Strings.
 require "socket"
 require "resolv/name"
+require "resolv/resource"
 
 class Resolv
   class ResolvError < StandardError
@@ -89,6 +90,28 @@ class Resolv
         yield address.to_s
       end
       return if yielded
+    end
+  end
+
+  class DNS
+    class Config
+      def self.parse_resolv_conf(filename)
+        nameserver = []
+        search = nil
+        ndots = 1
+        File.readlines(filename).each do |line|
+          keyword, *args = line.sub(/[#;].*/, "").split(/\s+/)
+          next if keyword.nil? || args.empty?
+          case keyword
+          when "nameserver" then nameserver.concat(args)
+          when "domain" then search = [args[0]]
+          when "search" then search = args
+          when "options"
+            args.each { |arg| ndots = arg[6..].to_i if arg.match?(/\Andots:\d+\z/) }
+          end
+        end
+        { nameserver: nameserver, search: search, ndots: ndots }
+      end
     end
   end
 

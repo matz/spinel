@@ -2,7 +2,9 @@
 #define SPINEL_RUBY_THREAD_H
 #include <ruby.h>
 #include <sys/time.h>
-typedef struct { unsigned char *bits; size_t capacity; } rb_fdset_t;
+typedef struct { unsigned char *bits; int maxfd; } rb_fdset_t;
+static inline int rb_fd_max(const rb_fdset_t *set) { return set->maxfd; }
+#define rb_fd_max rb_fd_max
 void rb_fd_init(rb_fdset_t *);
 void rb_fd_term(rb_fdset_t *);
 void rb_fd_set(int, rb_fdset_t *);

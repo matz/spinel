@@ -5300,11 +5300,9 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
     emit_guarded_public_capture(c, id, bsym, -1, st->tbr, b);
     emit_boxed_public_capture_closed(c, id, bsym, st->tbr, b);
     /* (the test of the name a boxed receiver takes: the wrapper took the receiver boxed when it was made, so a
-       receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
-       too, as the wrapper's plan says it may lack the name) */
-    if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
-      emit_capture_guard(c, id, mi, bsym, st->tbr, b);
+       receiver narrowed since is tested too, an instance of an anonymous class a local holds or the Integer of a
+       method's copy for that type, as the wrapper's plan says it may lack the name) */
+    if (bsym) emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);
     buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"

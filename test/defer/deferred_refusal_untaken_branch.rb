@@ -7,7 +7,8 @@ class Server
   def initialize(config)
     puts "a"
     if config[:Listen]
-      warn("deprecated", uplevel: config.size)
+      l = -> { warn("deprecated", uplevel: config.size) }
+      l.call
       puts "not reached"
     end
     puts "b" unless config[:Listen]

@@ -1,0 +1,39 @@
+[:s, :a, 1]
+[:s, nil, 2]
+[:i, 5, 1]
+[:i, nil, 2]
+[:f, 1.5, 1]
+[:f, nil, 2]
+[:t, "x", 1]
+[:t, nil, 2]
+[:b, true, 1]
+[:b, nil, 2]
+[:a, [1], 1]
+[:a, nil, 2]
+[:h, {a: 1}, 1]
+[:h, nil, 2]
+[:r, 1..2, 1]
+[:r, nil, 2]
+[:k, L, 1]
+[:k, nil, 2]
+[:n, 1, :z]
+[:n, 2, nil]
+[:v, :q, 1]
+[:v, nil, 2]
+[:w, :q, 1]
+[:w, nil, 2]
+true
+nil
+1..2
+nil
+:a
+nil
+:a
+nil
+true
+:a
+nil
+true
+nil
+1..2
+nil

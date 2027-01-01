@@ -281,10 +281,10 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
     FxClass *k = fx_class_value(r);
     if (!k) return 0;
     /* a builtin module that the class or module extends, or a superclass
-       does: an entry of the singleton class, as fx_find_smethod walks */
+       does, as fx_find_smethod walks */
     if (k->cls_id >= FX_CLS_BASE)
-      for (const FxEntry *e = fx_meta_of(k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e))
-        if (!e->bare && fx_builtin_module_has(e->mod, sp_sym_intern(mn))) return 1;
+      for (FxClassWalk w = { .next = k }; fx_class_walk(&w);)
+        if (w.mod && fx_builtin_module_has(w.mod, sp_sym_intern(mn))) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);
     const char *const *none = !b ? NULL : !strcmp(mn, "new") ? fx_rs_no_new : !strcmp(mn, "allocate") ? fx_rs_no_alloc : NULL;

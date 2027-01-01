@@ -204,12 +204,11 @@ static int fx_marshal_exc_field(sp_RbVal v, int i, sp_RbVal *out) {
    fields, the cause and the ivars. */
 static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
   sp_Exception *e = (sp_Exception *)v.v.p;
-  sp_RbVal f = sp_box_nil(), hv = sp_box_nil();
-  SP_GC_ROOT_RBVAL(hv);
-  if (fx_exc_has_holder(e)) hv = fx_ivar_holder(v);
-  const FxObject *h = fx_is_fx_object(hv) ? (const FxObject *)hv.v.p : NULL;
-  const FxClass *hc = h ? fx_class_of(hv) : NULL;
-  long n = h ? fx_marshal_nivars(hc, h) : 0;
+  sp_RbVal f = sp_box_nil();
+  sp_SymPolyHash *table = sp_ivtbl_get(e);
+  sp_PolyArray *pairs = table ? sp_bivar_tbl_pairs(table) : NULL;
+  SP_GC_ROOT(pairs);
+  long n = pairs ? (long)(pairs->len / 3) : 0;
   long more = n + (e->cause != NULL);
   for (int i = 0; i < FX_NEXC_FIELDS; i++) more += fx_marshal_exc_field(v, i, &f);
   sp_mar_w_exc_head(b, c->name, e, more);
@@ -222,7 +221,10 @@ static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
     sp_mar_sym(b, "cause");
     sp_mar_w(b, fx_exc_box(e->cause));
   }
-  if (n) fx_marshal_ivars(b, hc, h, n);
+  for (long i = 0; i < n; i++) {
+    sp_mar_sym(b, sp_sym_to_s((sp_sym)pairs->data[3 * i].v.i));
+    sp_mar_w(b, pairs->data[3 * i + 1]);
+  }
 }
 
 /* The ivars of a loaded exception, from the pairs of a. */

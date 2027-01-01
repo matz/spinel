@@ -1,0 +1,6 @@
+reporter: ok (level 1)
+reporter: instance (level 1)
+reporter: lambda (level 2)
+class: const (level 1)
+class: class bare (level 3)
+module: mixed (level 1)

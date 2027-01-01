@@ -1,0 +1,5 @@
+{9 => 1}
+{1 => Integer, nil => NilClass, "x" => String, c: Symbol}
+7
+4
+4

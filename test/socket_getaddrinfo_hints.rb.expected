@@ -1,0 +1,17 @@
+passive: [["AF_INET", 9, "0.0.0.0", "0.0.0.0"]]
+passive, IPv6: [["AF_INET6", 9, "::", "::"]]
+not passive: [["AF_INET", 9, "127.0.0.1", "127.0.0.1"]]
+nil flags: [["AF_INET", 9, "127.0.0.1", "127.0.0.1"]]
+a host: [["AF_INET", 9, "127.0.0.1", "127.0.0.1"]]
+no host text: [["AF_INET", 9, "0.0.0.0", "0.0.0.0"]]
+TCP: true
+UDP: true
+STREAM over UDP: Socket::ResolutionError
+a protocol without ports: [9]
+no such port: Socket::ResolutionError
+no such port of it: Socket::ResolutionError
+no such port, an Addrinfo: Socket::ResolutionError
+numeric host: [["AF_INET", 9, "127.0.0.1", "127.0.0.1"]]
+a name: Socket::ResolutionError
+run-time values: [["AF_INET", 9, "127.0.0.1", "127.0.0.1"]]
+run-time values: [["AF_INET", 9, "127.0.0.1", "127.0.0.1"]]

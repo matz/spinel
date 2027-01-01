@@ -51,3 +51,15 @@ Reg.register("m", More)
 Reg.register("e", Empty)
 p Reg.run("t"), Reg.run("t", :private), Reg.run("m"), Reg.run("m", :private), Reg.run("e"), Reg.run("i")
 puts Reg.call("t", "shout", "x"), Reg.call("m", "low", "X"), Reg.call("m", "extra")
+
+# nil reads as false
+$late = nil
+def own = $late ? [$late.instance_methods(nil).sort, $late.private_instance_methods(nil)] : []
+p own
+class Late
+  def one = 1
+  def two = 2
+  private def hid = 3
+end
+$late = Late
+p own

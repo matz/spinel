@@ -91,8 +91,7 @@ writes that line in a fixed form, and Fluxpinel can read it.
 
 ## Not decided
 
-- Which methods of Bundler Fluxpinel has. The `config/application.rb` of
-  a Rails application calls `Bundler.require`.
+- Which other methods of Bundler Fluxpinel has.
 - Whether Fluxpinel reads `BUNDLE_PATH` and `.bundle/config`.
 - How a binary gets the versions of the lock. The first candidate is that
   `xpin compile` reads the lock at build time.

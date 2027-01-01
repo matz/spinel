@@ -1,0 +1,17 @@
+Same [1, nil]
+Same [1, 15]
+Yielding [:y, 8]
+Same [2, 30]
+Yielding [:y, 6]
+Same [1, [11, 2]]
+1
+Yielding [:y, [2, 2]]
+1
+Base [3, 10]
+Base [2, [11, 3]]
+Child [1, 8]
+Child [1, 9]
+Other [:other, 1]
+Other [:other, 1]
+Always [2, 9]
+Always [2, 10]

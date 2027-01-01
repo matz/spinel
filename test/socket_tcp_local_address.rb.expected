@@ -1,0 +1,23 @@
+both: "127.0.0.1"
+a host: "127.0.0.1"
+a port: true
+no host: [true, "127.0.0.1"]
+neither: "127.0.0.1"
+a String port: "127.0.0.1"
+an Integer host: "127.0.0.1"
+the wildcard: "127.0.0.1"
+a timeout: true
+open: true
+what the server sees: true
+not ours: Errno::EADDRNOTAVAIL: Cannot assign requested address - bind(2) for "192.0.2.1" port 0
+not ours, timed: Errno::EADDRNOTAVAIL: Cannot assign requested address - bind(2) for "192.0.2.1" port 1234
+no such name: Socket::ResolutionError
+a Float: TypeError: no implicit conversion of Float into String
+Address already in use - bind(2) for "127.0.0.1" port PORT
+Connection refused - connect(2) for "127.0.0.1" port PORT
+Cannot assign requested address - bind(2) for "192.0.2.1" port 0
+Connection refused - connect(2) for "127.0.0.1" port PORT
+evaluated "127.0.0.1"
+evaluated "127.0.0.1"
+evaluated 0
+"127.0.0.1"

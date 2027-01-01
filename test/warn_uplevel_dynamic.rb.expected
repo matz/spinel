@@ -1,0 +1,34 @@
+test/warn_uplevel_dynamic.rb:6: warning: call 0
+test/warn_uplevel_dynamic.rb:8: warning: call 1
+test/warn_uplevel_dynamic.rb:9: warning: call 2
+test/warn_uplevel_dynamic.rb:14: warning: call 3
+warning: call 4
+warning: top-level 1
+test/warn_uplevel_dynamic.rb:19: warning: top-level zero
+test/warn_uplevel_dynamic.rb:25: warning: default
+test/warn_uplevel_dynamic.rb:28: warning: two
+test/warn_uplevel_dynamic.rb:31: warning: each 1
+test/warn_uplevel_dynamic.rb:31: warning: each 2
+test/warn_uplevel_dynamic.rb:33: warning: each 3
+test/warn_uplevel_dynamic.rb:37: warning: each 4
+warning: each 5
+test/warn_uplevel_dynamic.rb:42: warning: nested 1
+test/warn_uplevel_dynamic.rb:42: warning: nested 1
+test/warn_uplevel_dynamic.rb:41: warning: nested 3
+test/warn_uplevel_dynamic.rb:41: warning: nested 3
+test/warn_uplevel_dynamic.rb:45: warning: nested 5
+test/warn_uplevel_dynamic.rb:45: warning: nested 5
+test/warn_uplevel_dynamic.rb:49: warning: nested 6
+test/warn_uplevel_dynamic.rb:49: warning: nested 6
+test/warn_uplevel_dynamic.rb:52: warning: for 1
+test/warn_uplevel_dynamic.rb:52: warning: for 2
+test/warn_uplevel_dynamic.rb:56: warning: for 3
+test/warn_uplevel_dynamic.rb:60: warning: for 4
+warning: for 5
+test/warn_uplevel_dynamic.rb:72: warning: old is deprecated
+test/warn_uplevel_dynamic.rb:72: warning: old is deprecated
+test/warn_uplevel_dynamic.rb:80: warning: old is deprecated
+nil level
+test/warn_uplevel_dynamic.rb:91: warning: float level
+string: TypeError: no implicit conversion of String into Integer
+negative: ArgumentError: negative level (-1)

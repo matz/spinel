@@ -680,7 +680,8 @@ static int lazy_pipe_collect_ops(LazyPipeCtx *P, int recv) {
     }
     if (!matched) {
       int blk = nt_ref(nt, cur, "block");
-      if (blk < 0 || P->nops >= 16) return 0;
+      /* (a block handed on that desugar_reduce_proc_arg left has no body to splice) */
+      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || P->nops >= 16) return 0;
       int bs = -1;
       for (int i = 0; LAZY_BLOCK_STAGE[i].nm; i++)
         if (sp_streq(nm, LAZY_BLOCK_STAGE[i].nm) &&
@@ -1195,12 +1196,17 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
   snprintf(P->source_pair, sizeof P->source_pair, "_t%d", ++g_tmp);
   /* Predicates and the terminal use the same projected Array. Keep
      spread separately so a later bind observes any changes to it. A
-     zero-value yield projects to nil and binds as one argument here. */
+     zero-value yield projects to nil and binds as one argument here, but
+     for the block of an any? and its like (desugar_boxed_lazy_search),
+     which binds none. */
+  const LazyOp *first = P->nops ? &P->ops[P->nops - 1] : NULL;
+  int none = first && first->block >= 0 && nt_int(P->nt, first->block, "lazy_quant", 0);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "int %s = sp_yielded_packed(_t%d->yields_pair, %s) && "
-                    "!sp_poly_is_empty_step(%s) ? SP_PAIR_EACH : 0;\n",
-             P->source_pair, P->tenum, P->vbuf, P->vbuf);
+  buf_printf(g_pre, "int %s = !sp_yielded_packed(_t%d->yields_pair, %s) ? 0 : "
+                    "sp_poly_is_empty_step(%s) ? %s : SP_PAIR_EACH;\n",
+             P->source_pair, P->tenum, P->vbuf, P->vbuf, none ? "SP_PAIR_PACKED" : "0");
   emit_indent(g_pre, g_indent + 1);
+  if (none) buf_printf(g_pre, "if (%s != SP_PAIR_PACKED) ", P->source_pair);
   buf_printf(g_pre, "%s = sp_enum_step_item(_t%d->yields_pair, %s);\n", P->vbuf, P->tenum, P->vbuf);
   return P->source_pair;
 }

@@ -7999,6 +7999,41 @@ static int enum_walk_row(const char *nm) {
   for (int i = 0; nm && enum_walk_rows[i].name; i++) if (sp_streq(nm, enum_walk_rows[i].name)) return i;
   return -1;
 }
+/* The name a send of literal names calls in the end (`send(:send, :map)` is
+   a call of map), with *an the arguments left for it; NULL for another call */
+static const char *enum_send_name(const NodeTable *nt, int id, int *an) {
+  const char *nm = nt_str(nt, id, "name");
+  int ac = 0, at = 0; const int *av = call_args(nt, id, &ac);
+  while (nm && is_send_family(nm)) {
+    if (at >= ac) return NULL;
+    nm = an_literal_name(nt, av[at++]);
+  }
+  *an = ac - at;
+  return at ? nm : NULL;
+}
+/* The calls of `nm` the scans below read: the written ones, then the sends of
+   it by a literal name, which become calls of it only after the helpers are
+   made (desugar_implicit_send, desugar_public_send_recv). The one after `id`,
+   or the first for -1, with *an its argument count; -1 past the last */
+static int enum_call_next(Compiler *c, const char *nm, int id, int *an) {
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  int k = -1;
+  if (id >= 0) {
+    const char *was = nt_str(c->nt, id, "name");
+    for (int i = 0; i < 3; i++) if (was && sp_streq(was, sends[i])) k = i;
+    id = an_calls_named_next(id);
+  }
+  else id = an_calls_named_first(c, nm);
+  for (;;) {
+    for (; id >= 0; id = an_calls_named_next(id)) {
+      if (k < 0) { call_args(c->nt, id, an); return id; }
+      const char *to = enum_send_name(c->nt, id, an);
+      if (to && sp_streq(to, nm)) return id;
+    }
+    if (++k >= 3) return -1;
+    id = an_calls_named_first(c, sends[k]);
+  }
+}
 /* The helpers the walks of the methods the program calls are bound through,
    a bit per ES_* kind, for a class whose #each yields several values: of a
    call with a block, or of one whose definition walks without one too */
@@ -8008,7 +8043,8 @@ static unsigned enum_walk_wanted(Compiler *c) {
   for (int i = 0; enum_walk_rows[i].name; i++) {
     unsigned bit = 1u << (enum_walk_rows[i].takes == EW_ONE ? ES_EACH_ONE : ES_EACH_RAW);
     int any = str_in(enum_walk_rows[i].name, blockless);
-    for (int id = an_calls_named_first(c, enum_walk_rows[i].name); id >= 0 && !(want & bit); id = an_calls_named_next(id))
+    int an = 0;
+    for (int id = -1; !(want & bit) && (id = enum_call_next(c, enum_walk_rows[i].name, id, &an)) >= 0; )
       if (any || nt_ref(c->nt, id, "block") >= 0) want |= bit;
   }
   return want;
@@ -8038,8 +8074,7 @@ static int enum_each_args_wanted(Compiler *c, unsigned *fwd) {
   int any = 0;
   *fwd = 0;
   for (int i = 0; enum_each_args_names[i]; i++)
-    for (int id = an_calls_named_first(c, enum_each_args_names[i]); id >= 0; id = an_calls_named_next(id)) {
-      int an = 0; call_args(c->nt, id, &an);
+    for (int id = -1, an = 0; (id = enum_call_next(c, enum_each_args_names[i], id, &an)) >= 0; ) {
       if (an == 0) continue;
       any = 1;
       int blk = nt_ref(c->nt, id, "block"), kind = enum_each_args_stream_kind(enum_each_args_names[i]);
@@ -8054,9 +8089,8 @@ static unsigned enum_stream_wanted(Compiler *c) {
   for (int i = 0; enum_stream_rows[i].name; i++) {
     const char *nm = enum_stream_rows[i].name;
     if (i > 0 && sp_streq(nm, enum_stream_rows[i - 1].name)) continue;   /* (its calls read once) */
-    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+    for (int id = -1, an = 0; (id = enum_call_next(c, nm, id, &an)) >= 0; ) {
       int blk = nt_ref(c->nt, id, "block");
-      int an = 0; call_args(c->nt, id, &an);
       int kind = enum_stream_kind(nm, an, blk >= 0);
       if (kind < 0 || (!enum_stream_asks(kind) &&
                        (blk < 0 || (nt_kind(c->nt, blk) != NK_BlockNode && nt_kind(c->nt, blk) != NK_BlockArgumentNode)))) continue;
@@ -19146,6 +19180,10 @@ static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
   if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) return 1;
   /* (the walk of builtins/enumerable.rb takes self for its receiver) */
   if (enum_stream_builtin_walk(c, id, ocid)) return demr_attach_self_recv(c, nt, id);
+  /* (a walk that answers its receiver takes self for it, and the redirect below keeps it for the call's value) */
+  if (!esup && nt_ref(nt, id, "block") >= 0 &&
+      (is_each_window(nm) || str_in(qn, (const char *const[]){ "each_with_index", "each_entry", "reverse_each", NULL })))
+    return demr_attach_self_recv(c, nt, id);
   /* (the walk runs after the operands, as for an explicit receiver) */
   if (enum_operands_run_or_change(c, id) && (id = enum_super_hold_operands(c, id)) < 0) return 0;
   int selfn = nt_new_node(nt, "SelfNode");
@@ -40261,6 +40299,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
   FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
   FP_MUT(undo_enum_direct_calls, ANPF_NONE),  /* __enum_m(x, a) { } -> x.m(a) { }, x boxed since */
+  FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self, ahead of the pass that gives an Enumerable call its self */
   FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
   FP_TREE(give_native_self_calls_a_receiver),  /* native class: implicit self -> self.m */
   FP_TREE(give_exception_self_calls_a_receiver),  /* exception class: message on implicit self -> self.message */
@@ -40318,7 +40357,6 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_open_block_ensure, ANPF_NONE),  /* File.open { } / Dir.open { } close on every exit */
   FP_MUT(desugar_dir_surface, ANPF_NONE),  /* Dir.foreach{} -> entries.each{}, chdir{} splice, ... */           /* C.class_eval { v } -> (->(){v}).call */
   FP_MUT(desugar_enumerable_chain, ANPF_NONE),  /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
-  FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self */
   FP_MUT(desugar_public_send_recv, ANPF_NONE),  /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
   FP_MUT(desugar_send_block_top_def, ANPF_NONE),  /* o.send(:top, a) { } -> (o; top(a) { }) */
   FP_MUT(desugar_record_value_aliases, ANPF_NONE),

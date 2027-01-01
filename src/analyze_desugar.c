@@ -14299,6 +14299,14 @@ static int public_send_kernel_self(Compiler *c, int id, const char *name) {
   return cb >= 0 && cb < c->nclasses && c->classes[cb].name && sp_streq(c->classes[cb].name, "Kernel");
 }
 
+/* Whether self at `id` is an instance of a blank slate without Kernel, whose
+   only send is BasicObject's __send__ */
+static int self_lacks_kernel(Compiler *c, int id) {
+  const Scope *sc = comp_scope_of(c, id);
+  return sc && sc->class_id >= 0 && !sc->is_cmethod && class_is_blank_slate(c, sc->class_id) &&
+         !elab_class_includes_kernel(c, sc->class_id);
+}
+
 int desugar_implicit_send(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -14311,6 +14319,7 @@ int desugar_implicit_send(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_send_family(nm)) continue;
     if (send_family_user_answers(c, id, -1, nm)) continue;   /* the class's own send */
+    if (!sp_streq(nm, "__send__") && self_lacks_kernel(c, id)) continue;   /* (a NoMethodError, see desugar_public_send_recv) */
     int args = nt_ref(nt, id, "arguments");
     if (args < 0) continue;
     int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
@@ -14320,7 +14329,9 @@ int desugar_implicit_send(Compiler *c) {
     if (a0k == NK_SymbolNode) mname = nt_str(nt, argv[0], "value");
     else if (a0k == NK_StringNode) mname = nt_str(nt, argv[0], "content");
     if (!mname || !*mname) continue;                      /* non-literal name: leave it */
-    if (is_send_family(mname)) continue;          /* don't re-trigger next pass */
+    /* (`send(:send, :m)`: the call this leaves is a send again, taken next) */
+    int m_is_send = is_send_family(mname);
+    if (m_is_send && argc < 2) continue;
     int nrest = argc - 1;
     if (nrest > 64) continue;                             /* absurd arity: leave it */
     int rest[64];
@@ -14336,12 +14347,18 @@ int desugar_implicit_send(Compiler *c) {
     nt_node_set_arr(nt, newargs, "arguments", rest, nrest);
     nt_node_set_str(nt, id, "name", namebuf);              /* retarget the call */
     nt_node_set_ref(nt, id, "arguments", newargs);         /* drop the name arg */
-    if (vis_enf) {
+    /* a detect that took find's copy is a call of find, by the name it was written with (desugar_public_send_recv) */
+    { const LowerRow *al = nt_int(nt, id, "enum_copy", -1) >= 0 ? lower_row_named(LR_ENUM_NAME, namebuf) : NULL;
+      if (al) { nt_node_set_str(nt, id, "orig_name", namebuf); nt_node_set_str(nt, id, "name", al->target); } }
+    enum_send_copy_take(nt, id);
+    /* (a send's name keeps the check where the class's own method answers it: that one may be private) */
+    if (vis_enf && (!m_is_send || send_family_user_answers(c, id, -1, namebuf))) {
+      nt_set_send_blind(nt, id, 0);   /* (send(:public_send, :m) reaches a public m alone) */
       nt_set_vis_enforce(nt, id, 1);
       nt_set_ignore_visibility(nt, id, 0);
       if (public_send_kernel_self(c, id, namebuf)) nt_set_kernel_fn_call(nt, id);
     }
-    else nt_set_send_blind(nt, id, 1);   /* see desugar_public_send_recv */
+    else if (!vis_enf) nt_set_send_blind(nt, id, 1);   /* see desugar_public_send_recv */
     /* a writer's name with its one value (`send :id=, v`) is `self.id = v`: a
        receiverless call of it reaches a def's writer and not an attr_writer's
        (another count keeps the call, whose ArgumentError is CRuby's) */
@@ -14353,6 +14370,7 @@ int desugar_implicit_send(Compiler *c) {
     /* (a builtin subclass's maker, `Row.send(:new, 1)`: as the written call was, by the pass that ran before) */
     an_rewrite_sent_subclass_new(c, id);
     changed = 1;
+    if (m_is_send) q--;   /* (an argument fewer each time) */
   }
   free(calls);
   return changed;
@@ -44960,11 +44978,15 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        (desugar_public_send_recv), after this pass: give it its copy under
        the name it will have, or the retargeted call found no definition and
        raised NoMethodError for an Array's own tally */
-    if (cn0 && (is_send_family(cn0)) &&
-        nt_ref(nt, cn0_call, "receiver") >= 0) {
+    /* (and one with no receiver, `__send__(:partition) { }` in a class with an #each: it gets its self there) */
+    /* (`send(:send, :tally)`: by the last name) */
+    if (cn0 && is_send_family(cn0)) {
       int sac; const int *sav = nt_call_args(nt, cn0_call, &sac);
-      if (sac >= 1 && nt_kind(nt, sav[0]) == NK_SymbolNode && nt_str(nt, sav[0], "value")) {
-        cn0 = nt_str(nt, sav[0], "value");
+      for (int k = 0; k < sac && is_send_family(cn0); k++) {
+        NodeKind sk = nt_kind(nt, sav[k]);
+        const char *sent = sk == NK_SymbolNode || sk == NK_StringNode ? sym_or_str_literal(nt, sav[k]) : NULL;
+        if (!sent) break;
+        cn0 = sent;
         send_site = 1;
       }
     }

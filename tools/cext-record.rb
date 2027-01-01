@@ -349,21 +349,26 @@ module CextRecord
       (args.length == 1 || args[1].length == 1 && args[1][0].match?(/\A[0-9]+\z/))
   end
 
-  # The variable tokens[..last] ends with, `id`, `s->id` or either in parentheses (RUBY_CONST_ID's `(id) = `), or nil.
-  # Any other target in parentheses (`_Generic(0, int: id, default: n) = `) may be each variable it names: these go to open
+  # The variable tokens[..last] ends with, `id`, `s->id` or either in parentheses (RUBY_CONST_ID's `(id) = `,
+  # `ID (id) = `), past a declaration's attributes (`ID id __attribute__((unused)) = `), or nil. Any other target in
+  # parentheses (`_Generic(0, int: id, default: n) = `) may be each variable it names: these go to open
   def assigned_name(tokens, last, open)
-    return tokens[last] =~ /\A[A-Za-z_]/ ? tokens[last] : nil unless last > 0 && tokens[last] == ")"
-    first = last; depth = 0
-    first.downto(0) do |i|
-      depth += {")" => 1, "(" => -1}.fetch(tokens[i], 0)
-      first = i
-      break if depth == 0
+    while last > 0 && tokens[last] == ")"
+      first = last; depth = 0
+      last.downto(0) do |i|
+        depth += {")" => 1, "(" => -1}.fetch(tokens[i], 0)
+        first = i
+        break if depth == 0
+      end
+      unless first > 0 && %w[__attribute__ __attribute __asm__ __asm asm].include?(tokens[first-1])
+        inner = tokens[first..last].reject { |t| ["(", ")"].include?(t) }
+        return inner.last if inner.length.odd? && inner.each_with_index.all? { |t, i| i.odd? ? t == "." : t =~ /\A[A-Za-z_]/ }
+        open.concat(inner.grep(/\A[A-Za-z_]/))
+        return nil
+      end
+      last = first - 2
     end
-    inner = tokens[first..last].reject { |t| ["(", ")"].include?(t) }
-    plain = inner.length.odd? && inner.each_with_index.all? { |t, i| i.odd? ? t == "." : t =~ /\A[A-Za-z_]/ }
-    return inner.last if plain && (first == 0 || tokens[first-1] !~ /\A[A-Za-z_]/)
-    open.concat(inner.grep(/\A[A-Za-z_]/))
-    nil
+    last >= 0 && tokens[last] =~ /\A[A-Za-z_]/ ? tokens[last] : nil
   end
 
   # The expression an assignment at tokens[start] gives, to the `;`, `,` or `)` that ends it

@@ -68,6 +68,8 @@ check(stub_ids.('static ID a, b = 0; void f(VALUE o, const ID c) { a = rb_intern
   'id = rb_intern("@x"); VALUE g(VALUE o, ID (id)) { return rb_ivar_get(o, id); }' => [%w[id], %w[id], %w[id o]],
   'id = rb_intern("@x"); _Generic(0, int: id, default: d) = rb_intern(p); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[d id]],
   'id = rb_intern("@x"); *(n ? &a : &b) = c; (*d) = 0; if (o && id) g(id + +1, id - -n, o && &s);' => [[], %w[id], %w[a b d n s]],
+  'ID (id) = rb_intern("@x"); ID ((a)) = rb_intern(p); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[a]],
+  'ID id __attribute__((unused)) = rb_intern(p); ID a __asm__("a") __attribute__((unused)) = rb_intern("@x"); rb_ivar_get(o, id);' => [%w[id], %w[a], %w[id]],
   'id = rb_intern("@x"); if (id) { rb_ivar_get(o, id); } while (id) {} g(id);' => [%w[id], %w[id], []],
 }.each { |c, ids| check(stub_ids.("void f(void) { #{c} }") == ids, "stub IDs of #{c}: #{stub_ids.(c)}") }
 check(stub_ids.('static ID id; static char w[sizeof(id)]; void f(void) { id = rb_intern("@x"); rb_ivar_get(o, id); }') == [%w[id], %w[id], []],

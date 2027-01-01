@@ -1593,7 +1593,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      `{ private def m = 1 }`): the definition emits with its class and its
      statement form is nothing, while the expression is the name as a
      Symbol, or the Array of names, which the block answers */
-  if (nt_kind(nt, id) == NK_DefNode || attr_decl_call(c, id) || vis_decl_call(c, id)) return 1;
+  if (nt_kind(nt, id) == NK_DefNode || attr_decl_call(c, id) || vis_decl_call(c, id) || dm_decl_call(c, id)) return 1;
   /* a variable's `||=`, `&&=` or `op=` (a local's, an instance, global or
      class variable's, a constant's) or a multiple write: the statement form is
      an if over the write, whose value is void, and the block answers the
@@ -4957,6 +4957,19 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
     char box[24]; snprintf(box, sizeof box, "_t%d", ta);
     buf_puts(b, " ");
     emit_unbox_text(c, repr_as_ty(c, id), box, b);
+    buf_puts(b, "; })");
+  }
+  /* an unboxed Array receiver beside a boxed result (the enum-own arm of a
+     boxed receiver's dispatch, where the arm's receiver narrowed to an Array):
+     the iteration answers the receiver, boxed into the result's slot. Only an
+     Array: a Range's block `step` also answers its receiver, and its arm is
+     boxed around this expression already (boxing it here fed an sp_RbVal to
+     sp_box_range). */
+  else if (rr.kind != RK_BOXED && repr_of(c, id).kind == RK_BOXED &&
+           (ty_is_array(rr.as_ty) || ty_is_obj_array(rr.as_ty))) {
+    char box[24]; snprintf(box, sizeof box, "_t%d", ta);
+    buf_puts(b, " ");
+    emit_boxed_repr(c, rr, box, b);
     buf_puts(b, "; })");
   }
   else buf_printf(b, " _t%d; })", ta);

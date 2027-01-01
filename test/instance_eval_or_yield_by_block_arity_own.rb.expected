@@ -1,0 +1,16 @@
+["a"]
+["b"]
+main a
+main
+[]
+["b"]
+main c
+inheriting d
+executing e
+executing f
+main g
+true
+true
+["rebound"]
+main lexical
+[]

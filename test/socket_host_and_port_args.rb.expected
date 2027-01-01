@@ -1,0 +1,94 @@
+-- TCPServer.new
+"": "0.0.0.0"
+"<any>": "0.0.0.0"
+0: "0.0.0.0"
+2130706433: "127.0.0.1"
+"127.0.0.1": "127.0.0.1"
+port nil: true
+port "": true
+port "0": true
+one argument: true
+-- TCPSocket.new
+"": "127.0.0.1"
+"<any>": "127.0.0.1"
+2130706433: "127.0.0.1"
+port as a String: true
+with a timeout: "127.0.0.1"
+Socket.tcp: true
+-- UDPSocket
+bind "": "0.0.0.0"
+bind "<any>": "0.0.0.0"
+bind 0: "0.0.0.0"
+bind 2130706433: "127.0.0.1"
+bind nil: "127.0.0.1"
+bind to port "0": true
+bind to port nil: true
+bind to port "": true
+connect to nil: [9, "127.0.0.1"]
+connect to a String port: 9
+connect to <broadcast>: "255.255.255.255"
+send to "127.0.0.1": "x"
+send to 2130706433: "x"
+send to "": "x"
+send to nil: "x"
+Permission denied - sendto(2) for "<broadcast>" port PORT
+-- Socket.sockaddr_in
+"", 1: [1, "0.0.0.0"]
+"<any>", "2": [2, "0.0.0.0"]
+"<broadcast>", 3: [3, "255.255.255.255"]
+16909060, 4: [4, "1.2.3.4"]
+"127.0.0.1", nil: [0, "127.0.0.1"]
+"0:0:0::1", "": [0, "::1"]
+nil: true
+-- IPSocket.getaddress
+"": "0.0.0.0"
+"<any>": "0.0.0.0"
+"<broadcast>": "255.255.255.255"
+4294967295: "255.255.255.255"
+-1: "255.255.255.255"
+"1:0::2": "1::2"
+nil: Socket::ResolutionError
+-- Addrinfo
+"": [#<Addrinfo: 0.0.0.0:80 TCP ()>, #<Addrinfo: 0.0.0.0:80 UDP ()>, #<Addrinfo: 0.0.0.0 ()>]
+list: [#<Addrinfo: 0.0.0.0:80 TCP ()>]
+"<any>": [#<Addrinfo: 0.0.0.0:80 TCP (<any>)>, #<Addrinfo: 0.0.0.0:80 UDP (<any>)>, #<Addrinfo: 0.0.0.0 (<any>)>]
+list: [#<Addrinfo: 0.0.0.0:80 TCP (<any>)>]
+"<broadcast>": [#<Addrinfo: 255.255.255.255:80 TCP (<broadcast>)>, #<Addrinfo: 255.255.255.255:80 UDP (<broadcast>)>, #<Addrinfo: 255.255.255.255 (<broadcast>)>]
+list: [#<Addrinfo: 255.255.255.255:80 TCP (<broadcast>)>]
+2130706433: [#<Addrinfo: 127.0.0.1:80 TCP>, #<Addrinfo: 127.0.0.1:80 UDP>, #<Addrinfo: 127.0.0.1>]
+list: [#<Addrinfo: 127.0.0.1:80 TCP>]
+"::1": [#<Addrinfo: [::1]:80 TCP>, #<Addrinfo: [::1]:80 UDP>, #<Addrinfo: ::1>]
+list: [#<Addrinfo: [::1]:80 TCP>]
+"0:0:0:0:0:0:0:1": [#<Addrinfo: [::1]:80 TCP (0:0:0:0:0:0:0:1)>, #<Addrinfo: [::1]:80 UDP (0:0:0:0:0:0:0:1)>, #<Addrinfo: ::1 (0:0:0:0:0:0:0:1)>]
+list: [#<Addrinfo: [::1]:80 TCP (0:0:0:0:0:0:0:1)>]
+"2001:0DB8::0001": [#<Addrinfo: [2001:db8::1]:80 TCP (2001:0DB8::0001)>, #<Addrinfo: [2001:db8::1]:80 UDP (2001:0DB8::0001)>, #<Addrinfo: 2001:db8::1 (2001:0DB8::0001)>]
+list: [#<Addrinfo: [2001:db8::1]:80 TCP (2001:0DB8::0001)>]
+"2001:db8::1"
+"[2001:db8::1]:80"
+[80, "2001:db8::1"]
+nil: [true, 80]
+ip of nil: Socket::ResolutionError
+-- neither
+host 1.5: TypeError: no implicit conversion of Float into String
+host 1.5: TypeError: no implicit conversion of Float into String
+host :sym: TypeError: no implicit conversion of Symbol into String
+host :sym: TypeError: no implicit conversion of Symbol into String
+host "a\u0000b": ArgumentError: string contains null byte
+host "a\u0000b": ArgumentError: string contains null byte
+host 4294967296: RangeError: integer 4294967296 too big to convert to 'unsigned int'
+host 4294967296: RangeError: integer 4294967296 too big to convert to 'unsigned int'
+host -2147483649: RangeError: integer -2147483649 too small to convert to 'unsigned int'
+host -2147483649: RangeError: integer -2147483649 too small to convert to 'unsigned int'
+port 1.5: TypeError: no implicit conversion of Float into String
+port 1.5: TypeError: no implicit conversion of Float into String
+port :sym: TypeError: no implicit conversion of Symbol into String
+port :sym: TypeError: no implicit conversion of Symbol into String
+port "a\u0000b": ArgumentError: string contains null byte
+port "a\u0000b": ArgumentError: string contains null byte
+port "no such service": Socket::ResolutionError
+port "no such service": Socket::ResolutionError
+port -1: Socket::ResolutionError
+port -1: Socket::ResolutionError
+evaluated Name
+evaluated Integer
+"127.0.0.1"

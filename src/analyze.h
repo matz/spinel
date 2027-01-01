@@ -1564,6 +1564,9 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* The initial visibility of an inherited method before a conditional
+   override, or -1 without a proven initial visibility word. */
+int elab_initial_word_vis(Compiler *c, const ElabVersion *ev);
 /* Does another version, an undef or a removal end the version of cls's method `name` that node makes? *end is its point. */
 int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass

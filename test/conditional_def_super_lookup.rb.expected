@@ -1,0 +1,10 @@
+"undefined method 'm' for an instance of Parent"
+"super: no superclass method 'm' for an instance of Child"
+false
+false
+false
+"parent"
+"child+parent"
+true
+true
+true

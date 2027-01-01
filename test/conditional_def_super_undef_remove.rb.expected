@@ -1,0 +1,11 @@
+"parent"
+"child+parent"
+"parent"
+"child+parent"
+"undefined method 'blocked' for an instance of Parent"
+"super: no superclass method 'blocked' for an instance of Child"
+"base"
+"child+base"
+false
+true
+[]

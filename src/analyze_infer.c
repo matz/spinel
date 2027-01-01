@@ -8785,6 +8785,7 @@ static void an_open_range_sites(Compiler *c) {
   const int *ids = nt_nodes_of_kind(nt, NK_RangeNode, &n);
   for (int i = 0; i < n; i++) {
     if (an_range_side_written(nt, nt_ref(nt, ids[i], "left")) && an_range_side_written(nt, nt_ref(nt, ids[i], "right"))) continue;
+    if (nt_int(nt, ids[i], "closed_range", 0)) continue;   /* (made so: desugar_zip_walk) */
     SP_VEC_ENSURE(orc->lit, orc->clit, orc->nlit + 1, 16);
     orc->lit[orc->nlit++] = ids[i];
   }

@@ -55284,6 +55284,7 @@ int desugar_zip_walk(Compiler *c) {
     nt_node_set_ref(nt, range, "left", bs_int(&b, 0));
     nt_node_set_ref(nt, range, "right", ast_paren(nt, bs_stmts(&b, end, 3)));
     nt_node_set_int(nt, range, "flags", NT_RANGE_EXCLUDE_END);
+    nt_node_set_int(nt, range, "closed_range", 1);   /* (0 and a size: no boxed size need ask it whether it ends) */
     int st[3] = { bs_write(&b, rn, r), bs_write(&b, on, o), range };
     int recv = ast_paren(nt, bs_stmts(&b, st, 3));
     int ix = bs_new(&b, "RequiredParameterNode");

@@ -3684,7 +3684,8 @@ static int lr_read_misses_nested(Compiler *c, int k, int at) {
   return lr_nested_out_of_reach(c, k, in);
 }
 /* Do class or module headers a and b name one constant: each a bare name, in the bodies of headers of the same bare
-   names out to the top level of a file, with nothing else between? */
+   names out to the top level of a file, with no more than an `if` or `unless` between (`module D; end unless
+   defined? D`)? */
 static int lr_headers_same_name(const NodeTable *nt, int a, int b) {
   const int *par = nt_parents((NodeTable *)nt);
   for (int d = 0; d < 64; d++) {
@@ -3695,7 +3696,9 @@ static int lr_headers_same_name(const NodeTable *nt, int a, int b) {
       int cp = nt_is_class_or_mod_kind(nt_kind(nt, h[i])) ? class_def_path(nt, h[i]) : -1;
       if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
       nm[i] = lr_written_name(nt, cp);
-      if (par[h[i]] < 0 || nt_kind(nt, par[h[i]]) != NK_StatementsNode || (h[i] = par[par[h[i]]]) < 0) return 0;
+      do {
+        if (par[h[i]] < 0 || nt_kind(nt, par[h[i]]) != NK_StatementsNode || (h[i] = par[par[h[i]]]) < 0) return 0;
+      } while (nt_kind(nt, h[i]) == NK_IfNode || nt_kind(nt, h[i]) == NK_UnlessNode);
       top += nt_kind(nt, h[i]) == NK_ProgramNode;
     }
     if (!nm[0] || !nm[1] || !sp_streq(nm[0], nm[1]) || top == 1) return 0;
@@ -3718,6 +3721,8 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node;
     if (scoped && lr_write_off_path(c, w, pc)) continue;
+    /* (a header whose condition never holds, `module D; end unless defined? D` after a `module D`, is nil by now) */
+    if (r->srcw[i].is_hdr && nt_kind(nt, w) == NK_NilNode) continue;
     if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
     int wk = elab_header_class(c, w, NULL, NULL);
     if (wk == one) continue;

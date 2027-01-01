@@ -241,6 +241,8 @@ struct CplanMemo {
   struct { unsigned char set, ans; } rt_plain;
   /* cplan_enum_subs_edited per-Compiler memo */
   struct { const NodeTable *nt; int n, v; unsigned ver; unsigned long edits; } enum_subs;
+  /* cplan_enum_subs_hide per-Compiler memo */
+  struct { const NodeTable *nt; int n, v; unsigned ver; unsigned long edits; } enum_hide;
   /* write_has_alias per-Compiler memo */
   struct { const NodeTable *nt; int n, v; unsigned ver; unsigned long edits; } write_alias;
   /* prog_has_hash_default_block per-Compiler memo */
@@ -360,6 +362,7 @@ static struct CplanMemo *cplan_memo(Compiler *c) {
     m->udrc.nclasses = -1;
     m->ct.nidx = -1;
     m->enum_subs.n = -1;
+    m->enum_hide.n = -1;
     m->write_alias.n = -1;
     m->hash_def_blk.n = -1;
     c->cplan_memo = m;
@@ -44798,7 +44801,23 @@ static const char *enum_sub_const_name(Compiler *c, int n) {
   if (k == NK_ConstantReadNode) return nt_str(c->nt, n, "name");
   return k == NK_ConstantPathNode ? const_path_builtin_name(c, n) : NULL;
 }
-int cplan_enum_subs_edited(Compiler *c) {
+/* Does the reopened body of one of those classes or modules only add public methods: each statement a plain `def`
+   whose own body defines, aliases and undefines nothing (an `alias` may copy a private method's visibility)? */
+static int enum_sub_body_only_adds(const NodeTable *nt, int id) {
+  static const NodeKind defining[] = { NK_DefNode, NK_AliasMethodNode, NK_UndefNode, NK_SingletonClassNode };
+  int body = class_def_body(nt, id), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (body >= 0 && !st) return 0;
+  for (int k = 0; k < n; k++) {
+    int db = nt_kind(nt, st[k]) == NK_DefNode ? nt_ref(nt, st[k], "body") : -2;
+    if (db == -2 || nt_ref(nt, st[k], "receiver") >= 0 ||
+        (db >= 0 && nt_subtree_has_any_kind(nt, db, defining, (int)(sizeof defining / sizeof defining[0]))))
+      return 0;
+  }
+  return 1;
+}
+/* The scan of cplan_enum_subs_edited: does the program change those classes' or modules' methods? */
+static int enum_subs_edit_scan(Compiler *c) {
   const NodeTable *nt = c->nt;
   int probe = an_nt_in_probe();
   struct CplanMemo *cm = probe ? NULL : cplan_memo(c);
@@ -44823,6 +44842,82 @@ int cplan_enum_subs_edited(Compiler *c) {
   if (!probe) {
     cm->enum_subs.nt = nt; cm->enum_subs.n = nt->count;
     cm->enum_subs.ver = nt->version; cm->enum_subs.edits = net_edits; cm->enum_subs.v = v;
+  }
+  return v;
+}
+/* A class or module node names a class of the program's own: its constant's leaf is no builtin's name and no
+   constant the program writes, so it cannot be one of those classes under another name. */
+static int enum_sub_own_class_ref(const NodeTable *nt, const ANameHash *written, int cp) {
+  NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_ProgramNode;
+  const char *leaf = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, cp, "name") : NULL;
+  return leaf && !anh_has(written, leaf) && !is_builtin_class_name(leaf) && !is_builtin_module_name(leaf) &&
+         !sp_streq(leaf, "Enumerator") && !sp_streq(leaf, "Enumerable") && !sp_streq(leaf, "ArithmeticSequence") &&
+         !sp_streq(leaf, "Chain") && !sp_streq(leaf, "Product");
+}
+/* The scan of cplan_enum_subs_hide: where the program changes those methods, may it also take one away or hide
+   it, or change how respond_to? answers? This does not look for those classes by name. Any class or module body
+   whose class may be one of them (all but the program's own classes) with more than plain defs, any call that may
+   hide a method (undef_method, private, include, alias_method, eval, send, ...) on another receiver, and a program
+   respond_to? or respond_to_missing? count. */
+static int enum_subs_hide_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (!cplan_enum_subs_edited(c)) return 0;
+  if (an_prog_own_touches_method(c, "respond_to?") || an_prog_own_touches_method(c, "respond_to_missing?")) return 1;
+  static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                     NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
+  static const NodeKind path_writes[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                          NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+  ANameHash written; memset(&written, 0, sizeof written);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *wn = NULL;
+    for (size_t i = 0; i < sizeof writes / sizeof writes[0]; i++) if (k == writes[i]) wn = nt_str(nt, id, "name");
+    for (size_t i = 0; i < sizeof path_writes / sizeof path_writes[0]; i++)
+      if (k == path_writes[i]) { int t = nt_ref(nt, id, "target"); wn = t >= 0 ? nt_str(nt, t, "name") : NULL; }
+    if (k == NK_ConstantPathTargetNode) wn = nt_str(nt, id, "name");
+    if (wn && !anh_has(&written, wn)) anh_add(&written, wn);
+  }
+  int v = 0;
+  const int *par = nt_parents_pin(nt);
+  for (int id = 0; id < nt->count && !v; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    if (k == NK_ClassNode || k == NK_ModuleNode)
+      v = !enum_sub_own_class_ref(nt, &written, nt_ref(nt, id, "constant_path")) && !enum_sub_body_only_adds(nt, id);
+    else if (k == NK_CallNode) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *m = nt_str(nt, id, "name");
+      if (!m) continue;
+      int hides = is_alias_method_name(m) || is_mixin_call(m) || is_method_removal_name(m) || visibility_of_name(m) ||
+                  class_method_vis_of_name(m) == BVIS_PRIVATE || is_eval_exec_family(m) || is_send_family(m);
+      /* (a receiverless one, or one on self, runs on self: as a statement of a class body, that body counts
+         already, and as one of the top level it is Object's, which comes after those classes. Anywhere else, as in
+         a block that class_eval or instance_exec runs, self may be one of them. A string eval may run anything.) */
+      if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+        int sp = par[id], owner = sp >= 0 && nt_kind(nt, sp) == NK_StatementsNode ? par[sp] : -1;
+        NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_ProgramNode;
+        int plain = owner >= 0 && (ok == NK_ProgramNode || ok == NK_ClassNode || ok == NK_ModuleNode);
+        v = is_eval_exec_family(m) || is_kernel_eval_name(m) || (hides && !plain);
+      } else v = hides && !(nt_is_const_ref_kind(nt_kind(nt, r)) && enum_sub_own_class_ref(nt, &written, r));
+    }
+  }
+  nt_parents_unpin(nt);
+  anh_free(&written);
+  return v;
+}
+int cplan_enum_subs_edited(Compiler *c) { return enum_subs_edit_scan(c); }
+int cplan_enum_subs_hide(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int probe = an_nt_in_probe();
+  struct CplanMemo *cm = probe ? NULL : cplan_memo(c);
+  unsigned long net_edits = an_nt_net_edits(nt);
+  if (!probe && cm->enum_hide.nt == nt && cm->enum_hide.n == nt->count &&
+      cm->enum_hide.ver == nt->version && cm->enum_hide.edits == net_edits)
+    return cm->enum_hide.v;
+  int v = enum_subs_hide_scan(c);
+  if (!probe) {
+    cm->enum_hide.nt = nt; cm->enum_hide.n = nt->count;
+    cm->enum_hide.ver = nt->version; cm->enum_hide.edits = net_edits; cm->enum_hide.v = v;
   }
   return v;
 }

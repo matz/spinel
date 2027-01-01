@@ -21764,7 +21764,9 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       }
       Buf rcn;
       int ccn = hold_recv_open(c, recv, TY_POLY, b, &rcn);
-      int counted = repr_of(c, argv[0]).as_ty == TY_INT;
+      /* (an Integer that may be nil, a parameter's `n = nil`, is no count then) */
+      Repr count = repr_of(c, argv[0]);
+      int counted = count.as_ty == TY_INT && count.kind != RK_OPT;
       buf_printf(b, "sp_poly_cycle_%s(%s, ", counted ? "n" : "arg", rcn.p);
       if (counted) emit_int_expr(c, argv[0], b);
       else emit_boxed(c, argv[0], b);

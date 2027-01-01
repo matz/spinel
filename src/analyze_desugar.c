@@ -14493,6 +14493,11 @@ int desugar_implicit_send(Compiler *c) {
     /* (a builtin subclass's maker, `Row.send(:new, 1)`: as the written call was, by the pass that ran before) */
     an_rewrite_sent_subclass_new(c, id);
     if (nt_ref(nt, id, "receiver") >= 0) expand_static_splat_args(c, id, id + 1);
+    /* `send(:Integer, *a, **k)`: the list spread by its length, as the written call's is, for desugar_conv_keywords */
+    else if (!vis_enf && conv_block_unused(c, id) &&
+             (sp_streq(namebuf, "Integer") || sp_streq(namebuf, "Float") || sp_streq(namebuf, "Rational") || sp_streq(namebuf, "Complex")) &&
+             nt_argv_has_splat(nt, rest, nrest))
+      expand_static_splat_args(c, id, id + 1);
     changed = 1;
     if (m_is_send) q--;   /* (an argument fewer each time) */
   }

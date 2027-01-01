@@ -9448,6 +9448,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT)) &&
                             !((rt == TY_PROC || rt == TY_CURRY) && comp_proc_method_redefined(c, name) &&
                               !comp_proc_call_runs_itself(c, id, name));
+        /* (nor past an undef on the receiver's class below Object) */
+        if (!planned && ty_is_object(rt) && cplan_undef_stops_object(c, id, ty_object_class(rt), name)) builtin_first = 1;
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (!planned && oc_mi3 >= 0 && root_guard_marked(c, name)) {
           if (g_arm.root_split == id + 1) oc_mi3 = -1;

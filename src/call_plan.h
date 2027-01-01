@@ -2200,6 +2200,7 @@ typedef enum {
   PA_NATIVE,      /* a native class's C binding */
   PA_ARITY,       /* the call's count is refused: ArgumentError */
   PA_UNFIT,       /* a declared parameter cannot hold the argument: TypeError */
+  PA_UNDEF,       /* an undef below Object stops the lookup ahead of Object's method: NoMethodError */
   PA_VIS,         /* the target's visibility refuses the explicit receiver: NoMethodError */
   PA_SYNTH_ENUM,  /* a Struct's synthesized each/each_pair: an Enumerator */
   PA_STRUCT_SET,  /* a Struct's builtin member write */
@@ -2798,6 +2799,13 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
    such def, or the record cannot tell. The question of the reflection readers
    (respond_to?). */
 int cplan_top_def_vis(Compiler *c, int call, const char *name);
+/* Does cls, a class of the program's, or one above it below Object have an undef of name in the record? Object's
+   method of the name, or the top level's, is then no answer past the plan's own: call_target has told whether it
+   is live at the call. */
+int cplan_undef_below_object(Compiler *c, int cls, const char *name);
+/* ...so does call id, on self or a receiver of class cls, find no method of Object's? Not one pinned to a version, which
+   a version entry calls once the run has told the undef is not yet there. */
+int cplan_undef_stops_object(Compiler *c, int id, int cls, const char *name);
 /* Is main's def `name`, Object's private method, closed to call `call`: a call with an
    explicit receiver that is not self, which reaches no private method, where the record
    has the def private at it, or where every version of its history is private, run or

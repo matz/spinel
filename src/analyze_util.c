@@ -8780,6 +8780,9 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
      the top-level defs: the receiver class's method first) */
   else if (mi < 0 && (iec = ie_class_of(c, id)) >= 0) mi = call_target(c, id, iec, name, 0, NULL);
   else if (mi >= 0 && c->scopes[mi].class_id >= 0 && ie_rebound_node(c, id)) mi = -1;
+  /* (an undef on the chain of self's class below Object: call_target has asked the top level's and Object's with it) */
+  int uk = iec >= 0 ? iec : self && !self->is_cmethod ? self->class_id : -1;
+  if (mi < 0 && uk >= 0 && cplan_undef_stops_object(c, id, uk, name)) return -1;
   if (mi < 0) {
     MethodLookup tl = { .def_class = -1 };
     mi = call_target(c, id, -1, name, CT_TOP, &tl);

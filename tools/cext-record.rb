@@ -349,10 +349,21 @@ module CextRecord
       (args.length == 1 || args[1].length == 1 && args[1][0].match?(/\A[0-9]+\z/))
   end
 
-  # The variable tokens[..last] ends with, `id`, `s->id` or either in parentheses (RUBY_CONST_ID's `(id) = `), or nil
-  def assigned_name(tokens, last)
-    last -= 1 while last >= 0 && tokens[last] == ")"
-    last >= 0 && tokens[last] =~ /\A[A-Za-z_]/ ? tokens[last] : nil
+  # The variable tokens[..last] ends with, `id`, `s->id` or either in parentheses (RUBY_CONST_ID's `(id) = `), or nil.
+  # Any other target in parentheses (`_Generic(0, int: id, default: n) = `) may be each variable it names: these go to open
+  def assigned_name(tokens, last, open)
+    return tokens[last] =~ /\A[A-Za-z_]/ ? tokens[last] : nil unless last > 0 && tokens[last] == ")"
+    first = last; depth = 0
+    first.downto(0) do |i|
+      depth += {")" => 1, "(" => -1}.fetch(tokens[i], 0)
+      first = i
+      break if depth == 0
+    end
+    inner = tokens[first..last].reject { |t| ["(", ")"].include?(t) }
+    plain = inner.length.odd? && inner.each_with_index.all? { |t, i| i.odd? ? t == "." : t =~ /\A[A-Za-z_]/ }
+    return inner.last if plain && (first == 0 || tokens[first-1] !~ /\A[A-Za-z_]/)
+    open.concat(inner.grep(/\A[A-Za-z_]/))
+    nil
   end
 
   # The expression an assignment at tokens[start] gives, to the `;`, `,` or `)` that ends it
@@ -371,7 +382,7 @@ module CextRecord
   # [assigned, passed or declared as a parameter anything else]]. An ivar or a constant is reached through the stub of its literal name.
   # A struct's member is any other expression: a copy or an initializer of the struct assigns it without its name.
   def stub_ids(text)
-    tokens = source_only(text).scan(TOKEN)
+    tokens = source_only(text).scan(/&&|\+\+|--|->|#{TOKEN}/).map { |t| t == "->" ? "." : t }
     used = []; literal = []; open = []
     identifier = /\A[A-Za-z_]/
     tokens.each_with_index do |t, i|
@@ -382,14 +393,14 @@ module CextRecord
       elsif t == "&"
         i += 1 while tokens[i+1] == "("
         open << tokens[i+1] if tokens[i+1] =~ identifier
-      elsif t == "=" && i > 0 && tokens[i+1] != "=" && (name = assigned_name(tokens, i-1))
+      elsif t == "=" && i > 0 && tokens[i+1] != "=" && (name = assigned_name(tokens, i-1, open))
         value = assigned_value(tokens, i+1)
         next if value == ["0"]
         (literal_id?(value) ? literal : open) << name
       elsif t == "=" && i > 1 && (%w[+ - * / % & | ^].include?(tokens[i-1]) || %w[<< >>].include?(tokens[i-2, 2].join))
-        name = assigned_name(tokens, i - (%w[< >].include?(tokens[i-1]) ? 3 : 2)) and open << name
-      elsif %w[+ -].include?(t) && tokens[i+1] == t
-        open.concat([i > 0 ? assigned_name(tokens, i-1) : nil, tokens[i+2..].find { |n| n != "(" }].grep(identifier))
+        name = assigned_name(tokens, i - (%w[< >].include?(tokens[i-1]) ? 3 : 2), open) and open << name
+      elsif %w[++ --].include?(t)
+        open.concat([i > 0 ? assigned_name(tokens, i-1, open) : nil, tokens[i+1..].find { |n| n != "(" }].grep(identifier))
       end
     end
     [used.uniq, literal.uniq, (open + parameter_names(tokens)).uniq]
@@ -397,7 +408,7 @@ module CextRecord
 
   # Every name a parameter list may declare, which holds what a caller gives, however the list is spelled: outside a
   # body each one in parentheses (`f(ID id __attribute__((unused)))`, `f(ID (id))`, `f(id) ID id;`), and in a body
-  # those of a `(...) {` that no statement heads, a nested function's or a block's
+  # those of a `(...) {` that no statement heads, a nested function's or a block's. A `sizeof(id)` declares nothing
   def parameter_names(tokens)
     names = []; groups = []; braces = 0; last = nil
     tokens.each_with_index do |t, i|
@@ -410,7 +421,7 @@ module CextRecord
         end
         braces += 1
       when "}" then braces -= 1 if braces > 0
-      when /\A[A-Za-z_]/ then names << t if braces == 0 && !groups.empty?
+      when /\A[A-Za-z_]/ then names << t if braces == 0 && !groups.empty? && !%w[sizeof _Alignof __alignof__].include?(tokens[groups.last-1])
       end
     end
     names

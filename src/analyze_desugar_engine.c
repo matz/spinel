@@ -1563,6 +1563,79 @@ int desugar_core_remove_method(Compiler *c) {
   return changed;
 }
 
+/* ---- a splat of a Hash where the program writes Hash#to_a ----
+ *
+ * `[*h]`, `f(*h)` and `Array(h)` ask the Hash its to_a; the runtime's conversion reads the pairs itself. Where the
+ * program gives Hash one of its own, the operand x is written `(t = x; Hash === t ? t.to_a || [t] : t)`. */
+static int hash_own_to_a(NodeTable *nt) {
+  const int *parent = nt_parents_pin(nt);
+  int found = 0;
+  for (int d = 0; d < nt->count && !found; d++) {
+    NodeKind k = nt_kind(nt, d);
+    int names = k == NK_DefNode ? nt_ref(nt, d, "receiver") < 0 && nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "to_a")
+                                : (k == NK_SymbolNode || k == NK_StringNode) && engine_sym_or_str(nt, d) && sp_streq(engine_sym_or_str(nt, d), "to_a");
+    if (!names) continue;
+    int p = parent[d];
+    while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_DefNode) p = parent[p];
+    int cp = p >= 0 && nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "constant_path") : -1;
+    found = cp >= 0 && nt_str(nt, cp, "name") && sp_streq(nt_str(nt, cp, "name"), "Hash");
+  }
+  nt_parents_unpin(nt);
+  return found;
+}
+/* Does node x read the rest parameter of the def or block around it: an Array as it is? */
+static int splat_reads_rest(const NodeTable *nt, const int *parent, int x) {
+  if (nt_kind(nt, x) != NK_LocalVariableReadNode) return 0;
+  for (int p = parent[x]; p >= 0; p = parent[p]) {
+    int ps = nt_ref(nt, p, "parameters");
+    if (ps >= 0 && nt_kind(nt, ps) == NK_BlockParametersNode) ps = nt_ref(nt, ps, "parameters");
+    int rest = ps >= 0 && nt_kind(nt, ps) == NK_ParametersNode ? nt_ref(nt, ps, "rest") : -1;
+    if (rest >= 0 && nt_str(nt, rest, "name") && sp_streq(nt_str(nt, rest, "name"), nt_str(nt, x, "name"))) return 1;
+    if (nt_kind(nt, p) == NK_DefNode) return 0;
+  }
+  return 0;
+}
+int desugar_hash_own_to_a_splat(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!hash_own_to_a(nt)) return 0;
+  int changed = 0, n0 = nt->count, seq = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int x = -1, ac = 0;
+    const int *parent = nt_parents_pin(nt);
+    if (k == NK_SplatNode && parent[id] >= 0) {
+      NodeKind pk = nt_kind(nt, parent[id]);
+      if (pk == NK_ArgumentsNode || pk == NK_ArrayNode || pk == NK_WhenNode) x = nt_ref(nt, id, "expression");
+    }
+    else if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Array")) {
+      const int *av = nt_call_args(nt, id, &ac);
+      if (ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode) x = av[0];
+    }
+    if (x >= 0 && (nt_kind(nt, x) == NK_ArrayNode || nt_kind(nt, x) == NK_RangeNode || splat_reads_rest(nt, parent, x))) x = -1;
+    nt_parents_unpin(nt);
+    if (x < 0) continue;
+    char t[40];
+    snprintf(t, sizeof t, "__splat_h%d", seq++);
+    int read[4];
+    for (int i = 0; i < 4; i++) read[i] = ast_lvar_read(nt, t);
+    int cond = ast_call_args(nt, ast_const_read(nt, "Hash"), "===", &read[0], 1);
+    int either = nt_new_node(nt, "OrNode");
+    nt_node_set_ref(nt, either, "left", ast_call(nt, read[1], "to_a", -1));
+    nt_node_set_ref(nt, either, "right", ast_array(nt, &read[2], 1));
+    int iff = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, iff, "predicate", cond);
+    nt_node_set_ref(nt, iff, "statements", ast_stmts(nt, &either, 1));
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &read[3], 1));
+    nt_node_set_ref(nt, iff, "subsequent", els);
+    int body[2] = { ast_lvar_write(nt, t, x), iff };
+    int par = ast_paren(nt, ast_stmts(nt, body, 2));
+    if (k == NK_SplatNode) nt_node_set_ref(nt, id, "expression", par);
+    else nt_node_set_ref(nt, id, "arguments", ast_args(nt, &par, 1));
+    changed = 1;
+  }
+  return changed;
+}
+
 int desugar_builtin_method_defined_conds(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

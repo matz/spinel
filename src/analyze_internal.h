@@ -1843,6 +1843,7 @@ int desugar_method_call_runtime_name(Compiler *c);
 int desugar_send_splat_name(Compiler *c);
 int desugar_later_undefs(Compiler *c, int cond);   /* analyze_desugar.c (cond: the bodies under a condition, else the others) */
 int desugar_builtin_method_defined_conds(Compiler *c);
+int desugar_hash_own_to_a_splat(Compiler *c);
 int desugar_core_remove_method(Compiler *c);
 int desugar_engine_branches(Compiler *c);
 int desugar_const_later_alias(Compiler *c);

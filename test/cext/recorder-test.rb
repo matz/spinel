@@ -101,7 +101,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "class name during Init" => ['rb_class2name(rb_cObject);', "rb_class2name"],
     "float conversion during Init" => ['NUM2DBL(DBL2NUM(0.5));', "NUM2DBL"],
     "number conversion during Init" => ['NUM2LONG(INT2FIX(1));', "NUM2LONG"],
-    "value type during Init" => ['TYPE(rb_cObject);', "rb_type"],
+    "unknown constant type" => ['TYPE(rb_const_get(rb_cObject, rb_intern("External")));', "rb_type"],
     "hash read during Init" => ['rb_hash_aref(rb_cObject, Qnil);', "rb_hash_aref"],
     "Ruby execution" => ['rb_funcall(rb_cObject, rb_intern("name"), 0);', "rb_funcall"],
     "invalid constant lookup" => ['rb_const_get(rb_cObject, rb_intern("lower"));', "ASCII constant names"],
@@ -231,6 +231,28 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     raise "assembly calling Ruby's C API accepted"
   rescue CextRecord::Refusal => e
     check(e.message.include?("rb_str_new") && e.message.include?("assembly"), "assembly calling Ruby's C API")
+  end
+
+  File.write(a, <<~C)
+    #include <ruby.h>
+    extern void optional_hook(void) __attribute__((weak));
+    void Init_sample(void) {
+        if (optional_hook) optional_hook();
+        rb_define_module("NoHook");
+    }
+  C
+  recorded = CextRecord.record(**options.merge(sources: [a], libs: []))
+  check(recorded["definitions"].first["path"] == "NoHook", "an absent weak hook")
+
+  if RUBY_PLATFORM.include?("darwin")
+    check(recorded["link_flags"] == ["-Wl,-U,_optional_hook"], "a missing weak hook needs a Darwin linker flag")
+  end
+  File.write(b, "extern void optional_hook(void); void call_hook(void) { optional_hook(); }\n")
+  begin
+    CextRecord.record(**options.merge(sources: [a, b], libs: []))
+    raise "a strong reference to the missing hook was accepted"
+  rescue CextRecord::Refusal => e
+    check(e.message.include?("optional_hook"), "missing required hook diagnostic")
   end
 
   # A macro-produced literal survives preprocessing; comments do not create IDs.

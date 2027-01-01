@@ -259,6 +259,7 @@ static void bind_function(const char *name, VALUE (*fn)(ANYARGS)) {
     binding->functions[next_function++] = fn;
 }
 void rb_define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity) { (void)owner;(void)arity;bind_function(name,fn); }
+void rb_define_protected_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a);rb_define_method(o,n,f,a); }
@@ -475,10 +476,7 @@ long rb_num2long(VALUE value) {
     rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",rb_class2name(rb_obj_class(value)));
 }
 int rb_num2int(VALUE value) {
-    long number=rb_num2long(value);
-    if(number>INT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'int'",number);
-    if(number<INT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'int'",number);
-    return (int)number;
+    return rb_long2int(rb_num2long(value));
 }
 /* NUM2LL: CRuby's rb_num2ll names the kind it cannot convert */
 long long rb_num2ll(VALUE value) {
@@ -1503,7 +1501,20 @@ long sp_cext_string_len(VALUE v) {
     if(sp_rbval_is_string(r))return (long)sp_str_byte_len(sp_rbval_string_bytes(r));
     return (long)string(v)->len;
 }
-VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
+/* The String keeps its encoding whatever the bytes, which are C's memory and have no header to ask */
+VALUE rb_str_cat(VALUE v,const char *s,long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    sp_String *to=string(v);
+    if(sp_String_is_immutable(to))sp_raise_frozen_str(to->data);
+    if(!len || !s) { sp_fd_sync_binary(to);return v; }
+    const int ascii=(to->len==0 || sp_fd_is_ascii7(to)) && len<=64 && sp_bytes_all_ascii7_small(s,(size_t)len);
+    if(len>INT64_MAX/2-64-to->len)rb_raise(rb_eArgError,"string size too big");
+    int64_t end=to->len+len;
+    sp_fd_append_len(to,s,len);
+    if(to->len!=end)rb_raise(rb_eNoMemError,"string allocation failed");
+    if(ascii)sp_fd_mark_ascii7(to);
+    return v;
+}
 VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
     if(!encoding)return rb_str_cat(value,bytes,len);
     sp_String *dest=string(value);
@@ -2143,15 +2154,20 @@ static sp_RbVal catch_under(sp_RbVal tag, sp_RbVal (*fn)(void *), void *p) {
     if (!sp_cext_catch_fn || !sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
     return sp_cext_catch_fn(tag, fn, p);
 }
+VALUE rb_catch_obj(VALUE tag, rb_block_call_func_t fn, VALUE data) {
+    CatchBody body = {fn, tag, data};
+    return sp_cext_value(catch_under(sp_cext_rbval(tag), catch_body, &body));
+}
 VALUE rb_catch(const char *tag, rb_block_call_func_t fn, VALUE data) {
-    VALUE symbol = ID2SYM(rb_intern(tag));
-    CatchBody body = {fn, symbol, data};
-    return sp_cext_value(catch_under(sp_cext_rbval(symbol), catch_body, &body));
+    return rb_catch_obj(ID2SYM(rb_intern(tag)), fn, data);
+}
+void rb_throw_obj(VALUE tag, VALUE value) {
+    if (!sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
+    sp_cext_throw_fn(sp_cext_rbval(tag), sp_cext_rbval(value));
+    abort();
 }
 void rb_throw(const char *tag, VALUE value) {
-    if (!sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
-    sp_cext_throw_fn(sp_box_sym((sp_sym)rb_intern(tag)), sp_cext_rbval(value));
-    abort();
+    rb_throw_obj(ID2SYM(rb_intern(tag)), value);
 }
 /* rb_block_call runs its call under a catch whose tag is the block call
  * itself, so rb_iter_break leaves the iteration as a Ruby break does: the

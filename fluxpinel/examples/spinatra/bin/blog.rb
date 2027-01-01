@@ -1,7 +1,7 @@
 # bin/blog.rb -- the main: answers each request of a file, one for each line.
 #
 #   GET /posts/7
-#   POST /posts/9 title=Nine
+#   POST /posts/9 title=Nine+%26+Ten%21
 #
 # It prints the status, the headers and the body of each answer.
 

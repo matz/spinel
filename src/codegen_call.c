@@ -20303,25 +20303,6 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
   else buf_printf(b, "), %s)", dflt);
 }
 
-/* Does subtree n of a def's body read its self itself: self, an instance
-   variable or a super, outside a nested def or class body? */
-static int body_reads_own_self(const NodeTable *nt, int n) {
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  switch (k) {
-  case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode:
-  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
-  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
-    return 1;
-  default: break;
-  }
-  if (k == NK_DefNode || nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode) return 0;
-  int ch;
-  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
-    if (body_reads_own_self(nt, ch)) return 1;
-  return 0;
-}
-
 /* A top-level def whose body reads self, run with another receiver than
    main as its self (a public one's call, a send): its lowering has only
    main's self, where CRuby's runs on the receiver. (A def that reads it
@@ -20332,7 +20313,7 @@ void refuse_top_def_on_other_self(Compiler *c, int id, const char *name) {
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || !cplan_top_name_reads_self(c, name)) return;
   int mi = call_target(c, id, -1, name, CT_TOP, NULL);
   int def = mi >= 0 ? c->scopes[mi].def_node : -1;
-  if (def < 0 || !body_reads_own_self(c->nt, nt_ref(c->nt, def, "body"))) return;
+  if (!def_reads_own_self(c->nt, def)) return;
   char msg[300];
   snprintf(msg, sizeof msg, "the top-level def '%s', which reads self, called on another receiver than main: "
            "its body runs with main as self", name);
@@ -26230,7 +26211,8 @@ static int emit_numeric_coerce_call(Compiler *c, int id, Buf *b) {
   }
 
   if (argc != 1) return 0;
-  if (!coercing_object_arg(c, argv[0]) && !numeric_coerce_boxed_op(c, name, rt, repr_as_ty(c, argv[0])) &&
+  if (!coercing_object_arg(c, argv[0]) &&
+      !((!is_cmp_op(name) || repr_of(c, id).kind == RK_BOXED) && numeric_coerce_boxed_op(c, name, rt, repr_as_ty(c, argv[0]))) &&
       !(is_cmp_op(name) && ty_is_object(repr_as_ty(c, argv[0])))) return 0;
   TyKind answers;
   const char *fn = numeric_coerce_fn(name, &answers);
@@ -26261,6 +26243,10 @@ static int emit_numeric_coerce_call(Compiler *c, int id, Buf *b) {
      nil here, so the slot takes the answer back as any boxed one */
   if (sp_streq(fn, "sp_poly_spaceship")) {
     buf_printf(&call, "sp_box_oint(%s(_t%d, _t%d))", fn, tr, to);
+    answers = TY_POLY;
+  }
+  else if (answers == TY_BOOL && rr.kind == RK_BOXED) {
+    buf_printf(&call, "sp_poly_relop_v(\"%s\", _t%d, _t%d)", name, tr, to);
     answers = TY_POLY;
   }
   else buf_printf(&call, "%s(_t%d, _t%d)", fn, tr, to);

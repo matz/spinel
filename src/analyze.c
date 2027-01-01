@@ -38163,6 +38163,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("register_ffi_decls", register_ffi_decls(c));
   AN_STEP_V("register_cext_layouts", register_cext_layouts(c));
   an_const_presence(c);
+  AN_STEP_V("rewrite_ffi_alias_calls", rewrite_ffi_alias_calls(c));   /* D = C; D.strlen(p) -> C.strlen(p) */
   /* Ordering asks an_const_read_may_raise. Even a resolved class can
      raise NameError until its header runs, so presence must be known
      before moving a block expression across its receiver or arguments. */

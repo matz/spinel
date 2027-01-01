@@ -1,0 +1,31 @@
+nil
+1
+1.0
+2.5
+0.25
+[ArgumentError, "invalid timeout: 0"]
+[ArgumentError, "invalid timeout: -1"]
+[TypeError, "no implicit conversion to float from string"]
+0.25
+nil
+3.0
+nil
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+nil
+5.0
+6.0
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+6.0
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+4.0
+5.0
+5.0
+5.0
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 1, expected 0)"

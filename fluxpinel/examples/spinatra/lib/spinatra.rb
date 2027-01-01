@@ -14,10 +14,15 @@
 #
 # This file has no socket. Blog.call takes the verb, the path and the
 # query of a request, and answers the status, the headers and the body.
+# It takes the body and the content type of the request too:
+#
+#   Blog.call("POST", "/notes", "", "{}", "application/json")
 #
 # A subclass of an app has the routes, the filters and the handlers of its
 # parents too. Its own routes and handlers come first, and the filters of
 # a parent run first.
+
+require "uri"
 
 module Spinatra
   # A route or a filter: the verb, the pattern of the path with the names
@@ -52,6 +57,46 @@ module Spinatra
       found = {}
       @keys.each_with_index { |key, i| found[key] = m[i + 1] }
       found
+    end
+  end
+
+  # The body of a request. `read` answers the text one time, as an IO
+  # does, and `rewind` makes the next `read` answer it again.
+  class Body
+    def initialize(text)
+      @text = text
+      @done = false
+    end
+
+    def read
+      return "" if @done
+      @done = true
+      @text
+    end
+
+    def rewind
+      @done = false
+      0
+    end
+  end
+
+  # the request, as a block of the app reads it with `request`
+  class Request
+    attr_reader :request_method, :path_info, :query_string, :content_type, :body
+
+    def initialize(verb, path, query, body, type)
+      @request_method = verb
+      @path_info = path
+      @query_string = query
+      @body = Body.new(body)
+      @content_type = type
+    end
+
+    def path = @path_info
+
+    # a body with the pairs of a form, which go in params
+    def form?
+      @content_type.split(";").first.to_s.strip.downcase == "application/x-www-form-urlencoded"
     end
   end
 
@@ -104,11 +149,11 @@ module Spinatra
     def self.own_missing = @@missing[self]
 
     # one request: the status, the headers and the body
-    def self.call(verb, path, query = "")
-      new(verb, path, query).answer
+    def self.call(verb, path, query = "", body = "", type = "")
+      new(verb, path, query, body, type).answer
     end
 
-    attr_reader :params, :request_verb, :request_path
+    attr_reader :params, :request, :request_verb, :request_path
 
     # the headers of the answer, after it adds those of the argument
     def headers(more = nil)
@@ -116,18 +161,17 @@ module Spinatra
       @headers
     end
 
-    def initialize(verb, path, query)
+    def initialize(verb, path, query, body, type)
+      @request = Request.new(verb, path, query, body, type)
       @request_verb = verb
       @request_path = path
       # the keys are Strings; params[:id] reads params["id"]
       @params = Hash.new { |hash, key| key.is_a?(Symbol) ? hash[key.to_s] : nil }
-      query.split("&").each do |pair|
-        key, value = pair.split("=", 2)
-        @params[key] = value.to_s unless key.nil? || key.empty?
-      end
       @status = 200
       @headers = { "content-type" => "text/html" }
       @body = ""
+      # the pairs of the query, and then those of a form in the body
+      @query_ok = read_query(query) && (!@request.form? || read_query(body))
     end
 
     def status(code = nil)
@@ -148,16 +192,11 @@ module Spinatra
       throw :halt, nil
     end
 
-    # ends the block with what the app has set, or with the arguments:
-    # a status, a body, or the two
-    def halt(first = nil, second = nil)
-      if first.is_a?(Integer)
-        @status = first
-        @body = second.to_s unless second.nil?
-      elsif !first.nil?
-        @body = first.to_s
-      end
-      throw :halt, nil
+    # Ends the block. The arguments are the answer, as the value of a
+    # block is. With no argument, the answer is what the app has set.
+    def halt(*answer)
+      throw :halt, nil if answer.empty?
+      throw :halt, answer.size == 1 ? answer.first : answer
     end
 
     # leaves the route, and the next one that matches takes the request
@@ -169,6 +208,7 @@ module Spinatra
     # The after filters run for each request, also after a handler of
     # not_found or error.
     def answer
+      return [400, @headers, "<h1>Bad Request</h1>"] unless @query_ok
       guard do
         filters(true)
         dispatch
@@ -182,10 +222,43 @@ module Spinatra
 
     private
 
-    # runs the block with halt; a String that it answers is the body
+    # Puts the pairs of the query in params, with `+` and `%21` decoded.
+    # It answers false for a key or a value that URI does not decode.
+    def read_query(query)
+      query.split("&").each do |pair|
+        key, value = pair.split("=", 2)
+        next if key.nil? || key.empty?
+        @params[URI.decode_www_form_component(key)] = URI.decode_www_form_component(value.to_s)
+      end
+      true
+    rescue ArgumentError
+      false
+    end
+
+    # runs the block with halt, and takes the value that it answers
     def invoke
-      text = catch(:halt) { yield }
-      @body = text.to_s unless text.nil?
+      take(catch(:halt) { yield })
+    end
+
+    # The value of a block. A String is the body, and an Integer is the
+    # status. An Array is the status, then the headers (not mandatory),
+    # then the body. An Array with no status is the body.
+    def take(value)
+      if value.is_a?(Integer)
+        @status = value
+      elsif value.is_a?(Array) && value.first.is_a?(Integer)
+        @status = value.first
+        headers(value[1]) if value.size == 3
+        take_body(value.last) if value.size > 1
+      else
+        take_body(value)
+      end
+    end
+
+    # the parts of an Array are the body; nil keeps the body
+    def take_body(value)
+      return if value.nil?
+      @body = value.is_a?(Array) ? value.join : value.to_s
     end
 
     # invoke, with the handlers of not_found and error

@@ -2016,7 +2016,7 @@ static void ceb_heads_free(CebHeads *h) {
    for none */
 static int ceb_path_opened(const NodeTable *nt, const CebHeads *h, int recv, int n) {
   char want[512];
-  if (!dmu_path_text(nt, recv, want, sizeof want)) return -1;
+  if (!nt_const_path_text(nt, recv, want, sizeof want, 0, NULL)) return -1;
   for (int e = ani_first(&h->by, want); e < h->by.n && sp_streq(h->by.e[e].name, want); e++)
     if (h->at[h->by.e[e].v] <= n) return nt_kind(nt, h->by.e[e].v) == NK_ModuleNode;
   return -1;
@@ -2314,7 +2314,7 @@ static int orm_opening(NodeTable *nt, const OrmHeads *h, int at, int recv, int *
            nt_ref(nt, recv, "block") < 0, bm = 0;
   if (sg) recv = nt_ref(nt, recv, "receiver");
   char path[512];
-  if (recv < 0 || !dmu_path_text(nt, recv, path, sizeof path)) return -1;
+  if (recv < 0 || !nt_const_path_text(nt, recv, path, sizeof path, 0, NULL)) return -1;
   int is_mod = anh_has(&h->mod, path) ? 1 : anh_has(&h->cls, path) ? 0 : bce_target(nt, recv, &bm) ? bm : -1;
   if (is_mod < 0) return -1;
   *body = fwd_new_node_like(nt, at, "StatementsNode");
@@ -2465,27 +2465,40 @@ int desugar_outside_removals(Compiler *c) {
  *   class S; remove_method :sum; end        -> class S; remove_method :sum; def sum(*a, &b) = super; end
  *
  * A class that defines the name takes no copy of the module's method, so a call after the removal ran the removed def.
- * The super reaches the module's. Not in a program that reads a method's owner, lists methods, captures one or hears of
- * defs, which would find the class's own (mixin_stand_in_seen), nor for a name removed at two places. */
-static int oreu_seen(const NodeTable *nt) {
-  static const char *const names[] = { "owner", "super_method", "method_added", "method", "public_method", "source_location", NULL };
+ * The super reaches the module's. Not in a program that captures a method of the name, asks whether a class has it as its
+ * own, lists the methods of a class alone or hears of defs, which would find the class's own (oreu_seen), nor for a name
+ * removed at two places of a class. */
+static int oreu_seen(const NodeTable *nt, const char *of) {
   static const NodeKind kinds[] = { NK_CallNode, NK_DefNode, NK_SymbolNode };
   for (int k = 0; k < 3; k++)
     NT_FOREACH_KIND(nt, kinds[k], id) {
       if (nt_int(nt, id, "node_bi", 0)) continue;   /* (not a builtin's own code) */
       const char *nm = nt_str(nt, id, kinds[k] == NK_SymbolNode ? "value" : "name");
-      int an = 0;
-      if (!k && is_method_defined_query(nm ? nm : "") && nt_call_args(nt, id, &an) && an == 1) continue;   /* (yes with either) */
-      if (nm && (is_method_list(nm) || is_method_defined_query(nm) || is_method_object_maker(nm) || str_in(nm, names))) return 1;
+      if (!nm) continue;
+      int list = is_method_list(nm), asks = is_method_defined_query(nm), an = 0;
+      int makes = is_method_object_maker(nm) || sp_streq(nm, "method") || sp_streq(nm, "public_method");
+      if (sp_streq(nm, "method_added")) return 1;
+      if (!list && !asks && !makes) continue;
+      if (k) return 1;
+      /* (an inherited list and a question with no `false` say yes with either; another name's is no matter) */
+      const int *av = nt_call_args(nt, id, &an);
+      if (list && !an && !sp_streq(nm, "undefined_instance_methods")) continue;
+      if (asks && an == 1) continue;
+      const char *lit = !list && an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (!lit || sp_streq(lit, of)) return 1;
     }
   return 0;
 }
-/* How many remove_method calls of the program name nm? */
-static int oreu_removals(const NodeTable *nt, const char *nm) {
+/* How many remove_method calls of the program name nm, but those that stand in the body of another class than `path`? */
+static int oreu_removals(const NodeTable *nt, const int *par, const char *path, const char *nm) {
   int hits = 0;
+  char at[512];
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int an = 0;
     const int *av = is_remove_method_name(nt_str(nt, id, "name")) ? nt_call_args(nt, id, &an) : NULL;
+    int up = an && nt_ref(nt, id, "receiver") < 0 ? par[id] : -1;
+    if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
+    if (up >= 0 && nt_kind(nt, up) == NK_ClassNode && dmu_class_path(nt, par, up, at, sizeof at) && !sp_streq(at, path)) continue;
     for (int i = 0; i < an; i++) {
       const char *a = sym_or_str_literal(nt, av[i]);
       hits += a && sp_streq(a, nm);
@@ -2539,7 +2552,7 @@ int desugar_removals_over_enumerable(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int some = 0, changed = 0, n0 = nt->count;
   NT_FOREACH_KIND(nt, NK_CallNode, id) some |= is_remove_method_name(nt_str(nt, id, "name"));
-  if (!some || cb_program_defines(nt, "remove_method", NULL) || oreu_seen(nt)) return 0;
+  if (!some || cb_program_defines(nt, "remove_method", NULL)) return 0;
   int *par = sp_xmalloc(sizeof(int) * (size_t)(n0 + 1));
   memcpy(par, comp_parent_map(c), sizeof(int) * (size_t)n0);
   for (int h = 0; h < n0; h++) {
@@ -2563,7 +2576,8 @@ int desugar_removals_over_enumerable(Compiler *c) {
       if (!is_remove_method_name(w) || sect) continue;
       for (int k = 0; k < an; k++) {
         const char *nm = sym_or_str_literal(nt, nt_call_args(nt, b[i], &an)[k]);
-        const char *mod = nm && strlen(nm) < 100 && oreu_removals(nt, nm) == 1 ? oreu_hides(nt, par, path, nm) : NULL;
+        const char *mod = nm && strlen(nm) < 100 && oreu_removals(nt, par, path, nm) == 1 ? oreu_hides(nt, par, path, nm) : NULL;
+        if (mod && oreu_seen(nt, nm)) mod = NULL;
         int d = mod ? oreu_def(c, mod, nm) : -1;
         if (d < 0) continue;
         SP_VEC_ENSURE(out, cap, no + 1, 16);
@@ -2591,7 +2605,7 @@ int desugar_removals_over_enumerable(Compiler *c) {
 static int hsp_reads_keys(const NodeTable *nt) {
   int some = 0;
   NT_FOREACH_KIND(nt, NK_HashPatternNode, p) some |= !nt_int(nt, p, "node_bi", 0);
-  if (!some || oreu_seen(nt)) return 0;
+  if (!some || oreu_seen(nt, "deconstruct_keys")) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, u) if (!nt_int(nt, u, "node_bi", 0) && sp_streq(nt_str(nt, u, "name"), "deconstruct_keys")) return 0;
   NT_FOREACH_KIND(nt, NK_SymbolNode, u) if (!nt_int(nt, u, "node_bi", 0) && sp_streq(nt_str(nt, u, "value"), "deconstruct_keys")) return 0;
   return 1;

@@ -1,0 +1,25 @@
+[0, 2, 3, 0]
+"wrong number of arguments (given 0, expected 1)"
+[1]
+FrozenError
+"missing keyword: :k"
+[:default, :body, :arg, :default, :body]
+Child
+[0, 1, 3]
+[0, 2, 3]
+RuntimeError
+"boom"
+[0, :pair]
+[0, 9, 3]
+:base
+"bound"
+:tag
+"bound"
+:step
+"bound"
+:step
+[:token, :step]
+[:token, :tag]
+:tag
+:tag
+:step

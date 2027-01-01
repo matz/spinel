@@ -1,0 +1,13 @@
+as the open file's: true
+File.stat: 3 bytes, mtime 1000000000, mode 640, file, file? true, zero? false
+File.lstat: 3 bytes, mtime 1000000000, mode 640, file, file? true, zero? false
+File#lstat: 3 bytes, mtime 1000000000, mode 640, file, file? true, zero? false
+File::Stat.new: 3 bytes, mtime 1000000000, mode 640, file, file? true, zero? false
+through a link: 3 bytes, mtime 1000000000, mode 640, file, file? true, zero? false
+changed file: 7 bytes, equal false, order -1, same times true
+deleted: 3 bytes, mtime 1000000000, mode 640, file, file? true, zero? false
+held: 3, 3, 3
+now a directory: file, directory? false, new stat directory
+birth times kept: true
+the link's own birth time: true
+link: link, symlink? true, size kept true

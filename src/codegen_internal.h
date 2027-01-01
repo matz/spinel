@@ -132,8 +132,9 @@ const char *raise_fn(const char *fn);
    code to run and always splices. (The super splice still declines past it,
    to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
-/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
-   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+/* Usual limit for ordered binding at the call site. A dispatch arm handing
+   off __callee__ must bind its defaults even past this limit. A Method call
+   with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
 #define ORDERED_BIND_MAX 64
 typedef struct {
   Buf *from;
@@ -908,6 +909,11 @@ typedef struct {
 void inline_block_ctx_save(InlineBlockCtx *s);
 void inline_block_ctx_restore(const InlineBlockCtx *s);
 void inline_block_brk_bind(int forwarded);
+/* The caller's frame around the block a `&blk` handed on, where a builtin's emitter splices it (codegen_iter.c) */
+typedef struct { int on, ytgt_cur, hid; CgEmitState cg; RenHide ren; } FwdBlockFrame;
+FwdBlockFrame fwd_block_enter(Compiler *c, int call, int blk);
+void fwd_block_leave(FwdBlockFrame *f);
+const char *fwd_block_local(Compiler *c, int call, int blk, const char *nm);
 
 void block_ret_home_leave(int block, BlockRetHome old);
 /* Name of the `&block` parameter of the method currently being inlined, so
@@ -1024,11 +1030,15 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
    type with no boxed form, a nil where `may_nil` says the subject may be
    nil). (codegen.c) */
 int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
-/* Does the `<=>` method mi call == or != in its body? Comparable#== by such a
-   `<=>` runs under the recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal
-   does; one that does not compares unguarded. */
-int cmp_body_asks_eq(Compiler *c, int mi);
-int class_obj_cmp_arm_known(int k);
+/* The C test that the answer of a `<=>` reads as 0, as Comparable#== takes it (CRuby's rb_cmpint): `call`, run once, answers
+   a value of type t (oint: with its nil beside it, sp_oint or sp_ofloat). nil is no 0; a NaN, which is neither above 0
+   nor below it, is one; and an answer that is no number is asked its own `> 0` and `< 0`. */
+void emit_cmp_answer_is_zero(Compiler *c, TyKind t, int oint, const char *call, Buf *b);
+/* Does the `<=>` of class k, or with `below` of a class below it too, ask ==
+   again (ic_method_asks_eq)? Comparable#== by such a `<=>` runs under the
+   recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal does; one that does
+   not compares unguarded. Answered per class by prepare_obj_cmp_dispatch. */
+int class_cmp_asks_eq(Compiler *c, int k, int below);
 int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at, int may_nil);   /* sp_user_binop_dispatch's arm for k's op takes an argument of type at */
 /* May the class value row hold a class with its own self.=== (class_own_cmethod_eqq)? A constant holds its one class. */
 int class_value_may_own_eqq(Compiler *c, int row);
@@ -1250,6 +1260,7 @@ typedef struct {
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
+  int cmp_asks_eq;    /* some class's `<=>` asks == again (class_cmp_asks_eq): the guarded comparison's body is emitted */
   int has_user_coerce, has_user_to_io, has_user_write, has_native_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor, has_cycle_size;
   int prim_eq_open;   /* the primitives and Range whose == the program reopens, SP_OPEN_EQ_* bits (lib/sp_open_eq.h): containers compare boxed */
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
@@ -1563,6 +1574,7 @@ int  next_is_block_value(Compiler *c, int next);
 /* subtree_reads_local is declared in node_table.h. */
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
+int call_yield_target_has_pf(Compiler *c, int id);   /* a yielding method's call that runs its proc-form clone */
 void emit_cond(Compiler *c, int id, Buf *b);
 /* Is a value of type t (no by-value object's) a pointer whose NULL is nil, so its truth is `!= 0`: a condition's and
    `!`'s one list */
@@ -1622,6 +1634,7 @@ void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
 void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b);
+int arg_may_be_no_keywords(Compiler *c, int arg);   /* codegen_call_kernel.c: `**h`, which passes no argument where h is empty */
 void emit_recv_rooted(Compiler *c, int recv, int t, TyKind type, Buf *b);
 int  push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind art);
 void emit_rat_coerce(Compiler *c, int node, Buf *b);
@@ -2028,16 +2041,7 @@ int re_lit_node(Compiler *c, int nid);
    `blk`, or -1. A name-keyed int memo for answers fixed by the node table. */
 const int *cg_scope_nodes(Compiler *c, int si, int *n);
 int cg_block_owner(Compiler *c, int blk);
-typedef struct CgMemoEnt CgMemoEnt;
-typedef struct {
-  CgMemoEnt **tab; const NodeTable *nt; int count; int nscopes;
-  int (*touches)(Compiler *c, int id);   /* can an appended node change an answer? */
-} CgMemo;
-int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val);
-void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
-/* The unescaped source of a regex literal or a constant bound to one (for
-   capture detection). Returns NULL when nid is not a resolvable regex. */
-const char *re_lit_src(Compiler *c, int nid);
+/* CgMemo, cg_memo_get, cg_memo_put, re_lit_node, and re_lit_src are declared in analyze.h. */
 void emit_interp(Compiler *c, int id, Buf *b);
 int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent);
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b);
@@ -2158,6 +2162,7 @@ void ucall_refused(int id);
 int inline_splice_depth(void);
 /* the call whose body emit_inline_call_x splices innermost, or -1 */
 int inline_splice_call(void);
+int inline_splice_call_for(int mi);   /* the call splicing this lexical method, or -1 */
 int inline_splice_call_past_dtb(Compiler *c);   /* the innermost spliced call that is no `__dtb ` helper's */
 void inline_splice_depth_reset(int d);
 /* Refusal/diagnostic state and helpers live in Layer 1 (sp_diag.h). */
@@ -3330,8 +3335,6 @@ void emit_ext_param_back(unsigned long long back, const char *const *slots, cons
 void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b);
 int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name);
 int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn);
-/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
 /* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
    Array operand x ran into, binding x to it from g_argov mark start. */
 const char *splat_copy_fn(TyKind at);

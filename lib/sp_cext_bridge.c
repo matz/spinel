@@ -333,8 +333,23 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     extension->initialized=1;
     sp_cext_arena_restore(mark);
 }
+/* Object has ivars of its own. Keep the TypedData after the ordinary Object. */
+static void object_data_scan(void *object) {
+    sp_Object_scan(object);
+    sp_cext_data_scan(sp_cext_plain_object_tail(object));
+}
+static void object_data_finalize(void *object) {
+    sp_cext_data_finalize(sp_cext_plain_object_tail(object));
+}
+static sp_cext_data *object_data(sp_RbVal r) {
+    if(r.tag!=SP_TAG_OBJ || r.cls_id!=SP_BUILTIN_OBJECT || !r.v.p)return NULL;
+    if(((sp_gc_hdr *)r.v.p-1)->finalize!=object_data_finalize)return NULL;
+    return sp_cext_plain_object_tail(r.v.p);
+}
 static sp_cext_data *data_if_typed(VALUE object) {
     sp_RbVal r=sp_cext_rbval(object);
+    sp_cext_data *data=object_data(r);
+    if(data)return data;
     if(r.tag!=SP_TAG_OBJ || r.cls_id<0 || !r.v.p || !sp_cext_data_class_fn || !sp_cext_data_class_fn(r.cls_id))
         return NULL;
     return r.v.p;
@@ -360,6 +375,13 @@ VALUE rb_obj_alloc(VALUE klass) {
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {
+    if(!klass || klass==rb_cObject) {
+        sp_RbVal v=sp_cext_plain_object_sized(sizeof(sp_cext_data),object_data_finalize,object_data_scan);
+        sp_cext_data *o=sp_cext_plain_object_tail(v.v.p);
+        o->cext_data=data; o->cext_type=type;
+        if(!(type->flags&RUBY_TYPED_WB_PROTECTED))sp_gc_pin_remembered(v.v.p);
+        return sp_cext_value(v);
+    }
     sp_RbVal k=sp_cext_rbval(klass);
     if(k.tag!=SP_TAG_CLASS || k.cls_id==SP_CLASS_BY_NAME || !sp_cext_object_alloc_fn ||
        !sp_cext_data_class_fn || !sp_cext_data_class_fn((int)k.v.i)) rb_raise(rb_eTypeError,"class has no TypedData layout");
@@ -1060,6 +1082,7 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
 }
 int rb_type(VALUE value) {
     sp_RbVal v = sp_cext_rbval(value);
+    if (object_data(v)) return T_DATA;
     if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cext_package_data_fn && sp_cext_package_data_fn(v.cls_id))
         return T_DATA;
     return sp_cext_type(v, sp_cext_data_class_fn);

@@ -489,6 +489,10 @@ int sp_cext_frozen(sp_RbVal v) { return sp_poly_frozen(v); }
 sp_RbVal sp_cext_plain_object_new(void) {
   return sp_box_obj(sp_Object_new(),SP_BUILTIN_OBJECT);
 }
+sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void (*scan)(void *)) {
+  return sp_box_obj(sp_gc_alloc(sizeof(sp_Object) + extra, finalize, scan), SP_BUILTIN_OBJECT);
+}
+void *sp_cext_plain_object_tail(void *object) { return (sp_Object *)object + 1; }
 sp_RbVal sp_cext_hash_new(void) {
   return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
 }
@@ -3456,6 +3460,8 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     /* (a dup has none of the original's own accessors) */
     uint32_t *on = !clone && sp_obj_sg_bits_fn ? sp_obj_sg_bits_fn(n, v.cls_id) : NULL;
     if (on) *on = 0;
+    /* the native data behind an Object (sp_cext_plain_object_sized) stays the original's */
+    if (v.cls_id == SP_BUILTIN_OBJECT) memset((sp_Object *)n + 1, 0, payload - sizeof(sp_Object));
     /* a bare Object's ivars are its own table: the copy takes a copy */
     if (v.cls_id == SP_BUILTIN_OBJECT && ((sp_Object *)n)->ivars) {
       SP_GC_ROOT(n);

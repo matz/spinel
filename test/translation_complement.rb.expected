@@ -168,3 +168,15 @@ true
 false
 true
 false
+[120]
+#<Encoding:BINARY (ASCII-8BIT)>
+[120]
+#<Encoding:UTF-8>
+[195, 169]
+#<Encoding:UTF-8>
+nil
+#<Encoding:BINARY (ASCII-8BIT)>
+"x"
+#<Encoding:UTF-8>
+"invalid byte sequence in UTF-8"
+"incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"

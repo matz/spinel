@@ -287,3 +287,25 @@ p a.bytes, a.ascii_only?, a.valid_encoding?
 b = +"é"
 b.concat("\xff".dup.force_encoding("UTF-8"), s)
 p b.valid_encoding?
+
+# An empty source checks encoding compatibility but reads no replacement.
+bad = "\xe9".dup.force_encoding("UTF-8")
+r = "x".b.tr("", bad)
+p r.bytes, r.encoding
+r = "x".b.tr_s("", bad)
+p r.bytes, r.encoding
+r = "b".tr("^a", "é").b.tr_s("", bad)
+p r.bytes, r.encoding
+a = +"x".b
+p a.tr!("", bad), a.encoding
+p a.tr_s!("", bad), a.encoding
+begin
+  p "x".b.tr("x", bad)
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p "\xff".b.tr("", bad)
+rescue Encoding::CompatibilityError => e
+  p e.message
+end

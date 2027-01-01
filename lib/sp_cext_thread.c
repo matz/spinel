@@ -1,11 +1,14 @@
 /* C extension serialization. Waiting for the lock is a blocking native
  * operation: a collector must not wait for a worker sleeping on this mutex. */
 #ifdef SP_CEXT
+/* select(2) on macOS takes more than FD_SETSIZE descriptors with this. */
+#define _DARWIN_UNLIMITED_SELECT 1
 #include "sp_cext.h"
 #include "sp_sched.h"
 #include <ruby/thread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 #include <poll.h>
 #include <errno.h>
 #include <time.h>
@@ -24,6 +27,19 @@ static void fd_resize(int max,rb_fdset_t *set) {
     }
     set->maxfd=max;
 }
+/* A native fd_set is an array of fd_mask words, which may be longer than
+ * FD_SETSIZE. Its byte order need not be that of our dynamic bitset. */
+static size_t fd_words(int max) { return ((size_t)max+NFDBITS-1)/NFDBITS; }
+static int fd_native(int fd,const fd_mask *bits) {
+    return (int)(((unsigned long)bits[fd/NFDBITS]>>(fd%NFDBITS))&1);
+}
+void rb_fd_copy(rb_fdset_t *to,const fd_set *from,int max) {
+    if(max<0)rb_raise(rb_eArgError,"invalid fd_set size");
+    if(to->bits)memset(to->bits,0,fd_bytes(to->maxfd));
+    fd_resize(max,to);
+    to->maxfd=max;
+    for(int fd=0;fd<max;fd++)if(fd_native(fd,(const fd_mask *)from))rb_fd_set(fd,to);
+}
 void rb_fd_set(int fd,rb_fdset_t *set) {
     if(fd<0)rb_raise(rb_eArgError,"negative file descriptor");
     if(fd==INT_MAX)rb_raise(rb_eArgError,"file descriptor too large");
@@ -32,6 +48,36 @@ void rb_fd_set(int fd,rb_fdset_t *set) {
 }
 int rb_fd_isset(int fd,const rb_fdset_t *set) {
     return fd>=0 && fd<set->maxfd && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
+}
+/* May run without the GVL, so the native words are not a Ruby object. */
+int rb_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *except,struct timeval *timeout) {
+    if(max<0) { errno=EINVAL;return -1; }
+    rb_fdset_t *sets[3]={read,write,except};
+    fd_mask *native[3]={NULL,NULL,NULL};
+    size_t words=fd_words(max);
+    fd_mask *bits=calloc(3*words+1,sizeof(*bits));
+    if(!bits) { errno=ENOMEM;return -1; }
+    for(int i=0;i<3;i++) {
+        if(!sets[i])continue;
+        fd_resize(max,sets[i]);
+        native[i]=bits+i*words;
+        for(size_t fd=0;fd<words*NFDBITS && fd<(size_t)sets[i]->maxfd;fd++)
+            if(rb_fd_isset((int)fd,sets[i]))native[i][fd/NFDBITS]|=(fd_mask)(1UL<<(fd%NFDBITS));
+    }
+    int result=select(max,(fd_set *)native[0],(fd_set *)native[1],(fd_set *)native[2],timeout);
+    int error=errno;
+    /* select writes whole words; the descriptors after them stay as they are. */
+    for(int i=0;result>=0 && i<3;i++) {
+        if(!sets[i])continue;
+        for(size_t fd=0;fd<words*NFDBITS && fd<(size_t)sets[i]->maxfd;fd++) {
+            unsigned char bit=(unsigned char)(1u<<(fd%8));
+            if(fd_native((int)fd,native[i]))sets[i]->bits[fd/8]|=bit;
+            else sets[i]->bits[fd/8]&=(unsigned char)~bit;
+        }
+    }
+    free(bits);
+    errno=error;
+    return result;
 }
 typedef struct { struct pollfd *fds; nfds_t count; int canceled,result,error; double deadline; } sp_cext_select;
 static double select_now(void) {

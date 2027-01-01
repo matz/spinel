@@ -2360,6 +2360,7 @@ int is_descendant(Compiler *c, int k, int anc);
 /* nt_replace_child, for an expression that may stand anywhere: where it is a parameter's default, the scope's record of it
    (pdefault), which a call that leaves the parameter out evaluates, follows. */
 void an_replace_child(Compiler *c, int parent, int old, int with);
+void desugar_flip_flop(Compiler *c);
 int class_includes_module(Compiler *c, int cid, int mod);
 /* Defined in call_plan.c; distinct implementations of call `call`'s
    `name` across cid's subtree. */

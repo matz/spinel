@@ -24804,6 +24804,96 @@ int desugar_match_last_line(Compiler *c) {
   free(parent);
   return changed;
 }
+/* `a..b` as a condition (a flip-flop): false until a is true, then true up to the time that b is. Its state is the
+   call's of the method it is in, whose blocks share it, so it is a local of that method, set ahead of the statement:
+     __ff = false
+     a..b   ->  (__ff || (a ? __ff = true : false)) ? (__ff = false if b; true) : false
+     a...b  ->  __ff ? (__ff = false if b; true) : (a ? __ff = true : false)
+   With `..`, b is asked at once when a turns it on; with `...`, from the next time. */
+static int ff_write(NodeTable *nt, int like, const char *nm, int depth, const char *value) {
+  int w = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+  nt_node_set_str(nt, w, "name", nm);
+  nt_node_set_int(nt, w, "depth", depth);
+  nt_node_set_ref(nt, w, "value", fwd_new_node_like(nt, like, value));
+  return w;
+}
+static int ff_if(NodeTable *nt, int like, int pred, const int *then_, int n, int else_) {
+  int r = fwd_new_node_like(nt, like, "IfNode");
+  nt_node_set_ref(nt, r, "predicate", pred);
+  nt_node_set_ref(nt, r, "statements", ast_stmts(nt, then_, n));
+  int e = -1;
+  if (else_ >= 0) {
+    e = fwd_new_node_like(nt, like, "ElseNode");
+    nt_node_set_ref(nt, e, "statements", ast_stmts(nt, &else_, 1));
+  }
+  nt_node_set_ref(nt, r, "subsequent", e);
+  return r;
+}
+void desugar_flip_flop(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, *parent = NULL;
+  NT_FOREACH_KIND(nt, NK_FlipFlopNode, g) {
+    if (g >= n0) break;
+    free(parent);
+    if (!(parent = an_parent_map(nt))) return;
+    /* the body it runs in: of the def, class or file, and the statement of it */
+    int at = g, up = parent[g], depth = 0, body = -1;
+    for (; up >= 0; at = up, up = parent[up]) {
+      NodeKind k = nt_kind(nt, up);
+      if (k == NK_BlockNode || k == NK_LambdaNode) depth++;
+      if (nt_is_scope_owner_kind(k) || nt_is_module_body_kind(k)) {
+        if (nt_ref(nt, up, "body") == at) { body = at; break; }
+        if (k == NK_DefNode && nt_ref(nt, up, "parameters") == at) break;
+      }
+      else if (parent[up] < 0 && nt_ref(nt, up, "statements") == at) { body = at; break; }
+    }
+    if (body < 0) continue;
+    char nm[64];
+    snprintf(nm, sizeof nm, "__ff%s", comp_node_tag(c, g));
+    int left = nt_ref(nt, g, "left"), right = nt_ref(nt, g, "right");
+    int excl = (nt_int(nt, g, "flags", 0) & NT_RANGE_EXCLUDE_END) != 0;
+    int on = left < 0 ? fwd_new_node_like(nt, g, "FalseNode") : -1;
+    if (left >= 0) {
+      int w = ff_write(nt, g, nm, depth, "TrueNode");
+      on = ff_if(nt, g, left, &w, 1, fwd_new_node_like(nt, g, "FalseNode"));
+    }
+    int held[2], nh = 0;
+    if (right >= 0) {
+      int w = ff_write(nt, g, nm, depth, "FalseNode");
+      held[nh++] = ff_if(nt, g, right, &w, 1, -1);
+    }
+    held[nh++] = fwd_new_node_like(nt, g, "TrueNode");
+    int is_on = mms_local(nt, g, nm, depth);
+    if (!excl) {
+      int either = fwd_new_node_like(nt, g, "OrNode");
+      nt_node_set_ref(nt, either, "left", is_on);
+      nt_node_set_ref(nt, either, "right", ast_paren(nt, ast_stmts(nt, &on, 1)));
+      is_on = either;
+      on = fwd_new_node_like(nt, g, "FalseNode");
+    }
+    int all = ff_if(nt, g, is_on, held, nh, on);
+    /* (the statement of the body that holds it; a body with a rescue runs again at a retry, so the write goes ahead) */
+    int first = ff_write(nt, g, nm, 0, "FalseNode");
+    nt_replace_child(nt, parent[g], g, ast_paren(nt, ast_stmts(nt, &all, 1)));
+    if (nt_kind(nt, body) != NK_StatementsNode) {
+      int two[2] = { first, body };
+      nt_node_set_ref(nt, up, "body", ast_stmts(nt, two, 2));
+      continue;
+    }
+    int n = 0, pos = 0;
+    const int *b0 = nt_arr(nt, body, "body", &n);
+    int *nb = sp_xmalloc(sizeof *nb * (size_t)(n + 1)), st = g;
+    while (parent[st] >= 0 && parent[st] != body) st = parent[st];
+    for (int i = 0; i < n; i++) {
+      if (b0[i] == st) nb[pos++] = first;
+      nb[pos++] = b0[i];
+    }
+    nt_node_set_arr(nt, body, "body", nb, pos);
+    free(nb);
+  }
+  free(parent);
+  comp_grow_node_arrays(c);
+}
 /* May call id's receiver, an IO or a StringIO as typed so far, still turn out to be of a class with a def of its
    own? (a parameter typed by one caller, before another's argument is) */
 static int ll_recv_may_widen(Compiler *c, int id, const char *name) {

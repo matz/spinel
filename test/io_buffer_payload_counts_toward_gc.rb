@@ -13,10 +13,10 @@
 ROUNDS = 200
 SIZE = 4_000_000
 
-# GC.stat's "cycle" is spinel's count of collections; CRuby's is :count
+# GC.stat's :cycle is spinel's count of collections; CRuby's is :count
 def collections
   s = GC.stat
-  s.key?("cycle") ? s["cycle"] : GC.stat(:count)
+  s.key?(:cycle) ? s[:cycle] : GC.stat(:count)
 end
 
 def report(name, before)

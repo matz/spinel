@@ -197,7 +197,7 @@ CLASS_TARGETS = {
   "Complex" => %w[polar rect rectangular],
   "Math"    => %w[sqrt cbrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh
                   atanh log log2 log10 exp hypot ldexp frexp erf erfc gamma lgamma expm1 log1p],
-  "Process" => %w[getpriority setpriority getrlimit setrlimit getsid kill clock_gettime clock_getres pid ppid
+  "Process" => %w[getpriority setpriority initgroups getrlimit setrlimit getsid kill clock_gettime clock_getres pid ppid
                   uid gid euid egid setproctitle times spawn waitpid2 wait2 wait waitpid
                   exec last_status],
   "Module"  => %w[nesting],
@@ -820,7 +820,10 @@ begin
   # a forwarding name, whose block is its target's, keeps none)
   inst_blk_names.each do |r|
     next if FORWARDING.fetch(r[0], []).include?(r[1])
-    use = block_use_of(block_base, r[0], INSTANCE_RECEIVERS.fetch(r[0]), r[1], r[2], r[3], true)
+    receiver = INSTANCE_RECEIVERS.fetch(r[0])
+    # A valid String never yields to scrub's block.
+    receiver = -> { +"a\xffb" } if r[0] == "String" && r[1] == "scrub"
+    use = block_use_of(block_base, r[0], receiver, r[1], r[2], r[3], true)
     inst_blk << [r[0], r[1], *use] unless use[0] == :BU_UNPROVED
   end
   CLASS_BLOCK_ONLY.each do |cls, ms|

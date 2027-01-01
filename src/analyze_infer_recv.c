@@ -296,12 +296,12 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      own `def coerce(v) = [2.0, v]` turns an Integer receiver's #modulo into a
      Float. Typed from the receiver instead, the named methods reinterpreted
      the boxed result under the wrong tag: 5.modulo(obj) read the bits of 2.0
-     as an Integer and printed 4611686018427387904. The comparisons keep their
-     bool and `<=>` its int, which the protocol cannot widen. This mirrors
-     emit_numeric_coerce_call's guard so the two agree on every shape. */
+     as an Integer and printed 4611686018427387904. Ordered comparisons
+     can likewise return the pair's own value, where it is read for
+     more than its truth. */
   if (argc == 1 && recv >= 0 &&
       (is_numeric_coerce_op(name) || (sp_streq(name, "pow") && (rt == TY_INT || rt == TY_BIGINT))) &&
-      !is_cmp_op(name) && !sp_streq(name, "<=>") &&
+      !sp_streq(name, "<=>") && !(is_cmp_op(name) && comp_value_tested(c, id)) &&
       nt_ref(nt, id, "block") < 0 &&
       (rt == TY_INT || rt == TY_FLOAT || rt == TY_RATIONAL || rt == TY_BIGINT)) {
     TyKind ac = comp_ntype(c, argv[0]);
@@ -1885,7 +1885,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     /* default Object#<=> (no user method): 0 or nil (#2686), an Integer that may be nil where emit_op_cmp_arm
        answers, and boxed where a subclass, a native method or a value object does. */
     if (sp_streq(name, "<=>") && argc == 1 && call_target(c, id, cid, "<=>", 0, NULL) < 0) {
-      *out = comp_ty_value_obj(c, rt) || cplan_overridden(c, cid, "<=>", 0) ||
+      *out = comp_ty_value_obj(c, rt) || (!cplan_builtin_call(c, id) && cplan_overridden(c, cid, "<=>", 0)) ||
              comp_native_method_find(c, cid, "<=>", 1, 0) >= 0 ? TY_POLY : TY_INT;
       return 1;
     }
@@ -1973,13 +1973,14 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          value is the argument as written, whatever the body returns (codegen
          passes the argument through a temp that is the expression's value).
          An argument not yet typed leaves the call to the method rule below,
-         which the next round revisits. */
+         which the next round revisits; an empty literal leaves it untyped
+         (an_setter_empty_open). */
       int smi = argc == 1 && call_is_setter_assign(c->nt, id)
                 ? call_target(c, id, cid, name, 0, NULL) : -1;
       if (smi >= 0) {
         TyKind rhsk = infer_type(c, argv[0]);
         /* (String handle slot stays TY_STRING) */
-        if (rhsk != TY_UNKNOWN) {
+        if (rhsk != TY_UNKNOWN || an_setter_empty_open(c, id, smi)) {
           an_user_call_record(c, id, smi, UC_INST, cid);
           *out = rhsk; return 1;
         }

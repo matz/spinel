@@ -1,0 +1,39 @@
+#<struct Result ok=true, value=1, error=nil>
+#<struct Result ok=true, value="s", error=nil>
+#<struct Result ok=true, value=[1], error=nil>
+#<struct Result ok=true, value=nil, error=nil>
+#<struct Result ok=false, value=nil, error="boom">
+#<struct Result ok=1.5, value=nil, error=nil>
+#<struct Result ok=:s, value=nil, error=nil>
+1
+"s"
+[2]
+2
+:t
+"none"
+3
+[4]
+1
+"x"
+#<struct Opts a=1, b=1>
+#<struct Opts a="s", b=1>
+[1, 2]
+["n0", "n1"]
+[{0 => 0}, {1 => 1}]
+[nil]
+[[0, 0], [0, 1]]
+[["00", "01"], ["10", "11"]]
+[0, 1, 2]
+[0, "1", "2"]
+[1, 1]
+["s", "s"]
+[2.5]
+[2, 1, 0]
+["n2", "n1", "n0"]
+[0, 1, {z: 1}]
+[0, "s", {z: "s"}]
+{1 => 1, b: 1}
+{"s" => 1, b: "s"}
+{nil => 1, b: nil}
+{x: {y: 1}}
+{x: {y: :q}}

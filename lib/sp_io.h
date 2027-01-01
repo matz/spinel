@@ -80,7 +80,8 @@ typedef struct {
                                   descriptor is non-blocking and a read that
                                   finds nothing parks in the runtime.
                                   SP_OWN_SOCK a connected stream socket,
-                                  SP_OWN_PIPE a pipe's read end */
+                                  SP_OWN_PIPE a pipe's read end,
+                                  SP_OWN_TTY a sync terminal */
   unsigned char park_first;    /* own_buf: the last read found nothing, so a
                                   fill on an empty rbuf parks before it reads */
   unsigned char park_first_run; /* own_buf: fills in a row that parked first */
@@ -187,6 +188,7 @@ int sp_open_fifo_aware(const char *path, int fl, int perm);   /* open(2) that le
 sp_File *sp_io_fdopen_sock(int fd, const char *kind);
 #define SP_OWN_SOCK 1
 #define SP_OWN_PIPE 2
+#define SP_OWN_TTY  3   /* a terminal made sync, whose stdio stream is unbuffered (sp_File_set_sync) */
 /* IO.for_fd / IO.new over a connected stream socket, or over a pipe's read
    end that is non-blocking: the handle takes own_buf. */
 void sp_io_take_own_buf(sp_File *f);
@@ -705,6 +707,9 @@ sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp
 sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime);   /* raw! / cooked!: the mode set, no slot kept */
 sp_int sp_File_tty_set_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds);   /* ... time in tenths */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot); /* ... and back */
+sp_int sp_io_console_echo_p(sp_int fd);            /* io/console's echo? on a descriptor */
+sp_int sp_io_console_echo_set(sp_int fd, sp_int on); /* ... echo= */
+sp_int sp_io_console_flush(sp_int fd, sp_int which); /* ... iflush (0), oflush (1), ioflush (2) */
 sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size); /* #winsize= [rows, cols(, xpx, ypx)] (ioctl; Errno on a non-tty) */
 
 /* STDOUT / STDERR as shared IO handles wrapping the C stdout/stderr streams.

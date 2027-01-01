@@ -282,6 +282,8 @@ struct timespec rb_time_timespec_interval(VALUE);
 struct timeval rb_time_timeval(VALUE);
 struct timeval rb_time_interval(VALUE);
 
+double rb_cstr_to_dbl(const char *, int);
+double rb_str_to_dbl(VALUE, int);
 double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);
@@ -349,7 +351,12 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define RB_ZALLOC_N ZALLOC_N
 #define RB_ZALLOC ZALLOC
 #define RB_REALLOC_N REALLOC_N
-void *sp_cext_allocv(VALUE *, size_t, size_t);
+void *rb_alloc_tmp_buffer(volatile VALUE *, long);
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *, size_t, size_t);
+void rb_free_tmp_buffer(volatile VALUE *);
+void *sp_cext_allocv(volatile VALUE *, size_t, size_t);
+#define RB_ALLOCV(handle,size) rb_alloc_tmp_buffer(&(handle),(long)(size))
+#define RB_ALLOCV_END(handle) rb_free_tmp_buffer(&(handle))
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
 /* CRuby's value_type.h numbers */
 #define RUBY_T_MASK 0x1f
@@ -430,6 +437,7 @@ void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_adjust_memory_usage(ssize_t);
+int rb_during_gc(void);
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
 void rb_gc_mark_maybe(VALUE);
@@ -481,6 +489,7 @@ char *sp_cext_string_ptr(VALUE);
 long sp_cext_string_len(VALUE);
 #define RSTRING_PTR(v) sp_cext_string_ptr(v)
 #define RSTRING_LEN(v) sp_cext_string_len(v)
+#define RSTRING_LENINT(v) rb_long2int(RSTRING_LEN(v))
 #define RSTRING_END(v) (RSTRING_PTR(v) + RSTRING_LEN(v))
 #define RSTRING_GETMEM(str, ptrvar, lenvar) \
     do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
@@ -496,6 +505,7 @@ VALUE rb_str_new_static(const char *, long);
 VALUE rb_str_subseq(VALUE, long, long);
 VALUE rb_str_export_locale(VALUE);
 VALUE rb_str_encode_ospath(VALUE);
+VALUE rb_str_export(VALUE);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 VALUE rb_str_inspect(VALUE str);
@@ -604,12 +614,14 @@ VALUE rb_ary_replace(VALUE, VALUE);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);
+int rb_get_kwargs(VALUE, const ID *, int, int, VALUE *);
 VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
 VALUE rb_hash_fetch(VALUE hash, VALUE key);
 VALUE rb_hash_delete(VALUE hash, VALUE key);
 VALUE rb_hash_dup(VALUE);
 VALUE rb_hash_set_ifnone(VALUE hash, VALUE value);
 #define RHASH_SET_IFNONE(h, v) rb_hash_set_ifnone((VALUE)(h), (VALUE)(v))
+VALUE rb_extract_keywords(VALUE *);
 VALUE rb_hash_clear(VALUE);
 VALUE rb_hash_freeze(VALUE);
 /* the callback answers ST_CONTINUE or ST_STOP */
@@ -635,6 +647,8 @@ VALUE rb_ary_includes(VALUE, VALUE);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)
+#define RARRAY_LENINT(v) rb_long2int(RARRAY_LEN(v))
+#define rb_array_len sp_cext_array_len
 #define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
 #define RARRAY_ASET(v,i,x) rb_ary_store((v),(i),(x))
 /* Read-only snapshot for the current C call. Take a fresh snapshot after mutation. */
@@ -643,7 +657,7 @@ const VALUE *rb_array_const_ptr(VALUE);
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-extern VALUE rb_eNotImpError, rb_eLoadError;
+extern VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
@@ -664,6 +678,7 @@ void rb_set_errinfo(VALUE);
 #endif
 void rb_memerror(void) SP_CEXT_NORETURN;
 void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
+void rb_name_error(ID, const char *, ...) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)
@@ -691,6 +706,12 @@ void rb_eof_error(void) SP_CEXT_NORETURN;
 void rb_loaderror(const char *, ...) SP_CEXT_NORETURN;
 void rb_bug(const char *, ...) SP_CEXT_NORETURN;
 void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
+
+static inline int rb_long2int(long number) {
+    if (number > INT_MAX) rb_raise(rb_eRangeError, "integer %ld too big to convert to 'int'", number);
+    if (number < INT_MIN) rb_raise(rb_eRangeError, "integer %ld too small to convert to 'int'", number);
+    return (int)number;
+}
 
 /* APIs requiring CRuby's layout or VM are deliberately diagnosed at the
  * call site. No dummy layout or unresolved linker symbol is supplied. */

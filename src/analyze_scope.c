@@ -7676,6 +7676,18 @@ static int sg_link_root(const Compiler *c, int k) {
   return k;
 }
 
+/* May a visibility word of the module of pending extend x run after the extend does (a later reopening's
+   `private :m`)? The copies carry each method's last visibility, which the calls before the word must not see. */
+static int sg_module_vis_later(Compiler *c, const SgExtend *x) {
+  ElabWindow w;
+  if (elab_call_window(c, x->node, &w) != ELAB_YES) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id == x->mod && !m->is_cmethod && m->name && elab_vis_word_after(c, x->mod, 0, m->name, &w)) return 1;
+  }
+  return 0;
+}
+
 /* Do the pending extends over class root leave a method's visibility to the run, with nothing of its own on any of
    those objects' links? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
    1 no, 2 yes). */
@@ -7686,7 +7698,7 @@ static int sg_root_takes_record(Compiler *c, int root, const int *roots, signed 
     int mod = g_sg_ext.v[j].mod;
     if (roots[j] != root) continue;
     if (!vis[mod]) vis[mod] = sg_module_vis_unsure(c, mod) ? 2 : 1;
-    if (vis[mod] == 2) return 1;
+    if (vis[mod] == 2 || sg_module_vis_later(c, &g_sg_ext.v[j])) return 1;
   }
   return 0;
 }

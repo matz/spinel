@@ -20667,6 +20667,10 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   /* (the helper sends with __send__, which one of the receivers may answer itself where the site's `send` is Kernel's) */
   if (any && !sp_streq(sn, "public_send") && dtb_dunder_send_defined(c)) return 0;
   if (!any && (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv))) return 0;
+  /* (nor an Array of one element type that an instance variable or a call gives: the helper's receiver is a general
+     Array, and a copy made for it would take a push in the Array's place, refuse_copied_array_arg. A local is widened) */
+  if (!any && (rt == TY_INT_ARRAY || rt == TY_STR_ARRAY || rt == TY_FLOAT_ARRAY) &&
+      nt_kind(nt, recv) != NK_LocalVariableReadNode && nt_kind(nt, recv) != NK_ArrayNode) return 0;
   /* (not a name the program defines where a builtin value finds it: a top-level def, a method of a builtin class or
      module it reopens, whose arm on the receiver the helper's send does not make as the site's does) */
   for (int k = 0; k < nuse && !any; k++)
@@ -21651,12 +21655,30 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
   return 1;
 }
 
+static int mms_local(NodeTable *nt, int like, const char *nm, int depth);
 /* Rewrite `recv.send(*args[, **kw])` into `recv.send(args[0], *args.drop(1)[, **kw])`, which holds its operands as any
-   other send does. Its list stays st->splat_src, read back from the name when the calls are made again */
-static void dsend_rewrite_splat_name(NodeTable *nt, DsendSite *st) {
-  int name = fwd_new_call(nt, nt_clone_subtree(nt, st->splat_src), "[]", ast_int(nt, 0));
+   other send does. Its list stays st->splat_src, read back from the name when the calls are made again. A value that
+   may be no Array (`send(*@m)` of a Symbol) is made one first, once: `recv.send((all = [*args])[0], *all.drop(1))` */
+static void dsend_rewrite_splat_name(Compiler *c, DsendSite *st) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt_clone_subtree(nt, st->splat_src), again;
+  if (ty_is_array(infer_type(c, st->splat_src))) again = nt_clone_subtree(nt, st->splat_src);
+  else {
+    char all[40];
+    snprintf(all, sizeof all, "__send_all%d", st->id);
+    scope_local_intern(comp_scope_of(c, st->id), all);
+    int el = nt_new_node(nt, "SplatNode"), list = nt_new_node(nt, "ArrayNode"), w = nt_new_node(nt, "LocalVariableWriteNode");
+    nt_node_set_ref(nt, el, "expression", first);
+    nt_node_set_arr(nt, list, "elements", &el, 1);
+    nt_node_set_str(nt, w, "name", all);
+    nt_node_set_int(nt, w, "depth", 0);
+    nt_node_set_ref(nt, w, "value", list);
+    first = w;
+    again = mms_local(nt, st->id, all, 0);
+  }
+  int name = fwd_new_call(nt, first, "[]", ast_int(nt, 0));
   int sp = nt_new_node(nt, "SplatNode");
-  nt_node_set_ref(nt, sp, "expression", fwd_new_call(nt, nt_clone_subtree(nt, st->splat_src), "drop", ast_int(nt, 1)));
+  nt_node_set_ref(nt, sp, "expression", fwd_new_call(nt, again, "drop", ast_int(nt, 1)));
   int av[3] = { name, sp, st->splat_kwh };
   st->nrest = st->splat_kwh >= 0 ? 2 : 1;
   for (int k = 0; k < st->nrest; k++) st->rest[k] = av[k + 1];
@@ -22318,7 +22340,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     if (!sock && !st.sock_name && !st.fwd_name && st.splat_src < 0 && st.nmmk == 0 && st.cmmk < 0 && inner < 0)
       top_h = dtb_top_route(c, id, recv, nm, argv, argc, &st.use, &st.nuse, &kept);
     int base = nt->count;
-    if (st.splat_src >= 0 && !nt_int(nt, id, "dsend_splat_name", 0)) dsend_rewrite_splat_name(nt, &st);
+    if (st.splat_src >= 0 && !nt_int(nt, id, "dsend_splat_name", 0)) dsend_rewrite_splat_name(c, &st);
     for (int k = 0; k < st.nrest; k++) {
       NodeKind rk = nt_kind(nt, st.rest[k]);
       if (rk == NK_SplatNode || rk == NK_KeywordHashNode) st.rest_variadic = 1;

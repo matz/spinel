@@ -859,10 +859,9 @@ static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod m
         buf_printf(&kb, "\"%s\"", cn);
       } else {
         buf_printf(&rb, "_t%d", hoist_exc_recv(c, recv));
-        buf_puts(&kb, kt == TY_CLASS ? "sp_class_to_s(sp_isa_class_arg(sp_box_class("
-                                     : "sp_class_to_s(sp_isa_class_arg(");
-        emit_expr(c, argv[0], &kb);
-        buf_puts(&kb, kt == TY_CLASS ? ")))" : "))");
+        buf_puts(&kb, kt == TY_CLASS ? "sp_class_to_s(sp_isa_class_arg(sp_box_class(" : "sp_class_to_s(");
+        if (kt == TY_CLASS) emit_expr(c, argv[0], &kb); else emit_isa_class_arg(c, argv[0], &kb);
+        buf_puts(&kb, kt == TY_CLASS ? ")))" : ")");
       }
       if (is_instance_of_query(name))
         buf_printf(b, "(strcmp(sp_exc_class_name(%s), %s) == 0)", rb.p ? rb.p : "", kb.p ? kb.p : "");

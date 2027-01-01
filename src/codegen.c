@@ -2890,6 +2890,18 @@ int operand_may_change_string(Compiler *c, int n) {
 
 static int emit_boxed_routes(Compiler *c, int node, Buf *b);
 static void emit_boxed_by_repr(Compiler *c, int node, Buf *b);
+/* The boxed class argument `arg` of is_a? / kind_of? / instance_of?, as an sp_Class. A splat kept whole (`is_a?(*list)`)
+   gives its one element, and CRuby's arity error for any other count. */
+void emit_isa_class_arg(Compiler *c, int arg, Buf *b) {
+  if (nt_kind(c->nt, arg) != NK_SplatNode) {
+    buf_puts(b, "sp_isa_class_arg("); emit_expr(c, arg, b); buf_puts(b, ")");
+    return;
+  }
+  int inner = nt_ref(c->nt, arg, "expression"), t = ++g_tmp;
+  buf_printf(b, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", t);
+  if (inner >= 0) emit_boxed(c, inner, b); else buf_puts(b, "sp_box_nil()");
+  buf_printf(b, ")); if (_t%d->len != 1) sp_raise_arity(_t%d->len, 1, 1, 0); sp_isa_class_arg(sp_PolyArray_get(_t%d, 0)); })", t, t, t);
+}
 void emit_boxed(Compiler *c, int node, Buf *b) {
   if (b == g_pre) { emit_into_pre_line(c, emit_boxed, node); return; }
   if (emit_const_class_call_wrap(c, node, b, emit_boxed)) return;

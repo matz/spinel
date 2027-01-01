@@ -34202,9 +34202,9 @@ static void emit_late_hooks(Compiler *c, Buf *hooks) {
     emit_display_overrides(c, hooks);
   }
   if (prog_has_cls_user_display(c, "to_hash")) emit_class_user_dispatch(c, "to_hash", "", hooks);
-  if (!g_ext_init_name) emit_cls_user_display_hooks(c, hooks);
+  emit_cls_user_display_hooks(c, hooks);
   emit_bivar_nstatic(c, hooks);
-  if (!g_ext_init_name) emit_builtin_display_hook(c, hooks);
+  emit_builtin_display_hook(c, hooks);
   emit_super_nomethod_text(c, hooks);
   emit_exc_text_tail(c, hooks);
   emit_ostruct_sub(c, hooks);

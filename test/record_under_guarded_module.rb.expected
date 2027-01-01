@@ -1,0 +1,8 @@
+#<data D::L::B a=1>
+#<data D::L::B a=4>
+private method 'with' called for an instance of D::L::B
+#<struct D::L::S a=3>
+{a: 3}
+private method 'to_h' called for an instance of D::L::S
+1
+8

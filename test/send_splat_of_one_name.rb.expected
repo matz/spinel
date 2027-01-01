@@ -1,0 +1,18 @@
+8
+20
+2
+3
+"7"
+[2, 3]
+20
+3
+"*abc*"
+[:hi, 1, []]
+[:hi, 2, [3]]
+NoMethodError private method 'secret' called for an instance of User
+NoMethodError private method 'secret' called for an instance of User
+NoMethodError undefined method 'nope' for an instance of User
+TypeError 3 is not a symbol nor a string
+20
+"Q"
+23

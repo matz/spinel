@@ -241,6 +241,7 @@ module CextRecord
     rb_thread_call_with_gvl
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_to_int rb_check_to_int
+    rb_time_num_new
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum
@@ -248,6 +249,7 @@ module CextRecord
     rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
+    rb_usascii_str_new rb_usascii_str_new_cstr
     rb_category_warn rb_category_warning
     rb_thread_fd_writable rb_thread_wait_fd rb_wait_for_single_fd
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc

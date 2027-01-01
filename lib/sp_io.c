@@ -2991,16 +2991,17 @@ FILE *sp_io_closed_sentinel(void) {
   if (!SP_ATOMIC_LOAD(&sentinel, __ATOMIC_ACQUIRE)) {
     FILE *s = fopen("/dev/null", "r+");
     if (!s) s = fopen("/dev/null", "r");
-#ifdef __wasi__
-    /* WASI has no /dev/null (nor any path the host did not grant): an
-       in-memory stream positioned at its end reads EOF the same way ("r"
-       makes the whole buffer readable, so it starts at the end). A write
-       racing a close fails here rather than being discarded. */
+#ifndef _WIN32
+    /* No descriptor is free, or the system is WASI, which has no /dev/null
+       (nor any path the host did not grant): an in-memory stream positioned
+       at its end reads EOF the same way ("r" makes the whole buffer
+       readable, so it starts at the end). A write racing a close fails here
+       rather than being discarded. */
     if (!s) { static char none[1]; if ((s = fmemopen(none, sizeof none, "r"))) fseek(s, 0, SEEK_END); }
 #endif
     if (!s) sp_raise_cls("IOError", "cannot open /dev/null");
 #if !defined(_WIN32) && !defined(__wasi__)
-    fcntl(fileno(s), F_SETFD, fcntl(fileno(s), F_GETFD) | FD_CLOEXEC);
+    if (fileno(s) >= 0) fcntl(fileno(s), F_SETFD, fcntl(fileno(s), F_GETFD) | FD_CLOEXEC);
 #endif
     if (!SP_ATOMIC_CAS(&sentinel, &(FILE *){NULL}, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) fclose(s);
   }

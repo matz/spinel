@@ -191,6 +191,7 @@ VALUE rb_Integer(VALUE);
 #define LONG_LONG long long
 #endif
 VALUE rb_ll2inum(long long);
+VALUE rb_time_num_new(VALUE, VALUE);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))
 #define LL2NUM(v) rb_ll2inum((long long)(v))
@@ -416,6 +417,10 @@ VALUE rb_locale_str_new(const char *, long);
 VALUE rb_locale_str_new_cstr(const char *);
 VALUE rb_filesystem_str_new(const char *, long);
 VALUE rb_filesystem_str_new_cstr(const char *);
+VALUE rb_usascii_str_new(const char *, long);
+VALUE rb_usascii_str_new_cstr(const char *);
+#define rb_usascii_str_new2 rb_usascii_str_new_cstr
+#define rb_usascii_str_new_static rb_usascii_str_new
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);

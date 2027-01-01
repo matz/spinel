@@ -55,6 +55,8 @@ void emit_bm_self_arg(const char *sct, const char *bm, Buf *b) {
 static int g_pp_hash_node = -1;
 /* ...and whether that face boxes the call's value itself (its hbox) */
 static int g_pp_hash_boxes = 0;
+/* See codegen_internal.h. */
+int pp_hash_face_boxes(int id) { return g_pp_hash_node == id && g_pp_hash_boxes; }
 /* Recursion guard for the boxed-handle face re-entry, the same shape as
    g_pp_hash_node: the re-emission asks the inference again, and a type cache
    is not a recursion guard. */
@@ -8293,6 +8295,15 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       emit_str_literal(b, nt_str(nt, argv[2], "value"));
       if (ta) buf_printf(b, ", 1, _t%d); })", ta);
       else buf_puts(b, ", 0, sp_box_nil()); })");
+      return 1;
+    }
+    if (sp_streq(name, "__enum_sized") && argc == 2) {
+      int boxed = repr_of(c, argv[0]).kind == RK_BOXED, te = ++g_tmp, ts = ++g_tmp;
+      if (!boxed && repr_as_ty(c, argv[0]) != TY_ENUMERATOR) { emit_expr(c, argv[0], b); return 1; }
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], te, " ", b);
+      emit_root_boxed_node(c, argv[1], ts, " ", b);
+      if (boxed) buf_printf(b, "sp_poly_enum_sized(_t%d, _t%d); })", te, ts);
+      else buf_printf(b, "sp_enum_sized((sp_Enumerator *)_t%d.v.p, _t%d); })", te, ts);
       return 1;
     }
     if (sp_streq(name, "__enum_sizeless") && argc == 3) {
@@ -16662,7 +16673,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     }
     /* ...unless the dispatch's Hash face is emitting it and boxes the
        call's value itself (g_pp_hash_boxes) */
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;
@@ -16676,7 +16687,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int th = ++g_tmp;
     buf_puts(&eb, "({ "); emit_root_boxed_node(c, recv, th, " ", &eb);
     buf_printf(&eb, "sp_enum_hash_side_enum(_t%d, %d); })", th, sp_streq(name, "each_key") ? 1 : 0);
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;
@@ -21629,6 +21640,8 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
   int last = -1;
   for (int i = literal ? 0 : first_arg; i < u; i++) {
     if (nt_kind_is_constant(nt_kind(nt, operand[i])) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
+    /* (a literal's elements are hoisted, ahead of an operand that runs code) */
+    if (literal && order_runs_code(c, operand[i])) { last = i; continue; }
     if (!literal && nt_kind(nt, operand[i]) != NK_LocalVariableReadNode) continue;
     for (int j = u; j < nop && last < i; j++)
       if (operand_local_rebound_by(c, operand[i], operand[j])) last = i;
@@ -21772,6 +21785,18 @@ static int string_group_at(Compiler *c, int id, const int *operand, int nop, uns
 static int operand_binds_as_value(NodeKind k) {
   return k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode && k != NK_SplatNode &&
          k != NK_AssocSplatNode && k != NK_BlockArgumentNode && k != NK_RangeNode && k != NK_LambdaNode;
+}
+
+/* Is an operand of kind k a value built of other nodes, where it is no read, literal or block itself? */
+static int operand_built_of_reads(NodeKind k) {
+  return k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode || k == NK_CallNode || k == NK_ParenthesesNode ||
+         k == NK_InterpolatedStringNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_AndNode || k == NK_OrNode;
+}
+/* Can an operand after the i-th change what the i-th reads (read_rebound_by)? */
+static int operand_rebound_later(Compiler *c, const int *operand, int nop, int i) {
+  for (int j = i + 1; j < nop; j++)
+    if (subtree_has_side_effect(c, operand[j]) && read_rebound_by(c, operand[i], operand[j])) return 1;
+  return 0;
 }
 
 /* is operand v the message of the `raise` or `fail` call id
@@ -22284,6 +22309,11 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       for (int j = i + 1; j < nop && !later_effect; j++) later_effect = subtree_has_side_effect(c, operand[j]);
       if (later_effect) { if (unb < 0) unb = i; unb_lit = 1; obs[i] = 2; continue; }
     }
+    /* a value built of reads (`[v]`, `"#{v}"`, `v + 1`) that a later operand changes is taken in its place too */
+    if (!held[i] && !state_read && !local_read && at[i] == OPA_INLINE && !str_slot_hold &&
+        operand_built_of_reads(k) && (k != NK_RangeNode || nrecv == 0 || !ty_runs_no_code(repr_as_ty(c, operand[0]))) &&
+        !subtree_has_side_effect(c, opnd) && operand_rebound_later(c, operand, nop, i))
+      local_read = 1;
     if (!held[i] && !state_read && !local_read && at[i] != OPA_AHEAD &&
         !subtree_has_side_effect(c, opnd)) {
       cand[i] = (at[i] == OPA_HOLD || str_slot_hold) && or_.kind != RK_BOXED;

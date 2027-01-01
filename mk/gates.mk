@@ -382,15 +382,16 @@ gate-props: thread-exit-status-test
 # optcarrot when `make optcarrot` has fetched it, and the programs the
 # corpus showed differing with one setter's count taken out. A local's type
 # uncounted differs in the first eight, a method's return type in the two
-# after them, a node's type in route_object_ivar.rb. In the last two a yield
+# after them, a node's type in route_object_ivar.rb. In the two after it a yield
 # was asked for while another method's sites were being joined, and answered
-# under that question.
+# under that question. cycle_size_of_object.rb: how a method's calls enter it
+# (bp_method) was kept beside the memo, and given again without its owners.
 IMEMO_SHADOW_PROGRAMS = test/proc_curry_arity_arg.rb test/issue_3071.rb \
   test/string_receiver_snapshot_copy.rb test/issue_3069.rb test/to_set_forms.rb \
   test/enumerator_produce_pair.rb test/issue_3174.rb test/set_comparator_block.rb \
   test/builtin_singleton_alias_user.rb test/kw_only_positional_hash_sym_local.rb \
   test/route_object_ivar.rb test/new_block_yields_versioned_initialize.rb \
-  test/yield_in_replaced_method_reopened_callee.rb
+  test/yield_in_replaced_method_reopened_callee.rb test/cycle_size_of_object.rb
 imemo-shadow-test: $(SPINEL)
 	@SPINEL="$(SPINEL)" sh tools/imemo_shadow_test.sh $(IMEMO_SHADOW_PROGRAMS)
 # The same check on every program of test/ (the cident lane runs it before a

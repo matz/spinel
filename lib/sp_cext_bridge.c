@@ -791,7 +791,7 @@ VALUE rb_uint2big(uintptr_t n) {
 }
 VALUE rb_big_norm(VALUE v) {
     sp_RbVal number=integer(v);
-    return number.tag==SP_TAG_BIGINT ? sp_cext_value(sp_box_bigint(number.v.p)) : v;
+    return sp_cext_value(number.tag==SP_TAG_BIGINT ? sp_box_bigint(number.v.p) : number);
 }
 VALUE rb_dbl2big(double d) { return sp_cext_value(sp_cext_double_to_integer(d)); }
 unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(integer_part(value),"unsigned long"); }
@@ -951,7 +951,8 @@ VALUE rb_integer_unpack(const void *words,size_t numwords,size_t wordsize,size_t
         if(!negative)return ULL2NUM(low);
         if(low<=((uint64_t)1<<63))return LL2NUM((int64_t)(0-low));
     }
-    return sp_cext_value(sp_box_bigint(sp_bigint_from_le_bytes(negative!=0,bytes,n)));
+    sp_RbVal number=sp_box_bigint(sp_bigint_from_le_bytes(negative!=0,bytes,n));
+    return number.tag==SP_TAG_INT && flags&INTEGER_PACK_FORCE_BIGNUM ? sp_cext_small_bignum(number.v.i) : sp_cext_value(number);
 }
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
     sp_RbVal number=sp_cext_rbval(value);
@@ -1479,7 +1480,8 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     return argc;
 }
 int rb_type(VALUE value) {
-    sp_RbVal v = sp_cext_rbval(value);
+    sp_RbVal v = sp_cext_held_value(value);
+    if (v.tag == SP_TAG_INT && v.cls_id) return T_BIGNUM;
     if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cext_package_data_fn && sp_cext_package_data_fn(v.cls_id))
         return T_DATA;
     return sp_cext_type(v, sp_cext_data_class_fn);
@@ -1532,6 +1534,18 @@ VALUE rb_Integer(VALUE v) {
     return sp_cext_value(sp_kernel_Integer_val(integer_part(v),0,1));
 }
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
+extern sp_Time sp_timev_at_sec(sp_RbVal);
+extern int64_t sp_time_zone_val_off(sp_RbVal, int *);
+VALUE rb_time_num_new(VALUE seconds, VALUE offset) {
+    sp_Time time = sp_timev_at_sec(sp_cext_rbval(seconds));
+    if (offset == Qundef) time = sp_timev_utc(time);
+    else if (!NIL_P(offset)) {
+        int utc;
+        int64_t off = sp_time_zone_val_off(sp_cext_rbval(offset), &utc);
+        time = utc ? sp_timev_utc(time) : sp_timev_in_zone_i(time, off);
+    }
+    return sp_cext_value(sp_box_timev(time));
+}
 VALUE rb_float_new(double number) { return sp_cext_value(sp_box_float(number)); }
 /* the extension is about to write the bytes: what was cached of them is dropped now */
 static inline void cext_mark_str_ext_writable(sp_String *s) {
@@ -1616,10 +1630,7 @@ void *rb_alloc_tmp_buffer_with_count(volatile VALUE *handle,size_t length,size_t
     return sp_cext_allocv(handle,1,length);
 }
 void rb_free_tmp_buffer(volatile VALUE *handle) { *handle=Qfalse; }
-/* The encodings a String of the program can carry, with CRuby's indexes:
- * ASCII-8BIT or UTF-8 (sp_String.binary); US-ASCII is an encoding no String
- * answers with, so a test for it is false. The UTF-16 pair exists only so
- * that rb_enc_find_index names them: no String has either. */
+/* The UTF-16 pair is present for rb_enc_find_index only. */
 static sp_String *string(VALUE value);
 struct sp_cext_encoding { int binary; int index; const char *name; };
 static struct sp_cext_encoding ascii8bit={1,0,"ASCII-8BIT"}, utf8={0,1,"UTF-8"}, usascii={0,2,"US-ASCII"},
@@ -1658,10 +1669,11 @@ int rb_enc_find_index(const char *name) {
     if(!strcasecmp(name,"BINARY"))return ascii8bit.index;
     return -1;
 }
-static int string_binary(VALUE value) {
+rb_encoding *rb_enc_get(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
-    if(sp_rbval_is_string(r))return sp_str_is_binary(sp_rbval_string_bytes(r));
-    rb_raise(rb_eTypeError,"expected a String");
+    if(!sp_rbval_is_string(r))rb_raise(rb_eTypeError,"expected a String");
+    int mode=sp_str_encoding_mode_of(sp_rbval_string_bytes(r));
+    return mode==SP_STR_BINARY ? &ascii8bit : mode==SP_STR_US_ASCII ? &usascii : &utf8;
 }
 extern sp_RbVal sp_encoding_compatible(sp_RbVal,sp_RbVal);
 rb_encoding *rb_enc_compatible(VALUE a,VALUE b) {
@@ -1677,10 +1689,6 @@ rb_encoding *rb_enc_check(VALUE a,VALUE b) {
     const char *first=left==&ascii8bit ? "BINARY (ASCII-8BIT)" : left->name;
     const char *second=right==&ascii8bit ? "BINARY (ASCII-8BIT)" : right->name;
     sp_raise_cls("Encoding::CompatibilityError",sp_sprintf("incompatible character encodings: %s and %s",first,second));
-}
-rb_encoding *rb_enc_get(VALUE value) {
-    if(string_binary(value))return &ascii8bit;
-    return sp_str_encoding_mode_of(RSTRING_PTR(value))==SP_STR_US_ASCII ? &usascii : &utf8;
 }
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
 VALUE rb_obj_encoding(VALUE value) {
@@ -1780,6 +1788,13 @@ VALUE rb_class_path(VALUE klass) {
 VALUE rb_str_freeze(VALUE v) {
     sp_String_freeze(string(v));return v;
 }
+VALUE rb_usascii_str_new(const char *bytes,long length) {
+    return rb_enc_str_new(bytes,length,&usascii);
+}
+VALUE rb_usascii_str_new_cstr(const char *bytes) {
+    if(!bytes)rb_raise(rb_eArgError,"NULL pointer given");
+    return rb_usascii_str_new(bytes,(long)strlen(bytes));
+}
 VALUE rb_utf8_str_new(const char *bytes,long length) {
     return cext_str_new(bytes,length,0);
 }
@@ -1827,7 +1842,7 @@ VALUE rb_locale_str_new_cstr(const char *s) { return rb_locale_str_new(s, (long)
 VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_filesystem_str_new(s, (long)strlen(s)); }
 VALUE rb_enc_associate(VALUE value,rb_encoding *encoding) {
     if(encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)rb_raise(rb_eArgError,"unsupported C extension encoding");
-    sp_String_force_encoding(string(value),encoding==&ascii8bit);
+    sp_String_force_encoding(string(value),encoding==&usascii ? SP_STR_US_ASCII : encoding==&ascii8bit);
     return value;
 }
 VALUE rb_enc_associate_index(VALUE value,int index) {
@@ -1836,19 +1851,15 @@ VALUE rb_enc_associate_index(VALUE value,int index) {
     return rb_enc_associate(value,encoding);
 }
 VALUE rb_utf8_str_new_cstr(const char *bytes) { return rb_utf8_str_new(bytes,(long)strlen(bytes)); }
-/* whether a new String of these bytes in this encoding (NULL is binary) is binary; raises for one it cannot hold */
-static int new_str_binary(const char *bytes,long length,rb_encoding *encoding) {
-    /* not answered as UTF-8: a String carries no US-ASCII mark, and these bytes would then decode */
-    if(encoding==&usascii && bytes)
-        for(long i=0;i<length;i++)
-            if((unsigned char)bytes[i]>=0x80)rb_raise(rb_eArgError,"a US-ASCII String of non-ASCII bytes is not supported");
-    if(length<0)rb_raise(rb_eArgError,"negative string size");
+static sp_String *encoded_string(const char *bytes,long length,rb_encoding *encoding) {
     if(encoding && encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)
         rb_raise(rb_eArgError,"unsupported C extension encoding");
-    return !encoding || encoding==&ascii8bit;
+    sp_String *s=cext_str_alloc(bytes,length,length,!encoding || encoding==&ascii8bit);
+    if(encoding==&usascii)sp_String_force_encoding(s,SP_STR_US_ASCII);
+    return s;
 }
 VALUE rb_enc_str_new(const char *bytes,long length,rb_encoding *encoding) {
-    return cext_str_new(bytes,length,new_str_binary(bytes,length,encoding));
+    return sp_cext_value(sp_box_obj(encoded_string(bytes,length,encoding),SP_BUILTIN_STRBUF));
 }
 const char *rb_enc_name(rb_encoding *encoding) { return encoding->name; }
 int rb_enc_mbminlen(rb_encoding *encoding) { return encoding==&utf16le || encoding==&utf16be ? 2 : 1; }
@@ -1906,7 +1917,7 @@ VALUE rb_str_new_frozen(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     if(!(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_STRBUF) || sp_String_is_frozen(r.v.p))return value;
     sp_String *src=r.v.p;
-    sp_String *copy=cext_str_alloc(src->data,(long)src->len,(long)src->len,src->binary!=0);
+    sp_String *copy=encoded_string(src->data,(long)src->len,rb_enc_get(value));
     sp_String_freeze(copy);
     return sp_cext_value(sp_box_obj(copy,SP_BUILTIN_STRBUF));
 }
@@ -1923,7 +1934,7 @@ VALUE rb_str_dump(VALUE str) {
     return sp_cext_value(sp_box_str_new(text));
 }
 VALUE rb_enc_interned_str(const char *bytes,long len,rb_encoding *encoding) {
-    sp_String *str=cext_str_alloc(bytes,len,len,new_str_binary(bytes,len,encoding));
+    sp_String *str=encoded_string(bytes,len,encoding);
     sp_String_freeze(str);
     return sp_cext_value(sp_box_obj(str,SP_BUILTIN_STRBUF));
 }

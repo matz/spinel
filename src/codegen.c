@@ -21151,6 +21151,15 @@ static void zsuper_refuse_keywords(Compiler *c, Scope *s, Scope *pm) {
   free(txt.p);
 }
 
+/* Does m's parameter list end in `...`? It takes any count past the
+   leading parameters: the slots its calls gave it (`__fwd_0`, ...) are no
+   parameter of the program's, and positional_arity counts none of them. */
+static int def_takes_dots(Compiler *c, const Scope *m) {
+  int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1;
+  int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+  return kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode;
+}
+
 /* Lay out a bare super from s into pm: the keywords a `**nil` parent
    refuses, then gather, or the static layout and its count check, the
    keywords' check, and the parent's **kwrest. */
@@ -21165,7 +21174,7 @@ static void zsuper_begin(Compiler *c, Scope *s, Scope *pm, ZSuper *z) {
     arg_layout(c, pm, NULL, npos, -1, 0, &z->L);
     int req = 0, total = 0;
     positional_arity(c, pm, &req, &total);
-    int max = pm->rest_idx >= 0 ? -1 : total;
+    int max = pm->rest_idx >= 0 || def_takes_dots(c, pm) ? -1 : total;
     if (npos < req || (max >= 0 && npos > max)) {
       char kw[256], given[16];
       scope_arity_kw_suffix(c, pm, kw, sizeof kw);

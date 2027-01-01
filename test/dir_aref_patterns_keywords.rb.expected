@@ -6,6 +6,9 @@
 ["visible", "b.txt", "visible"]
 ["b.txt", "a", "visible", "a"]
 ["visible", "a", "b.txt"]
+["a", "visible"]
+["a", "b.txt", "visible"]
+"no implicit conversion of Integer into String"
 "no implicit conversion of nil into String"
 ["visible", "b.txt", "visible"]
 ["visible", "b.txt"]

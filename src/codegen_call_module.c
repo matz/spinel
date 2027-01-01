@@ -1100,7 +1100,8 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       else buf_puts(b, "0; })");
       return 1;
     }
-    if (argc == 0 && nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
+    int dir_aref = nt_pass_flag(nt, id, NT_PF_DIR_AREF);
+    if (argc == 0 && dir_aref) {
       buf_puts(b, "sp_StrArray_new()");
       return 1;
     }
@@ -1109,7 +1110,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
       switch (arm->op) {
       case DOP_GLOB:
-        if (argc == 2 && nt_kind(nt, argv[1]) == NK_ConstantPathNode &&
+        if (!dir_aref && argc == 2 && nt_kind(nt, argv[1]) == NK_ConstantPathNode &&
             nt_str(nt, argv[1], "name") && sp_streq(nt_str(nt, argv[1], "name"), "FNM_DOTMATCH")) {
           emit_dir_glob_dot(c, argv[0], b); return 1;
         }
@@ -1133,14 +1134,14 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* Dir.glob(pattern, flags, base:, sort:): the positional flags beside the keywords */
         if (argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode &&
             nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
-            !nt_pass_flag(nt, id, NT_PF_DIR_AREF) &&
+            !dir_aref &&
             emit_dir_glob_options(c, argv[0], argv[2], argv[1], b)) return 1;
         /* Dir.glob(pattern, flags): a positional flag word with no keyword, which
            sp_dir_glob_keywords reads as flags: does, over a pattern or an Array
            of them. Dir[] (NT_PF_DIR_AREF) keeps its multiple-pattern route. */
         if (argc == 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
             nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
-            !nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
+            !dir_aref) {
           buf_puts(b, "({ ");
           int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_BOXED, NULL, b);
           buf_printf(b, "sp_dir_glob_keywords(_t%d, sp_box_nil(), _t%d, 1, sp_box_nil(), 0); })", first, first + 1);
@@ -1153,12 +1154,13 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            the patterns, in source order. */
         if (argc > 1 || nt_kind(nt, argv[0]) == NK_SplatNode) {
           int pats = 1, kwh = -1, npat = argc;
-          if (argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
+          if (dir_aref && argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
             kwh = argv[argc - 1]; npat = argc - 1;
           }
           for (int ai = 0; ai < npat; ai++) {
-            if (nt_kind(nt, argv[ai]) == NK_KeywordHashNode || repr_as_ty(c, argv[ai]) == TY_INT ||
-                nt_kind(nt, argv[ai]) == NK_ConstantPathNode) pats = 0;
+            /* Dir[] has no flags argument. Coerce every positional as a path. */
+            if (nt_kind(nt, argv[ai]) == NK_KeywordHashNode ||
+                (!dir_aref && (repr_as_ty(c, argv[ai]) == TY_INT || nt_kind(nt, argv[ai]) == NK_ConstantPathNode))) pats = 0;
           }
           int kvals[2], kn = 0, bi = -1, si = -1;
           if (kwh >= 0) {

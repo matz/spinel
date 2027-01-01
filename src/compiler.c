@@ -9391,6 +9391,9 @@ int comp_super_blockarg_effect(const NodeTable *nt, int id) {
   /* a variable's read has no effect, and a block parameter of the
      method is not in scope where the fold is emitted */
   NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NilNode;
+  /* (the operand desugar_block_arg_order ran ahead of the super is still to be converted) */
+  const char *held = ek == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+  if (held && strncmp(held, "__bo_", 5) == 0) return e;
   if (e < 0 || nt_is_lvar_or_ivar_read_kind(ek) ||
       ek == NK_GlobalVariableReadNode || ek == NK_NilNode || ek == NK_SymbolNode)
     return -1;

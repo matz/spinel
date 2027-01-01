@@ -179,6 +179,7 @@ module CextRecord
     rb_check_frozen rb_error_frozen_object rb_error_frozen
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_reg_new_str rb_reg_options rb_reg_quote rb_reg_regcomp
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
     rb_str_tmp_new
     rb_str_conv_enc

@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_re.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1484,6 +1485,37 @@ long sp_cext_string_len(VALUE v) {
     if(sp_rbval_is_string(r))return (long)sp_str_byte_len(sp_rbval_string_bytes(r));
     return (long)string(v)->len;
 }
+extern void sp_re_set_error_handler(void (*fn)(const char *msg));
+VALUE rb_reg_new_str(VALUE source, int options) {
+    const char *s = RSTRING_PTR(source);
+    long len = RSTRING_LEN(source);
+    uint32_t flags = sp_re_opts_to_flags(options);
+    if (rb_enc_get(source) == &ascii8bit) {
+        int ascii = 1;
+        for (long i = 0; i < len; i++) {
+            if ((unsigned char)s[i] >= 0x80) { ascii = 0; break; }
+        }
+        if (!ascii || (flags & SP_RE_F_FIXEDENCODING)) flags |= SP_RE_F_ENC_BINARY;
+    }
+    sp_re_set_error_handler(sp_re_default_error_handler);
+    mrb_regexp_pattern *re = re_compile(s, len, flags);
+    return sp_cext_value(sp_box_regexp(sp_re_unfrozen(re)));
+}
+VALUE rb_reg_regcomp(VALUE source) { return rb_reg_new_str(source, 0); }
+VALUE rb_reg_quote(VALUE source) {
+    const char *escaped = sp_re_escape(RSTRING_PTR(source));
+    int mode = sp_str_ascii_only(escaped) ? SP_STR_US_ASCII : sp_str_encoding_mode_of(RSTRING_PTR(source));
+    VALUE result = sp_cext_value(sp_box_nullable_str(escaped));
+    sp_String_force_encoding(string(result), mode);
+    return result;
+}
+int rb_reg_options(VALUE regexp) {
+    sp_RbVal v = sp_cext_rbval(regexp);
+    if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_REGEX)
+        rb_raise(rb_eTypeError, "expected Regexp");
+    return (int)sp_re_options(v.v.p);
+}
+
 VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
 VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
     if(!encoding)return rb_str_cat(value,bytes,len);

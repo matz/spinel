@@ -9444,8 +9444,11 @@ static void gc_frame_build(Compiler *c, Buf *b, size_t ins, const char *site) {
    declared in that part, as it was in the body; one used by several moves to
    file scope, where every part reaches the same storage, and the body keeps
    its initialisation and its root. Its root stays in the body's frame, which
-   outlives every part. A program under the threshold, or with no setjmp at
-   its top level, is emitted as before. The sizes count the code alone
+   outlives every part. So does a local the program wrote that holds a
+   reference, whichever part uses it: CRuby's main holds its locals to the
+   end, and the collector closes a file nothing holds. A program under the
+   threshold, or with no setjmp at its top level, is emitted as before. The
+   sizes count the code alone
    (text_code_bytes): the line map's `#line` lines and the line breaks it
    adds cost the C compiler nothing, and with them counted the parts were
    cut elsewhere with and without --no-line-map. A setjmp counts for
@@ -9542,6 +9545,20 @@ static int main_return_in_def(Compiler *c, int r) {
   return 0;
 }
 
+/* The names of the locals the program wrote (a node of the parse writes them): the compiler's own need not outlive a
+   part */
+static void main_written_locals(const NodeTable *nt, SpStrSet *names) {
+  for (int id = 0; id < nt->orig_lo && id < nt->count; id++) {
+    const char *nm = comp_is_local_write(nt_kind(nt, id)) ? nt_str(nt, id, "name") : NULL;
+    if (nm) sp_strset_add_ref(names, nm, 64);
+  }
+}
+/* Does main's local lv keep its value to the end, as CRuby's main does? The collector's taking it can show in the
+   program: a file it closes, a finalizer, a WeakRef; a String may have them by its instance variables too. */
+static int main_local_held(Compiler *c, const LocalVar *lv, const SpStrSet *written) {
+  return lv->name && ty_gc_holds_refs(c, lv->type) && sp_strset_has(written, lv->name);
+}
+
 /* Split the top level (see above). `open` is where `void _sp_main_body` starts,
    `*frame_ins` the body's frame point, the declarations of the scope's first
    nl locals run from `dbeg` to decl_ends[nl-1], and the statements from
@@ -9625,14 +9642,25 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
 
   Buf statics, init, out; Buf *pdecl = (Buf *)sp_xcalloc((size_t)np, sizeof(Buf));
   memset(&statics, 0, sizeof statics); memset(&init, 0, sizeof init); memset(&out, 0, sizeof out);
+  SpStrSet written = { 0 };
+  main_written_locals(c->nt, &written);
   int ok = 1;
   for (int i = 0; i < nl && ok; i++) {
     size_t lb = i > 0 ? decl_ends[i - 1] : dbeg, le = decl_ends[i];
     if (le == lb) continue;
     if (first[i] < 0 || (first[i] == np && !many[i])) buf_putn(&init, p + lb, le - lb);
-    else if (!many[i]) buf_putn(&pdecl[first[i]], p + lb, le - lb);
+    else if (!many[i]) {
+      Buf st = { 0, 0, 0 }, in = { 0, 0, 0 };
+      if (main_local_held(c, &s0->locals[i], &written) && main_local_to_static(p, lb, le, cn[2 * i], cn[2 * i + 1], &st, &in)) {
+        buf_putn(&statics, st.p ? st.p : "", st.len);
+        buf_putn(&init, in.p ? in.p : "", in.len);
+      }
+      else buf_putn(&pdecl[first[i]], p + lb, le - lb);
+      free(st.p); free(in.p);
+    }
     else ok = main_local_to_static(p, lb, le, cn[2 * i], cn[2 * i + 1], &statics, &init);
   }
+  sp_strset_free_refs(&written);
   if (ok) {
     buf_putn(&out, p, open);
     emit_synth_line_marker(&out);

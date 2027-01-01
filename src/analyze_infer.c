@@ -2396,6 +2396,7 @@ typedef struct {
   int cdepth;   /* (how many callers' walks the check is in: a parameter's callers, not a local's writes) */
   const LocalVar **hk; int *hv; int hcap, hn;
   const LocalVar **stk; int nstk, stkcap;
+  int *stkd;   /* (the cdepth each stacked local was visited at) */
   int *deps; int ndeps, depcap, dfloor;
   TlvRef *refs; int nrefs, refcap;
   int pcycle;   /* (a parameter's walk came back to a parameter still being walked) */
@@ -2436,7 +2437,7 @@ static int *table_walk_slot(TableWalk *tw, const LocalVar *lv, int add) {
   }
   return &tw->hv[h];
 }
-static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw->stk); free(tw->deps); free(tw->refs); free(tw->ps); }
+static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw->stk); free(tw->stkd); free(tw->deps); free(tw->refs); free(tw->ps); }
 /* Each local's verdict, kept over every table's check: an unrolled setup
    storing one local at every site, or into many tables, walked its every
    write per site. A verdict does not depend on the table asking, only on the
@@ -2655,7 +2656,8 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   /* (a verdict kept over every table's check holds in the context it was found in: the rules that ask whether
      the walk is in a caller, cdepth, judge a local of the setter itself, cdepth 0, otherwise. A local found at
      cdepth 0 is kept under its pointer with the low bit set, a key no caller's local has; a group's first local,
-     visited first, has the smallest cdepth of the group, and its key holds for the group) */
+     visited first, has the smallest cdepth of the group, and its key holds for the group, when every local of
+     the group was visited in that same context) */
   const LocalVar *key = tw->cdepth > 0 ? lv : (const LocalVar *)((uintptr_t)lv | 1u);
   int kept = table_lv_get(tlv, key, tw);
   if (kept >= 0) return kept;
@@ -2667,7 +2669,9 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (tw->nstk == tw->stkcap) {
     tw->stkcap = tw->stkcap ? tw->stkcap * 2 : 32;
     tw->stk = sp_xrealloc(tw->stk, sizeof *tw->stk * (size_t)tw->stkcap);
+    tw->stkd = sp_xrealloc(tw->stkd, sizeof *tw->stkd * (size_t)tw->stkcap);
   }
+  tw->stkd[tw->nstk] = tw->cdepth > 0;
   tw->stk[tw->nstk++] = lv;
   tw->low = INT_MAX; tw->depth++;
   /* (every write that assigns this local: its scope's, a block's, or a
@@ -2697,7 +2701,14 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (tw->low >= me) {
     const LocalVar *m;
     int nd = 0, nr = 0;
-    int ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tlv, tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
+    /* (a group whose locals were visited both in the setter and in a caller is not kept: its verdict mixes
+       the two contexts' rules) */
+    int mixed = 0;
+    for (int i = tw->nstk - 1; i >= 0 && !mixed; i--) {
+      mixed = tw->stkd[i] != (tw->cdepth > 0);
+      if (tw->stk[i] == lv) break;
+    }
+    int ofs = tw->budget >= 0 && !an_pure_reads && !mixed ? table_lv_deps(tlv, tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
     int rofs = ofs >= 0 ? table_lv_refs(tlv, tw->nrefs > r0 ? tw->refs + r0 : NULL, tw->nrefs - r0, &nr) : -1;
     int grp = ofs >= 0 ? table_lv_group(tlv) : -1;
     do {

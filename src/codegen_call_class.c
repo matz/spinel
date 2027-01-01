@@ -8722,11 +8722,12 @@ static void emit_bare_cmethod_new_arm(Compiler *c, int id, const NodeTable *nt, 
      spliced into a caller whose result holds more than one class (nokogiri's
      DocumentFragment.parse, for XML's and HTML4's). The object may be a
      subclass's, so its own class id boxes it; an exception carries its
-     class's name in place of an id, and the boxing of its type reads it. */
+     class's name in place of an id, and a builtin's subclass (Array, Hash,
+     String...) is boxed as its builtin: the boxing of its type does both. */
   if (repr_of(c, id).kind == RK_BOXED && !c->classes[new_cls].is_value_type) {
     Buf inner = {0};
     emit_bare_cmethod_new_body(c, id, nt, encl, new_cls, skey, scls, argc, argv, &inner);
-    if (class_is_exc_subclass(c, new_cls)) {
+    if (class_is_exc_subclass(c, new_cls) || c->classes[new_cls].ary_root > 0) {
       emit_boxed_text(c, ty_object(new_cls), inner.p ? inner.p : "NULL", b);
     } else {
       int t = ++g_tmp;

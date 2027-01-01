@@ -394,6 +394,8 @@ void rb_sys_fail_str(VALUE message) {
     sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
     rb_exc_raise(box_exception(sp_syserr_new_v(2, args)));
 }
+SP_NORETURN void sp_exit_raise(int);
+void rb_exit(int status) { sp_exit_raise(status); }
 void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);

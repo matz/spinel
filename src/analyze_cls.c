@@ -8312,14 +8312,18 @@ static void cf_alias_groups(CF *f) {
      local. A local that reads the ivar holds the copy, not the site. */
   free(c->ctr_site_excl);
   c->ctr_site_excl = sp_xcalloc((size_t)c->nctr_site + 1, 1);
+  free(c->ctr_site_ivar);
+  c->ctr_site_ivar = sp_xcalloc((size_t)c->nctr_site + 1, 1);
   for (int i = 0; i < f->ent_cap; i++) {
     const CFEntry *en = &f->ent[i];
     if (!en->name || en->cls < 0 || en->cls >= c->nclasses || en->name[0] != '@' || en->name[1] == '@') continue;
-    if (!class_ivar_pinned(&c->classes[en->cls], en->name)) continue;
+    int pinned = class_ivar_pinned(&c->classes[en->cls], en->name);
     int e = en->el;
     for (int j = 0; e >= 0 && e < f->nel && j < f->npts[e]; j++) {
       int o = f->pts[e][j];
-      if (o >= 0 && o < f->nobj && oidx[o] >= 0) c->ctr_site_excl[oidx[o]] = 1;
+      if (o < 0 || o >= f->nobj || oidx[o] < 0) continue;
+      c->ctr_site_ivar[oidx[o]] = 1;
+      if (pinned) c->ctr_site_excl[oidx[o]] = 1;
     }
   }
   free(osite); free(nhold); free(oidx);

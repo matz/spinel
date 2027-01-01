@@ -4025,6 +4025,15 @@ static int ctr_uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = 
 static int ctr_kind_fits(TyKind lt, TyKind st) {
   return !((ty_is_ptr_array(st) && ty_array_elem(st) == lt) || (ty_is_ptr_array(lt) && ty_array_elem(lt) == st));
 }
+/* Can lv hold an Array or Hash an ivar holds too, and no general one? */
+static int local_shares_ivar_container(Compiler *c, const LocalVar *lv) {
+  for (int j = 0; c->ctr_site_ivar && j < lv->nctr_sites; j++) {
+    int x = lv->ctr_sites[j], node = c->ctr_site_node[x];
+    TyKind t = node >= 0 && node < c->node_cap ? comp_ntype(c, node) : TY_UNKNOWN;
+    if (c->ctr_site_ivar[x] && t != TY_POLY_ARRAY && t != TY_POLY_POLY_HASH) return 1;
+  }
+  return 0;
+}
 static int join_container_alias_groups(Compiler *c) {
   if (c->nctr_site == 0) return 0;
   /* (the optimistic rounds hold guesses a later round takes back: a
@@ -4126,6 +4135,19 @@ static int join_container_alias_groups(Compiler *c) {
       }
       fam[g] = (unsigned char)f;
     }
+  /* (a local an arm made a boxed value, infer_write_reads_widened's: a store through it may be of a kind no typed
+     local of the group shows, so the Arrays and Hashes it may hold are general ones) */
+  unsigned char *gen = sp_xcalloc((size_t)n, 1);
+  if (c->ctr_site_ivar) {
+    for (int x = 0; x < n; x++) if (c->ctr_site_ivar[x]) c->ctr_site_ivar[ctr_uf_find(par, x)] = 1;
+    for (int x = 0; x < n; x++) if (c->ctr_site_ivar[ctr_uf_find(par, x)]) c->ctr_site_ivar[x] = 1;
+  }
+  for (int s = 0; s < ns; s++)
+    for (int i = 0; i < c->scopes[s].nlocals; i++) {
+      LocalVar *lv = &c->scopes[s].locals[i];
+      if (!lv->arm_boxed || lv->type != TY_POLY || local_shares_ivar_container(c, lv)) continue;
+      for (int j = 0; j < lv->nctr_sites; j++) if (!excl[lv->ctr_sites[j]]) gen[ctr_uf_find(par, lv->ctr_sites[j])] = 1;
+    }
   /* the group's kind: the join of its parts */
   TyKind *wantg = ea;
   for (int g = 0; g < n; g++) {
@@ -4140,6 +4162,7 @@ static int join_container_alias_groups(Compiler *c) {
       if (want == TY_UNKNOWN) want = ty_hash_of(ka[g], TY_POLY);
       if (want == TY_UNKNOWN) want = TY_POLY_POLY_HASH;
     }
+    if (gen[g] && (fam[g] == 1 || fam[g] == 2)) { want = fam[g] == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH; fam[g] |= 4; }
     wantg[g] = want;
   }
   int changed = 0;
@@ -4178,7 +4201,11 @@ static int join_container_alias_groups(Compiler *c) {
     int g = ctr_uf_find(par, x);
     TyKind want = wantg[g];
     int node = c->ctr_site_node[x];
-    if (!(fam[g] & 4) && c->ctr_site_kind[x] == TY_UNKNOWN) continue;
+    if (gen[g] && !fam[g] && node >= 0 && node < c->node_cap) {
+      TyKind nt0 = comp_ntype(c, node);
+      want = ty_is_array(nt0) ? TY_POLY_ARRAY : ty_is_hash(nt0) ? TY_POLY_POLY_HASH : TY_UNKNOWN;
+    }
+    else if (!(fam[g] & 4) && c->ctr_site_kind[x] == TY_UNKNOWN) continue;
     if (want == TY_UNKNOWN) continue;   /* (a site keeps its floor through an undecided round) */
     /* (an Array site takes only an Array kind, a Hash site a Hash kind) */
     if (node >= 0 && node < c->node_cap) {
@@ -4197,7 +4224,7 @@ static int join_container_alias_groups(Compiler *c) {
 #undef CTR_OA_HELD
 #undef CTR_FIRST
 #undef CTR_SITE_OK
-  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn); free(sk);
+  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn); free(sk); free(gen);
   return changed;
 }
 
@@ -11768,6 +11795,7 @@ typedef struct {
   int val;
   int dst_sc, dst_li;
   int src_sc, src_li;
+  int arm; /* src is read in an arm of val, or below a call on one */
 } IwtRwEdge;
 
 typedef struct {
@@ -11953,6 +11981,114 @@ static uint64_t iwt_scope_locals_sig(const Scope *sc) {
   return h;
 }
 
+/* The way an Array or Hash takes into a local an arm makes a boxed value, walked back from the value written: writes,
+   callers' arguments, methods' answers, the receivers of the blocks around a parameter. */
+typedef struct { int *work, *from; int n, cap, fcap, at, open; } ArmWay;
+/* A node's mark: the walk that saw it, or for the rest of the round g_arm_way_closed (its walk met no such call) or
+   g_arm_way_opened (it leads to one), so the walks of a round visit a shared method's callers once. */
+static unsigned *g_arm_way_seen, g_arm_way_stamp, g_arm_way_closed, g_arm_way_opened;
+static int g_arm_way_cap;
+static void arm_way_round(void) { g_arm_way_closed = ++g_arm_way_stamp; g_arm_way_opened = ++g_arm_way_stamp; }
+static void arm_way_push(ArmWay *w, int n) {
+  if (n < 0 || n >= g_arm_way_cap) return;
+  unsigned m = g_arm_way_seen[n];
+  if (m == g_arm_way_opened) w->open = 1;
+  if (m == g_arm_way_stamp || m == g_arm_way_closed || m == g_arm_way_opened) return;
+  g_arm_way_seen[n] = g_arm_way_stamp;
+  SP_VEC_ENSURE(w->work, w->cap, w->n + 1, 64);
+  SP_VEC_ENSURE(w->from, w->fcap, w->n + 1, 64);
+  w->from[w->n] = w->at;
+  w->work[w->n++] = n;
+}
+/* A call whose answer inference types without following the container it hands out */
+static int arm_way_unseen_call(Compiler *c, int n) {
+  static const char *const names[] = { "instance_variable_get", "class_variable_get", "send", "__send__", "public_send",
+    "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec", "call", "yield", NULL };
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, n);
+  int hit = k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver");
+    for (int i = 0; nm && names[i] && !hit; i++) hit = sp_streq(nm, names[i]);
+    if (!hit && r >= 0) hit = infer_type(c, r) == TY_PROC;
+  }
+  if (!hit) return 0;
+  TyKind t = infer_type(c, n);
+  return t == TY_POLY || t == TY_UNKNOWN || ((ty_is_array(t) || ty_is_hash(t)) && t != TY_POLY_ARRAY && t != TY_POLY_POLY_HASH);
+}
+static void arm_way_local(Compiler *c, ArmWay *w, int rd, const int *par) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, rd, "name");
+  Scope *sc = nm ? comp_scope_of(c, rd) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->owner < 0 || lv->owner >= c->nscopes) return;
+  int si = lv->owner;
+  for (int x = comp_lvw_first_sc(c, si, nm); x >= 0; x = comp_lvw_next_sc(c, x)) {
+    const char *xn = nt_str(nt, x, "name");
+    if (!xn || !sp_streq(xn, nm)) continue;
+    int v = x;
+    if (nt_kind(nt, x) == NK_LocalVariableTargetNode)
+      while (par && par[v] >= 0 && nt_kind(nt, v) != NK_MultiWriteNode && nt_kind(nt, v) != NK_StatementsNode) v = par[v];
+    arm_way_push(w, v);
+  }
+  if (lv->is_block_param)
+    for (int up = par ? par[rd] : -1; up >= 0 && nt_kind(nt, up) != NK_DefNode; up = par[up])
+      if (nt_kind(nt, up) == NK_BlockNode && par[up] >= 0) arm_way_push(w, nt_ref(nt, par[up], "receiver"));
+  const char *mn = c->scopes[si].name;
+  if (!lv->is_param || !mn) return;
+  if (sp_streq(mn, "initialize")) mn = "new";
+  for (int call = an_calls_named_first(c, mn); call >= 0; call = an_calls_named_next(call)) {
+    const char *cn = nt_str(nt, call, "name");
+    if (cn && sp_streq(cn, mn)) arm_way_push(w, nt_ref(nt, call, "arguments"));
+  }
+}
+static int arm_way_open(Compiler *c, int val) {
+  imemo_dep_global();   /* (a kept mark notes none of what it was read from) */
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (g_arm_way_cap < nt->count) {
+    g_arm_way_seen = sp_xrealloc(g_arm_way_seen, sizeof *g_arm_way_seen * (size_t)nt->count);
+    memset(g_arm_way_seen + g_arm_way_cap, 0, sizeof *g_arm_way_seen * (size_t)(nt->count - g_arm_way_cap));
+    g_arm_way_cap = nt->count;
+  }
+  g_arm_way_stamp++;
+  ArmWay w = { .at = -1 };
+  arm_way_push(&w, val);
+  for (int i = 0; i < w.n && !w.open; i++) {
+    int n = w.work[i], ch;
+    w.at = i;
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode || nt_is_module_body_kind(k)) continue;
+    if (arm_way_unseen_call(c, n)) { w.open = 1; break; }
+    if (k == NK_LocalVariableReadNode) arm_way_local(c, &w, n, par);
+    if (k == NK_CallNode) {
+      int targets[CPT_MAX], ntg = cplan_entries(c, n, targets, CPT_MAX);
+      for (int t = 0; t < ntg; t++) {
+        int lv[16], nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
+        w.open |= nl < 0;
+        for (int l = 0; l < nl; l++) arm_way_push(&w, lv[l]);
+      }
+    }
+    for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) arm_way_push(&w, ch);
+  }
+  if (w.open) for (int i = w.at; i >= 0; i = w.from[i]) g_arm_way_seen[w.work[i]] = g_arm_way_opened;
+  else for (int i = 0; i < w.n; i++) g_arm_way_seen[w.work[i]] = g_arm_way_closed;
+  free(w.work);
+  free(w.from);
+  return w.open;
+}
+
+/* Did a local of type was take a boxed value or container here? (A general Array or Hash may still become a boxed value:
+   `x = c ? [] : h[1]`.) Twice at most for a local, so an edge is queued three times at most. */
+static int iwt_rw_grew(TyKind was, TyKind now) { return now != was && (now == TY_POLY || (!ty_degraded(was) && ty_degraded(now))); }
+/* Has the local of edge e a second write with a value? */
+static int iwt_rw_written_twice(Compiler *c, const IwtRwEdge *e) {
+  const char *nm = c->scopes[e->dst_sc].locals[e->dst_li].name;
+  int w = comp_lvw_first_valued(c, e->dst_sc, nm);
+  return w >= 0 && comp_lvw_next_valued(c, w, e->dst_sc, nm) >= 0;
+}
+
 static void iwt_reads_widened_scope(Compiler *c, int s, PinShadow *pins) {
   int a = g_iwt_idx.sc_rw_off[s], b = g_iwt_idx.sc_rw_off[s + 1];
   if (a == b) return;
@@ -11963,36 +12099,41 @@ static void iwt_reads_widened_scope(Compiler *c, int s, PinShadow *pins) {
   for (int k = a; k < b; k++) {
     const IwtRwEdge *e = &g_iwt_idx.sc_rw[k];
     LocalVar *dst = &sc->locals[e->dst_li];
-    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) continue;
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || dst->type == TY_POLY) continue;
     if (ty_degraded(sc->locals[e->src_li].type)) { any_deg = 1; break; }
   }
   if (!any_deg) return;
-  int head_s[64], queue_s[64], next_s[64];
+  int head_s[64], queue_s[3 * 64], next_s[64];
   int *head = nl <= 64 ? head_s : (int *)sp_xmalloc(sizeof(int) * (size_t)nl);
-  int *queue = nrw_max <= 64 ? queue_s : (int *)sp_xmalloc(sizeof(int) * (size_t)nrw_max);
+  int *queue = nrw_max <= 64 ? queue_s : (int *)sp_xmalloc(sizeof(int) * 3 * (size_t)nrw_max);
   int *next = nrw_max <= 64 ? next_s : (int *)sp_xmalloc(sizeof(int) * (size_t)nrw_max);
   for (int i = 0; i < nl; i++) head[i] = -1;
   int nq = 0;
   for (int j = 0; j < nrw_max; j++) {
     const IwtRwEdge *e = &g_iwt_idx.sc_rw[a + j];
     LocalVar *dst = &sc->locals[e->dst_li];
-    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) {
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || dst->type == TY_POLY) {
       next[j] = -1;
       continue;
     }
-    if (ty_degraded(sc->locals[e->src_li].type)) { next[j] = -1; queue[nq++] = j; }
-    else { next[j] = head[e->src_li]; head[e->src_li] = j; }
+    if (ty_degraded(sc->locals[e->src_li].type)) queue[nq++] = j;
+    next[j] = head[e->src_li]; head[e->src_li] = j;
   }
   for (int q = 0; q < nq; q++) {
     const IwtRwEdge *e = &g_iwt_idx.sc_rw[a + queue[q]];
     LocalVar *dst = &sc->locals[e->dst_li];
-    if (ty_degraded(dst->type)) continue;
+    if (dst->type == TY_POLY) continue;
     TyKind t = infer_type(c, e->val);
-    if (!ty_degraded(t)) continue;
+    TyKind was = dst->type;
+    if (!ty_degraded(t) || (ty_degraded(was) && t != TY_POLY)) continue;
+    /* (the ivar's Array or Hash keeps its kind, and a store through a boxed local would not fit it) */
+    if ((e->arm || ty_degraded(was)) && (local_shares_ivar_container(c, dst) || arm_way_open(c, e->val))) continue;
     pin_shadow_take(c, pins, dst, t, e->val);
-    if (!ty_degraded(dst->type)) continue;
-    for (int k = head[e->dst_li]; k >= 0; k = next[k]) queue[nq++] = k;
-    head[e->dst_li] = -1;
+    if (dst->type == TY_POLY && !g_infer_optimistic && (e->arm || iwt_rw_written_twice(c, e))) dst->arm_boxed = 1;
+    if (!iwt_rw_grew(was, dst->type)) continue;
+    for (int k = head[e->dst_li]; k >= 0; k = next[k])
+      if (nq < 3 * nrw_max) queue[nq++] = k;
+    if (dst->type == TY_POLY) head[e->dst_li] = -1;
   }
   if (head != head_s) free(head);
   if (queue != queue_s) free(queue);
@@ -12010,38 +12151,43 @@ static void infer_write_reads_widened_cached(Compiler *c, PinShadow *pins, const
   for (int j = 0; j < ne; j++) {
     const IwtRwEdge *e = &edges[j];
     LocalVar *dst = &c->scopes[e->dst_sc].locals[e->dst_li];
-    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) continue;
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || dst->type == TY_POLY) continue;
     int ri = base[e->src_sc] + e->src_li;
     if (seed ? seed[ri] : ty_degraded(c->scopes[e->src_sc].locals[e->src_li].type)) { any_q = 1; break; }
   }
   if (!any_q) { free(base); return; }
   int *head = sp_xmalloc(sizeof(int) * (size_t)(nl > 0 ? nl : 1));
-  int *queue = sp_xmalloc(sizeof(int) * (size_t)ne);
+  int *queue = sp_xmalloc(sizeof(int) * 3 * (size_t)ne);
   int *next = sp_xmalloc(sizeof(int) * (size_t)ne);
   for (int i = 0; i < nl; i++) head[i] = -1;
   int nq = 0;
   for (int j = 0; j < ne; j++) {
     const IwtRwEdge *e = &edges[j];
     LocalVar *dst = &c->scopes[e->dst_sc].locals[e->dst_li];
-    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) {
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || dst->type == TY_POLY) {
       next[j] = -1;
       continue;
     }
     int ri = base[e->src_sc] + e->src_li;
-    if (seed ? seed[ri] : ty_degraded(c->scopes[e->src_sc].locals[e->src_li].type)) { next[j] = -1; queue[nq++] = j; }
-    else { next[j] = head[ri]; head[ri] = j; }
+    if (seed ? seed[ri] : ty_degraded(c->scopes[e->src_sc].locals[e->src_li].type)) queue[nq++] = j;
+    next[j] = head[ri]; head[ri] = j;
   }
   for (int q = 0; q < nq; q++) {
     const IwtRwEdge *e = &edges[queue[q]];
     LocalVar *dst = &c->scopes[e->dst_sc].locals[e->dst_li];
-    if (ty_degraded(dst->type)) continue;
+    if (dst->type == TY_POLY) continue;
     TyKind t = infer_type(c, e->val);
-    if (!ty_degraded(t)) continue;
+    TyKind was = dst->type;
+    if (!ty_degraded(t) || (ty_degraded(was) && t != TY_POLY)) continue;
+    /* (the ivar's Array or Hash keeps its kind, and a store through a boxed local would not fit it) */
+    if ((e->arm || ty_degraded(was)) && (local_shares_ivar_container(c, dst) || arm_way_open(c, e->val))) continue;
     pin_shadow_take(c, pins, dst, t, e->val);
-    if (!ty_degraded(dst->type)) continue;
+    if (dst->type == TY_POLY && !g_infer_optimistic && (e->arm || iwt_rw_written_twice(c, e))) dst->arm_boxed = 1;
+    if (!iwt_rw_grew(was, dst->type)) continue;
     int di = base[e->dst_sc] + e->dst_li;
-    for (int k = head[di]; k >= 0; k = next[k]) queue[nq++] = k;
-    head[di] = -1;
+    for (int k = head[di]; k >= 0; k = next[k])
+      if (nq < 3 * ne) queue[nq++] = k;
+    if (dst->type == TY_POLY) head[di] = -1;
   }
   free(base); free(head); free(queue); free(next);
 }
@@ -12297,6 +12443,38 @@ static void iwt_index_du_reads(Compiler *c, int ns) {
   free(du_cnt);
 }
 
+/* A local write as its edges are collected: the local a value position of val reads is a source of lv, each arm of
+   `x = c ? [] : h[1]` by itself, of `x = (c ? [] : h[1]).last`, hops calls deep, and
+   the local y of `x = y = h[1]`. */
+typedef struct { Compiler *c; LocalVar *lv; unsigned char *isol; int ns, val, hops; } IwtRwWrite;
+static int iwt_rw_leaf(const VpLeaf *leaf, void *ud) {
+  IwtRwWrite *w = ud;
+  Compiler *c = w->c;
+  Scope *rs = NULL;
+  LocalVar *rl = leaf->node >= 0 ? value_read_root(c, c->nt, leaf->node, &rs) : NULL;
+  if (leaf->node >= 0 && nt_kind(c->nt, leaf->node) == NK_LocalVariableWriteNode) {
+    rs = comp_scope_of(c, leaf->node);
+    rl = scope_local_node(c->nt, rs, leaf->node);
+  }
+  if (!rl && leaf->node >= 0 && nt_kind(c->nt, leaf->node) == NK_CallNode && w->hops < 8) {
+    int recv = nt_ref(c->nt, leaf->node, "receiver");
+    w->hops++;
+    if (recv >= 0) for_each_value_position(c->nt, recv, VPS_ALL | VP_AND_LEFT, iwt_rw_leaf, w);
+    w->hops--;
+    return 0;
+  }
+  if (!rl || !rs || rl == w->lv || rl->owner < 0 || rl->owner >= w->ns) return 0;
+  int dst_sc = w->lv->owner, src_sc = rl->owner;
+  if (dst_sc != src_sc) w->isol[dst_sc] = 0;
+  SP_VEC_ENSURE(g_iwt_idx.rw, g_iwt_idx.rw_cap, g_iwt_idx.rw_n + 1, 128);
+  IwtRwEdge *e = &g_iwt_idx.rw[g_iwt_idx.rw_n++];
+  e->val = w->val;
+  e->arm = leaf->node != w->val;
+  e->dst_sc = dst_sc; e->dst_li = (int)(w->lv - c->scopes[dst_sc].locals);
+  e->src_sc = src_sc; e->src_li = (int)(rl - c->scopes[src_sc].locals);
+  return 0;
+}
+
 /* Resolve g_iwt_cache writes once (cross-scope isolation + hread) and collect
    infer_write_reads_widened edges in exact NK_LocalVariableWriteNode order. */
 static void iwt_resolve_writes_and_rw(Compiler *c, int ns, unsigned char *isol,
@@ -12359,21 +12537,12 @@ static void iwt_resolve_writes_and_rw(Compiler *c, int ns, unsigned char *isol,
   const int *lws = nt_nodes_of_kind(nt, NK_LocalVariableWriteNode, &nlw);
   for (int j = 0; j < nlw; j++) {
     int id = lws[j];
-    int v = nt_ref(nt, id, "value");
-    Scope *rs = NULL;
-    LocalVar *rl = value_read_root(c, nt, v, &rs);
-    if (!rl || !rs) continue;
     const char *wn = nt_str(nt, id, "name");
     Scope *wsc = comp_scope_of(c, id);
     LocalVar *lv = wn && wsc ? scope_local(wsc, wn) : NULL;
-    if (!lv || lv == rl || lv->owner < 0 || lv->owner >= ns || rl->owner < 0 || rl->owner >= ns) continue;
-    int dst_sc = lv->owner, src_sc = rl->owner;
-    if (dst_sc != src_sc) isol[dst_sc] = 0;
-    SP_VEC_ENSURE(g_iwt_idx.rw, g_iwt_idx.rw_cap, g_iwt_idx.rw_n + 1, 128);
-    IwtRwEdge *e = &g_iwt_idx.rw[g_iwt_idx.rw_n++];
-    e->val = v;
-    e->dst_sc = dst_sc; e->dst_li = (int)(lv - c->scopes[dst_sc].locals);
-    e->src_sc = src_sc; e->src_li = (int)(rl - c->scopes[src_sc].locals);
+    if (!lv || lv->owner < 0 || lv->owner >= ns) continue;
+    IwtRwWrite w = { c, lv, isol, ns, nt_ref(nt, id, "value"), 0 };
+    for_each_value_position(nt, w.val, VPS_ALL | VP_AND_LEFT, iwt_rw_leaf, &w);
   }
 }
 
@@ -13179,6 +13348,7 @@ int infer_write_types(Compiler *c) {
   if (iwt_skip_on) iwt_prepare_stamps(c, iwt_ns);
   rt.skip_key = iwt_skip_on ? iwt_skip_key(c, has_any_tramp) : 0;
 
+  arm_way_round();
   iwt_run_phase1a_fast(c, &rt);
 
   /* Advance comp_ty_edits before taking iwt_p0 so:
@@ -45548,6 +45718,7 @@ void analyze_pass_caches_free(Compiler *c) {
   free(g_iwt_idx.sc_w_rd_off); free(g_iwt_idx.sc_w_rd);
   free(g_iwt_idx.coup_w); free(g_iwt_idx.sc_iwt2_off); free(g_iwt_idx.sc_iwt2);
   free(g_iwt_idx.coup_iwt2); free(g_iwt_idx.rw); free(g_iwt_idx.sc_rw_off);
+  free(g_arm_way_seen); g_arm_way_seen = NULL; g_arm_way_cap = 0; g_arm_way_stamp = 0;
   free(g_iwt_idx.sc_rw); free(g_iwt_idx.coup_rw); free(g_iwt_idx.hread);
   free(g_iwt_idx.du_off); free(g_iwt_idx.du_reads);
   memset(&g_iwt_idx, 0, sizeof g_iwt_idx);

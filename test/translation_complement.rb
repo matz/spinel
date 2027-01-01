@@ -270,3 +270,20 @@ raw = "é".b.dup.force_encoding("UTF-8")
 copy = raw.dup
 copy << s
 p copy.valid_encoding?
+
+# A long ASCII literal preserves a translated seven-bit coderange.
+s = "b".tr("^a", "é")
+r = s + "0123456789012345678901234567890123456789012345678901234567890123"
+p r.bytesize, r.ascii_only?, r.valid_encoding?
+r = s + "01234567890123456789012345678901234567890123456789012345678901234"
+p r.bytesize, r.ascii_only?, r.valid_encoding?
+r = s + "0123456789012345678901234567890123456789012345678901234567890123é"
+p r.bytesize, r.ascii_only?, r.valid_encoding?
+
+# The prefix of concat includes every operand already accepted.
+a = +"é"
+a.concat("é", s)
+p a.bytes, a.ascii_only?, a.valid_encoding?
+b = +"é"
+b.concat("\xff".dup.force_encoding("UTF-8"), s)
+p b.valid_encoding?

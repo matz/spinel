@@ -318,12 +318,13 @@ enum { SP_JOIN_UNKNOWN, SP_JOIN_ASCII, SP_JOIN_VALID, SP_JOIN_UNSCANNED };
 static inline int sp_str_join_start(const char *s, int ascii) {
   return ascii ? SP_JOIN_ASCII : sp_str_valid_nonascii(s) ? SP_JOIN_VALID : SP_JOIN_UNSCANNED;
 }
-static inline int sp_str_join_next(int range, const char *s, const char *t, int ascii) {
-  /* Inspect an unmarked receiver only if the operand can carry a
-     translated coderange. Never rescan it for each ordinary append. */
+static inline int sp_str_join_next(int range, const char *s, const char *t, int ascii, int more) {
+  /* An ordinary final operand can leave the result for a later byte scan.
+     With more operands, validate the prefix once: a later translation
+     may carry a coderange that cannot be recovered from the bytes. */
   if (range == SP_JOIN_UNSCANNED) {
     if (ascii && sp_bytes_all_ascii7_small(t, sp_str_byte_len(t))) return range;
-    if (!ascii && !sp_str_valid_nonascii(t)) return SP_JOIN_UNKNOWN;
+    if (!more && !ascii && !sp_str_valid_nonascii(t)) return SP_JOIN_UNKNOWN;
     if (sp_str_coderange_unknown(s) || !sp_str_valid_encoding(s)) return SP_JOIN_UNKNOWN;
     range = sp_str_ascii_only(s) ? SP_JOIN_ASCII : SP_JOIN_VALID;
   }
@@ -362,7 +363,7 @@ static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a
       range = SP_JOIN_ASCII;
     }
   }
-  range = sp_str_join_next(range, s->data, t, t_a7);
+  range = sp_str_join_next(range, s->data, t, t_a7, 0);
   if(SP_EXPECT(t_a7&&tl<(size_t)(s->cap-s->len),1)){
     /* An ASCII append that fits preserves the encoding. t may alias s. */
     memmove(s->data+s->len,t,tl);
@@ -421,7 +422,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
       if (ai == s) has_self = 1;
     }
     int ai_a7 = (al == 0) || sp_str_is_ascii7(ai->data);
-    range = sp_str_join_next(range, s->data, ai->data, ai_a7);
+    range = sp_str_join_next(range, s->data, ai->data, ai_a7, i + 1 < n);
     int tb = sp_str_is_binary(ai->data);
     if (tb == bin) {
       if (!high && ai != s && !ai_a7) high = !sp_str_ascii_only(ai->data);

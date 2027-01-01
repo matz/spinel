@@ -370,20 +370,23 @@ static int sp_str_bin_fold(const char *r, size_t pl, int bin, const char *s) {
 }
 static void sp_str_join_marks(char *r, const char *a, size_t la, const char *b, size_t lb) {
   int range = sp_str_join_start(a, !la || sp_str_is_ascii7(a));
-  range = sp_str_join_next(range, a, b, !lb || sp_str_is_ascii7(b));
+  range = sp_str_join_next(range, a, b, !lb || sp_str_is_ascii7(b), 0);
   if (range == SP_JOIN_ASCII) sp_str_mark_ascii7(r);
   else if (range == SP_JOIN_VALID) sp_str_born_owner(r)->valid_nonascii = 1;
+}
+static inline const char *sp_str_concat_bytes(const char *a, size_t la, const char *b, size_t lb) {
+  char *r = sp_str_alloc(la + lb);
+  memcpy(r, a, la); memcpy(r + la, b, lb);
+  if (sp_str_cat_binary(a, b)) sp_str_mark_binary(r);
+  sp_str_join_marks(r, a, la, b, lb);
+  return r;
 }
 const char *sp_str_concat(const char *a, const char *b) {
   SP_GC_ROOT_STR(a); SP_GC_ROOT_STR(b);
   if (!a) a = sp_str_empty;
   if (!b) b = sp_str_empty;
   size_t la = sp_str_byte_len(a), lb = sp_str_byte_len(b);
-  char *r = sp_str_alloc(la + lb);
-  memcpy(r, a, la); memcpy(r + la, b, lb);
-  if (sp_str_cat_binary(a, b)) sp_str_mark_binary(r);
-  sp_str_join_marks(r, a, la, b, lb);
-  return r;
+  return sp_str_concat_bytes(a, la, b, lb);
 }
 /* String#prepend's text: a + b, where b is the receiver. An incompatible
    pair raises with the receiver's encoding first, as CRuby's message is. */
@@ -447,30 +450,11 @@ const char*sp_str_plus(const char*a,const char*b){SP_GC_ROOT_STR(a);SP_GC_ROOT_S
   if(!b)sp_raise_cls("TypeError","no implicit conversion of nil into String");
   return sp_str_concat(a,b);
 }
-/* `str + "lit"`: the codegen knows the literal's byte length, and a source
-   literal is never BINARY, so this skips the literal's header decode and
-   encoding check, the nil-to-empty fixups, and the second call frame
-   sp_str_plus spends before sp_str_concat. */
+/* The compiler supplies a marked literal and its byte length. */
 const char *sp_str_plus_lit(const char *a, const char *lit, size_t ll) {
   if (!a) sp_nil_recv("+");
   SP_GC_ROOT_STR(a);
-  size_t la = sp_str_byte_len(a);
-  char *r = sp_str_alloc(la + ll);
-  memcpy(r, a, la);
-  memcpy(r + la, lit, ll);
-  /* a binary receiver keeps its encoding unless it is ASCII-only and the
-     literal is not: then the result is the literal's UTF-8, as CRuby picks;
-     high bytes on both sides cannot be joined (sp_str_cat_binary) */
-  int lit_ascii = -1;
-  if (sp_str_is_binary(a)) {
-    lit_ascii = sp_bytes_all_ascii(lit, ll);
-    if (!lit_ascii && !sp_str_ascii_only(a)) sp_str_enc_incompatible(1);
-    if (lit_ascii) sp_str_mark_binary(r);
-  }
-  if ((la == 0 || sp_str_is_ascii7(a)) && (lit_ascii == 1 || (lit_ascii < 0 && ll <= 64 && sp_bytes_all_ascii(lit, ll))))
-    sp_str_mark_ascii7(r);
-  else if (sp_str_valid_nonascii(a) && sp_bytes_all_ascii(lit, ll)) sp_str_born_owner(r)->valid_nonascii = 1;
-  return r;
+  return sp_str_concat_bytes(a, sp_str_byte_len(a), lit, ll);
 }
 /* FrozenError naming the receiver, matching CRuby's
    "can't modify frozen String: \"abc\"" message shape. */

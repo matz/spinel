@@ -40047,6 +40047,25 @@ _Static_assert(sizeof(an_fp_passes) / sizeof(an_fp_passes[0]) <= AN_FP_MAX, "inc
    keeping pf_round >= 1 optimistic so newly cloned bodies settle cleanly;
    infer_only=1 runs only the inference rules, skipping every pass that creates
    or rewrites AST nodes, whose work the first rounds already did). */
+/* A local whose every write is an empty array and that no round typed is the
+   general array (an_post_fixpoint_backstops says so after the rounds). Said
+   before the last bind pass, what is read out of it has a type by the time
+   that pass widens the parameters an untyped local reaches. */
+static int settle_empty_array_locals(Compiler *c) {
+  int ch = 0;
+  NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
+    if (an_empty_container_kind(c, nt_ref(c->nt, id, "value")) != 1) continue;
+    const char *nm = nt_str(c->nt, id, "name");
+    Scope *s = comp_scope_of(c, id);
+    LocalVar *lv = nm ? scope_local(s, nm) : NULL;
+    if (!lv || lv->type != TY_UNKNOWN || lv->rbs_seeded || lv->is_param || lv->is_block_param ||
+        !local_all_writes_empty_array(c, s, nm)) continue;
+    lv_set_type(lv, TY_POLY_ARRAY);
+    ch = 1;
+  }
+  return ch;
+}
+
 static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
   /* (ahead of the rebinding marks: a literal's stamped self is a self read
      of the block it is nested in, which an instance_exec may run) */
@@ -40140,13 +40159,14 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         if (iter + 1 == rc.cap) rc.cap++;
         continue;
       }
-      /* Converged: one backstop bind pass lets an empty array-literal arg
-         fill a still-UNKNOWN parameter as an (empty) poly array. If it fills
-         anything, keep iterating so dependent return types resolve. */
-      if (!backstop_ran) {
-        backstop_ran = 1;
-        c->an.final_bind_pass = 1;
-        ch = infer_param_types(c);
+      /* Converged: a backstop bind pass lets an empty array-literal arg fill a still-UNKNOWN
+         parameter as an (empty) poly array, and a local that only holds an empty array is one.
+         If either fills anything, keep iterating so dependent types resolve. Only when none
+         does, a second pass widens the parameters an untyped local is still passed to. */
+      while (!ch && backstop_ran < 2) {
+        c->an.final_bind_pass = ++backstop_ran;
+        if (backstop_ran == 1) ch |= settle_empty_array_locals(c);
+        ch |= infer_param_types(c);
         c->an.final_bind_pass = 0;
       }
       /* (then a Method of a receiver no round typed: its wrapper takes the boxed value) */

@@ -1380,11 +1380,11 @@ int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name)
 }
 
 /* 1 if local `name` in scope `sc` has at least one write and every write
-   assigns an empty `[]` array literal -- the array analogue of
-   local_all_writes_empty_hash. Such a local carries no element evidence of
+   assigns an empty `[]` array literal or a bare `Array.new` -- the array
+   analogue of local_all_writes_empty_hash. Such a local carries no element evidence of
    its own, so it can adopt the poly element type a callee's push forced. */
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name) {
-  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 0);
+  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 1);
 }
 
 /* 1 iff every write of local `name` in `sc` builds a new array (and there is
@@ -26409,11 +26409,11 @@ static void resolve_untyped_pos_arg(Compiler *c, const LocalVar *p, int anode,
   /* (so is a call on such a local, whose answer the local's type gives:
      `id(a << e)` with `a` the memo of `each_with_object(m)`, `m = []`) */
   int unk_read = anode;
-  while (at == TY_UNKNOWN && c->an.final_bind_pass && unk_read >= 0 &&
+  while (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && unk_read >= 0 &&
          nt_kind(nt, unk_read) == NK_CallNode &&
          !nt_safe_nav(nt, unk_read) && infer_type(c, unk_read) == TY_UNKNOWN)
     unk_read = nt_ref(nt, unk_read, "receiver");
-  if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
+  if (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && p->type != TY_UNKNOWN && p->type != TY_POLY &&
       unk_read >= 0 && nt_kind(nt, unk_read) == NK_LocalVariableReadNode) {
     Scope *as = comp_scope_of(c, unk_read);
     LocalVar *al = scope_local_node(nt, as, unk_read);

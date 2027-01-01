@@ -732,6 +732,8 @@ part_1c() {
   grep -q 'sp_IntArray \* iv_alias_i;' "$tmp/and.c" && grep -q 'sp_FloatArray \* iv_alias_f;' "$tmp/and.c" && grep -q 'sp_StrArray \* iv_seed_s;' "$tmp/and.c" || { echo "infer-test: FAIL (an ivar written another ivar and pushed its own kind stayed boxed)"; ok=0; };
   grep -q 'sp_PolyArray \* iv_seed_w;' "$tmp/and.c" || { echo "infer-test: FAIL (an ivar whose alias was pushed another kind kept its typed Array)"; ok=0; };
   grep -q 'sp_IntArray \* iv_kept_r;' "$tmp/and.c" && grep -q 'sp_IntArray \* iv_kept_m;' "$tmp/and.c" && grep -q 'sp_IntArray \* lv_kept_a = NULL;' "$tmp/and.c" || { echo "infer-test: FAIL (an Array read out of a reader, a Struct member or an element and pushed its own kind stayed boxed)"; ok=0; };
+  compile_c test/array_filled_by_callee_types.rb afc.c
+  grep -qE 'sp_o?float iv_x;' "$tmp/afc.c" || { echo "infer-test: FAIL (an attribute read out of an empty array a method fills left the attribute boxed)"; ok=0; };
   compile_c test/hc_frozen_store.rb hfs.c
   for fn in store_ints store_floats; do
     awk "/^[a-z].* sp_${fn}\\(.*\\{\$/,/^}/" "$tmp/hfs.c" | grep -qE 'SP_LIKELY\(\(unsigned long long\)_t[0-9]+ < \(unsigned long long\)_hcw[0-9_]+\)\) _hcd' || { echo "infer-test: FAIL ($fn: a cached store did not test its index against the write length)"; ok=0; };

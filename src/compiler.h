@@ -2679,7 +2679,7 @@ typedef struct {
   /* Per-Compiler analysis pass state (yield-value recursion stack and
      pass-level mode flags). */
   struct {
-    int final_bind_pass;
+    int final_bind_pass;       /* 1: settle what is an empty array; 2: widen what an untyped local reaches */
     int bam_open_recv_boxed;   /* converged: a Method's receiver no round typed is the boxed value codegen reads (desugar_builtin_method_obj) */
     /* Set for the one pass that decides, on the settled types, the container
        seeds a box reached while the fixpoint ran: a parameter's, a return's and

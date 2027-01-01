@@ -21898,13 +21898,17 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
   return sp_int_bit_range(n, r.first, sp_range_bit_width(r, r.first));
 }
 /* (CRuby reads a Bignum's field as the begin, the width and their sum, each a
-   signed word, and raises where the sum does not fit: `n[1, 2**63 - 1]`) */
-static void sp_bigint_field_end_check(sp_int start, sp_int len) {
-  if (len >= 0 && start > INTPTR_MAX - len) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+   64-bit signed word, and raises where the sum does not fit: `n[1, 2**63 - 1]`.
+   A value in Fixnum range takes CRuby's shift and mask instead, which has no
+   such check: an sp_Bigint can hold one, as `x - x + 5` does.) */
+static void sp_bigint_field_end_check(sp_Bigint *n, sp_int start, sp_int len) {
+  if (len < 0 || (int64_t)start <= INT64_MAX - (int64_t)len) return;
+  if (sp_bigint_bit_length(n) <= 62) return;
+  sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
 }
 static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len);
 sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
-  sp_bigint_field_end_check(start, len);
+  sp_bigint_field_end_check(n, start, len);
   return sp_bigint_bit_field(n, start, len);
 }
 static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len) {
@@ -21927,7 +21931,7 @@ static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len) {
 }
 sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len) {
   if (len <= 0 || len > 63) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range(n, start, len));
-  sp_bigint_field_end_check(start, len);
+  sp_bigint_field_end_check(n, start, len);
   uint64_t mask = ((uint64_t)1 << len) - 1, w;
   if (start >= 0) w = sp_bigint_low_u64(sp_bigint_shr(n, (int64_t)start));
   else w = start <= -64 ? 0 : sp_bigint_low_u64(n) << -start;

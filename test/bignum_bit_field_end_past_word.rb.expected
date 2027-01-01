@@ -18,3 +18,11 @@ arg [1, M]: RangeError
 arg [M - 1, 1]: 0
 negative 1..M: RangeError
 negative [M, 3]: RangeError
+small [M, 3]: 0
+small (M-1)..M: 0
+negative small [M, 1]: 1
+2**62 [M, 1]: RangeError
+-2**62 [M, 1]: 1
+-2**62 - 1 [M, 1]: RangeError
+method small [M, 1]: 0
+method big [M, 1]: RangeError

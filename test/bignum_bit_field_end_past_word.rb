@@ -33,3 +33,16 @@ t("arg [1, M]") { pr(n, 1, M) }
 t("arg [M - 1, 1]") { pr(n, M - 1, 1) }
 t("negative 1..M") { (-n)[1..M] }
 t("negative [M, 3]") { (-n)[M, 3] }
+# A value in Fixnum range held where a Bignum may be takes CRuby's shift and
+# mask, with no such check; 2**62 and -2**62 - 1 are Bignums in CRuby.
+x = 2**100
+y = x - x + 5
+t("small [M, 3]") { y[M, 3] }
+t("small (M-1)..M") { y[(M - 1)..M] }
+t("negative small [M, 1]") { ((-(2**100 + 5)) >> 100)[M, 1] }
+t("2**62 [M, 1]") { (2**63 / 2)[M, 1] }
+t("-2**62 [M, 1]") { (-(2**63) / 2)[M, 1] }
+t("-2**62 - 1 [M, 1]") { (-(2**63) / 2 - 1)[M, 1] }
+def big(f) = f ? 2**80 : 3
+t("method small [M, 1]") { big(false)[M, 1] }
+t("method big [M, 1]") { big(true)[M, 1] }

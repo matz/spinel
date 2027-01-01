@@ -4072,7 +4072,8 @@ static int emit_ffi_func_call(Compiler *c, int id, const char *rcmod, const char
         free(B.call.p); free(B.pre.p); free(B.base.p); free(B.hold.p); free(B.rel.p);
         unsupported(c, argv[ai], "ffi variadic argument (needs a concrete int/float/str type)");
       }
-      if (root_strs)
+      /* (beside a borrowed String read last, a variadic operand runs ahead of the call too) */
+      if (root_strs || raw_late)
         ffi_arg_to_temp(&B.call, arg_at, &B.pre,
                         at == TY_STRING ? "const char *" : at == TY_FLOAT ? "double" : at == TY_POLY ? "long long" : "sp_int",
                         tb, ai, at == TY_STRING && ffi_str_arg_collectable(c, argv[ai]));

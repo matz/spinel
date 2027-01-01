@@ -44564,7 +44564,8 @@ static int native_str_handle_read(Compiler *c, int a) {
 
 /* could operand n set local ln: a write of it, a closure, binding or eval */
 static int native_str_operand_sets(const NodeTable *nt, int n, const char *ln, int depth) {
-  if (n < 0 || depth > 200) return 0;
+  if (n < 0) return 0;
+  if (depth > 200) return 1;   /* (too deep to tell: it may) */
   NodeKind k = nt_kind(nt, n);
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 1;
   if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOperatorWriteNode ||
@@ -44606,8 +44607,15 @@ static void mark_native_str_operands(Compiler *c) {
          ones */
       int ok = plain;
       if (!ok && nt_kind(nt, argv[i]) == NK_LocalVariableReadNode) {
-        ok = 1;
         const char *ln = nt_str(nt, argv[i], "name");
+        /* (a closure made anywhere in the method could write it, called by an operand) */
+        Scope *ls = comp_scope_of(c, argv[i]);
+        int params = ls && ls->def_node >= 0 ? nt_ref(nt, ls->def_node, "parameters") : -1;
+        ok = ln && ls && !an_guard_writes_local(nt, params, ln, 1) && !an_guard_writes_local(nt, ls->body, ln, 1);
+        /* (a read inside a block or lambda may be of a local captured from outside it: it keeps the copy) */
+        const int *par = ok ? comp_parent_map(c) : NULL;
+        for (int u = ok ? par[argv[i]] : -1, d = 0; u >= 0 && d < 4096 && nt_kind(nt, u) != NK_DefNode; u = par[u], d++)
+          if (nt_kind(nt, u) == NK_BlockNode || nt_kind(nt, u) == NK_LambdaNode) { ok = 0; break; }
         for (int j = 0; j < argc && ok; j++) if (j != i && native_str_operand_sets(nt, argv[j], ln, 0)) ok = 0;
       }
       if (ok) c->ffi_str_raw[argv[i]] = 1;

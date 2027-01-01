@@ -24,3 +24,10 @@ x = +"q"
 y = x
 p LibC.strncmp(x, (x = +"qq"), 2) <=> 0
 p y
+# A closure made earlier that writes the local, called by an operand: the copy
+# stays, and the call passes the String the local held before.
+z = +"q"
+zk = z
+f = -> { z = +"qq"; 2 }
+p LibC.strncmp(z, "qq", f.call) <=> 0
+p zk

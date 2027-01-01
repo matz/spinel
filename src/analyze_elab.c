@@ -37030,6 +37030,13 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
   return ci;
 }
 
+/* See analyze_internal.h. */
+void elab_core_class_made(Compiler *c, int cls) {
+  LoadRecord *r = lr_get(c);
+  int core = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
+  if (r && core >= 0) r->core[core] = cls + 1;
+}
+
 /* Ensure the builtin ClassInfo for `leaf` exists before a top-level
    explicit-receiver mixin statement is recorded, unless `leaf` is shadowed
    by a program constant at `node`. */
@@ -37042,9 +37049,7 @@ void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf) {
     if (lr_const_at(c, node, leaf, elab_point_of(c, node), NULL, LR_KEY_CONST) != ELAB_NO) return;
   }
   comp_class_new(c, leaf, -1);
-  int ci = c->nclasses - 1;
-  int core = c->classes[ci].core_slot;
-  if (r && core >= 0) r->core[core] = ci + 1;
+  elab_core_class_made(c, c->nclasses - 1);
 }
 
 /* What a class builder's call makes (EB_*), noted where the builders are

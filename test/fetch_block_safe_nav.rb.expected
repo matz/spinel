@@ -10,3 +10,12 @@ RuntimeError: y
 1
 nil
 2
+[nil, 2]
+[nil, 2]
+[nil, 2]
+[1, nil]
+[1, nil]
+RuntimeError: c
+RuntimeError: c
+RuntimeError: k
+2

@@ -3993,8 +3993,10 @@ int cplan_diverges(Compiler *c, int id, int iec, int emc) {
     cplan_call_vis(c, id, 0, &vr);
     if (vr.kind == CVR_CMETHOD) return 1;
   }
+  int v = kernel_value_call(c->nt, id), vr = v >= 0 ? nt_ref(c->nt, v, "receiver") : -1;
+  /* (a `self&.x` is nil where self is, whatever x does; a constant, `Kernel&.raise`, is never nil) */
+  if (vr >= 0 && comp_safe_nav(c, v) && !nt_is_const_ref_kind(nt_kind(c->nt, vr))) return 0;
   if (cplan_kernel_diverges(c, id, iec, emc)) return 1;
-  int v = kernel_value_call(c->nt, id);
   if (cplan_call_raises_for_literal(c, v)) return 1;
   /* A denied constructor call has no result to join with the live
      record. A class-side hook can still supply one. */

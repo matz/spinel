@@ -28,3 +28,22 @@ t { 5.s2(0) }
 def top(k) = H.fetch(k) { self&.nope }
 t { nil.instance_eval { top(9) } }
 t { top(1) }
+# ...nor a method that raises for the literal it is handed
+class Object
+  def check(ok) = (raise "c" unless ok; 1)
+  def l1(k) = H.fetch(k) { self&.check(false) }
+  def l2(k) = A.fetch(k) { self&.check(false) }
+  def l3(k) = H.fetch(k) { self&.send(:check, false) }
+  def l4(k) = (k > 5 ? 1 : self&.check(nil))
+  def l5(k) = (k > 5 ? 1 : self&.send(:raise, "x"))
+  def l6(k) = H.fetch(k) { Kernel&.raise("k") }
+end
+t { [nil.l1(9), nil.l1(1)] }
+t { [nil.l2(9), nil.l2(1)] }
+t { [nil.l3(9), nil.l3(1)] }
+t { [nil.l4(9), nil.l4(1)] }
+t { [nil.l5(9), nil.l5(1)] }
+t { 5.l1(9) }
+t { 5.l4(1) }
+t { 5.l6(9) }
+t { 5.l6(1) }

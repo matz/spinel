@@ -32824,7 +32824,7 @@ static int psb_dir_glob(const NodeTable *nt, int call) {
 }
 /* One value of what psb_read_key reads: `x[:cb]`, of the key the others read */
 static int psb_read_key_arm(const VpLeaf *leaf, void *ud) {
-  struct { const NodeTable *nt; const char *key; } *a = ud;
+  struct { const NodeTable *nt; const char *key; int sym; } *a = ud;
   const NodeTable *nt = a->nt;
   int an = 0;
   if (leaf->kind == VPK_NIL) return 0;
@@ -32834,10 +32834,12 @@ static int psb_read_key_arm(const VpLeaf *leaf, void *ud) {
   const char *key = an == 1 ? psb_literal_text(nt, av[0]) : NULL;
   if (!key || (a->key && !sp_streq(a->key, key))) return 1;
   a->key = key;
+  a->sym &= nt_kind(nt, av[0]) == NK_SymbolNode;
   return 0;
 }
-/* The literal key node reads its value under: `opts[:cb]`, or a local whose one write is such a read; else NULL */
-static const char *psb_read_key(Compiler *c, int node) {
+/* The literal key node reads its value under: `opts[:cb]`, or a local whose one write is such a read; else NULL.
+   *sym: is it a Symbol wherever it is written? */
+static const char *psb_read_key(Compiler *c, int node, int *sym) {
   const NodeTable *nt = c->nt;
   if (node >= 0 && nt_kind(nt, node) == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, node, "name");
@@ -32855,8 +32857,10 @@ static const char *psb_read_key(Compiler *c, int node) {
   }
   if (node < 0) return NULL;
   /* (a read an earlier pass split by its receiver is several of one key) */
-  struct { const NodeTable *nt; const char *key; } a = { nt, NULL };
-  return for_each_value_position(nt, node, VP_AND_LEFT | VPS_ALL, psb_read_key_arm, &a) ? NULL : a.key;
+  struct { const NodeTable *nt; const char *key; int sym; } a = { nt, NULL, 1 };
+  const char *key = for_each_value_position(nt, node, VP_AND_LEFT | VPS_ALL, psb_read_key_arm, &a) ? NULL : a.key;
+  *sym = a.sym;
+  return key;
 }
 /* Is text the name of key's writer or of its instance variable (`send(:cb=, v)`, `instance_variable_set(:@cb, v)`)? */
 static int psb_key_writer_text(const char *text, const char *key) {
@@ -33033,9 +33037,21 @@ static int psb_key_use_stores(Compiler *c, const int *par, int n) {
   if (sp_streq(nm, "send") || is_public_send(nm) || sp_streq(nm, "__send__")) return an < 1 || av[0] != n;
   return !((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2 && av[0] == n && psb_never_symbol(c, av[1], 0));
 }
+static int psb_makes_key(Compiler *c, int node, const char *key, int depth);
+/* Does a store under `made`, put together at run time, let value in as a Symbol where the program reads `key`? Asked
+   of the value's type and its form: a block's or a method's parameter may be any, whatever the walk reads of it. Under
+   a String where a Symbol is read, only the walk is asked: another step has yet to make the Symbol of it */
+static int psb_made_key_stores(Compiler *c, int made, int value, const char *key, int sym) {
+  int m = psb_makes_key(c, made, key, 0);
+  if (!m) return 0;
+  TyKind t = infer_type(c, value);
+  if (t != TY_SYMBOL && !ty_is_untyped(t)) return 0;
+  return sym && m == 1 ? psb_may_be_symbol(c, value) : !psb_never_symbol(c, value, 0);
+}
 /* Is node a pair made of a key the run gives and a value that may be a Symbol written there: `k => v || :name`, or
-   `[k, v || :name]` a block answers? */
-static int psb_pair_spells_symbol(Compiler *c, const int *par, int node) {
+   `[k, v || :name]` a block answers? One whose key may be the text `made`, put together at run time, with any value
+   that may be a Symbol */
+static int psb_pair_spells_symbol(Compiler *c, const int *par, int node, const char *made, int sym) {
   const NodeTable *nt = c->nt;
   int key = -1, value = -1;
   if (nt_kind(nt, node) == NK_AssocNode) { key = nt_ref(nt, node, "key"); value = nt_ref(nt, node, "value"); }
@@ -33045,7 +33061,109 @@ static int psb_pair_spells_symbol(Compiler *c, const int *par, int node) {
     if (!(pk == NK_StatementsNode && gk == NK_BlockNode) && !(pk == NK_ArgumentsNode && gk == NK_NextNode)) return 0;
     key = els[0]; value = els[1];
   }
-  return key >= 0 && !psb_literal_text(nt, key) && infer_type(c, key) != TY_INT && psb_spells_symbol(c, value, 0);
+  return key >= 0 && !psb_literal_text(nt, key) && infer_type(c, key) != TY_INT &&
+         (psb_spells_symbol(c, value, 0) || psb_made_key_stores(c, key, value, made, sym));
+}
+/* May node answer the text `key` made of pieces at run time: an interpolation whose written parts fit it, a String's
+   method that builds another (`name.tr("-", "_")`), one of these as a Symbol, or a local written such a value? What a
+   literal spells is found by its text. 2: a Symbol, as its form shows */
+static int psb_makes_key(Compiler *c, int node, const char *key, int depth);
+typedef struct { Compiler *c; const char *key; int depth, made; } PsbMade;
+static int psb_makes_key_arm(const VpLeaf *leaf, void *ud) {
+  PsbMade *a = ud;
+  int m = leaf->kind == VPK_EXPR ? psb_makes_key(a->c, leaf->node, a->key, a->depth + 1) : 0;
+  if (m > a->made) a->made = m;
+  return 0;
+}
+/* Do the written parts of interpolation node stand in key, in their order, the first and the last at its ends? */
+static int psb_parts_fit(const NodeTable *nt, int node, const char *key) {
+  int n = 0;
+  const int *ps = nt_arr(nt, node, "parts", &n);
+  const char *at = key;
+  for (int i = 0; i < n; i++) {
+    const char *t = nt_kind(nt, ps[i]) == NK_StringNode ? nt_str(nt, ps[i], "content") : NULL;
+    if (!t) continue;
+    size_t len = strlen(t), left = strlen(at);
+    if (len > left) return 0;
+    if (i == 0) { if (strncmp(at, t, len) != 0) return 0; at += len; }
+    else if (i == n - 1) { if (strcmp(at + left - len, t) != 0) return 0; at += left; }
+    else { at = strstr(at, t); if (!at) return 0; at += len; }
+  }
+  return 1;
+}
+static int psb_makes_key(Compiler *c, int node, const char *key, int depth) {
+  static const char *const same[] = { "to_s", "to_str", "dup", "clone", "freeze", "-@", "+@", "b", "scrub", "itself", NULL };
+  static const char *const builds[] = { "+", "%", "*", "<<", "concat", "insert", "prepend", "sub", "gsub", "tr", "tr_s", "delete",
+    "delete_prefix", "delete_suffix", "squeeze", "strip", "lstrip", "rstrip", "chomp", "chop", "downcase", "upcase", "capitalize",
+    "swapcase", "reverse", "succ", "next", "slice", "byteslice", "ljust", "rjust", "center", "join", "format", "sprintf", "gets", NULL };
+  static const char *const parts[] = { "[]", "first", "last", "shift", "pop", "fetch", "at", NULL };
+  static const char *const splits[] = { "split", "partition", "rpartition", "scan", "lines", "match", NULL };
+  const NodeTable *nt = c->nt;
+  if (node < 0 || depth > 8) return 0;
+  switch (nt_kind(nt, node)) {
+  case NK_InterpolatedStringNode: return psb_parts_fit(nt, node, key);
+  case NK_InterpolatedSymbolNode: return 2 * psb_parts_fit(nt, node, key);
+  case NK_StringNode: case NK_SymbolNode: return 0;
+  case NK_CallNode: {
+    const char *nm = nt_str(nt, node, "name");
+    int r = nt_ref(nt, node, "receiver"), an = 0;
+    if (!nm) return 0;
+    /* (`s = +"c"`, `"c".dup`, String.new: a String the program adds to) */
+    if (r >= 0 && ((nt_kind(nt, r) == NK_StringNode && str_in(nm, same)) || (sp_streq(nm, "new") && nt_name_is(nt, r, SYM_STRING)))) return 1;
+    if (is_symbol_conversion(nm)) return psb_makes_key(c, r, key, depth + 1) ? 2 : 0;
+    if (str_in(nm, same)) return psb_makes_key(c, r, key, depth + 1);
+    const int *av = nt_call_args(nt, node, &an);
+    /* (a part of a String: `k[2..]`, `k.split("-").last`) */
+    if (str_in(nm, parts) && r >= 0) {
+      const char *rn = nt_kind(nt, r) == NK_CallNode ? nt_str(nt, r, "name") : NULL;
+      if (rn && str_in(rn, splits)) return 1;
+      return sp_streq(nm, "[]") && (an == 2 || (an == 1 && nt_kind(nt, av[0]) == NK_RangeNode));
+    }
+    if (!str_in(nm, builds)) return 0;
+    if (!sp_streq(nm, "+")) return 1;
+    /* (`"c" + x`, whose written ends are an interpolation's) */
+    const char *h = psb_literal_text(nt, r), *t = an == 1 ? psb_literal_text(nt, av[0]) : NULL;
+    size_t kl = strlen(key), hl = h ? strlen(h) : 0, tl = t ? strlen(t) : 0;
+    return hl + tl <= kl && (!h || strncmp(key, h, hl) == 0) && (!t || strcmp(key + kl - tl, t) == 0);
+  }
+  case NK_LocalVariableReadNode: {
+    const char *nm = nt_str(nt, node, "name");
+    int sc = psb_node_scope(c, node), made = 0;
+    for (int w = nm && sc >= 0 ? comp_lvw_first_sc(c, sc, nm) : -1; w >= 0; w = comp_lvw_next_sc(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      int m = wn && sp_streq(wn, nm) ? psb_makes_key(c, nt_ref(nt, w, "value"), key, depth + 1) : 0;
+      if (m > made) made = m;
+    }
+    return made;
+  }
+  default: {
+    PsbMade a = { c, key, depth, 0 };
+    for_each_value_position(nt, node, VP_AND_LEFT | VPS_ALL, psb_makes_key_arm, &a);
+    return a.made;
+  }
+  }
+}
+/* Does Symbol node, made at run time, let a value into a container under `key` where it stands? Not as the name of a
+   method or a variable, and as the key of a pair or of a store only with a value that may be a Symbol */
+static int psb_made_symbol_stores(Compiler *c, const int *par, int node, const char *key) {
+  static const char *const names[] = { "respond_to?", "method", "instance_method", "public_method", "public_instance_method",
+    "define_method", "alias_method", "undef_method", "remove_method", "method_defined?", "public_method_defined?",
+    "private_method_defined?", "private", "public", "protected", "send", "public_send", "__send__", "define_singleton_method",
+    "instance_variable_get", "const_get", "[]", "key?", "has_key?", "include?", "member?", "fetch", "dig", "delete", "==", "!=",
+    NULL };
+  const NodeTable *nt = c->nt;
+  int p = par[node], an = 0;
+  if (p < 0 || !psb_makes_key(c, node, key, 0)) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (pk == NK_AssocNode) return nt_ref(nt, p, "key") != node || psb_made_key_stores(c, node, nt_ref(nt, p, "value"), key, 1);
+  if (pk == NK_CallNode) return 0;   /* (its receiver: what the call answers is another value) */
+  if (pk != NK_ArgumentsNode) return 1;
+  if (par[p] < 0) return 0;
+  const char *nm = nt_kind(nt, par[p]) == NK_CallNode ? nt_str(nt, par[p], "name") : NULL;
+  if (!nm) return 1;
+  const int *av = nt_call_args(nt, par[p], &an);
+  if ((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2) return av[0] != node || psb_made_key_stores(c, node, av[1], key, 1);
+  return av[0] != node || !str_in(nm, names);
 }
 /* The literals node may be, where it is read under a key no code of the program lets a Symbol in under, by its own
    name or by what gives a value to a key it does not name (a default, a block over the values); their count, or 0:
@@ -33053,7 +33171,8 @@ static int psb_pair_spells_symbol(Compiler *c, const int *par, int node) {
 static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, int max) {
   static const char *const over[] = { "merge", "merge!", "update", "transform_values", "transform_values!", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *key = psb_read_key(c, node);
+  int sym = 0;
+  const char *key = psb_read_key(c, node, &sym);
   if (!key) return 0;
   PsbSyms s;
   psb_syms_init(&s);
@@ -33069,15 +33188,22 @@ static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, i
       const char *t = n ? psb_literal_text(nt, q) : NULL;
       if (t && (sp_streq(t, key) ? psb_key_use_stores(c, par, q) : psb_key_writer_text(t, key))) n = 0;
     }
+  if (n)
+    NT_FOREACH_KIND(nt, NK_InterpolatedSymbolNode, q)
+      if (n && psb_made_symbol_stores(c, par, q, key)) n = 0;
   static const NodeKind pairs[] = { NK_AssocNode, NK_ArrayNode };
   for (int k = 0; k < 2 && n; k++)
     NT_FOREACH_KIND(nt, pairs[k], q)
-      if (n && psb_pair_spells_symbol(c, par, q)) n = 0;
+      if (n && psb_pair_spells_symbol(c, par, q, key, sym)) n = 0;
   if (n)
     NT_FOREACH_KIND(nt, NK_CallNode, q) {
       const char *nm = n ? nt_str(nt, q, "name") : NULL;
       if (!nm) continue;
+      if (is_symbol_conversion(nm) && psb_made_symbol_stores(c, par, q, key)) { n = 0; continue; }
       int an = 0, blk = nt_ref(nt, q, "block"); const int *av = nt_call_args(nt, q, &an);
+      /* (keys made Strings first, and Symbols of them later) */
+      if ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+          psb_makes_key(c, nt_ref(nt, blk, "body"), key, 0)) { n = 0; continue; }
       /* (`cb :upcase`, a setting method_missing keeps under its name) */
       if (sp_streq(nm, key))
         for (int i = 0; i < an; i++) if (psb_spells_symbol(c, av[i], 0)) n = 0;
@@ -33091,7 +33217,8 @@ static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, i
       }
       /* (`h[k] = :name` for a key the run gives, one of h.keys; no Array's index is one) */
       else if ((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2 && !psb_literal_text(nt, av[0]) &&
-               infer_type(c, av[0]) != TY_INT && psb_spells_symbol(c, av[1], 0)) n = 0;
+               infer_type(c, av[0]) != TY_INT &&
+               (psb_spells_symbol(c, av[1], 0) || psb_made_key_stores(c, av[0], av[1], key, sym))) n = 0;
       else if (sp_streq(nm, "default_proc=") ? an != 1 || psb_default_proc_symbol(c, av[0]) :
                blk >= 0 && str_in(nm, over) && psb_block_answers_symbol(c, blk)) n = 0;
     }

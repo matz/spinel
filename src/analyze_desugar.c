@@ -69878,6 +69878,10 @@ char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char 
     int sc = class_def_super(nt, id);
     if (sc >= 0) qs[id] = inh_resolve_super(&r, qn, nt, parent, id, sc);
     inh_resolve_path(&r, qn, nt, parent, id, class_def_path(nt, id), 0, q, sizeof q, NULL);
+    /* A header opens the constant in its own namespace. Follow an
+       alias there, without searching enclosing scopes for a bare name. */
+    int a = anh_find(&r.alias, q);
+    if (a >= 0) snprintf(q, sizeof q, "%s", r.target[a]);
     qn[id] = sp_xstrdup(q);
     if (!qn[id]) break;
     inh_add_name(&r.known, q);

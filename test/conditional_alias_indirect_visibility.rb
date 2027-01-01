@@ -53,3 +53,18 @@ class Outer
   alias kept read if ARGV.empty?
 end
 p Outer.private_method_defined?(:kept)
+
+# Here the nested constant already holds the outer class.
+class LocalAlias
+  def read = 8
+  private :read
+  module Other
+    LocalAlias = ::LocalAlias
+    class LocalAlias
+      public :read
+    end
+  end
+  alias via_alias read if ARGV.empty?
+end
+p LocalAlias.public_method_defined?(:via_alias)
+p LocalAlias.new.via_alias

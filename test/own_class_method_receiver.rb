@@ -50,3 +50,22 @@ class Alone
   def opts = self.class.opts(x: 1)
 end
 p Alone.new.opts
+
+# ...and an accessor of the class's own, with no class below it
+class MarkTarget
+  class << self; attr_accessor :mark; end
+  self.mark = 1
+end
+class Marked
+  class << self; attr_accessor :mark; end
+  self.mark = 2
+  def class = MarkTarget
+  def read = self.class.mark
+  def write(v) = self.class.mark = v
+end
+m = Marked.new
+p m.read, m.class.mark
+m.write(5)
+p MarkTarget.mark, Marked.mark
+m.class.mark = 6
+p MarkTarget.mark, Marked.mark

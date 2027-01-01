@@ -1123,6 +1123,8 @@ const char *sp_File_readpartial(sp_File *f, sp_int n);
    ArgumentError, raised before the stream is checked, each in CRuby's words */
 const char *sp_File_readpartial_checked(sp_File *f, sp_int n);
 const char *sp_File_sysread_checked(sp_File *f, sp_int n);
+const char *sp_File_sysread_or_nil(sp_File *f, sp_int n);
+const char *sp_File_sysread_into(sp_File *f, sp_int n, sp_String *buf);
 /* The same read answering NULL at EOF instead of raising: a boxed output
    buffer is emptied before the EOFError (the codegen's output-buffer path). */
 const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n);

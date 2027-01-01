@@ -22740,9 +22740,9 @@ sp_String *sp_io_read_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
     if (out && rest) sp_String_set_bin_enc(out, bytes ? bytes : sp_str_empty);
     else if (out) sp_String_set_bin(out, bytes ? bytes : sp_str_empty);
   } else if (out) {
-    bytes = sp_File_readpartial_into(f, n, out);
+    bytes = sysread ? sp_File_sysread_into(f, n, out) : sp_File_readpartial_into(f, n, out);
   } else {
-    bytes = sp_File_readpartial_or_nil(f, n);
+    bytes = sysread ? sp_File_sysread_or_nil(f, n) : sp_File_readpartial_or_nil(f, n);
   }
   if (!bytes) {
     if (!read) sp_raise_cls("EOFError", "end of file reached");

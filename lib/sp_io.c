@@ -950,7 +950,10 @@ static int sp_io_fifo_state(sp_File *f) {
     int e = errno;
     if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl);
     sp_io_nb_unlock();
-    if (r == 1) ungetc((unsigned char)ch, fp);
+    if (r == 1) {
+      ungetc((unsigned char)ch, fp);
+      SP_ATOMIC_STORE(&f->ahead, sp_io_held(f), __ATOMIC_RELAXED);   /* (the program has read nothing) */
+    }
     else if (r == 0) ans = 0;
     else if (e == EAGAIN || e == EWOULDBLOCK) ans = -1;
   }
@@ -1149,9 +1152,8 @@ SP_NORETURN static void sp_io_raise_read_errno(const char *sock_call) {
 
    limit caps the bytes one read takes, for a readpartial of n: a filled
    buffer means more were waiting only when the read had the whole space. */
-static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {SP_GC_ROOT(f);
+static int sp_io_rbuf_fill_timed(sp_File *f, const char *sock_call, size_t limit, int timed) {SP_GC_ROOT(f);
   int parked = 0;   /* this fill has parked */
-  int timed = !sock_call && !limit;   /* readpartial waits past IO#timeout. */
   for (;;) {
     FILE *fp = sp_io_use(f);
     int fd = fileno(fp);
@@ -1194,7 +1196,12 @@ static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
     parked = 1;
   }
 }
+static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
+  return sp_io_rbuf_fill_timed(f, sock_call, limit, !sock_call && !limit);   /* readpartial waits past IO#timeout. */
+}
 int sp_io_rbuf_fill(sp_File *f) { return sp_io_rbuf_fill_as(f, NULL, 0); }
+/* A fill for a reader of at most n bytes, which leaves none it does not take. */
+int sp_io_rbuf_fill_upto(sp_File *f, size_t n) { return sp_io_rbuf_fill_timed(f, NULL, n, 1); }
 
 /* Up to n of the bytes rbuf holds, never a read. */
 size_t sp_io_rbuf_take(sp_File *f, void *buf, size_t n) {
@@ -7398,8 +7405,10 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
        getc takes an ungetc byte first; an unbuffered fread on FreeBSD
        skips it and reads the descriptor) */
     sp_io_clear_stale(fp);
+    size_t buffered = sp_io_ahead_split(f);
     got = 0;
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) r[got++] = (char)c;
+    sp_io_ahead_read(f, buffered, want, 0);
     if ((size_t)got < want) fe = sp_io_read_errno(f);
     funlockfile(fp);
   }
@@ -7544,8 +7553,10 @@ const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_G
        getc takes an ungetc byte first; an unbuffered fread on FreeBSD
        skips it and reads the descriptor) */
     sp_io_clear_stale(fp);
+    size_t buffered = sp_io_ahead_split(f);
     got = 0;
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) tmp[got++] = (char)c;
+    sp_io_ahead_read(f, buffered, want, 0);
     if ((size_t)got < want) fe = sp_io_read_errno(f);
     funlockfile(fp);
   }
@@ -7584,9 +7595,44 @@ const char *sp_File_readpartial_checked(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   return sp_File_readpartial(f, n);
 }
 
-const char *sp_File_sysread_checked(sp_File *f, sp_int n) {SP_GC_ROOT(f);
+int sp_io_buffered(sp_File *f) {
+  if (f->own_buf) return sp_io_ahead_split(f) > 0;
+  (void)sp_io_use(f);
+  int r = sp_io_ahead_split(f) > 0;
+  sp_io_unuse(f);
+  return r;
+}
+
+/* sysread reads the descriptor, so it refuses a stream with a buffer, whose
+   bytes come first. Those a read(n) left in stdio are still the file's: the
+   descriptor goes back over them (a pipe keeps them, and they are read from
+   there). A zero count answers before the stream is asked. */
+static void sp_io_sysread_start(sp_File *f) {
+  SP_GC_ROOT(f);
+  sp_io_check_readable(f);
+  if (sp_io_buffered(f)) sp_raise_cls("IOError", "sysread for buffered IO");
+  sp_io_read_settle(f);
+}
+/* NULL at the end of the stream */
+const char *sp_File_sysread_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   if (n < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
-  return sp_File_readpartial(f, n);
+  if (n == 0) return sp_str_empty_binary();
+  sp_io_sysread_start(f);
+  return sp_File_readpartial_or_nil(f, n);
+}
+/* ... into buf, as sp_File_readpartial_into, where a zero count leaves buf's
+   bytes */
+const char *sp_File_sysread_into(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
+  if (n < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+  if (n == 0) return buf->data;
+  sp_io_sysread_start(f);
+  return sp_File_readpartial_into(f, n, buf);
+}
+const char *sp_File_sysread_checked(sp_File *f, sp_int n) {
+  const char *r = sp_File_sysread_or_nil(f, n);
+  if (!r) sp_raise_cls("EOFError", "end of file reached");
+  return r;
 }
 
 /* rb_syserr_fail_path in CRuby's io.c: "<strerror> @ <func> - <path>" for
@@ -8413,8 +8459,11 @@ sp_int sp_File_flush(sp_File *f) {
   int r = fflush(sp_io_enter(f));
   sp_io_leave(f);
   if (r != 0 && errno != EBADF) sp_io_write_stopped(f);
+  sp_io_read_settle(f);   /* (fflush does it in glibc, not in BSD stdio) */
   return 0;
 }
+/* A flush of a handle that writes, as CRuby makes one before a flock. */
+void sp_io_flush_writable(sp_File *f) { SP_GC_ROOT(f); if (sp_io_mode_allows(f, 1)) sp_File_flush(f); }
 
 sp_bool sp_File_eof_p(sp_File *f) {
   sp_io_check_readable(f);

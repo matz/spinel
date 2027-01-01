@@ -46,13 +46,6 @@ static int zip_of_nothing(const NodeTable *nt, int id) {
   return nt_str_is(nt, id, "name", "zip") && nt_ref(nt, id, "arguments") < 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode;
 }
 
-/* Does recv, or a call it is made by, carry a block (`y(o) { |v| v }`,
-   `y(o) { |v| [v] }[0]`), or is it a local such a call is written to? */
-int recv_from_block_call(const NodeTable *nt, int recv) {
-  for (int w = recv; w >= 0 && nt_kind(nt, w) == NK_CallNode; w = nt_ref(nt, w, "receiver"))
-    if (nt_ref(nt, w, "block") >= 0) return 1;
-  return nt_kind(nt, recv) == NK_LocalVariableReadNode;
-}
 /* Required-param count of a forwarded callable expression `ex`, or -1 if it
    cannot be determined statically. Chooses the hash-pair calling convention: a
    1-param callable receives the [k,v] pair as one array, a 2-param one is called

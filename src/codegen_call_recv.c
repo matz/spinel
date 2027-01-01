@@ -2560,10 +2560,10 @@ static int emit_kind_array_find_ifnone(Compiler *c, int id, Buf *b, const NodeTa
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);
   if (fpoly)
-    buf_printf(g_pre, "if (!_tf%d && !sp_poly_nil_p(_t%d)) _t%d = ((void)sp_proc_call(sp_poly_to_proc(_t%d), 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d && !sp_poly_nil_p(_t%d)) _t%d = ((void)sp_proc_call(sp_poly_to_proc(_t%d), 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tfn, tres, tfn);
   else
-    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tres, tfn);
   buf_printf(b, "_t%d", tres);
   return 1;
@@ -4215,7 +4215,7 @@ int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (f_ifnone) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tres, tfn);
   }
   buf_printf(b, "_t%d", tres); return 1;
@@ -4585,7 +4585,7 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
       buf_printf(b, " { sp_oint _tl = ");
       if (repr_of(c, argv[2]).kind == RK_BOXED) { buf_puts(b, "sp_array_fill_offset_arg("); emit_expr(c, argv[2], b); buf_puts(b, ", 0)"); }
       else if (repr_of(c, argv[2]).big) { buf_puts(b, "sp_oint_of(sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[2], b); buf_puts(b, ")))"); }
-      else emit_oint_expr(c, argv[2], TY_INT, b);
+      else emit_fill_offset(c, argv[2], b);   /* (an object's to_int too) */
       emit_fill_end(b, ts, tn);
     }
     emit_fill_stores(b, fk, fsfx, t, ts, tn, tv, ti);
@@ -8518,7 +8518,7 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
   for (int i = 0; i < c->nclasses; i++) {
     int k = i;
     while (k >= 0 && k != cid) k = c->classes[k].parent;
-    if (k == cid && obj_conv_method(c, node, ty_object(i), "to_str", TY_STRING, NULL) >= 0) return 1;
+    if (k == cid && (obj_conv_method(c, node, ty_object(i), "to_str", TY_STRING, NULL) >= 0 || cplan_conv_mm_helper(c, i, "to_str").mi >= 0)) return 1;
   }
   return 0;
 }
@@ -8732,19 +8732,65 @@ static int str_arms_int_promote(Compiler *c, int id, Buf *b, const char *name, i
   }
   return 1;
 }
+/* The keyword hash of a String#unpack the split left alone, the program
+   having its own `unpack` (kwb_defined): when each key is a literal Symbol and
+   one is not `offset:`, the message CRuby raises, the keys into `msg`. */
+static int unpack_unknown_keys(const NodeTable *nt, int kwh, Buf *msg) {
+  int n = 0, nu = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &n);
+  Buf keys = {0};
+  for (int i = 0; i < n; i++) {
+    int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) { free(keys.p); return 0; }
+    const char *kn = nt_str(nt, key, "value");
+    size_t len = nt_str_len(nt, key, "value");
+    int again = 0;   /* (by length: a Symbol can hold a NUL byte) */
+    for (int j = i + 1; j < n && !again; j++) {
+      int next = nt_kind(nt, el[j]) == NK_AssocNode ? nt_ref(nt, el[j], "key") : -1;
+      again = next >= 0 && nt_kind(nt, next) == NK_SymbolNode && nt_str_len(nt, next, "value") == len &&
+              !memcmp(nt_str(nt, next, "value"), kn, len);
+    }
+    if (nt_str_is(nt, key, "value", "offset") || again) continue;
+    size_t cap = len * 6 + 8;   /* (each byte escaped, the colon and the quotes) */
+    char *one = malloc(cap);
+    if (!one) { perror("malloc"); exit(1); }
+    kw_key_inspect_n(kn, len, 1, one, cap);
+    if (nu++) buf_puts(&keys, ", ");
+    buf_puts(&keys, one);
+    free(one);
+  }
+  if (nu) buf_printf(msg, "unknown keyword%s: %s", nu > 1 ? "s" : "", keys.p);
+  free(keys.p);
+  return nu > 0;
+}
 static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind a0, const char *r) {
+  Buf unk = {0};
   if (sp_streq(name, "bytes") && argc == 0)   buf_printf(b, "sp_str_bytes(%s)", r);
   else if (sp_streq(name, "codepoints") && argc == 0) buf_printf(b, "sp_str_codepoints(%s)", r);
   /* unpack(fmt, offset: n): a trailing KeywordHashNode carries the offset. */
   else if ((is_unpack_name(name) || sp_streq(name, "unpack1")) && argc == 2 &&
            nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
-           struct_kwarg_value(c, argv[1], "offset") >= 0) {
+           (unpack_unknown_keys(nt, argv[1], &unk) || struct_kwarg_value(c, argv[1], "offset") >= 0)) {
     int offv = struct_kwarg_value(c, argv[1], "offset");
     int one = sp_streq(name, "unpack1");
     TyKind u1t = one ? repr_as_ty(c, id) : TY_POLY;
     if (one && oint_kind(u1t)) { oint_open(c, id, u1t, b); buf_printf(b, "%s(", oint_unbox(u1t)); }
-    buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b);
-    buf_puts(b, ", "); emit_int_expr(c, offv, b); buf_puts(b, ")");
+    if (unk.p) {
+      /* the operands run, the call raises; what follows gives the type */
+      int n = 0;
+      const int *el = nt_arr(nt, argv[1], "elements", &n);
+      buf_printf(b, "({ (void)(%s); (void)(", r); emit_boxed(c, argv[0], b); buf_puts(b, "); ");
+      for (int i = 0; i < n; i++) {
+        buf_puts(b, "(void)("); emit_boxed(c, nt_ref(nt, el[i], "value"), b); buf_puts(b, "); ");
+      }
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); ", c_lit_text(unk.p));
+      buf_printf(b, "sp_str_unpack%s_off(%s, (&(\"\\xff\")[1]), 0); })", one ? "1" : "", r);
+    }
+    else {
+      buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b);
+      buf_puts(b, ", "); emit_int_expr(c, offv, b); buf_puts(b, ")");
+    }
+    free(unk.p);
     if (one && oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
   }
   else if (sp_streq(name, "unpack1") && argc == 1) {
@@ -9590,7 +9636,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       (sp_streq(name, "split") && argc == 1 && pat_cls && ty_is_object(repr_as_ty(c, argv[0])))) {
     /* a pattern that may be nil is named by what it holds at run time */
     int pat_run = pat_cls && (node_may_be_nil(c, argv[0]) || ty_is_object(repr_as_ty(c, argv[0])));
-    TyKind prty = repr_as_ty(c, id);
+    /* (partition is a name of the Enumerables too: a call with a block, or of a receiver known at run time only, may
+       have another type than the Array of Strings this arm answers) */
+    TyKind prty = is_partition_family(name) ? TY_STR_ARRAY : repr_as_ty(c, id);
     int prb = ++g_tmp;
     buf_printf(b, "({ (void)(%s); ", r);
     /* every argument evaluates in order before the raise, as a real
@@ -21907,6 +21955,21 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
          nothing was reported (#4071). The dispatch below builds the cls_id switch
          with an arm for the class and keeps a builtin one for the arrays. */
       if (!user_defines_or_reads(c, name)) {
+        /* (a list kept whole for a program's own `join` with a rest, splat_disp_build_else_arm: here it is the arguments) */
+        if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_SplatNode) {
+          int tr = ++g_tmp, tl = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+          if (boxed) buf_puts(b, "sp_box_str_new(");
+          buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b); buf_puts(b, "; ");
+          emit_gc_root_tmp(c, TY_POLY, tr, b);
+          buf_printf(b, " sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", tl);
+          emit_boxed(c, nt_ref(c->nt, argv[0], "expression"), b);
+          buf_puts(b, ")); ");
+          emit_gc_root_tmp(c, TY_POLY_ARRAY, tl, b);
+          buf_printf(b, " (void)sp_poly_ary_chk(_t%d, \"join\", 0); if (_t%d->len > 1) sp_raise_arity(_t%d->len, 0, 1, NULL);"
+                        " sp_poly_join_boxed(_t%d, _t%d->len ? _t%d->data[0] : sp_box_nil()); })", tr, tl, tl, tr, tl, tl);
+          if (boxed) buf_puts(b, ")");
+          return 1;
+        }
         /* ...but a NUMERIC argument cannot be a separator (Array#join(5) is a
            TypeError in CRuby), so it is Thread#join(limit) and answers the thread
            or nil rather than a string (#4287). */

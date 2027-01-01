@@ -1078,6 +1078,7 @@ typedef struct {
   int *lit, nlit, clit;      /* the Range literals with a side that is not written out */
   int *made, nmade, cmade;   /* Range.new and a Range subclass's */
   int inf_enum;              /* a call that may make an Enumerator whose size is Infinity */
+  int in_probe;
 } AnOpenRangeCache;
 typedef struct {
   const NodeTable *nt;
@@ -4087,7 +4088,7 @@ int hash_enum_redispatch(Compiler *c, int id) {
      definition of (desugar_builtin_enum_calls takes the call to it) */
   if ((sp_streq(name, "uniq") || sp_streq(name, "zip") || sp_streq(name, "reverse_each") ||
        sp_streq(name, "find_all") || sp_streq(name, "sort") || sp_streq(name, "min") ||
-       sp_streq(name, "max")) && an_enum_prog_method(c, name)) return 0;
+       sp_streq(name, "max")) && an_enum_prog_call(c, id, name)) return 0;
   int block = nt_ref(nt, id, "block");
   /* blockless pair-order Enumerables: min/max compare the [k, v] pairs */
   if (block < 0 && (is_extrema_family(name)))
@@ -4822,6 +4823,7 @@ static int an_to_a_result_returned(Compiler *c, int id) {
   if (!rsym || !an_local_holds_param(c, sc, rsym, nt_sym_cstr(c->nt, rsym))) return 0;
   return method_returns_node(c, sc, id);
 }
+static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc);
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE
    temp the dispatch accumulates into, and a user class's arm writes its own
@@ -7269,6 +7271,8 @@ static int infer_poly_socket_fallback(Compiler *c, int id, const NodeTable *nt,
       !nt_argv_has_splat(nt, argv, argc) && nt_kind(nt, argv[0]) != NK_SymbolNode &&
       (nt_kind(nt, argv[1]) == NK_IntegerNode || nt_kind(nt, argv[1]) == NK_ConstantPathNode))
     { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
+  if (nt_socket_recv_list(nt, name, argv, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   if (sp_streq(name, "recv_nonblock") && !nt_argv_has_splat(nt, argv, argc) &&
       argc - (nt_argv_kwh(nt, argv, argc) >= 0) == 1)
     { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_STRING); return 1; }
@@ -7623,6 +7627,7 @@ static int infer_poly_core_face(Compiler *c, int id, const char *name, int recv,
      slot, and the build stopped. Only a DISAGREEING user return widens it:
      one that answers an Integer already agrees, and widening every
      `poly.size` would box a count the whole program reads as a number. */
+  if (an_poly_to_i_may_big(c, recv, name, argc)) { *out = TY_POLY; return 1; }
   if (sp_streq(name, "to_i") || is_len_alias(name)) {
     TyKind ur = an_user_read_ty(c, id, name, argc);
     /* a Range's or an Enumerator's size may be Infinity (an endless
@@ -8234,7 +8239,8 @@ static int an_method_is_named(Compiler *c, const Scope *sc) {
     for (int id = an_calls_named_first(c, takers[k]); id >= 0; id = an_calls_named_next(id)) {
       int n = 0, recv = nt_ref(nt, id, "receiver");
       const int *av = nt_call_args(nt, id, &n);
-      if (n >= 1 && an_literal_name(nt, av[0])) continue;
+      /* (with no argument it takes no Method: `route.method` reads a verb) */
+      if (n < 1 || an_literal_name(nt, av[0])) continue;
       if (k > 2 || recv < 0 || sc->is_cmethod || sc->class_id < 0 || an_recv_may_be_under(c, recv, sc->class_id)) return 1;
     }
   return 0;
@@ -8263,10 +8269,10 @@ int an_named_code_makes_bigint(Compiler *c) {
   return nb;
 }
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
-   holds, itself (an_program_makes_bigint): the answer is boxed */
+   holds, itself (an_named_code_makes_bigint): the answer is boxed */
 static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
-         an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
+         an_named_code_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
 }
 static int class_test_name(const char *s) {
   return s && (sp_streq(s, "is_a?") || sp_streq(s, "kind_of?") || sp_streq(s, "instance_of?"));
@@ -8377,8 +8383,9 @@ static void an_open_range_sites(Compiler *c) {
   const NodeTable *nt = c->nt;
   AnOpenRangeCache *orc = &an_infer_caches(c)->orc;
   unsigned shape = comp_class_shape_gen();
-  unsigned long edits = nt->edits - nt->int_edits;
-  if (orc->nt == nt && orc->count == nt->count && orc->version == nt->version && orc->edits == edits &&
+  unsigned long edits = an_nt_shape_edits(nt);
+  int in_probe = an_nt_in_probe();
+  if (orc->nt == nt && orc->in_probe == in_probe && orc->count == nt->count && orc->version == nt->version && orc->edits == edits &&
       orc->ncls == c->nclasses && orc->arysub == c->has_arysub && orc->shape == shape) return;
   orc->nlit = orc->nmade = orc->inf_enum = 0;
   int n = 0;
@@ -8388,13 +8395,15 @@ static void an_open_range_sites(Compiler *c) {
     SP_VEC_ENSURE(orc->lit, orc->clit, orc->nlit + 1, 16);
     orc->lit[orc->nlit++] = ids[i];
   }
+  int nsub = 0, *sub = c->has_arysub && c->nclasses > 0 ? sp_xmalloc(sizeof(int) * (size_t)c->nclasses) : NULL;   /* (Range's subclasses) */
+  for (int k = 0; sub && k < c->nclasses; k++)
+    if (c->classes[k].name && comp_ary_is_range(c, k)) sub[nsub++] = k;
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     int r = nt_ref(nt, id, "receiver");
     const char *cn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
     if (!cn) continue;
     int rng = sp_streq(cn, "Range");
-    for (int k = 0; !rng && c->has_arysub && k < c->nclasses; k++)
-      rng = comp_ary_is_range(c, k) && c->classes[k].name && sp_streq(c->classes[k].name, cn);
+    for (int k = 0; !rng && k < nsub; k++) rng = sp_streq(c->classes[sub[k]].name, cn);
     if (rng) {
       SP_VEC_ENSURE(orc->made, orc->cmade, orc->nmade + 1, 16);
       orc->made[orc->nmade++] = id;
@@ -8404,10 +8413,11 @@ static void an_open_range_sites(Compiler *c) {
       orc->inf_enum = ac >= 1;
     }
   }
+  free(sub);
   static const char *const makers[] = { "loop", "cycle", "produce", "to_enum", "enum_for" };
   for (size_t i = 0; !orc->inf_enum && i < sizeof makers / sizeof makers[0]; i++)
     orc->inf_enum = an_calls_named_first(c, makers[i]) >= 0;
-  orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits;
+  orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits; orc->in_probe = in_probe;
   orc->ncls = c->nclasses; orc->arysub = c->has_arysub; orc->shape = shape;
 }
 /* May the program make an Integer Range that is endless or beginless at
@@ -8954,6 +8964,7 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
         { *out = TY_ADDRINFO; return 1; }
       if ((sp_streq(name, "getsockname") || sp_streq(name, "getpeername")) && argc == 0)
         { *out = TY_STRING; return 1; }
+      if (nt_socket_recv_list(nt, name, argv, argc)) { *out = TY_POLY; return 1; }
       /* the non-blocking family: the handle / the bytes / the byte count, each
          nullable so `exception: false` can answer nil */
       if (sp_streq(name, "accept_nonblock") || sp_streq(name, "recv_nonblock") ||
@@ -10491,6 +10502,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
 
   if (attr_decl_call(c, id)) { *out = TY_POLY_ARRAY; return 1; }
+  if (dm_decl_call(c, id)) { *out = TY_SYMBOL; return 1; }
   switch (vis_decl_call(c, id)) {
     case VIS_DECL_NIL:   *out = TY_NIL; return 1;
     case VIS_DECL_SYM:   *out = TY_SYMBOL; return 1;
@@ -10814,6 +10826,11 @@ int an_output_block_ok(Compiler *c, int id) {
     if (lit >= 0 && nt_kind(nt, lit) == NK_BlockNode && argc == 0 && recv < 0)
       return sp_streq(m, "lambda") || sp_streq(m, "proc");
   }
+  /* (a local of any type: what is no Proc is checked once the arguments have run, emit_call_non_proc_block. Not where
+     the program's respond_to? may answer for its to_proc, which leaves it unchecked, cplan_block_conv_user_reaches) */
+  if (k == NK_LocalVariableReadNode && !sp_streq(name, "warn") &&
+      an_name_binder_free(c, "respond_to?") && an_name_binder_free(c, RESPOND_TO_MISSING_NAME) &&
+      !nt_argv_has(nt, argv0, argc0, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 1;
   if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_GlobalVariableReadNode) return 0;
   /* (a slot typed nil so far may widen to a Hash or another value with a to_proc of its own) */
   return infer_type(c, e) == TY_PROC;

@@ -61911,7 +61911,9 @@ static int rbp_reads(const NodeTable *nt, int node, const char *name, int level)
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_class_mod_def_kind(k)) return 0;
-  if (k == NK_LocalVariableReadNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), name) &&
+  if ((k == NK_LocalVariableReadNode || k == NK_LocalVariableOrWriteNode ||
+       k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode) &&
+      nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), name) &&
       nt_int(nt, node, "depth", 0) == level) return 1;
   int inner = (nt_is_block_kind(k)) ? level + 1 : level;
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (rbp_reads(nt, _ch, name, inner)) return 1; }
@@ -61920,16 +61922,26 @@ static int rbp_reads(const NodeTable *nt, int node, const char *name, int level)
 
 /* Is p, a required or optional parameter of the block with parameter list ps and this body, one the body
    assigns and no default of the list reads (the default runs before the split's write)? One a nested block or
-   lambda captures too: the local it becomes has a cell per iteration, as any local of the block. A parameter
-   written with a leading underscore says it is unused: it keeps its slot. */
+   lambda captures too: the local it becomes has a cell per iteration, as any local of the block. An underscore-prefixed
+   parameter can still be read after reassignment. */
 static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   if (nt_kind(nt, p) != NK_RequiredParameterNode && nt_kind(nt, p) != NK_OptionalParameterNode) return 0;
   const char *pn = nt_str(nt, p, "name"), *wn = nt_wname(nt, p);
-  if (!pn || !wn || wn[0] == '_' || !rbp_writes(nt, body, pn, 0)) return 0;
+  if (!pn || !wn || !rbp_writes(nt, body, pn, 0)) return 0;
   int on = 0; const int *opts = nt_arr(nt, ps, "optionals", &on);
   for (int i = 0; i < on; i++) if (rbp_reads(nt, nt_ref(nt, opts[i], "value"), pn, 0)) return 0;
   int kn = 0; const int *kws = nt_arr(nt, ps, "keywords", &kn);
   for (int i = 0; i < kn; i++) if (rbp_reads(nt, nt_ref(nt, kws[i], "value"), pn, 0)) return 0;
+  /* Repeated underscore parameters can be rebound by a default or a
+     destructuring pattern before the body runs. A copy would undo it. */
+  if (wn[0] == '_') {
+    if (on || kn || !rbp_reads(nt, body, pn, 0)) return 0;
+    /* The later destructuring pass replaces each pattern with a
+       nameless parameter. Keep the same answer when checked again. */
+    int child;
+    for (NtChildIter it = nt_children(nt, ps); nt_child_next(nt, &it, &child); )
+      if (nt_kind(nt, child) == NK_MultiTargetNode || nt_int(nt, child, "desugared_param", 0) == DPN_NAMELESS) return 0;
+  }
   return 1;
 }
 

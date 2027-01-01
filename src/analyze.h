@@ -1717,6 +1717,8 @@ int elab_module_named(Compiler *c, const char *nm);
    supplies a binding (such as an unknown builtin module's constants).
    A lowered read name is searched under its original lexical name. */
 int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out);
+/* ...constant `name` read of class cls (`Types::Text`) or, cls -1, of the top level (`::Text`) */
+int elab_const_in(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out);
 int elab_builtin_class_stays(Compiler *c, const char *name);   /* `name` is the builtin class in every scope: nothing writes or removes it */
 /* Is every write of a constant named `name` the program may make d's
    (elab_const_at's answer): d itself, or a header of d's class (a
@@ -1728,6 +1730,9 @@ int elab_builtin_class_stays(Compiler *c, const char *name);   /* `name` is the 
    own (Math::PI) is no write, and is the caller's to rule out
    (elab_scopes_hold_builtin_consts). */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d);
+/* ...or by writes of a constant of the name in another scope (`K::Gen` beside `Made::Gen`): for a caller that asks what the
+   read finds at its point, not what a later one does */
+int elab_const_written_only_by_in_scope(Compiler *c, const char *name, const LrDef *d);
 /* Does a send of a name the run gives have to raise NotImplementedError
    where it reaches remove_const, const_set or an eval of a String? The
    record leaves such a send out of a constant's finality (lr_final_index),

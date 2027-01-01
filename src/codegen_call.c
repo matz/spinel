@@ -3809,7 +3809,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     buf_puts(b, " break;");
     free(ans.p);
   }
-  /* A class value whose class has no own `==`/`!=`/`eql?` answers Module's
+  /* A class value whose class has no own `==`/`!=`/`eql?`/`equal?` answers Module's
      identity comparison, beside the classes of the program that define one.
      `!=` through an own `==` and the identity fallback both go through the
      generated class equality hook (sp_poly_eq), which passes any argument
@@ -3817,7 +3817,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   else if (!rdef8 && argc == an && an == 1 && atmp && atmp_ty && atmp[0] > 0 &&
            !(kw && kw->kwh >= 0) &&
            !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
-           (is_eqeq_name(name) || is_neq_name(name) || sp_streq(name, "eql?")) &&
+           (is_eqeq_name(name) || is_neq_name(name) || sp_streq(name, "eql?") || sp_streq(name, "equal?")) &&
            (ret == TY_BOOL || ret == TY_POLY)) {
     int teq = ++g_tmp;
     char ar[32]; snprintf(ar, sizeof ar, "_t%d", atmp[0]);
@@ -3825,7 +3825,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     Buf fb; memset(&fb, 0, sizeof fb);
     buf_printf(&fb, "({ sp_RbVal _t%d = ", teq);
     emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h ? atmp_h[0] : 0), ar, &fb);
-    if (sp_streq(name, "eql?")) {
+    if (sp_streq(name, "eql?") || sp_streq(name, "equal?")) {
       buf_printf(&fb, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_NIL ? sp_unbox_class(_t%d).cls_id == SP_CLASS_NIL_ID "
                      ": _t%d.tag == SP_TAG_CLASS && sp_class_eq(sp_unbox_class(_t%d), sp_unbox_class(_t%d))); })",
                  teq, teq, tv, teq, tv, teq);

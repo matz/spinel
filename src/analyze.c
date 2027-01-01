@@ -6041,6 +6041,22 @@ static int to_enum_builtin_of(TyKind rt, int ary, const char *m, int extra) {
          ((any || ty_is_hash(rt)) && str_in(m, hashes)) || ((any || rt == TY_STRING) && str_in(m, strs));
 }
 
+/* Have class ci's objects a size, a method's (one that needs an argument too, which raises when asked) or an
+   attr_reader's? Not where a class nearer than the one that gives it undefines it, unless that class prepends one. */
+static int te_class_sized(Compiler *c, int ci) {
+  if (call_target(c, -1, ci, "size", CT_METHODS, NULL) < 0 && !call_attr_target(c, -1, ci, "size", CT_ATTR, NULL)) return 0;
+  int sized = -1;
+  mtab_enter(c);   /* (every class is asked by design, no call's question) */
+  for (int k = ci; sized < 0 && k >= 0 && comp_is_undeffed_in_chain(c, k, "size"); k = c->classes[k].parent) {
+    int own = comp_method_in_class(c, k, "size");
+    if (own >= 0 && c->scopes[own].is_prepend_copy) sized = 1;
+    else if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, "size")) sized = 0;
+    else if (comp_is_reader(&c->classes[k], "size")) sized = 1;
+  }
+  mtab_leave(c);
+  return sized != 0;
+}
+
 /* Synthesize, on each user class whose yielding instance method `m` is the
    target of a `to_enum(:m)`/`enum_for(:m)` call, a lazy generator helper
 
@@ -6121,7 +6137,7 @@ static void synth_to_enum_generators(Compiler *c) {
 
   /* Collect (class, method-name, def_node) triples: a yielding instance method
      whose name is a to_enum target. Snapshot before synthesis grows c->scopes. */
-  int ntr = 0, ctr = c->nscopes;
+  int ntr = 0, ctr = c->nscopes + c->nclasses;
   int *tc = sp_xmalloc(sizeof(int) * (size_t)ctr);
   int *tdef = sp_xmalloc(sizeof(int) * (size_t)ctr);
   char **tm = sp_xmalloc(sizeof(char *) * (size_t)ctr);
@@ -6157,6 +6173,19 @@ static void synth_to_enum_generators(Compiler *c) {
     if (dup) continue;
     tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = sp_xstrdup(m->name); ntr++;
   }
+  /* ...and a class that adds a size to the each it inherits, or undefines the size it inherits, for the two helpers
+     that read the size (win and hand below) */
+  int nown = ntr;
+  for (int k = 0; k < c->nclasses; k++) {
+    int up = c->classes[k].parent, at = -1;
+    if (up < 0 || c->classes[k].is_native_class || comp_class_is_module(c, &c->classes[k]) ||
+        te_class_sized(c, k) == te_class_sized(c, up)) continue;
+    int e = call_target(c, -1, k, "each", CT_METHODS, NULL);
+    for (int i = 0; e >= 0 && i < nown && at < 0; i++)
+      if (tc[i] != k && tc[i] == c->scopes[e].class_id && sp_streq(tm[i], "each")) at = i;
+    if (at < 0) continue;
+    tc[ntr] = k; tdef[ntr] = tdef[at]; tm[ntr] = sp_xstrdup("each"); ntr++;
+  }
 
   int windows = an_calls_named_first(c, "each_slice") >= 0 || an_calls_named_first(c, "each_cons") >= 0;
   for (int kk = 0; kk < 4 * ntr + (range_def >= 0); kk++) {
@@ -6164,6 +6193,7 @@ static void synth_to_enum_generators(Compiler *c) {
     int ci = range_walk ? range : tc[k];
     int source_def = range_walk ? range_def : tdef[k];
     const char *m = range_walk ? "each" : tm[k];
+    if (k >= nown && !range_walk && !win && !hand) continue;
     /* the second helper, `__to_sized_enum#m(..., __sz)`, for a call with a
        size block: Enumerator.new(__sz), whose size calls the block
        (desugar_to_enum hands it on as a lambda). A prefix of its own: under
@@ -6177,19 +6207,21 @@ static void synth_to_enum_generators(Compiler *c) {
     /* the third, `__to_win_enum#each`, for a blockless each_slice or
        each_cons on a class with a size of its own: Enumerator.new(-> { size }),
        which the windows are counted from (enum_source_helper). to_enum(:each)
-       itself has no size. */
-    if (win) {
+       itself has no size. A class that undefines the size has one without, in front of the one it inherits. */
+    int up = win && !range_walk && ci >= 0 ? c->classes[ci].parent : -1;
+    int gone = up >= 0 && sp_streq(m, "each") && !te_class_sized(c, ci) && te_class_sized(c, up);
+    if (gone && !windows) continue;
+    if (win && !gone) {
       if (!windows || ci < 0 || !sp_streq(m, "each") || struct_walks_members(c, ci)) continue;
-      int sz = call_target(c, -1, ci, "size", CT_METHODS, NULL);
-      if (sz < 0 ? !c->classes[ci].is_struct && !call_attr_target(c, -1, ci, "size", CT_ATTR, NULL) : c->scopes[sz].nrequired > 0) continue;   /* (a Struct has one) */
+      if (!c->classes[ci].is_struct && !te_class_sized(c, ci)) continue;   /* (a Struct has one) */
     }
     /* the fourth, `__to_args_enum#each(__ea)`, hands #each the argument of each_with_index(n) and each_entry(n) */
     if (hand && (!handed || ci < 0 || !sp_streq(m, "each"))) continue;
     int own_size = -1;   /* (its Enumerator has the object's size, as those two answer) */
-    if (hand && !struct_walks_members(c, ci)) own_size = call_target(c, -1, ci, "size", CT_METHODS, NULL);
-    if (own_size >= 0 && c->scopes[own_size].nrequired > 0) own_size = -1;
+    int unsized = hand && !te_class_sized(c, ci);
+    if (hand && !unsized && !struct_walks_members(c, ci)) own_size = call_target(c, -1, ci, "size", CT_METHODS, NULL);
     /* (an attr_reader :size gives it as a method does) */
-    int size_reader = hand && own_size < 0 && !struct_walks_members(c, ci) && call_attr_target(c, -1, ci, "size", CT_ATTR, NULL);
+    int size_reader = hand && !unsized && own_size < 0 && !struct_walks_members(c, ci) && call_attr_target(c, -1, ci, "size", CT_ATTR, NULL);
     char hname[160]; snprintf(hname, sizeof hname, range_walk ? "__to_range_walk#%s" : hand ? "__to_args_enum#%s" :
                               sized ? "__to_sized_enum#%s" : win ? "__to_win_enum#%s" : "__to_enum#%s", m);
     if ((sized || win || hand || range_walk) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
@@ -6245,7 +6277,7 @@ static void synth_to_enum_generators(Compiler *c) {
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
     int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
-    if (range_walk || win || own_size >= 0 || size_reader) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
+    if (range_walk || (win && !gone) || own_size >= 0 || size_reader) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
     int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
     /* (it inspects as the call: `#<Enumerator: obj:m(1, 2)>`) */
     if (hand) {

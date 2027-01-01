@@ -1240,7 +1240,8 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
    later, from the statement that makes it on. ELAB_UNKNOWN when the call
    has no point there (a file the load graph does not place). never: the
    body around the call never runs (lr_rta found no call or load that
-   reaches it, and no --ext-entry lets a host call in after the load), so
+   reaches it, and no --ext-entry or --ext-class lets a host call in after
+   the load), so
    the call runs at no statement at all; from and to then hold its
    region's last statement only to stay a window, and prove nothing about
    which version the call meets. post: the call may also run in the

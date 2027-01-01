@@ -1,0 +1,50 @@
+store 1: [4, "two", true, true, nil, 3, true, false, 3, true, nil, 3, true]
+store 2: [5, "two", true, true, nil, 4, true, false, 4, true, nil, 4, true]
+store 3: [6, "two", true, true, nil, 5, true, false, 5, true, nil, 5, true]
+store 6: [9, "two", true, true, nil, 8, true, false, 8, true, nil, 8, true]
+store 7: [10, "two", true, true, nil, 9, true, false, 9, true, nil, 9, true]
+store 15: [18, "two", true, true, nil, 17, true, false, 17, true, nil, 17, true]
+many 1: [23, "two", true, true, nil, 22, true, false, 22, true, nil, 22, true]
+many 2: [24, "two", true, true, nil, 23, true, false, 23, true, nil, 23, true]
+many 3: [25, "two", true, true, nil, 24, true, false, 24, true, nil, 24, true]
+many 6: [28, "two", true, true, nil, 27, true, false, 27, true, nil, 27, true]
+many 7: [29, "two", true, true, nil, 28, true, false, 28, true, nil, 28, true]
+many 15: [37, "two", true, true, nil, 36, true, false, 36, true, nil, 36, true]
+delete 1: [2, "two", true, true, nil, 1, true, false, 1, true, nil, 1, true]
+delete 2: [3, "two", true, true, nil, 2, true, false, 2, true, nil, 2, true]
+delete 3: [4, "two", true, true, nil, 3, true, false, 3, true, nil, 3, true]
+delete 6: [7, "two", true, true, nil, 6, true, false, 6, true, nil, 6, true]
+delete 7: [8, "two", true, true, nil, 7, true, false, 7, true, nil, 7, true]
+delete 15: [16, "two", true, true, nil, 15, true, false, 15, true, nil, 15, true]
+clear 1: [1, "two", true, true, nil, 0, true, false, 0, true, nil, 0, true]
+clear 2: [1, "two", true, true, nil, 0, true, false, 0, true, nil, 0, true]
+clear 3: [1, "two", true, true, nil, 0, true, false, 0, true, nil, 0, true]
+clear 6: [1, "two", true, true, nil, 0, true, false, 0, true, nil, 0, true]
+clear 7: [1, "two", true, true, nil, 0, true, false, 0, true, nil, 0, true]
+clear 15: [1, "two", true, true, nil, 0, true, false, 0, true, nil, 0, true]
+refill 1: [2, "two", true, true, nil, 1, true, false, 1, true, nil, 1, true]
+refill 2: [2, "two", true, true, nil, 1, true, false, 1, true, nil, 1, true]
+refill 3: [2, "two", true, true, nil, 1, true, false, 1, true, nil, 1, true]
+refill 6: [2, "two", true, true, nil, 1, true, false, 1, true, nil, 1, true]
+refill 7: [2, "two", true, true, nil, 1, true, false, 1, true, nil, 1, true]
+refill 15: [2, "two", true, true, nil, 1, true, false, 1, true, nil, 1, true]
+rehash 1: [3, "two", true, true, nil, 2, true, false, 2, true, nil, 2, true]
+rehash 2: [4, "two", true, true, nil, 3, true, false, 3, true, nil, 3, true]
+rehash 3: [5, "two", true, true, nil, 4, true, false, 4, true, nil, 4, true]
+rehash 6: [8, "two", true, true, nil, 7, true, false, 7, true, nil, 7, true]
+rehash 7: [9, "two", true, true, nil, 8, true, false, 8, true, nil, 8, true]
+rehash 15: [17, "two", true, true, nil, 16, true, false, 16, true, nil, 16, true]
+5
+"uno"
+"uno"
+true
+9
+"uno"
+"uno"
+true
+true
+2
+true
+[:clear, [["oneoneoneoneoneoneoneoneone", 0], [true, 0], [["oneoneoneoneoneoneoneoneone"], 0], [1, 0]]]
+[:delete, [["oneoneoneoneoneoneoneoneone", 1], [true, 1], [["oneoneoneoneoneoneoneoneone"], 1], [1, 1]]]
+[:shift, [["oneoneoneoneoneoneoneoneone", 1], [true, 1], [["oneoneoneoneoneoneoneoneone"], 1], [1, 1]]]

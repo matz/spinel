@@ -7678,9 +7678,10 @@ static int emit_cls_value_kind_query(Compiler *c, const NodeTable *nt, const cha
   else {
     int mcid = aci2, any = 0;
     buf_puts(b, "(");
-    if (bcn2 && sp_streq(bcn2, "Comparable") && !exact)
+    int is_cmp = bcn2 && sp_streq(bcn2, "Comparable");
+    if ((is_cmp || (bcn2 && sp_streq(bcn2, "Enumerable"))) && !exact)
       for (int k = 0; k < c->nclasses; k++)
-        if (comp_class_singleton_has_comparable(c, k)) {
+        if (is_cmp ? comp_class_singleton_has_comparable(c, k) : comp_class_singleton_has_enumerable(c, k)) {
           char cln[24], key[64]; snprintf(cln, sizeof cln, "_cl%d", clt);
           buf_printf(b, "%s(%s == %d)", any ? " || " : "", class_value_key(c, -1, cln, key, sizeof key), k);
           any = 1;

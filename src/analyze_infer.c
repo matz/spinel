@@ -4087,7 +4087,7 @@ int hash_enum_redispatch(Compiler *c, int id) {
      definition of (desugar_builtin_enum_calls takes the call to it) */
   if ((sp_streq(name, "uniq") || sp_streq(name, "zip") || sp_streq(name, "reverse_each") ||
        sp_streq(name, "find_all") || sp_streq(name, "sort") || sp_streq(name, "min") ||
-       sp_streq(name, "max")) && an_enum_prog_method(c, name)) return 0;
+       sp_streq(name, "max")) && an_enum_prog_call(c, id, name)) return 0;
   int block = nt_ref(nt, id, "block");
   /* blockless pair-order Enumerables: min/max compare the [k, v] pairs */
   if (block < 0 && (is_extrema_family(name)))
@@ -10817,6 +10817,11 @@ int an_output_block_ok(Compiler *c, int id) {
     if (lit >= 0 && nt_kind(nt, lit) == NK_BlockNode && argc == 0 && recv < 0)
       return sp_streq(m, "lambda") || sp_streq(m, "proc");
   }
+  /* (a local of any type: what is no Proc is checked once the arguments have run, emit_call_non_proc_block. Not where
+     the program's respond_to? may answer for its to_proc, which leaves it unchecked, cplan_block_conv_user_reaches) */
+  if (k == NK_LocalVariableReadNode && !sp_streq(name, "warn") &&
+      an_name_binder_free(c, "respond_to?") && an_name_binder_free(c, RESPOND_TO_MISSING_NAME) &&
+      !nt_argv_has(nt, argv0, argc0, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 1;
   if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_GlobalVariableReadNode) return 0;
   /* (a slot typed nil so far may widen to a Hash or another value with a to_proc of its own) */
   return infer_type(c, e) == TY_PROC;

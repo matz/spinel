@@ -1640,6 +1640,7 @@ sp_RbVal sp_range_allocate(void);
 const char *sp_RangeSub_to_s(sp_RangeSub *r);
 const char *sp_RangeSub_inspect(sp_RangeSub *r);
 void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode);
+void sp_rangesub_set_frozen(sp_RangeSub *d, int fz);   /* a new copy's frozen state */
 sp_RbVal sp_box_orange(sp_ObjRange *r);
 sp_RbVal sp_orange_first(const sp_ObjRange *r);
 sp_RbVal sp_orange_last(const sp_ObjRange *r);

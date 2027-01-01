@@ -838,6 +838,14 @@ static int rbs_ivar_name_ok(const char *iv) {
   while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_') p++;
   return !*p;
 }
+/* Is there a top-level def rbs_top_methods writes? */
+static int rbs_has_top_method(Compiler *c) {
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    if (s->class_id < 0 && !s->is_cmethod && s->name && *s->name && !rbs_left_out(c, si) && rbs_node_of_program(c, s->def_node) && !rbs_seeded("Object", "meth", s->name)) return 1;
+  }
+  return 0;
+}
 /* Append every top-level def as an RBS line of Object's. */
 static void rbs_top_methods(Compiler *c, Buf *b, char *done, int obj_ci) {
   for (int si = 1; si < c->nscopes; si++) {
@@ -877,12 +885,7 @@ char *build_rbs_text(Compiler *c) {
   int obj_ci = rbs_object_ci(c);
   rbs_mark_entries(c, done, obj_ci);
   if (obj_ci < 0) {
-    int has_top = 0;
-    for (int si = 1; si < c->nscopes; si++) {
-      Scope *s = &c->scopes[si];
-      if (s->class_id < 0 && !s->is_cmethod && s->name && *s->name && !rbs_left_out(c, si) && rbs_node_of_program(c, s->def_node) && !rbs_seeded("Object", "meth", s->name)) { has_top = 1; break; }
-    }
-    if (has_top) {
+    if (rbs_has_top_method(c)) {
       buf_puts(&b, "class Object\n");
       rbs_top_methods(c, &b, done, obj_ci);
       buf_puts(&b, "end\n\n");
@@ -914,7 +917,7 @@ char *build_rbs_text(Compiler *c) {
        opens it, or reopens it with a method of its own; its ivars are
        Spinel's */
     int own = rbs_node_of_program(c, cls->def_node);
-    if (!own && !rbs_class_has_method(c, ci)) continue;
+    if (!own && !rbs_class_has_method(c, ci) && !(ci == obj_ci && rbs_has_top_method(c))) continue;
     int is_mod = comp_class_is_module(c, cls);
     const char *tps = rbs_core_type_params(rn);
     buf_printf(&b, "%s %s%s", is_mod ? "module" : "class", rn, tps ? tps : "");

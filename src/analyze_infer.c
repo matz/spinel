@@ -10494,6 +10494,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
 
   if (attr_decl_call(c, id)) { *out = TY_POLY_ARRAY; return 1; }
+  if (dm_decl_call(c, id)) { *out = TY_SYMBOL; return 1; }
   switch (vis_decl_call(c, id)) {
     case VIS_DECL_NIL:   *out = TY_NIL; return 1;
     case VIS_DECL_SYM:   *out = TY_SYMBOL; return 1;

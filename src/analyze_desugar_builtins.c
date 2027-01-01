@@ -5909,6 +5909,14 @@ static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
   /* (the Enumerator of an object's call ahead of a reopening is made as with none: desugar_enum_method_recv) */
   if (ty_is_object(rt) && nt_int(nt, id, "enum_ahead", 0) && nt_ref(nt, id, "block") < 0 && !sp_streq(name, "each_with_index")) return 1;
   s->rt = rt;
+  /* (an arm of a send by a run-time name, made in the last round: the method_missing passes, which run after this one,
+     first take it for an object whose hook answers the name) */
+  if (!g_enum_late && rt == TY_POLY && nt_int(nt, id, "dyn_arm", 0) && !nt_int(nt, id, "bec_mm_wait", 0) &&
+      !nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && iter_program_missing(c)) {
+    nt_node_set_int(nt, id, "bec_mm_wait", 1);
+    *changed = 1;
+    return 1;
+  }
   s->prog_takes = 0;
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) {
     int pc = (int)nt_int(nt, id, "enum_copy", -1);

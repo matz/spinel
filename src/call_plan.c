@@ -6845,6 +6845,9 @@ static int ct_def_version(Compiler *c, int rcls, const char *name, int sg, const
   int cls = rcls;
   while (d) {
     if (ct_def_by_node(d)) return comp_method_version(c, rcls, name, sg, d->node, dc);
+    /* (an alias's copy behind a prepend's has the node of the def it copies, which is another method: as for a def there,
+       no version of the name) */
+    if (d->kind == LR_ALIAS && d->scope > 0 && c->scopes[d->scope].shadow == SHADOW_PREP) return -1;
     if ((d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS) && d->scope > 0)
       return comp_method_version(c, rcls, name, sg, c->scopes[d->scope].def_node, dc);
     /* a module_function copy: the module's singleton method made of the def

@@ -797,7 +797,7 @@ void register_attrs(Compiler *c);
 void register_sg_civ_after_extends(Compiler *c);
 void register_builtin_bare_new(Compiler *c);
 void register_aliases(Compiler *c);
-void register_alias_methods(Compiler *c, int modules);   /* analyze_scope.c */
+void register_alias_methods(Compiler *c, int modules, int early);   /* analyze_scope.c */
 void scope_copy_method_shape(Scope *dst, Scope *src);    /* analyze_scope.c */
 void register_undefs(Compiler *c);
 int class_side_undef(Compiler *c, int id, int cls, const char *name);   /* analyze_scope.c: an undef takes name from cls's class side at call id (1), may (2) */

@@ -9915,7 +9915,44 @@ static const LrDef *alias_cond_first_arm(Compiler *c, const ElabEntry *e, LoadPo
   }
   return first;
 }
-static int alias_copy_source(Compiler *c, const ElabEntry *e) {
+/* Does a module that class ci mixes in by a word of `kind`, or one it brings, have an instance method `name`? 2 where a
+   condition decides one */
+static int class_mixes_method(Compiler *c, int ci, int kind, const char *name) {
+  int n = 0, has = 0;
+  const LrMixin *mx = elab_class_mixins(c, ci, &n);
+  for (int i = 0; i < n && has < 2; i++) {
+    int mod = mx[i].kind == kind ? elab_mixin_module(c, &mx[i]) : -1;
+    if (mod >= 0 && comp_self_method_in_chain(c, mod, name, NULL) >= 0) has = mx[i].cond || elab_mixin_may(c, &mx[i]) ? 2 : 1;
+  }
+  return has;
+}
+static int class_prepends_method(Compiler *c, int ci, const char *name) { return class_mixes_method(c, ci, LR_PREPEND, name); }
+/* Is class a below class b? */
+static int alias_class_below(Compiler *c, int a, int b) {
+  for (int hop = 0; a >= 0 && hop < 256; hop++)
+    if ((a = elab_class_super(c, a)) == b) return 1;
+  return 0;
+}
+/* Is instance alias e of a class the one alias of its name there, of a name a def or two of the class give, where no
+   remove_method, undef_method, define_method, accessor or other alias on the class's line or in a module takes either
+   name? Not where the name has two defs and a condition decides a prepend, or an include has the name. all: the entries of these kinds, those that may run among them */
+static int alias_plain(Compiler *c, const ElabEntry *e, const ElabEntry *all, int n) {
+  int news = 0, olds = 0;
+  for (int i = 0; i < n; i++) {
+    const ElabEntry *x = &all[i];
+    int nw = sp_streq(x->name, e->name), od = sp_streq(x->name, e->target), again = x->kind == LR_ALIAS && sp_streq(x->target, e->name);
+    if (x->sg || x->cls < 0 || (!nw && !od && !again)) continue;
+    if (x->cls == e->cls) {
+      if (x->node == e->node && nw) continue;
+      if (x->kind != LR_DEF || (nw && ++news > 2) || (od && ++olds > 2)) return 0;
+    }
+    else if ((again || x->kind == LR_REMOVE || x->kind == LR_UNDEF || x->kind == LR_DEFINE_METHOD) &&
+             (comp_class_is_module(c, &c->classes[x->cls]) || alias_class_below(c, x->cls, e->cls) || alias_class_below(c, e->cls, x->cls))) return 0;
+  }
+  return olds < 2 || (class_prepends_method(c, e->cls, e->name) < 2 && class_prepends_method(c, e->cls, e->target) < 2 &&
+                      !class_mixes_method(c, e->cls, LR_INCLUDE, e->target));
+}
+static int alias_copy_source(Compiler *c, const ElabEntry *e, const ElabEntry *all, int nall) {
   LoadPoint p = elab_point_of(c, e->node);
   const LrDef *d = NULL;
   const char *t = e->target;
@@ -9953,10 +9990,14 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
      each spelling has its own __callee__ and the same def_node. */
   int saved = maybe || (q == e->cls && elab_reads_super_method(c) &&
               alias_def_after(c, q, t, e->node, e->sg) >= 0);
-  /* (the class's own def is bound by name, but for initialize, and for an alias that takes the original's visibility
+  /* (the class's own def is bound by name, but for an alias of or as initialize, which `new` calls by that name,
+     for one whose name a prepended module has, whose super reaches it (each where alias_plain has it),
+     and for an alias that takes the original's visibility
      as the run has it where the alias runs (elab_alias_vis_runtime): a method of its own, whose visibility is its
      own cell's) */
   if (q < 0 || si <= 0 || (q == e->cls && !saved && !scope_is_initialize(&c->scopes[si]) &&
+                           (e->sg || (!sp_streq(e->name, "initialize") && !class_prepends_method(c, e->cls, e->name)) ||
+                            !alias_plain(c, e, all, nall)) &&
                            (e->sg || !elab_alias_vis_runtime(c, e->cls, e->name, e->node))) ||
       c->scopes[si].class_id != q || c->scopes[si].def_node != d->node) return -1;
   /* the side the alias names: a class method of the ancestor's own, or on the class side an instance method of a
@@ -10017,6 +10058,9 @@ void register_aliases(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int n = 0, tl = -1;
   ElabEntry *a = elab_entries(c, 1u << LR_ALIAS | 1u << LR_READER | 1u << LR_WRITER, &n);
+  int nall = 0;
+  ElabEntry *all = n ? elab_entries(c, 1u << LR_DEF | 1u << LR_DEFINE_METHOD | 1u << LR_READER | 1u << LR_WRITER | 1u << LR_ALIAS |
+                                       1u << LR_COPY | 1u << LR_UNDEF | 1u << LR_REMOVE | ELAB_ENTRY_MAY, &nall) : NULL;
   const LrDef **acc = sp_xcalloc((size_t)(n ? n : 1), sizeof *acc);
   unsigned char *inh = sp_xcalloc((size_t)(n ? n : 1), 1);
   for (int i = 0; i < n; i++) {
@@ -10027,12 +10071,16 @@ void register_aliases(Compiler *c) {
        implementation into the alias. A prepend still comes first. */
     int record = a[i].sg && c->classes[a[i].cls].is_struct && is_aref_name(a[i].target) &&
                  elab_builtin_cmethod_at(c, a[i].cls, "[]", elab_point_of(c, a[i].node));
-    int si = acc[i] || record ? -1 : alias_copy_source(c, &a[i]);
+    int si = acc[i] || record ? -1 : alias_copy_source(c, &a[i], all, nall);
     /* (the def is kept on the alias for register_alias_methods, which makes
        its copy: asked again there, a method made since, an accessor alias's
        `def foo = @foo` under another name, reads as a later def of the
        alias's name, and the alias would get neither the copy nor a binding) */
-    if (si >= 0) nt_node_set_int((NodeTable *)c->nt, a[i].node, "alias_copy_src", si + 1);
+    if (si >= 0) {
+      nt_node_set_int((NodeTable *)c->nt, a[i].node, "alias_copy_src", si + 1);
+      if (!a[i].sg && !comp_class_is_module(c, &c->classes[a[i].cls]) && class_prepends_method(c, a[i].cls, a[i].name) && alias_plain(c, &a[i], all, nall))
+        nt_node_set_int((NodeTable *)c->nt, a[i].node, "alias_copy_early", 1);
+    }
     inh[i] = si >= 0 || (!acc[i] && alias_writer_unresolved(c, &a[i]));
   }
   for (int i = 0; i < n; i++)
@@ -10050,6 +10098,7 @@ void register_aliases(Compiler *c) {
   if (c->nscopes > scopes) register_locals(c);
   free(acc);
   free(inh);
+  free(all);
   free(a);
   mtab_leave(c);
 }
@@ -10207,6 +10256,21 @@ static int alias_string_reader_scope(Compiler *c, const ElabEntry *e) {
   return 1;
 }
 
+/* The super of di, the copy an alias in class cls made of def src ahead of the prepends: that of the def's method in the
+   class's ancestry, a prepend's copy of it first (no alias's copy), else a mixin's or the owner's own */
+static void alias_copy_super(Compiler *c, int cls, int src, int di) {
+  int dn = c->scopes[src].def_node, hold = -1;
+  for (int k = cls; k >= 0 && hold < 0; k = c->classes[k].parent)
+    for (int s = c->nscopes - 1; s >= 0 && hold < 0; s--) {
+      const Scope *m = &c->scopes[s];
+      if (s != di && m->def_node == dn && m->class_id == k && m->shadow == SHADOW_PREP && !m->is_cmethod && !m->alias_of) hold = s;
+    }
+  if (hold < 0) hold = comp_method_version(c, cls, c->scopes[src].name, 0, dn, NULL);
+  c->scopes[di].super_of = (hold >= 0 && hold != di ? hold : src) + 1;
+  comp_touch_scope(di);
+  if (scope_is_initialize(&c->scopes[src])) alias_init_super_values(c, di);
+}
+
 /* An alias of an ancestor class's def, or of an initialize, the class's own
    too (alias_copy_source, which register_aliases asks before any method is
    made and keeps on the alias as alias_copy_src), is a method of the
@@ -10226,8 +10290,11 @@ static int alias_string_reader_scope(Compiler *c, const ElabEntry *e) {
    module's table, which an include copies, so the modules' go first
    (modules), before the includes; the copy of a module's method has no
    ancestry yet for a super to start from, and its alias is bound by
-   name. */
-void register_alias_methods(Compiler *c, int modules) {
+   name. An instance alias under the name of a prepend's method (alias_plain)
+   is made before the prepends (early), whose copies
+   stand in front of it as they do of a def; the super of one of another
+   class's or a module's def is bound after them (alias_copy_super). */
+void register_alias_methods(Compiler *c, int modules, int early) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int n = 0;
   ElabEntry *a = elab_entries(c, 1u << LR_ALIAS | 1u << LR_READER | 1u << LR_WRITER, &n);
@@ -10238,6 +10305,9 @@ void register_alias_methods(Compiler *c, int modules) {
   int copied = 0;
   int string_cls = modules ? -1 : comp_core_class(c, CORE_STRING);
   for (int i = 0; i < n; i++) {
+    int first = src[i] >= 0 && (int)nt_int(c->nt, a[i].node, "alias_copy_early", 0), made = first && !early && !modules ? (int)nt_int(c->nt, a[i].node, "alias_copy_made", 0) - 1 : -1;
+    if (made >= 0) alias_copy_super(c, a[i].cls, src[i], made);
+    if (!modules && first != early) continue;
     if (string_cls >= 0 && a[i].cls == string_cls && !a[i].sg && a[i].kind == LR_ALIAS &&
         a[i].target && alias_string_reader_scope(c, &a[i])) {
       copied = 1;
@@ -10273,7 +10343,8 @@ void register_alias_methods(Compiler *c, int modules) {
     }
     int di = scope_copy_to_class(c, src[i], a[i].cls, a[i].name, a[i].sg);
     c->scopes[di].alias_of = sp_xstrdup(comp_scope_user_name(&c->scopes[src[i]]));
-    if (calls_super) {
+    if (calls_super && early) nt_node_set_int((NodeTable *)c->nt, a[i].node, "alias_copy_made", di + 1);
+    else if (calls_super) {
       /* the def's method in the class's ancestry: a prepend's copy of it,
          else a mixin's or the owner's own */
       /* a class method whose super reaches a module the class extends, behind a later def of its name: the plan finds
@@ -10292,7 +10363,7 @@ void register_alias_methods(Compiler *c, int modules) {
     elab_attr_scope(c, &a[i], di);
     copied = 1;
   }
-  if (!modules) {
+  if (!modules && !early) {
     int nb = 0;
     ElabEntry *b = elab_body_aliases(c, &nb);
     for (int i = 0; i < nb; i++) {

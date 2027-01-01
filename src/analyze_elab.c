@@ -4731,6 +4731,13 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
      lookup's, lr_main_alias_vis) */
   if (target && ov < 0 && cls == LR_MAIN && !x->unplaced) ov = lr_main_alias_vis(x->c, target, elab_point_of(x->c, node));
   if ((kind == LR_DEF || kind == LR_DEFINE_METHOD) && lr_kin_name(name, sg)) vis = SP_VIS_PRIVATE;
+  if (kind == LR_ALIAS && lr_kin_name(name, sg)) vis = ov = SP_VIS_PRIVATE;   /* (an alias as one is too) */
+  /* (an alias back to the name that one was made of changes nothing) */
+  if (kind == LR_ALIAS && target && lr_kin_name(target, sg)) {
+    const LrHist *kh = lr_hist(x->r, cls, sg, target, 0);
+    const LrDef *kd = kh && kh->n ? &kh->v[kh->n - 1] : NULL;
+    if (kd && kd->kind == LR_ALIAS && kd->target && sp_streq(kd->target, name)) ov = lr_vis_at(x->c, cls, name, sg, elab_point_of(x->c, node));
+  }
   /* A runtime check or a preceding callback can interrupt a list.
      Later readers must be able to observe its current table. */
   int ordered = kind == LR_REMOVE && nt_int(x->c->nt, node, "ordered_remove", 0);

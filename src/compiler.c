@@ -9001,6 +9001,11 @@ const char *comp_super_shadow(Compiler *c, const Scope *s) {
   char key[320];
   snprintf(key, sizeof key, "%s%s", m->is_cmethod ? "self." : "", m->name);
   const char *t = comp_prep_chain_target(c, m->class_id, key);
+  /* (the class's own def of a name it defines again is behind the prepends too, whose links lead to the later def) */
+  while (t && m->shadow == SHADOW_NONE && !m->origin_module_ci && m->def_node >= 0 && m->entry == ENTRY_NONE && comp_name_is_shadow_copy(c, t, SHADOW_PREP)) {
+    snprintf(key, sizeof key, "%s%s", m->is_cmethod ? "self." : "", t);
+    t = comp_prep_chain_target(c, m->class_id, key);
+  }
   if (m == s || !t) return t;
   int k = call_target(c, -1, m->class_id, t, CT_OWN | (m->is_cmethod ? CT_CMETHOD : 0), NULL);
   if (k < 0) return NULL;

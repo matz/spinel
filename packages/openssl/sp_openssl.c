@@ -1004,8 +1004,8 @@ static void sp_ssl_default_store_drop(void) {
       invalidating immediately if `def_file` changes on disk OR if any file
       is added to `def_dir`. */
 X509_STORE *sp_ssl_default_store(void) {
-  if (getenv(X509_get_default_cert_file_env()) != NULL ||
-      getenv(X509_get_default_cert_dir_env()) != NULL)
+  if (sp_env_has(X509_get_default_cert_file_env()) ||
+      sp_env_has(X509_get_default_cert_dir_env()))
     return NULL;
 
   const char *def_file = X509_get_default_cert_file();

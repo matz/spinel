@@ -1694,13 +1694,17 @@ static const char *fx_gem_default;
 static const char *fx_gem_roots(void) {
   static char *roots;
   if (roots) return roots;
-  const char *home = getenv("GEM_HOME"), *path = getenv("GEM_PATH");
+  char *home = sp_env_dup("GEM_HOME"), *path = sp_env_dup("GEM_PATH");
   if ((home && *home) || (path && *path)) {
     size_t n = (home ? strlen(home) : 0) + (path ? strlen(path) : 0) + 2;
     roots = malloc(n);
     snprintf(roots, n, "%s" FX_PATH_SEP_S "%s", home ? home : "", path ? path : "");
+    free(home);
+    free(path);
     return roots;
   }
+  free(home);
+  free(path);
   char buf[4096];
   size_t n = 0;
   FILE *p = popen("ruby -e \"print Gem.default_dir, 0.chr, Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");

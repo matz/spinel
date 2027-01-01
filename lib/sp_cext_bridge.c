@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_sched.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1857,6 +1858,26 @@ static const char *required_id_name(ID id) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
+}
+/* The running Thread, from the scheduler: a send would give up the extension
+ * lock and would run a program's own Thread.current. */
+VALUE rb_thread_current(void) {
+    sp_thread *t = sp_Thread_current();
+    if (!t) rb_raise(rb_eRuntimeError, "no current Thread");
+    return sp_cext_value(sp_box_obj(t, SP_BUILTIN_THREAD));
+}
+static sp_thread *cext_thread(VALUE thread) {
+    sp_RbVal v = sp_cext_rbval(thread);
+    if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_THREAD || !v.v.p)
+        rb_raise(rb_eTypeError, "expected Thread");
+    return v.v.p;
+}
+VALUE rb_thread_local_aref(VALUE thread, ID id) {
+    return sp_cext_value(sp_Thread_tls_get(cext_thread(thread), (sp_sym)id));
+}
+VALUE rb_thread_local_aset(VALUE thread, ID id, VALUE value) {
+    sp_Thread_tls_set(cext_thread(thread), (sp_sym)id, sp_cext_rbval(value));
+    return value;
 }
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }

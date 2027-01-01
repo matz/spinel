@@ -1,6 +1,18 @@
 require_relative 'cxl_sample'
 threads = Array.new(4) do |index|
   Thread.new do
+    t = CxlSample.current
+    raise 'wrong thread' unless t.equal?(Thread.current)
+    CxlSample.write(t, index)
+    Thread.pass
+    raise 'worker slot' unless Thread.current[:slot] == index
+    Thread.current[:slot] = index + 1
+    raise 'Ruby slot' unless CxlSample.read(t) == index + 1
+    Fiber.new do
+      raise 'fiber inherited slot' unless CxlSample.read(t).nil?
+      CxlSample.write(t, :fiber)
+    end.resume
+    raise 'fiber changed slot' unless CxlSample.read(t) == index + 1
     20.times do
       data = CxlData.new
       raise 'serialized result' unless CxlSample.serialized == 1

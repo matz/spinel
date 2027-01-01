@@ -868,7 +868,16 @@ def section_compile_gems(checks, root, _prefix, _sources)
   out, err, st = Open3.capture3(env.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"), "./bundled_rb_interp", chdir: dir) if st.success?
   checks << ["gems: bundler/setup.rb in a binary with the interpreter runs and deduplicates",
              st.success? && out == "true\nfalse\n#{want}" && err.empty?, out.to_s + err]
-  FileUtils.rm_f(%w[bin/bundled_rb.rb bundled_rb bin/bundled_rb_interp.rb bundled_rb_interp].map { |f| File.join(dir, f) })
+  # and Bundler.require in such a binary raises NoMethodError too
+  File.write(File.join(dir, "bin/bundled_req_interp.rb"),
+             "require \"bundler/setup\"\nrequire \"datagem\"\nbegin\n  Bundler.require\nrescue NoMethodError => e\n  p e.name\nend\n")
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled_req_interp.rb", "-o", "bundled_req_interp", chdir: dir)
+  interpreted = err.include?("with the interpreter in ")
+  out, err, st = Open3.capture3(env, "./bundled_req_interp", chdir: dir) if st.success?
+  checks << ["gems: Bundler.require in a binary with the interpreter raises NoMethodError",
+             interpreted && st.success? && out == ":require\n", out.to_s + err]
+  FileUtils.rm_f(%w[bin/bundled_rb.rb bundled_rb bin/bundled_rb_interp.rb bundled_rb_interp
+                    bin/bundled_req_interp.rb bundled_req_interp].map { |f| File.join(dir, f) })
   # Fluxpinel's bundler/setup stub comes before an installed bundler gem
   fake_bundler = File.join(home, "gems", "bundler-9.9.9", "lib", "bundler")
   FileUtils.mkdir_p(fake_bundler)

@@ -2,12 +2,11 @@
 #define SPINEL_RUBY_ST_H
 #include <ruby.h>
 #include <string.h>
-/* CRuby's st hash functions, not its tables: an extension that buckets by
+/* CRuby's st hash functions: an extension that buckets by
  * st_hash (jaro_winkler's adjacency matrix) gets CRuby's values, so its
  * collisions, and what it answers, are the same. Ported from CRuby's st.c
  * (public domain; Peter Moore, Vladimir Makarov) for a 64-bit st_index_t,
- * reading words in the host's byte order as CRuby does. No st_table API is
- * provided: a call to it fails the build and names it. */
+ * reading words in the host's byte order as CRuby does. */
 typedef uintptr_t st_data_t;
 typedef st_data_t st_index_t;
 /* what an rb_hash_foreach callback answers */
@@ -88,4 +87,108 @@ static inline st_index_t st_hash_uint32(st_index_t h, uint32_t i) { return sp_st
 static inline st_index_t st_hash_uint(st_index_t h, st_index_t i) { return sp_st_murmur_step(h, i + h); }
 static inline st_index_t st_hash_end(st_index_t h) { return sp_st_murmur_finish(h); }
 #define st_hash_start(h) ((st_index_t)(h))
+
+/* Numeric tables keep the entries in insertion order. Buckets hold an
+ * entry index plus one, with zero for an unused bucket. */
+struct sp_st_entry {
+    st_data_t key, value;
+    int live;
+};
+typedef struct st_table {
+    st_index_t num_entries, used, capacity;
+    struct sp_st_entry *entries;
+    st_index_t *buckets;
+} st_table;
+
+static inline st_index_t sp_st_bucket(const st_table *t, st_data_t key) {
+    st_index_t mask = 2 * t->capacity - 1;
+    st_index_t i = st_hash_uint(0, key) & mask;
+    while (t->buckets[i]) {
+        const struct sp_st_entry *e = &t->entries[t->buckets[i] - 1];
+        if (e->live && e->key == key) break;
+        i = (i + 1) & mask;
+    }
+    return i;
+}
+
+/* Deletion leaves a bucket in the probe chain until the next rebuild. */
+static inline void sp_st_rebuild(st_table *t, st_index_t need) {
+    size_t stride = sizeof(struct sp_st_entry) + 2 * sizeof(st_index_t);
+    st_index_t cap = 8;
+    while (cap < need) {
+        if (cap > SIZE_MAX / stride / 2) rb_raise(rb_eArgError, "st_table too large");
+        cap *= 2;
+    }
+    struct sp_st_entry *old = t->entries;
+    st_index_t used = t->used;
+    t->entries = (struct sp_st_entry *)ruby_xcalloc(cap, stride);
+    t->buckets = (st_index_t *)(t->entries + cap);
+    t->capacity = cap;
+    t->used = 0;
+    for (st_index_t i = 0; i < used; i++) {
+        if (!old[i].live) continue;
+        st_index_t b = sp_st_bucket(t, old[i].key);
+        t->entries[t->used] = old[i];
+        t->buckets[b] = ++t->used;
+    }
+    ruby_xfree(old);
+}
+
+static inline st_table *st_init_numtable_with_size(st_index_t n) {
+    st_table *t = (st_table *)ruby_xcalloc(1, sizeof *t);
+    sp_st_rebuild(t, n);
+    return t;
+}
+static inline st_table *st_init_numtable(void) { return st_init_numtable_with_size(0); }
+
+static inline int st_insert(st_table *t, st_data_t key, st_data_t value) {
+    st_index_t b = sp_st_bucket(t, key);
+    if (t->buckets[b]) {
+        t->entries[t->buckets[b] - 1].value = value;
+        return 1;
+    }
+    if (t->used == t->capacity) {
+        sp_st_rebuild(t, t->num_entries < t->capacity / 2 ? t->capacity : t->capacity * 2);
+        b = sp_st_bucket(t, key);
+    }
+    struct sp_st_entry *e = &t->entries[t->used];
+    e->key = key;
+    e->value = value;
+    e->live = 1;
+    t->buckets[b] = ++t->used;
+    t->num_entries++;
+    return 0;
+}
+static inline void st_add_direct(st_table *t, st_data_t key, st_data_t value) {
+    (void)st_insert(t, key, value);
+}
+static inline int st_lookup(st_table *t, st_data_t key, st_data_t *value) {
+    st_index_t i = t->buckets[sp_st_bucket(t, key)];
+    if (!i) return 0;
+    if (value) *value = t->entries[i - 1].value;
+    return 1;
+}
+#define st_is_member(t, key) st_lookup((t), (key), (st_data_t *)0)
+
+static inline int st_delete(st_table *t, st_data_t *key, st_data_t *value) {
+    st_index_t i = t->buckets[sp_st_bucket(t, *key)];
+    if (!i) {
+        if (value) *value = 0;
+        return 0;
+    }
+    struct sp_st_entry *e = &t->entries[i - 1];
+    *key = e->key;
+    if (value) *value = e->value;
+    e->live = 0;
+    t->num_entries--;
+    return 1;
+}
+static inline void st_clear(st_table *t) {
+    memset(t->buckets, 0, 2 * t->capacity * sizeof *t->buckets);
+    t->used = t->num_entries = 0;
+}
+static inline void st_free_table(st_table *t) {
+    ruby_xfree(t->entries);
+    ruby_xfree(t);
+}
 #endif

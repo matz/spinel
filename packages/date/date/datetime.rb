@@ -69,7 +69,7 @@ class DateTime < Date
   # Returns the hour in range (0..23):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).hour # => 4
-  attr_reader :hour
+  def hour = @__sp_hour
 
   # call-seq:
   #   min -> integer
@@ -77,8 +77,8 @@ class DateTime < Date
   # Returns the minute in range (0..59):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).min # => 5
-  attr_reader :min
-  def minute = @min
+  def min = @__sp_min
+  def minute = @__sp_min
 
   # call-seq:
   #   sec -> integer
@@ -86,8 +86,8 @@ class DateTime < Date
   # Returns the second in range (0..59):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).sec # => 6
-  attr_reader :sec
-  def second = @sec
+  def sec = @__sp_sec
+  def second = @__sp_sec
 
   # call-seq:
   #   sec_fraction -> rational
@@ -96,7 +96,7 @@ class DateTime < Date
   # (Rational(0, 1)...Rational(1, 1)):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6.5).sec_fraction # => (1/2)
-  attr_reader :sec_fraction
+  def sec_fraction = @__sp_sec_fraction
   alias second_fraction sec_fraction
 
   # call-seq:
@@ -106,7 +106,7 @@ class DateTime < Date
   #
   #    DateTime.parse('04pm+0730').offset	#=> (5/16)
   def offset
-    Rational(@of, 86400)
+    Rational(@__sp_of, 86400)
   end
 
   # call-seq:
@@ -116,8 +116,8 @@ class DateTime < Date
   #
   #    DateTime.parse('04pm+0730').zone		#=> "+07:30"
   def zone
-    sign = @of < 0 ? '-' : '+'
-    abs  = @of.abs
+    sign = @__sp_of < 0 ? '-' : '+'
+    abs  = @__sp_of.abs
     h    = abs / 3600
     m    = (abs % 3600) / 60
     format('%s%02d:%02d'.encode(Encoding::US_ASCII), sign, h, m)
@@ -130,20 +130,20 @@ class DateTime < Date
   #
   #   DateTime.new(2001,2,3,12).day_fraction # => (1/2)
   def day_fraction
-    Rational(@hour * 3600 + @min * 60 + @sec, 86400) +
-      Rational(@sec_fraction.numerator, @sec_fraction.denominator * 86400)
+    Rational(@__sp_hour * 3600 + @__sp_min * 60 + @__sp_sec, 86400) +
+      Rational(@__sp_sec_fraction.numerator, @__sp_sec_fraction.denominator * 86400)
   end
 
   private def exact_ajd
-    Rational(@jd) + day_fraction - offset - 0.5r
+    Rational(@__sp_jd) + day_fraction - offset - 0.5r
   rescue RangeError
-    raise unless @from_float
+    raise unless @__sp_from_float
     self.class.__send__(:near_rational, utc_parts[0], _utc_time - 0.5)
   end
 
   private def utc_parts
-    days, seconds = (@hour * 3600 + @min * 60 + @sec - @of).divmod(86400)
-    [@jd + days, seconds, @sec_fraction]
+    days, seconds = (@__sp_hour * 3600 + @__sp_min * 60 + @__sp_sec - @__sp_of).divmod(86400)
+    [@__sp_jd + days, seconds, @__sp_sec_fraction]
   end
 
   # ---------------------------------------------------------------------------
@@ -154,8 +154,8 @@ class DateTime < Date
   # CRuby has it): the construction they come down to is here, from the day
   # number and the time of day.
   private def _plus_days(n)
-    date = self.class.__send__(:_new_dt_from_jd_time, @jd + n, @hour, @min, @sec, @sec_fraction, @of, @start)
-    date.__send__(:_from_float, true) if @from_float
+    date = self.class.__send__(:_new_dt_from_jd_time, @__sp_jd + n, @__sp_hour, @__sp_min, @__sp_sec, @__sp_sec_fraction, @__sp_of, @__sp_start)
+    date.__send__(:_from_float, true) if @__sp_from_float
     date
   end
 
@@ -167,19 +167,19 @@ class DateTime < Date
 
   private def _plus_fraction(r)
     whole, partial = (r * 86400).divmod(1)
-    remaining = 1 - @sec_fraction
+    remaining = 1 - @__sp_sec_fraction
     if partial >= remaining
       carry = 1
       fraction = partial - remaining
     else
       carry = 0
-      fraction = @sec_fraction + partial
+      fraction = @__sp_sec_fraction + partial
     end
-    day_carry, seconds = (@hour * 3600 + @min * 60 + @sec + whole + carry).divmod(86400)
+    day_carry, seconds = (@__sp_hour * 3600 + @__sp_min * 60 + @__sp_sec + whole + carry).divmod(86400)
     h, seconds = seconds.divmod(3600)
     m, s = seconds.divmod(60)
-    date = self.class.__send__(:_new_dt_from_jd_time, @jd + day_carry, h, m, s, fraction, @of, @start)
-    date.__send__(:_from_float, true) if @from_float
+    date = self.class.__send__(:_new_dt_from_jd_time, @__sp_jd + day_carry, h, m, s, fraction, @__sp_of, @__sp_start)
+    date.__send__(:_from_float, true) if @__sp_from_float
     date
   end
 
@@ -196,8 +196,8 @@ class DateTime < Date
   # See argument {start}[rdoc-ref:language/calendars.rdoc@Argument+start].
   def new_start(start = Date::ITALY)
     start = self.class.__send__(:validated_start, start)
-    date = self.class.__send__(:_new_dt_from_jd_time, @jd, @hour, @min, @sec, @sec_fraction, @of, start)
-    date.__send__(:_from_float, true) if @from_float
+    date = self.class.__send__(:_new_dt_from_jd_time, @__sp_jd, @__sp_hour, @__sp_min, @__sp_sec, @__sp_sec_fraction, @__sp_of, start)
+    date.__send__(:_from_float, true) if @__sp_from_float
     date
   end
 
@@ -213,12 +213,12 @@ class DateTime < Date
     of_sec = self.class.__send__(:_parse_of, of)
     # Keep the same absolute instant, re-expressed in the new offset: shift the
     # locally stored wall-clock fields by the change in offset.
-    total = @hour * 3600 + @min * 60 + @sec + (of_sec - @of)
+    total = @__sp_hour * 3600 + @__sp_min * 60 + @__sp_sec + (of_sec - @__sp_of)
     days, rem = total.divmod(86400)
     h, rem = rem.divmod(3600)
     m, s = rem.divmod(60)
-    date = self.class.__send__(:_new_dt_from_jd_time, @jd + days, h, m, s, @sec_fraction, of_sec, @start)
-    date.__send__(:_from_float, true) if @from_float
+    date = self.class.__send__(:_new_dt_from_jd_time, @__sp_jd + days, h, m, s, @__sp_sec_fraction, of_sec, @__sp_start)
+    date.__send__(:_from_float, true) if @__sp_from_float
     date
   end
 
@@ -252,15 +252,15 @@ class DateTime < Date
     n = _num_to_int(n)
     era = nil
     base_year = 0
-    if @jd >= 2458605       # Reiwa (2019-05-01)
+    if @__sp_jd >= 2458605       # Reiwa (2019-05-01)
       era = 'R'; base_year = 2018
-    elsif @jd >= 2447535    # Heisei (1989-01-08)
+    elsif @__sp_jd >= 2447535    # Heisei (1989-01-08)
       era = 'H'; base_year = 1988
-    elsif @jd >= 2424875    # Showa (1926-12-25)
+    elsif @__sp_jd >= 2424875    # Showa (1926-12-25)
       era = 'S'; base_year = 1925
-    elsif @jd >= 2419614    # Taisho (1912-07-30)
+    elsif @__sp_jd >= 2419614    # Taisho (1912-07-30)
       era = 'T'; base_year = 1911
-    elsif @jd >= 2405160    # Meiji (1873-01-01)
+    elsif @__sp_jd >= 2405160    # Meiji (1873-01-01)
       era = 'M'; base_year = 1867
     end
     if era
@@ -409,9 +409,9 @@ class DateTime < Date
   # (cutover) follow.
   def inspect
     utc_jd, utc_sec, _ = utc_parts
-    nano = @sec_fraction * 1_000_000_000
+    nano = @__sp_sec_fraction * 1_000_000_000
     nano_s = nano.denominator == 1 ? nano.numerator.to_s : "(#{nano.numerator}/#{nano.denominator})"
-    of_s = @of < 0 ? "-#{-@of}" : "+#{@of}"
+    of_s = @__sp_of < 0 ? "-#{-@__sp_of}" : "+#{@__sp_of}"
     "#<DateTime: #{to_s} ((#{utc_jd}j,#{utc_sec}s,#{nano_s}n),#{of_s}s,#{inspect_sg}j)>"
   end
 
@@ -424,10 +424,10 @@ class DateTime < Date
     # 6-element format: [nth, jd, df, sf, of, sg]. Like the C extension, jd and
     # df hold the UTC instant (local time minus the offset), and sf is the
     # sub-second part scaled to nanoseconds, kept as an Integer when whole.
-    jd_carry, df = (@hour * 3600 + @min * 60 + @sec - @of).divmod(86400)
-    sf = _dumped_nanos(@sec_fraction * 1_000_000_000)
-    nth, jd = (@jd + jd_carry).divmod(CM_PERIOD)
-    [nth, jd, df, sf, @of, @start]
+    jd_carry, df = (@__sp_hour * 3600 + @__sp_min * 60 + @__sp_sec - @__sp_of).divmod(86400)
+    sf = _dumped_nanos(@__sp_sec_fraction * 1_000_000_000)
+    nth, jd = (@__sp_jd + jd_carry).divmod(CM_PERIOD)
+    [nth, jd, df, sf, @__sp_of, @__sp_start]
   end
 
   # :nodoc:
@@ -482,7 +482,7 @@ class DateTime < Date
   #
   # Returns a Date object which denotes self.
   def to_date
-    Date.__send__(:new_from_jd, @jd, @start)
+    Date.__send__(:new_from_jd, @__sp_jd, @__sp_start)
   end
 
   # call-seq:
@@ -498,8 +498,8 @@ class DateTime < Date
   #
   # Returns a Time object which denotes self.
   def to_time
-    y, m, d = self.class.__send__(:jd_to_gregorian, @jd)
-    Time.new(y, m, d, @hour, @min, @sec + @sec_fraction, @of)
+    y, m, d = self.class.__send__(:jd_to_gregorian, @__sp_jd)
+    Time.new(y, m, d, @__sp_hour, @__sp_min, @__sp_sec + @__sp_sec_fraction, @__sp_of)
   end
 
   # ---------------------------------------------------------------------------
@@ -997,23 +997,23 @@ class DateTime < Date
   end
 
   def internal_hour
-    @hour
+    @__sp_hour
   end
 
   def internal_min
-    @min
+    @__sp_min
   end
 
   def internal_sec
-    @sec
+    @__sp_sec
   end
 
   def sec_frac
-    @sec_fraction
+    @__sp_sec_fraction
   end
 
   def of_seconds
-    @of
+    @__sp_of
   end
 
   def zone_str
@@ -1024,37 +1024,37 @@ class DateTime < Date
   # a DateTime renders its actual time instead of the Date literals.
   def strftime_hms
     pad2 = Date.__send__(:sp_pad2)
-    "#{pad2[@hour]}:#{pad2[@min]}:#{pad2[@sec]}"
+    "#{pad2[@__sp_hour]}:#{pad2[@__sp_min]}:#{pad2[@__sp_sec]}"
   end
 
   def strftime_hm
     pad2 = Date.__send__(:sp_pad2)
-    "#{pad2[@hour]}:#{pad2[@min]}"
+    "#{pad2[@__sp_hour]}:#{pad2[@__sp_min]}"
   end
 
   def strftime_r12
     pad2 = Date.__send__(:sp_pad2)
-    h = @hour % 12
+    h = @__sp_hour % 12
     h = 12 if h == 0
-    "#{pad2[h]}:#{pad2[@min]}:#{pad2[@sec]} #{@hour < 12 ? 'AM' : 'PM'}"
+    "#{pad2[h]}:#{pad2[@__sp_min]}:#{pad2[@__sp_sec]} #{@__sp_hour < 12 ? 'AM' : 'PM'}"
   end
 
   def strftime_zoff
     pad2 = Date.__send__(:sp_pad2)
-    of = @of
+    of = @__sp_of
     sign = of < 0 ? '-' : '+'
     abs = of.abs
     "#{sign}#{pad2[abs / 3600]}#{pad2[(abs % 3600) / 60]}"
   end
 
   def _init_marshal_defaults
-    @jd            = 0
-    @start         = 2299161.0
-    @hour          = 0
-    @min           = 0
-    @sec           = 0
-    @sec_fraction  = 0r
-    @of            = 0
+    @__sp_jd            = 0
+    @__sp_start         = 2299161.0
+    @__sp_hour          = 0
+    @__sp_min           = 0
+    @__sp_sec           = 0
+    @__sp_sec_fraction  = 0r
+    @__sp_of            = 0
   end
 
   def _init_datetime(jd, h, m, s, sf, of, sg)
@@ -1065,21 +1065,21 @@ class DateTime < Date
     s_i = Integer(s)
     sf_r = Rational(sf)
     of_i = of.to_i
-    @jd            = jd_i
+    @__sp_jd            = jd_i
     # Store the cutover as a Float so #start/#hash/marshal stay consistent
     # (see Date#initialize).
-    @start         = start
-    @day_fraction  = nil
-    @hour          = h_i
-    @min           = m_i
-    @sec           = s_i
-    @sec_fraction  = sf_r
-    @of            = of_i
+    @__sp_start         = start
+    @__sp_day_fraction  = nil
+    @__sp_hour          = h_i
+    @__sp_min           = m_i
+    @__sp_sec           = s_i
+    @__sp_sec_fraction  = sf_r
+    @__sp_of            = of_i
     # Initialize lazily-computed (inherited from Date) civil ivars up front so
     # every DateTime instance shares a single object shape.
-    @year          = nil
-    @month         = nil
-    @day           = nil
+    @__sp_year          = nil
+    @__sp_month         = nil
+    @__sp_day           = nil
   end
 
   def _split_second(second)

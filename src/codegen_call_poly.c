@@ -2413,8 +2413,8 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
    call of its copy typed for a Bignum self (bx_big_call,
    desugar_builtin_scalar_calls): emitted with the box's Bignum in the
    receiver's place and the arguments' temps, it is the Bignum's arm. */
-static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
-                                   const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
+static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
+                                     const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int bc = (int)nt_int(nt, id, "bx_big_call", -1);
   if (bc < 0 || g_arm.pd_skip == id) return 0;
@@ -2443,6 +2443,42 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
   else buf_puts(&ib, nb.p ? nb.p : "0");
   buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
   free(nb.p); free(ib.p); free(arm_pre);
+  return 1;
+}
+/* C methods on Integer can take the boxed Bignum directly. */
+static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
+                                   const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (emit_poly_bigint_copy_arm(c, id, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b)) return 1;
+  if (!c->n_cext_extensions || ret != TY_POLY || g_arm.pd_skip == id || nt_ref(nt, id, "block") >= 0 ||
+      (argc > 0 && (!atmp || !atmp_ty))) return 0;
+  int k = comp_core_class(c, CORE_INTEGER);
+  int mi = k >= 0 ? cplan_method_target(c, id, k, nt_str(nt, id, "name"), CT_METHODS, NULL) : -1;
+  int def = mi >= 0 ? c->scopes[mi].def_node : -1;
+  if (def < 0) return 0;
+  int slot = (int)nt_int(nt, def, "cext_function", -1);
+  int ext = (int)nt_int(nt, def, "cext_extension", 0) - 1;
+  if (slot < 0 || ext < 0 || ext >= c->n_cext_extensions) return 0;
+  int arity = (int)nt_int(nt, def, "cext_arity", 0);
+  for (int a = 0; a < argc; a++) {
+    int kind = nt_kind(nt, argv[a]);
+    if (kind == NK_KeywordHashNode || kind == NK_SplatNode || kind == NK_ForwardingArgumentsNode) return 0;
+  }
+  const int ta = ++g_tmp;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { SP_GC_SAVE(); ", tv);
+  emit_root_new(b, "sp_PolyArray", ta, "");
+  /* (an argument which the dispatch evaluated into a temp is boxed from the temp) */
+  for (int a = 0; a < argc; a++) {
+    buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
+    if (poly_arm_reads_arg_temp(c, id, argv[a])) {
+      char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[a]);
+      emit_boxed_repr(c, repr_rendered(c, atmp_ty[a], atmp_h && atmp_h[a]), tn, b);
+    }
+    else emit_boxed(c, argv[a], b);
+    buf_puts(b, ");");
+  }
+  buf_printf(b, " _t%d = sp_cext_invoke(&_sp_cext_%d, %d, %d, _t%d, _t%d, NULL); }\nelse ", tr,
+             ext, slot, arity, tv, ta);
   return 1;
 }
 
@@ -3692,6 +3728,17 @@ int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *a
 typedef struct { char *key; int fn; } PdEntry;
 static PdEntry *pd_tab; static int pd_cap, pd_count, pd_fns;
 static char **pd_proto, **pd_def; static int pd_def_cap;
+/* pd_sites[fn]: the calls the finished program holds of a site's own dispatch
+   (pd_hoist_h) the C compiler may inline, counted by pd_emit_used */
+enum { PD_NO_SITE = -1,     /* another kind of function: its prototype is written whole */
+       PD_KEPT_OUT = -2 };  /* a site's dispatch, out of line however many sites it has */
+static int *pd_sites;
+/* pd_owner[fn]: the def, lambda or block such a dispatch's site stands in, or
+   the program's node. Past PD_INLINE_MAX of them in one, the rest stay out:
+   the time the C compiler takes over one function grows far faster than the
+   switches it takes in. */
+static int *pd_owner;
+enum { PD_INLINE_MAX = 32 };
 /* A dispatch function is named by its key's hash (`sp_pd_1a2b3c4d`), not by
    the order it was first wanted in, so one a method newly needs renames none
    another calls; two keys with one hash
@@ -3728,16 +3775,65 @@ static int pd_find_name(const char *nm, size_t n) {
   return -1;
 }
 
-/* Mark every sp_pd_<name> the text calls. */
-static void pd_mark_refs(const char *t, char *used, int *stack, int *sp) {
+/* Mark every sp_pd_<name> the text calls, and count the calls. `self`: the
+   function whose definition the text is (its own name there is no call), or -1. */
+static void pd_mark_refs(const char *t, int self, char *used, int *stack, int *sp) {
   for (const char *q = t ? strstr(t, "sp_pd_") : NULL; q; q = strstr(q + 6, "sp_pd_")) {
     if (q > t && (q[-1] == '_' || (q[-1] >= 'a' && q[-1] <= 'z') || (q[-1] >= 'A' && q[-1] <= 'Z') || (q[-1] >= '0' && q[-1] <= '9'))) continue;
     const char *d = q + 6, *e = d;
     while ((*e >= '0' && *e <= '9') || (*e >= 'a' && *e <= 'f') || *e == '_') e++;
     int n = pd_find_name(d, (size_t)(e - d));
-    if (n < 0 || used[n]) continue;
+    if (n < 0 || n == self) continue;
+    if (pd_sites[n] >= 0) pd_sites[n]++;
+    if (used[n]) continue;
     used[n] = 1; stack[(*sp)++] = n;
   }
+}
+
+/* May the C compiler inline the dispatch of call `id`, if no other site shares
+   it? It moved out to be shared (pd_hoist), so with one site the call to it
+   buys nothing, and in a loop it is paid on every pass. Anywhere else the
+   function stays out of line: the call is lost beside the rest, and hundreds
+   of switches taken into one C function cost the C compiler far more than
+   they save. So it does
+   - where user code may run on a fiber's stack (fi_fiber_stack_risk), or a
+     host this program does not show calls it (--ext-init), unless the loop is
+     the program's own top level: inlined, the locals of every arm join the
+     frame of the method, and a recursion that holds it overflows such a stack
+     far sooner. A block given to a method the program defines is not the top
+     level's own: that method may keep it, and the block call itself;
+   - on wasm, whose stack is small, and where with exceptions each call a
+     function with a setjmp takes in costs tens of stores
+     (method_noinline_sjlj);
+   - under --incremental, where a second site would change the prototype every
+     unit that calls it carries.
+   Answers the node it stands in (pd_owner), or -1. */
+static int pd_inline_owner(Compiler *c, int id) {
+  if (g_incremental || g_target_wasi) return -1;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int small_stack = fi_fiber_stack_risk(c) || g_ext_init_name, looped = 0;
+  for (int n = id; par && n >= 0; n = par[n]) {
+    NodeKind k = nt_kind(nt, n);
+    if (nt_is_loop_kind(k)) looped = 1;
+    else if (k == NK_ProgramNode) return looped ? n : -1;
+    else if (k == NK_DefNode || k == NK_LambdaNode) return looped && !small_stack ? n : -1;
+    else if (k == NK_BlockNode) {
+      const char *m = par[n] >= 0 && nt_kind(nt, par[n]) == NK_CallNode ? nt_str(nt, par[n], "name") : NULL;
+      int iter = m && (is_block_value_dropped_iter(m) || iter_elem_block_method(m));
+      if (iter) looped = 1;
+      if (!iter || (small_stack && an_scopes_named_first(c, m) >= 0)) return looped && !small_stack ? n : -1;
+    }
+  }
+  return -1;
+}
+/* Is fn one the C compiler may inline: a dispatch with one site, among the
+   first PD_INLINE_MAX of the node it stands in? */
+static int pd_inlined(int fn) {
+  if (pd_sites[fn] != 1) return 0;
+  int before = 0;
+  for (int k = 0; k < fn && before < PD_INLINE_MAX; k++) before += pd_sites[k] == 1 && pd_owner[k] == pd_owner[fn];
+  return before < PD_INLINE_MAX;
 }
 
 /* Write out the out-of-line dispatch functions the program calls: those the
@@ -3747,11 +3843,14 @@ void pd_emit_used(const char *const *texts, int ntexts, Buf *protos, Buf *defs) 
   char *used = sp_xcalloc((size_t)pd_fns, 1);
   int *stack = sp_xmalloc(sizeof(int) * (size_t)pd_fns);
   int sp = 0;
-  for (int i = 0; i < ntexts; i++) pd_mark_refs(texts[i], used, stack, &sp);
-  while (sp > 0) { int n = stack[--sp]; pd_mark_refs(pd_def[n], used, stack, &sp); }
+  for (int n = 0; n < pd_fns && n < pd_def_cap; n++) if (pd_sites[n] > 0) pd_sites[n] = 0;
+  for (int i = 0; i < ntexts; i++) pd_mark_refs(texts[i], -1, used, stack, &sp);
+  while (sp > 0) { int n = stack[--sp]; pd_mark_refs(pd_def[n], n, used, stack, &sp); }
   for (int n = 0; n < pd_fns; n++) {
     if (!used[n]) continue;
-    buf_puts(protos, pd_proto[n]);
+    /* (a site's own dispatch, written without: pd_hoist_h) */
+    if (pd_sites[n] == PD_NO_SITE) buf_puts(protos, pd_proto[n]);
+    else buf_printf(protos, "static SP_UNUSED %s%s", pd_inlined(n) ? "" : "SP_NOINLINE ", pd_proto[n]);
     buf_puts(defs, pd_def[n]);
   }
   free(used); free(stack);
@@ -3797,7 +3896,9 @@ static void pd_ensure_def_cap(int fn) {
   while (nc <= fn) nc *= 2;
   pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
   pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
-  for (int i = pd_def_cap; i < nc; i++) { pd_proto[i] = NULL; pd_def[i] = NULL; }
+  pd_sites = sp_xrealloc(pd_sites, sizeof(int) * (size_t)nc);
+  pd_owner = sp_xrealloc(pd_owner, sizeof(int) * (size_t)nc);
+  for (int i = pd_def_cap; i < nc; i++) { pd_proto[i] = NULL; pd_def[i] = NULL; pd_sites[i] = PD_NO_SITE; pd_owner[i] = -1; }
   pd_def_cap = nc;
 }
 
@@ -4127,8 +4228,7 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
        throws away, so only the functions the finished program calls are
        written out (pd_emit_used) */
     pd_ensure_def_cap(fn);
-    Buf pb; memset(&pb, 0, sizeof pb);
-    buf_puts(&pb, "static SP_UNUSED SP_NOINLINE ");
+    Buf pb; memset(&pb, 0, sizeof pb);   /* (its storage class and attributes: pd_emit_used) */
     buf_printf(&pb, sig.p, pd_fn_name(fn)); buf_puts(&pb, ";\n");
     Buf db; memset(&db, 0, sizeof db);
     emit_current_line_directive(c, &db);   /* the first site it came from */
@@ -4139,6 +4239,12 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
     if (tr >= 0) buf_printf(&db, " } return _t%d; }\n", tr_canon);
     else buf_puts(&db, " }\n");
     pd_proto[fn] = pb.p; pd_def[fn] = db.p;
+    pd_sites[fn] = 0;
+  }
+  /* (one site that must keep it out does so for all: which of them the finished program holds is not known here) */
+  if (pd_sites[fn] >= 0) {
+    pd_owner[fn] = pd_inline_owner(c, id);
+    if (pd_owner[fn] < 0) pd_sites[fn] = PD_KEPT_OUT;
   }
   /* the site: the result temp from the call */
   b->len = from; b->p[from] = 0;
@@ -6183,7 +6289,7 @@ void codegen_call_poly_caches_free(void) {
   for (int i = 0; i < pd_cap; i++) free(pd_tab[i].key);
   free(pd_tab); pd_tab = NULL; pd_cap = pd_count = 0;
   for (int i = 0; i < pd_fns && i < pd_def_cap; i++) { free(pd_proto[i]); free(pd_def[i]); }
-  free(pd_proto); free(pd_def); pd_proto = pd_def = NULL; pd_def_cap = 0;
+  free(pd_proto); free(pd_def); free(pd_sites); free(pd_owner); pd_proto = pd_def = NULL; pd_sites = pd_owner = NULL; pd_def_cap = 0;
   free(pd_name); free(pd_nhash); pd_name = NULL; pd_nhash = NULL; pd_name_cap = 0;
   pd_fns = 0;
   g_lift_recv = -1; g_lift_kinds = 0; g_spread_blk_arm = 0; g_root_body = 0;

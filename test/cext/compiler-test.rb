@@ -200,6 +200,7 @@ cruby_oracle('objcopy', program: 'objcopy_threads')
 cruby_oracle('symbol_ids')
 cruby_oracle('kernelref')
 cruby_oracle('idname')
+cruby_oracle('idkind')
 cruby_oracle('opids')
 # A to_int changed in a form the compiler does not follow is refused where a conversion runs
 cruby_oracle('intconv') do |tmp, archive|

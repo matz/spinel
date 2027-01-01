@@ -7,6 +7,13 @@ class GlobPattern
   def to_path = "b*".dup
 end
 
+class GlobBase
+  def to_path
+    p :converted
+    "."
+  end
+end
+
 dir = File.join(Dir.tmpdir, "sp_dir_aref_keywords_#{Process.pid}")
 Dir.mkdir(dir)
 begin
@@ -23,7 +30,18 @@ begin
     p Dir[sort: false]
     p Dir[sort: (p true), base: (p ".")]
     begin
-      p Dir[sort: 3]
+      p Dir[sort: 3, base: GlobBase.new]
+    rescue ArgumentError => e
+      p e.message
+    end
+    p Dir[base: GlobBase.new]
+    begin
+      p Dir[base: "\0"]
+    rescue ArgumentError => e
+      p e.message
+    end
+    begin
+      p Dir["v*", base: "\0"]
     rescue ArgumentError => e
       p e.message
     end

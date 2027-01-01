@@ -9,6 +9,10 @@ true
 "."
 []
 "expected true or false as sort: 3"
+:converted
+[]
+"path name contains null byte"
+"path name contains null byte"
 "no implicit conversion of Integer into String"
 ["visible", "b.txt", "visible"]
 ["b.txt", "a", "visible", "a"]

@@ -1114,8 +1114,8 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             nt_str(nt, argv[1], "name") && sp_streq(nt_str(nt, argv[1], "name"), "FNM_DOTMATCH")) {
           emit_dir_glob_dot(c, argv[0], b); return 1;
         }
-        /* Dir.glob(pattern, base: dir): a lone base: keyword; nil is the current directory */
-        if (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
+        /* Keep Dir[] on the pattern-list path for the same option checks at every arity. */
+        if (!dir_aref && argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
             !ty_is_array(repr_as_ty(c, argv[0])) && nt_kind(nt, argv[0]) != NK_ArrayNode &&
             repr_of(c, argv[0]).kind != RK_BOXED) {
           int en = 0; (void)nt_arr(nt, argv[1], "elements", &en);
@@ -1129,7 +1129,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
         }
         /* Dir.glob(pattern, base:, sort:, flags:) */
-        if (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
+        if (!dir_aref && argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
             emit_dir_glob_options(c, argv[0], argv[1], -1, b)) return 1;
         /* Dir.glob(pattern, flags, base:, sort:): the positional flags beside the keywords */
         if (argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode &&

@@ -1,0 +1,26 @@
+[:one, [], Enumerator]
+[:one, [], Enumerator]
+[:one, [], Enumerator]
+[:one, [], Array]
+Enumerator
+Enumerator
+Enumerator
+Array
+[NoMethodError, "undefined method 'size' for an instance of W"]
+[NoMethodError, "undefined method 'size' for an instance of W"]
+[NoMethodError, "undefined method 'size' for an instance of W"]
+[NoMethodError, "undefined method 'size' for an instance of W"]
+[NoMethodError, "undefined method 'one' for an instance of Array"]
+[NoMethodError, "undefined method 'one' for an instance of Array"]
+[NoMethodError, "undefined method 'one' for an instance of Array"]
+[NoMethodError, "undefined method 'one' for an instance of Array"]
+[NoMethodError, "undefined method 'two' for an instance of Array"]
+[NoMethodError, "undefined method 'two' for an instance of Array"]
+[NoMethodError, "undefined method 'two' for an instance of Array"]
+[NoMethodError, "undefined method 'two' for an instance of Array"]
+1
+1
+1
+1
+[:one, [1], Enumerator]
+[NoMethodError, "undefined method 'other' for an instance of W"]

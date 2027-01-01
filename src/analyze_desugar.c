@@ -80753,6 +80753,126 @@ static int mo_required_count(const NodeTable *nt, int d) {
   for (int i = 0; plain && i < rn; i++) plain = nt_kind(nt, rs[i]) == NK_RequiredParameterNode && nt_str(nt, rs[i], "name");
   return plain ? rn : -1;
 }
+/* One runtime version slot per (guard class, method name) so reinstalling an earlier class_eval def wins. */
+static void mo_slot_var(const char *g, const char *mname, char *out, size_t cap) {
+  uint64_t h = 14695981039346656037ULL;
+  for (const unsigned char *p = (const unsigned char *)g; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+  h ^= (unsigned char)'#'; h *= 1099511628211ULL;
+  for (const unsigned char *p = (const unsigned char *)mname; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+  snprintf(out, cap, "$__spinel_bcv_%016llx", (unsigned long long)h);
+}
+/* Does a class_eval define g's method mname, behind a version slot? */
+static int mo_slot_installed(const NodeTable *nt, const char *g, const char *mname, char *slot, size_t cap) {
+  mo_slot_var(g, mname, slot, cap);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *m = nt_int(nt, d, "mo_cond_ver", 0) > 0 ? nt_str(nt, d, "mo_cond_mark") : NULL;
+    if (m && sp_streq(m, slot)) return 1;
+  }
+  return 0;
+}
+/* Does the program give the root (Object, Kernel or BasicObject), its top level, or a module, which the root may
+   include, an instance method mname? The one that a call ahead of the class_eval reaches. */
+static int mo_root_defines(const NodeTable *nt, const int *par, const char *mname) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "node_bi", 0) || !sp_streq(nt_str(nt, d, "name"), mname)) continue;
+    int p = d < nt->count ? par[d] : -1;
+    while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_ProgramNode) p = par[p];
+    if (p < 0 || nt_kind(nt, p) == NK_ProgramNode || nt_kind(nt, p) == NK_ModuleNode) return 1;
+    const char *cn = nt_is_class_or_mod_kind(nt_kind(nt, p)) ? class_def_name(nt, p) : NULL;
+    if (cn && (sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject"))) return 1;
+  }
+  return 0;
+}
+/* Does the program ask whether instances have mname in a way that reads no version slot? A call with a name known
+   only when it runs counts. respond_to? of a written name asks the slot. */
+static int mo_presence_asked(const NodeTable *nt, const char *mname) {
+  static const char *const one[] = { "method_defined?", "public_method_defined?", "instance_method",
+    "public_instance_method", "public_method", "respond_to?", NULL };
+  static const char *const lists[] = { "methods", "public_methods", "instance_methods", "public_instance_methods", NULL };
+  NT_FOREACH_KIND(nt, NK_DefinedNode, q) {
+    int v = nt_ref(nt, q, "value");
+    while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+      int n = 0, b = nt_ref(nt, v, "body");
+      const int *st = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+      v = n == 1 ? st[0] : -1;
+    }
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), mname)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *qn = nt_str(nt, q, "name");
+    if (!qn || nt_int(nt, q, "node_bi", 0)) continue;
+    int an = 0, k = 0, args = nt_ref(nt, q, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int sent = sp_streq(qn, "send") || sp_streq(qn, "__send__") || sp_streq(qn, "public_send");
+    if (sent && an) { qn = sym_or_str_literal_read(nt, av[0]); k = 1; }
+    if (!qn) continue;
+    for (int i = 0; lists[i]; i++) if (sp_streq(qn, lists[i])) return 1;
+    if (sp_streq(qn, "method") && an > k && !sym_or_str_literal_read(nt, av[k])) return 1;
+    for (int i = 0; one[i]; i++) {
+      if (!sp_streq(qn, one[i]) || an <= k) continue;
+      const char *asked = sym_or_str_literal_read(nt, av[k]);
+      if (!asked || (sp_streq(asked, mname) && (sent || !sp_streq(qn, "respond_to?")))) return 1;
+    }
+  }
+  return 0;
+}
+static int mo_has_optional(const NodeTable *nt, int d) {
+  int ps = nt_ref(nt, d, "parameters"), n = 0;
+  if (ps < 0) return 0;
+  nt_arr(nt, ps, "optionals", &n);
+  if (n > 0) return 1;
+  const int *kw = nt_arr(nt, ps, "keywords", &n);
+  for (int i = 0; i < n; i++) if (nt_kind(nt, kw[i]) == NK_OptionalKeywordParameterNode) return 1;
+  return 0;
+}
+/* Has another def of d's name an optional parameter too? One Object method would give both one default. */
+static int mo_default_shared(const NodeTable *nt, int d) {
+  if (!mo_has_optional(nt, d)) return 0;
+  const char *mn = nt_str(nt, d, "name");
+  NT_FOREACH_KIND(nt, NK_DefNode, e) {
+    if (e != d && nt_ref(nt, e, "receiver") < 0 && !nt_int(nt, e, "node_bi", 0) &&
+        sp_streq(nt_str(nt, e, "name"), mn) && mo_has_optional(nt, e)) return 1;
+  }
+  return 0;
+}
+/* Is d's name also defined under a condition? Such defs share a dispatcher, which a version slot does not reach. */
+static int mo_defined_conditionally(const NodeTable *nt, const int *par, int d) {
+  const char *mn = nt_str(nt, d, "name");
+  NT_FOREACH_KIND(nt, NK_DefNode, e) {
+    const char *base = nt_str(nt, e, "cond_base");
+    if (e == d || e >= nt->count || nt_ref(nt, e, "receiver") >= 0 || nt_int(nt, e, "node_bi", 0)) continue;
+    if (nt_pass_flag(nt, e, NT_PF_COND_ARM) && base && sp_streq(base, mn)) return 1;
+    if (!sp_streq(nt_str(nt, e, "name"), mn)) continue;
+    for (int p = par[e]; p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p)); p = par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_AndNode || k == NK_OrNode) return 1;
+    }
+  }
+  return 0;
+}
+/* Can g's new method d go to Object, behind its version slot? Not one that g or Object has already: the calls ahead
+   of the class_eval are the builtin's. */
+static int mo_bce_can_hoist_def(const NodeTable *nt, const int *par, const char *g, int d) {
+  const char *mn = nt_str(nt, d, "name");
+  return mn && !is_object_method_name(mn) && !builtin_owns_instance_method(g, mn) &&
+         !builtin_answers_ahead_of(g, mn, "Object") && !mo_root_defines(nt, par, mn) &&
+         !mo_default_shared(nt, d) && !mo_defined_conditionally(nt, par, d);
+}
+/* ...and none where the program asks for one of the names that a class_eval of a builtin defines: a def moved for one
+   call would answer the question about another's. */
+static int mo_bce_names_asked(Compiler *c, const NodeTable *nt, int n0) {
+  int *calls = NULL, n = an_calls_named_if(c, is_class_eval_family, n0, &calls), asked = 0;
+  for (int q = 0; q < n && !asked; q++) {
+    int recv = nt_ref(nt, calls[q], "receiver"), blk = nt_ref(nt, calls[q], "block");
+    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !mo_guard_class(nt_str(nt, recv, "name"))) continue;
+    int body = nt_ref(nt, blk, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn && !asked; i++)
+      asked = nt_kind(nt, bb[i]) == NK_DefNode && nt_str(nt, bb[i], "name") && mo_presence_asked(nt, nt_str(nt, bb[i], "name"));
+  }
+  free(calls);
+  return asked;
+}
 static int mo_builtin_else(Compiler *c, NodeTable *nt, int d, const char *g, const char *mname) {
   if (!mo_builtin_has(c, g, mname, mo_required_count(nt, d))) return -1;
   int pn = nt_ref(nt, d, "parameters"), rn = 0;
@@ -80955,7 +81075,7 @@ int desugar_core_kernel_name_split(Compiler *c) {
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, bro_serial = 0, hooks = -1;
-  struct { const char *name, *g, *mark; } *rtq = NULL;   /* (a new name a marked def adds: respond_to? asks the mark) */
+  struct { const char *name, *g, *mark; int ver; } *rtq = NULL;   /* (a new name a marked def adds: respond_to? asks the mark) */
   int nrtq = 0, crtq = 0;
   int root = nt->root_id;
   int rst = root >= 0 ? nt_ref(nt, root, "statements") : -1;
@@ -80992,19 +81112,33 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       if (k < bn && body_ok) body_ok = mo_inert_body_stmt(nt, d, hooks);
       if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) { keep[nk++] = d; continue; }
       /* (a def a call may meet ahead of: a mark where it stands, which Object's method tests) */
-      if (k < bn && !sure && nt_str(nt, d, "name") && !mo_object_defines(nt, n0, nt_str(nt, d, "name"))) {
-        char mark[48];
-        snprintf(mark, sizeof mark, "$__spinel_bro%d", ++bro_serial);
-        int wk = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
-        nt_node_set_str(nt, wk, "name", mark);
-        nt_pass_flag_set(nt, wk, NT_PF_DISP_MADE);
-        nt_node_set_ref(nt, wk, "value", fwd_new_node_like(nt, d, "TrueNode"));
-        nt_node_set_str(nt, d, "mo_cond_mark", mark);
-        keep[nk++] = wk;
+      int marked = nt_str(nt, d, "mo_cond_mark") != NULL;
+      /* (a reopening's def of a name that a class_eval installs takes the same slot, so the last one run wins) */
+      char slot[48];
+      int slotted = !marked && nt_str(nt, d, "name") && mo_slot_installed(nt, g, nt_str(nt, d, "name"), slot, sizeof slot);
+      if (k < bn && (!sure || marked || slotted) && nt_str(nt, d, "name") && !mo_object_defines(nt, n0, nt_str(nt, d, "name"))) {
+        if (!marked) {
+          char mark[48];
+          if (slotted) { snprintf(mark, sizeof mark, "%s", slot); nt_node_set_int(nt, d, "mo_cond_ver", d + 1); }
+          else snprintf(mark, sizeof mark, "$__spinel_bro%d", ++bro_serial);
+          int wk = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
+          nt_node_set_str(nt, wk, "name", mark);
+          nt_pass_flag_set(nt, wk, NT_PF_DISP_MADE);
+          nt_node_set_ref(nt, wk, "value", slotted ? ast_int(nt, d + 1) : fwd_new_node_like(nt, d, "TrueNode"));
+          nt_node_set_str(nt, d, "mo_cond_mark", mark);
+          keep[nk++] = wk;
+        }
         if (!mo_builtin_has(c, g, nt_str(nt, d, "name"), mo_required_count(nt, d))) {
-          SP_VEC_ENSURE(rtq, crtq, nrtq + 1, 8);
-          rtq[nrtq].name = nt_str(nt, d, "name"); rtq[nrtq].g = g; rtq[nrtq].mark = nt_str(nt, d, "mo_cond_mark");
-          nrtq++;
+          const char *rm = nt_str(nt, d, "mo_cond_mark"), *rn = nt_str(nt, d, "name");
+          int dup = 0;
+          for (int q = 0; q < nrtq && !dup; q++)
+            dup = sp_streq(rtq[q].name, rn) && sp_streq(rtq[q].g, g) && sp_streq(rtq[q].mark, rm);
+          if (!dup) {
+            SP_VEC_ENSURE(rtq, crtq, nrtq + 1, 8);
+            rtq[nrtq].name = rn; rtq[nrtq].g = g; rtq[nrtq].mark = rm;
+            rtq[nrtq].ver = nt_int(nt, d, "mo_cond_ver", 0) > 0;
+            nrtq++;
+          }
         }
       }
       /* def m(...) = if is_a?(K) then body else raise NoMethodError, "..." end,
@@ -81040,11 +81174,15 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         /* (and when each class has it: its mark, or nothing for a def in place ahead of any call) */
         if (sp_streq(g, "Proc")) {
           const char *ran = nt_str(nt, md, "mo_proc_ran");
-          size_t rl = (ran ? strlen(ran) : 0) + (cmark ? strlen(cmark) : 0) + 2;
-          char *all = sp_xmalloc(rl);
-          snprintf(all, rl, "%s%s,", ran ? ran : "", cmark ? cmark : "");
-          nt_node_set_str(nt, md, "mo_proc_ran", all);
-          free(all);
+          char entry[50];
+          snprintf(entry, sizeof entry, "%s,", cmark ? cmark : "");
+          if (!(ran && cmark && strstr(ran, entry))) {
+            size_t rl = (ran ? strlen(ran) : 0) + (cmark ? strlen(cmark) : 0) + 2;
+            char *all = sp_xmalloc(rl);
+            snprintf(all, rl, "%s%s,", ran ? ran : "", cmark ? cmark : "");
+            nt_node_set_str(nt, md, "mo_proc_ran", all);
+            free(all);
+          }
         }
         if (!had) nt_node_set_str(nt, md, "mo_guard", g);
         else {
@@ -81078,11 +81216,19 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       if (cmark) {
         int both = fwd_new_node_like(nt, d, "AndNode"), rd = fwd_new_node_like(nt, d, "GlobalVariableReadNode");
         nt_node_set_str(nt, rd, "name", cmark);
-        /* (a plain read of the mark, the branch likely: __reopen_ran. A call the load record places after the
-           reopening could go without the read; the record is made after this step, and dropping it there is a
-           change to the codegen of this predicate, left for now) */
-        int ran = ast_call_args(nt, -1, "__reopen_ran", &rd, 1);
-        nt_mark_builtin_call(nt, ran);
+        int cver = (int)nt_int(nt, d, "mo_cond_ver", 0);
+        int ran;
+        if (cver > 0) {
+          int cv = ast_int(nt, cver);
+          ran = ast_call_args(nt, rd, "==", &cv, 1);
+          nt_mark_builtin_call(nt, ran);
+        } else {
+          /* (a plain read of the mark, the branch likely: __reopen_ran. A call the load record places after the
+             reopening could go without the read; the record is made after this step, and dropping it there is a
+             change to the codegen of this predicate, left for now) */
+          ran = ast_call_args(nt, -1, "__reopen_ran", &rd, 1);
+          nt_mark_builtin_call(nt, ran);
+        }
         nt_node_set_ref(nt, both, "left", pred);
         nt_node_set_ref(nt, both, "right", ran);
         pred = both;
@@ -81193,7 +81339,18 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       if (r < 0) r = fwd_new_node_like(nt, id, "SelfNode");
       int gr = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
       nt_node_set_str(nt, gr, "name", rtq[i].mark);
-      int args[3] = { r, ast_str(nt, rtq[i].g), gr };
+      int mv_arg = gr;
+      if (rtq[i].ver) {
+        int gr2 = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+        nt_node_set_str(nt, gr2, "name", rtq[i].mark);
+        int z = ast_int(nt, 0);
+        int nz = ast_call_args(nt, gr2, "!=", &z, 1);
+        nt_mark_builtin_call(nt, nz);
+        mv_arg = fwd_new_node_like(nt, id, "AndNode");
+        nt_node_set_ref(nt, mv_arg, "left", gr);
+        nt_node_set_ref(nt, mv_arg, "right", nz);
+      }
+      int args[3] = { r, ast_str(nt, rtq[i].g), mv_arg };
       int w = ast_call_args(nt, -1, "__reopen_ahead", args, 3);
       nt_mark_builtin_call(nt, w);
       nt_node_set_ref(nt, id, "receiver", w);
@@ -89754,7 +89911,7 @@ static int bce_exception_singletons(const NodeTable *nt, int recv, int body) {
 }
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, asked = -1;
   changed |= bce_unwrap_defs(c, n0);
   int *par = an_build_parent_index(nt, n0);
   if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -89800,11 +89957,53 @@ int desugar_builtin_class_eval(Compiler *c) {
         /* ...but one of defs alone in a method body stays where it runs, as on a class of the program's
            (class_eval_reopen_class), which places each def at the call: the reopening taken to the start is an empty
            one, for the builtin's class */
-        int defs_only = in_def, singleton_only = 1;
+        int defs_only = in_def, singleton_only = 1, instance_only = 1;
         for (int i = 0; i < bn2 && defs_only; i++) {
           int rv = nt_ref(nt, bb2[i], "receiver");
           if (rv < 0) singleton_only = 0;
+          else instance_only = 0;
           defs_only = nt_kind(nt, bb2[i]) == NK_DefNode && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode);
+        }
+        /* These reopenings move instance methods to Object. The call
+           enables the methods together and returns the last def's name. */
+        const char *gname = nt_str(nt, recv, "name");
+        int can_hoist = defs_only && instance_only && mo_guard_class(gname);
+        /* (nor a class whose reopening desugar_builtin_reopen_methods passes over) */
+        if (can_hoist && ((sp_streq(gname, "Proc") && mo_proc_aliases_builtin(nt, n0)) || mo_program_owns(c, nt, n0, gname)))
+          can_hoist = 0;
+        for (int i = 0; i < bn2 && can_hoist; i++)
+          can_hoist = mo_bce_can_hoist_def(nt, par, gname, bb2[i]);
+        if (can_hoist && asked < 0) asked = mo_bce_names_asked(c, nt, n0);
+        if (asked > 0) can_hoist = 0;
+        if (can_hoist) {
+          int *run = sp_xmalloc(sizeof(int) * (size_t)(bn2 + 1));
+          for (int i = 0; i < bn2; i++) {
+            int d = bb2[i];
+            char mark[48];
+            mo_slot_var(gname, nt_str(nt, d, "name"), mark, sizeof mark);
+            int ver = d + 1;
+            nt_node_set_str(nt, d, "mo_cond_mark", mark);
+            nt_node_set_int(nt, d, "mo_cond_ver", ver);
+            int wk = fwd_new_node_like(nt, st, "GlobalVariableWriteNode");
+            nt_node_set_str(nt, wk, "name", mark);
+            nt_pass_flag_set(nt, wk, NT_PF_DISP_MADE);
+            nt_node_set_ref(nt, wk, "value", ast_int(nt, ver));
+            run[i] = wk;
+          }
+          int last = bb2[bn2 - 1];
+          int rn = bce_reopening(nt, st, recv, 0, body);
+          if (rn < 0) { free(run); continue; }
+          hoist[nh++] = rn;
+          int sym = fwd_new_node_like(nt, last, "SymbolNode");
+          nt_node_set_str(nt, sym, "value", nt_str(nt, last, "name"));
+          run[bn2] = sym;
+          int list = fwd_new_node_like(nt, st, "StatementsNode");
+          nt_node_set_arr(nt, list, "body", run, bn2 + 1);
+          free(run);
+          nt_node_reset_keep_loc(nt, st, "ParenthesesNode");
+          nt_node_set_ref(nt, st, "body", list);
+          changed = 1;
+          continue;
         }
         if (defs_only) {
           for (int i = 0; i < bn2; i++)

@@ -4296,6 +4296,18 @@ spinel: 1 refusal, nothing written
 == test/reject/lazy_with_index_float_offset.rb [promote] rc=1
 spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
 spinel: 1 refusal, nothing written
+== test/reject/load_beside_autoload.rb [default] rc=1
+spinel: test/reject/load_beside_autoload.rb:3: a load in a program that calls autoload is not compiled: the file may be what reaches the constant first
+spinel: 1 refusal, nothing written
+== test/reject/load_beside_autoload.rb [promote] rc=1
+spinel: test/reject/load_beside_autoload.rb:3: a load in a program that calls autoload is not compiled: the file may be what reaches the constant first
+spinel: 1 refusal, nothing written
+== test/reject/load_in_a_file_retried.rb [default] rc=1
+spinel: test/reject/load_in_a_file_retried_lib/parent.rb:1: the file of the call may run again: only the entry file's, or one's that a single statement of the top level requires, is compiled
+spinel: 1 refusal, nothing written
+== test/reject/load_in_a_file_retried.rb [promote] rc=1
+spinel: test/reject/load_in_a_file_retried_lib/parent.rb:1: the file of the call may run again: only the entry file's, or one's that a single statement of the top level requires, is compiled
+spinel: 1 refusal, nothing written
 == test/reject/load_path_alias.rb [default] rc=1
 spinel: test/reject/load_path_alias.rb:4: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
 == test/reject/load_path_alias.rb [promote] rc=1
@@ -4304,6 +4316,42 @@ spinel: test/reject/load_path_alias.rb:4: unsupported alias of `$LOAD_PATH` to a
 spinel: test/reject/load_path_alias_from.rb:3: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
 == test/reject/load_path_alias_from.rb [promote] rc=1
 spinel: test/reject/load_path_alias_from.rb:3: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
+== test/reject/load_path_changed_after.rb [default] rc=1
+spinel: test/reject/load_path_changed_after.rb:3: the program changes $LOAD_PATH where the compiler does not follow it: after the load, under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs
+spinel: 1 refusal, nothing written
+== test/reject/load_path_changed_after.rb [promote] rc=1
+spinel: test/reject/load_path_changed_after.rb:3: the program changes $LOAD_PATH where the compiler does not follow it: after the load, under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs
+spinel: 1 refusal, nothing written
+== test/reject/load_path_hidden.rb [default] rc=1
+spinel: test/reject/load_path_hidden.rb:4: the program changes $LOAD_PATH where the compiler does not follow it: after the load, under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs
+spinel: 1 refusal, nothing written
+== test/reject/load_path_hidden.rb [promote] rc=1
+spinel: test/reject/load_path_hidden.rb:4: the program changes $LOAD_PATH where the compiler does not follow it: after the load, under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs
+spinel: 1 refusal, nothing written
+== test/reject/load_path_null_byte.rb [default] rc=1
+spinel: test/reject/load_path_null_byte.rb:3: a path with a null byte is not compiled
+spinel: 1 refusal, nothing written
+== test/reject/load_path_null_byte.rb [promote] rc=1
+spinel: test/reject/load_path_null_byte.rb:3: a path with a null byte is not compiled
+spinel: 1 refusal, nothing written
+== test/reject/load_path_null_byte_added.rb [default] rc=1
+spinel: test/reject/load_path_null_byte_added.rb:2: a path with a null byte is not compiled
+spinel: 1 refusal, nothing written
+== test/reject/load_path_null_byte_added.rb [promote] rc=1
+spinel: test/reject/load_path_null_byte_added.rb:2: a path with a null byte is not compiled
+spinel: 1 refusal, nothing written
+== test/reject/load_path_null_byte_expand.rb [default] rc=1
+spinel: test/reject/load_path_null_byte_expand.rb:3: a path with a null byte is not compiled
+spinel: 1 refusal, nothing written
+== test/reject/load_path_null_byte_expand.rb [promote] rc=1
+spinel: test/reject/load_path_null_byte_expand.rb:3: a path with a null byte is not compiled
+spinel: 1 refusal, nothing written
+== test/reject/load_path_relative_directory.rb [default] rc=1
+spinel: test/reject/load_path_relative_directory.rb:4: the program changes $LOAD_PATH where the compiler does not follow it: after the load, under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs
+spinel: 1 refusal, nothing written
+== test/reject/load_path_relative_directory.rb [promote] rc=1
+spinel: test/reject/load_path_relative_directory.rb:4: the program changes $LOAD_PATH where the compiler does not follow it: after the load, under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs
+spinel: 1 refusal, nothing written
 == test/reject/loop_include_builtin_module.rb [default] rc=1
 spinel: test/reject/loop_include_builtin_module.rb:9: include of the builtin module Comparable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
 == test/reject/loop_include_builtin_module.rb [promote] rc=1

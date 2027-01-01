@@ -97,6 +97,8 @@ struct PevCtx {
      path it builds: `__dir__`, `File.dirname(__FILE__)`, `File.join`,
      `File.expand_path` and `freeze` are known only then (NULL: they are not) */
   const char *dir;
+  void (*expand)(char *path);   /* collapses the "." and ".." of what `File.expand_path` answers (NULL: kept) */
+  int null_byte;          /* 1: a String with a null byte, which CRuby takes for no path, is not known; 2 once one was met */
   void *user;             /* caller state for hooks */
   int depth;              /* recursion guard (max 64) */
   int borrow_str;         /* borrow PM_STRING_NODE bytes (s + slen) without malloc */

@@ -1,0 +1,24 @@
+a runs, local
+true
+"const"
+"method"
+"class"
+"main"
+true
+2
+c runs from zz_load_c.rb
+true
+"from e"
+cannot load such file -- zz_load_nope.rb
+true
+zz_load_h.rb
+false
+true
+true
+2
+2
+3
+3
+3
+3
+"main"

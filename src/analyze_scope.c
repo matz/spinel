@@ -8338,6 +8338,109 @@ static void register_self_accessors(Compiler *c) {
   if (c->nclasses == nk) c->n_self_attrs = 0;   /* (every statement was of a class that takes none) */
 }
 
+/* The kind of node that reads what a write of kind k writes, or NULL. */
+static const char *ox_read_type(NodeKind k) {
+  switch (k) {
+    case NK_LocalVariableWriteNode: return "LocalVariableReadNode";
+    case NK_InstanceVariableWriteNode: return "InstanceVariableReadNode";
+    case NK_ConstantWriteNode: return "ConstantReadNode";
+    default: return NULL;
+  }
+}
+/* Write w holds the `C.new` rv with the extend taken off: does register_singleton_defs trace its variable to it? */
+static int ox_write_traced(Compiler *c, int w, int rv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = nt_kind(nt, w);
+  int bk = k == NK_LocalVariableWriteNode ? SG_LOCAL : k == NK_InstanceVariableWriteNode ? SG_IVAR : SG_CONST;
+  int was = nt_ref(nt, w, "value"), ci = -1;
+  nt_node_set_ref(nt, w, "value", rv);
+  int tr = sg_single_new_write(c, nt_str(nt, w, "name"), bk, bk == SG_CONST ? NULL : comp_scope_of(c, w), w, &ci) == w && ci >= 0;
+  nt_node_set_ref(nt, w, "value", was);
+  return tr;
+}
+/* `x = C.new.extend(M)`, and `x.extend(M)` where M has a `self.extended`: the extend stands on the variable, as
+   register_singleton_defs traces it to the object, and the hook's call behind it, where CRuby runs the hook:
+   `x = C.new; x.extend(M); M.extended(x)`. A `C.new.extend(M)` in another place takes a hidden local:
+   `(t = C.new; t.extend(M); M.extended(t); t)`. */
+int desugar_object_extends(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
+    int rv = nt_name_is(nt, id, SYM_EXTEND) ? nt_ref(nt, id, "receiver") : -1, an = 0;
+    if (rv < 0 || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "safe_nav", 0)) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    int hook = 0, mods = an > 0, ci = sg_new_class_ci(c, rv), fresh = ci >= 0;
+    for (int a = 0; a < an && mods; a++) {
+      int m = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? const_node_class_index(c, av[a]) : -1;
+      mods = m >= 0 && comp_class_is_module(c, &c->classes[m]);
+      hook |= mods && comp_cmethod_in_chain(c, m, "extended", NULL) >= 0;
+    }
+    if (!mods || (hook && an > 1)) continue;
+    if (!fresh) {
+      int bk = SG_LOCAL; const char *rn = NULL; Scope *owner = NULL;
+      if (!hook || sg_binding(c, id, rv, &bk, &rn, &owner) < 0 || sg_single_new_write(c, rn, bk, owner, id, &ci) < 0) continue;
+    }
+    if (ci < 0 || comp_method_in_chain(c, ci, "extend", NULL) >= 0) continue;
+    const int *up = nt_parents(nt);
+    int base = nt->count, wr = -1, at = id, list = up[id], seq[5], n = 0, rd;
+    if (fresh && list >= 0 && ox_read_type(nt_kind(nt, list)) && up[list] >= 0 &&
+        nt_kind(nt, up[list]) == NK_StatementsNode && ox_write_traced(c, list, rv)) {
+      wr = at = list;
+      list = up[wr];
+    }
+    /* (behind the statement it is or whose write it is, else in parentheses in its place) */
+    int own = list >= 0 && nt_kind(nt, list) == NK_StatementsNode && (wr >= 0 || !fresh);
+    int mod = hook ? nt_clone_subtree(nt, av[0]) : -1;
+    if (wr >= 0) {
+      rd = nt_new_node(nt, ox_read_type(nt_kind(nt, wr)));
+      nt_node_set_str(nt, rd, "name", nt_str(nt, wr, "name"));
+      if (nt_str(nt, wr, "wname")) nt_node_set_str(nt, rd, "wname", nt_str(nt, wr, "wname"));
+      if (nt_int(nt, wr, "decl", -1) >= 0) nt_node_set_int(nt, rd, "decl", nt_int(nt, wr, "decl", -1));
+      nt_node_set_ref(nt, wr, "value", rv);
+      seq[n++] = wr;
+    }
+    else if (fresh) {
+      char t[40];
+      snprintf(t, sizeof t, "__ox_%d", id);
+      seq[n++] = an_temp_node(nt, comp_scope_of(c, id), t, rv);
+      rd = an_temp_node(nt, comp_scope_of(c, id), t, -1);
+    }
+    else rd = rv;
+    nt_node_set_ref(nt, id, "receiver", rd);
+    int call = own ? id : nt_new_node(nt, "ParenthesesNode");
+    seq[n++] = call;
+    if (hook) {
+      int h = nt_new_node(nt, "CallNode"), as = nt_new_node(nt, "ArgumentsNode"), x = nt_clone_subtree(nt, rd);
+      nt_node_set_str(nt, h, "name", "extended");
+      nt_node_set_ref(nt, h, "receiver", mod);
+      nt_node_set_arr(nt, as, "arguments", &x, 1);
+      nt_node_set_ref(nt, h, "arguments", as);
+      nt_node_set_int(nt, h, "ignore_visibility", 1);   /* (CRuby runs a private one too) */
+      nt_node_set_int(nt, id, "extend_hooked", 1);
+      seq[n++] = h;
+    }
+    seq[n++] = nt_clone_subtree(nt, rd);
+    if (own) {
+      int ln = 0, ix = 0;
+      const int *b = nt_arr(nt, list, "body", &ln);
+      while (ix < ln && b[ix] != at) ix++;
+      if (ix < ln - 1) n--;   /* (the object is the value of a list that ends here) */
+      for (int k = 1; k < n; k++) nt_arr_insert(nt, list, "body", ix + k, seq[k]);
+      for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, id);
+    }
+    else {
+      int st = nt_new_node(nt, "StatementsNode");
+      for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, id);
+      nt_node_set_arr(nt, st, "body", seq, n);
+      elab_swap_nodes(c, id, call);
+      nt_node_set_ref(nt, id, "body", st);
+    }
+    comp_stamp_nodes_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 void register_singleton_defs(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   /* not const: the pass marks a resolved dsm call on the node itself */
@@ -8548,8 +8651,10 @@ void register_singleton_defs(Compiler *c) {
         if ((!nt_is_const_ref_kind(ak)) ||
             const_node_class_index(c, args[j]) < 0) { all_mods = 0; break; }
         /* the module's `self.extended` hook runs at the call, which a
-           compile-time transplant has no place for */
-        if (comp_cmethod_in_chain(c, const_node_class_index(c, args[j]), "extended", NULL) >= 0) {
+           compile-time transplant has no place for, unless the hook's call
+           stands behind it (desugar_object_extends) */
+        if (!nt_int(nt, id, "extend_hooked", 0) &&
+            comp_cmethod_in_chain(c, const_node_class_index(c, args[j]), "extended", NULL) >= 0) {
           all_mods = 0; break;
         }
       }

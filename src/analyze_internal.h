@@ -796,6 +796,7 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
 int struct_member_names(Compiler *c, int val, const char **out, int cap);   /* a record call's member names, as registered */
 int struct_member_accessor(Compiler *c, int val, const char *name);
 void register_structs(Compiler *c);
+int desugar_object_extends(Compiler *c);
 void register_singleton_defs(Compiler *c);
 void register_attr_versions(Compiler *c);
 void register_attrs(Compiler *c);

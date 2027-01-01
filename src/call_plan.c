@@ -13338,10 +13338,27 @@ int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int m
   int e = call_target(c, id, cls, name, CT_CMETHOD | CT_CAPTURE, &ml);
   return presence_target_cells(c, id, e, &ml, cls, 1, name, mask, own, out);
 }
+/* With an undef ahead of a conditional ancestor, neither table
+   answers for the other. Read the ordered cells up to the final miss. */
+static int presence_undef_chain(Compiler *c, int cls, unsigned side, const char *name) {
+  if (cls < 0 || (side & (CT_CMETHOD | CT_TOP)) || !elab_name_has_undef(c, name)) return 0;
+  const struct VerChainSlot *s = ver_chain_slot(c, cls, 0, name);
+  if (!s->undef || s->n < 2 || s->body || s->removed || s->late != 2) return 0;
+  const ElabVersion *vs = s->versions;
+  int last = elab_version_owner(c, &vs[s->n - 1]);
+  if (last < 0 || last == cls || elab_vis_word_on_chain(c, cls, 0, name, 0)) return 0;
+  for (int i = 0; i < s->n; i++) {
+    const LrDef *v = vs[i].v;
+    if ((v->kind != LR_DEF && v->kind != LR_UNDEF) || v->unplaced || v->body || elab_point_partial(c, v->node)) return 0;
+  }
+  return ver_plain_fallback(c, last, 0, name) == VER_FINDS_NONE;
+}
 /* ...for any reader, a method list among them (cplan_list_cells), which respond_to_missing? does not answer for */
 static int presence_cells_at(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   MethodLookup ml = { .def_class = -1 };
   if (id < 0 || cls < 0 || (side & (CT_CMETHOD | CT_TOP))) return 0;
+  if (presence_undef_chain(c, cls, side, name))
+    return presence_cells_of(c, cls, 0, name, mask, (side & CT_OWN) ? PRES_OWN : PRES_CHAIN, VER_FINDS_NONE, 0, out);
   int fallback = ver_plain_fallback(c, cls, side, name);
   if (fallback >= 0) {
     if (side & CT_OWN) fallback = VER_FINDS_NONE;
@@ -17026,7 +17043,8 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
     if (ny == 1 && !pr_struct_member(c, cls, name)) return PR_ABSENT;
   }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
-  if (ver_plain_fallback(c, cls, side, name) >= 0 && !respond_to_missing_answers(c, id, cls))
+  if ((ver_plain_fallback(c, cls, side, name) >= 0 || presence_undef_chain(c, cls, side, name)) &&
+      !respond_to_missing_answers(c, id, cls))
     return PR_CELLS;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
   int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);
@@ -39781,7 +39799,9 @@ static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, con
 static void ver_presence_need(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   if (ver_plain_fallback(c, k, flags, nm) < 0) ver_need(c, id, nm, k, flags, arg);
 }
+static void ver_need_chain_guard(Compiler *c, int cls, const char *name);
 static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
+  if (presence_undef_chain(c, k, flags, nm)) ver_need_chain_guard(c, k, nm);
   MethodLookup ml = { .def_class = -1 };
   if (ver_plain_fallback(c, k, flags, nm) >= 0) {
     ver_need_history_guard(c, k, 0, nm);

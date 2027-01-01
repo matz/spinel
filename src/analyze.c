@@ -24436,12 +24436,14 @@ static int pf_in_class_dispatch(Compiler *c, const Scope *src) {
   if (src->is_cmethod || sp_streq(src->name, "initialize")) return 0;
   /* a Struct's generated each/each_pair is copied into every struct class, so
      a struct subclass always "overrides" it; those copies are one method, and
-     their bodies read desugared accumulators a clone does not carry */
-  if (c->classes[src->class_id].is_struct) return 0;
+     their bodies read desugared accumulators a clone does not carry. One the
+     program wrote is another method, which such a copy needs a clone beside */
+  int made = c->classes[src->class_id].is_struct && scope_is_struct_synth(c, src->idx);
   for (int k = 0; k < c->nclasses; k++) {
     if (k == src->class_id) continue;
     if (!is_descendant(c, k, src->class_id) && !is_descendant(c, src->class_id, k)) continue;
-    if (comp_method_in_class(c, k, src->name) >= 0) return 1;
+    int kmi = comp_method_in_class(c, k, src->name);
+    if (kmi >= 0 && !(made && scope_is_struct_synth(c, kmi))) return 1;
     /* (an alias bound by name in a class below stands as that class's own method: over src's, or as src under the
        name of another method above) */
     const ClassInfo *kc = &c->classes[k];

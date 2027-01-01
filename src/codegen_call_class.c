@@ -5350,7 +5350,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     buf_printf(b, "%ssp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", els, am, tr);
   } else {
     /* (a bare name on the self a rebinding gave the block, ie_rself_give_self) */
-    int bare = argc == 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
+    int bare = argc == 0 && nt_bare_miss(c->nt, id);
     buf_printf(b, "%ssp_raise_cls(\"%s\", sp_str_concat3(\"undefined %s '%s' for class \", "
                   "sp_class_to_s(_t%d), \"\")); _t%d; })", els, bare ? "NameError" : "NoMethodError",
                bare ? "local variable or method" : "method", name, tk, tr);

@@ -33544,6 +33544,7 @@ static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const cha
       int rd = ie_receiver_read(c, root, tmp);
       if (rd < 0) return root;
       nt_node_set_ref(nt, root, "receiver", rd);
+      if (nt_vcall(nt, root)) nt_node_set_int(nt, root, "bare_miss", 1);
       nt_set_vcall(nt, root, 0);   /* no longer a bare identifier */
     }
   }
@@ -33649,6 +33650,16 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
         }
         else nt_pass_flag_set(nt, root, NT_PF_RSELF_VCALL);
       }
+      changed = 1;
+    }
+    /* (so marked while the receiver was of one class, or given its self by desugar_reopen_implicit_self, and now known to
+       hold a class that answers the name) */
+    else if (nm && !cls && rci == -2 && (nt_pass_flag(nt, root, NT_PF_RSELF_VCALL) || nt_vcall(nt, root)) &&
+             nt_kind(nt, nt_ref(nt, root, "receiver")) == NK_SelfNode &&
+             nt_pass_flag(nt, nt_ref(nt, root, "receiver"), NT_PF_IE_SELF) && ie_class_answers_bare(c, root, nm, -1)) {
+      nt_pass_flag_clear(nt, root, NT_PF_RSELF_VCALL);
+      nt_set_vcall(nt, root, 0);
+      nt_node_set_int(nt, root, "bare_miss", 1);
       changed = 1;
     }
     /* a receiver whose class the run time knows, one that may have a method

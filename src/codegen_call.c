@@ -19570,6 +19570,12 @@ static int emit_cls_accessor_only(Compiler *c, int id, int recv, const char *nm,
 static void cls_dispatch_miss(Compiler *c, int id, int tv, const char *nm, int argc, const int *argv, Buf *out) {
   if (cplan_asks_respond_to_missing(c, id)) { buf_puts(out, "sp_box_bool(0)"); return; }   /* (Kernel's answer) */
   const char *written = cls_value_raise_name(c->nt, id, nm);
+  /* (a name written bare in an instance_eval block: the NameError emit_missing_value raises) */
+  if (written == nm && argc == 0 && nt_bare_miss(c->nt, id) && nt_ref(c->nt, id, "block") < 0) {
+    buf_printf(out, "sp_raise_nomethod(({ sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or "
+                    "method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); (const char *)0; }))", c_lit_text(nm), tv, tv);
+    return;
+  }
   /* A call rewritten to method_missing has the written arguments
      after the name. Read the already hoisted values. */
   int n = written != nm && argc > 1 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)

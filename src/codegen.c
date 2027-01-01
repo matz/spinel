@@ -21962,8 +21962,19 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     free(key.p);
     buf_printf(&ev, " : (%d < _t%d ? sp_PolyArray_get(_t%d, %d) : sp_box_nil()))", a, tl, ta, a);
     buf_printf(b, " %s->iv_%s = ", g_cg.self.self, iv_c(mname));
-    if (cls->ivar_types[a] == TY_POLY) buf_puts(b, ev.p);
-    else emit_unbox_nilable_repr(c, repr_storage(c, cls->ivar_types[a]), ev.p, b);
+    TyKind ivt = cls->ivar_types[a];
+    int scid = (int)(cls - c->classes);
+    if (ivt == TY_POLY) buf_puts(b, ev.p);
+    /* (a number member, which --rbs may pin: its nil goes to its nil bit, and one without takes the plain number) */
+    else if (oint_kind(ivt) && ivar_has_nilbit(c, scid, a)) {
+      char pfx[160]; snprintf(pfx, sizeof pfx, "%s->", g_cg.self.self);
+      Buf ot; memset(&ot, 0, sizeof ot);
+      buf_printf(&ot, "%s(%s)", oint_unbox(ivt), ev.p);
+      emit_ivar_text_nilbit(c, scid, a, pfx, ot.p, b);
+      free(ot.p);
+    }
+    else if (oint_kind(ivt)) emit_unbox_text(c, ivt, ev.p, b);
+    else emit_unbox_nilable_repr(c, repr_storage(c, ivt), ev.p, b);
     buf_puts(b, ";");
     free(ev.p);
   }
@@ -27050,7 +27061,9 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
   if (c->nclasses > 0)            buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
   if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
   if (f->arysub)                  buf_puts(b, "  sp_bsub_cls_fn = sp_bsub_cls_of;\n");         /* #7449 */
-  if (cplan_enum_subs_edited(c)) buf_puts(b, "  sp_enum_sub_edited = 1;\n");
+  /* (sp_enum_sub_edited turns the ArithmeticSequence respond_to? table off: only where the program may take away
+     or hide one of those classes' methods; a program that only adds keeps the table) */
+  if (cplan_enum_subs_hide(c)) buf_puts(b, "  sp_enum_sub_edited = 1;\n");
   if (f->reopens_cv_builtin)      buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
   if (f->masquerade)              buf_puts(b, "  sp_cls_visible_fn = sp_cls_visible;\n");
   if (c->n_self_attrs)            buf_puts(b, "  sp_obj_sg_bits_fn = sp_sg_bits;\n");

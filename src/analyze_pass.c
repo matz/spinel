@@ -1380,11 +1380,11 @@ int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name)
 }
 
 /* 1 if local `name` in scope `sc` has at least one write and every write
-   assigns an empty `[]` array literal -- the array analogue of
-   local_all_writes_empty_hash. Such a local carries no element evidence of
+   assigns an empty `[]` array literal or a bare `Array.new` -- the array
+   analogue of local_all_writes_empty_hash. Such a local carries no element evidence of
    its own, so it can adopt the poly element type a callee's push forced. */
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name) {
-  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 0);
+  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 1);
 }
 
 /* 1 iff every write of local `name` in `sc` builds a new array (and there is
@@ -8390,6 +8390,7 @@ static void wbas_touch(void);
 static void wbas_share_begin(int *changed, int *any);
 static void wbas_share_step(int *changed, int *any);
 static int wbas_share_end(void);
+static int wbas_lift_take(void);
 /* A Hash subclass instance's merge, compact, dup ... answers a copy that
    is an instance of its class (BOPF_COPY_CLASS): the Hash the call builds
    goes into the class's Hash, so a Hash of another variant (a merge with a
@@ -10588,6 +10589,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     changed |= iwcu_fold_slot(c, nt, &ivw_ix, id, recv, &st, slot, slot_lv, slot_reset, watch_nm, watch_cls);
   }
   changed |= wbas_share_end();
+  changed |= wbas_lift_take();
   if (!g_infer_optimistic) changed |= widen_general_ivar_params(c) | widen_general_pattern_subjects(c) | widen_general_slot_rows(c);
   return changed | any;
 }
@@ -11546,7 +11548,7 @@ static int class_value_fill_evidence(Compiler *c) {
       if (c->classes[root].ary_hash) now = TY_POLY_POLY_HASH;
       /* A spread can supply the fill value or the array to copy. Its
          argument nodes alone cannot establish a typed element layout. */
-      else if (f == CVC_NEW_VECTOR) now = TY_POLY_ARRAY;
+      else if (f == CVC_NEW_VECTOR || nt_int(nt, id, "cv_list", 0)) now = TY_POLY_ARRAY;
       else {
         /* `[]` holds its arguments; `new(n, v)` n copies of v, `new(a)` a's
            elements, and any other form (a size, a block) nils or block values */
@@ -21224,6 +21226,11 @@ static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
    and a walk from outside them (wbas_walks), whose writes end its generation as theirs do */
 static int wbas_walks;
+/* a shared walk marked a boxed call's new Array as the general one (box_lift_arr). No walk asks a boxed call for the mark
+   but the one that sets it, so what the walks found unchanged stands: the pass that shares them reports the change as it
+   ends (wbas_lift_take), where a change reported at once would end the generation, and every walk after it start over */
+static int wbas_lifted;
+static int wbas_lift_take(void) { int l = wbas_lifted; wbas_lifted = 0; return l; }
 static unsigned wbas_shared_gen(void) { return wbas_shared || wbas_walks ? wbas_gen : 0; }
 static void wbas_touch(void) {
   if (++wbas_gen_next == 0) {
@@ -22779,8 +22786,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   int lifted = 0;
   if (vt == TY_POLY && r >= 0 && fresh_array_builtin_name(nm) && v < c->node_cap && !c->box_lift_arr[v]) {
     c->box_lift_arr[v] = 1;
-    wbas_touch();
-    lifted = 1;
+    if (wbas_shared) wbas_lifted = 1;
+    else { wbas_touch(); lifted = 1; }
   }
   /* A builtin copy, slice, or receiver-returning mutator preserves the
      receiver's typed-array storage kind. */
@@ -22801,7 +22808,9 @@ int widen_boxed_arrays_of(Compiler *c, int v) {
   int step = 0, any = 0;
   wbas_share_begin(&step, &any);
   int ch = widen_boxed_array_sources(c, v, TY_POLY, 0);
-  return ch | wbas_share_end();
+  /* (the share's end may run the Proc-argument walks, which set the lift flag: taken after it) */
+  ch |= wbas_share_end();
+  return ch | wbas_lift_take();
 }
 
 /* The nodes whose values the call `r` to a method of the program answers, appended to out at n: each value the method
@@ -26479,11 +26488,11 @@ static void resolve_untyped_pos_arg(Compiler *c, const LocalVar *p, int anode,
   /* (so is a call on such a local, whose answer the local's type gives:
      `id(a << e)` with `a` the memo of `each_with_object(m)`, `m = []`) */
   int unk_read = anode;
-  while (at == TY_UNKNOWN && c->an.final_bind_pass && unk_read >= 0 &&
+  while (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && unk_read >= 0 &&
          nt_kind(nt, unk_read) == NK_CallNode &&
          !nt_safe_nav(nt, unk_read) && infer_type(c, unk_read) == TY_UNKNOWN)
     unk_read = nt_ref(nt, unk_read, "receiver");
-  if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
+  if (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && p->type != TY_UNKNOWN && p->type != TY_POLY &&
       unk_read >= 0 && nt_kind(nt, unk_read) == NK_LocalVariableReadNode) {
     Scope *as = comp_scope_of(c, unk_read);
     LocalVar *al = scope_local_node(nt, as, unk_read);
@@ -28639,6 +28648,8 @@ int struct_super_spreads(Compiler *c, const ClassInfo *cls, int args) {
   /* (a Data's positional may be the Hash of its keywords) */
   if (cls->is_data && an > 0 && nt_kind(nt, av[0]) != NK_KeywordHashNode && nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode)
     return 1;
+  /* (more than a Struct has members: the spread raises, `struct size differs`) */
+  if (!cls->is_data && cls->nmembers > 0 && an > cls->nmembers) return 1;
   return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 
@@ -31533,7 +31544,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     changed |= widen_param_own_arrays(c, m);
   }
   changed |= wbas_share_end();
-  return changed | any;
+  return changed | any | wbas_lift_take();
 }
 
 /* The type a `for` loop binds to its index variable: position `pos` of a

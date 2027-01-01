@@ -15904,6 +15904,8 @@ static int cvr_unanswered(Compiler *c, int id, const char *nm) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || infer_type(c, recv) != TY_CLASS ||
       !cvb_class_unanswered(c, nm)) return 0;
+  /* (a `[]` a class below Array or Hash answers has a dispatch, whose last arm is that error) */
+  if (cplan_cv_ctor(c, id) == CVC_AREF) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int base = nt->count;
   int rs = disp_missing_call(c, recv, nm, argv, argc);
@@ -27010,6 +27012,17 @@ int desugar_to_hash_splat(Compiler *c) {
     MethodLookup hml = { .def_class = -1 };
     int hmi = cid >= 0 ? cplan_implied_target(c, id, val, cid, "to_hash", 0, &hml) : -1, hdc = hml.def_class;
     if (sub && hmi >= 0 && hdc == comp_arysub_reopen(c, cid)) sub = 0;
+    /* (one a method_missing answers: the run time asks the class's helper for it, desugar_conv_method_missing) */
+    if (cid >= 0 && !sub && hmi < 0 && cplan_conv_mm_made(c, cid, "to_hash")) {
+      int base = nt->count, conv = fwd_new_call(nt, -1, "__kw_hash", val);
+      if (conv < 0) continue;
+      nt_mark_builtin_call(nt, conv);
+      nt_node_set_int(nt, conv, "conv_asked", 1);   /* (no later reader asks the class again: a TypeError here) */
+      nt_node_set_ref(nt, id, "value", conv);
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     if (cid < 0 || (!sub && hmi < 0)) continue;
     int base = nt->count;
     int clone = nt_clone_subtree(nt, val);
@@ -46910,6 +46923,8 @@ int desugar_enum_walk_calls(Compiler *c) {
       continue;
     }
     if (rt != TY_ENUMERATOR && !zip0 && !range_leaving_walk(c, id)) continue;
+    /* (each count of inject(*a) has its own helper: desugar_reduce_splat_args tells them apart first) */
+    if (is_reduce_alias(nt_str(nt, id, "name")) && nt_argv_has_splat(nt, av, an)) continue;
     /* (not a Symbol's proc made a block, whose call takes a step's values
        its own way, nor a name the program gives Enumerator itself) */
     if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
@@ -53839,8 +53854,8 @@ static void copy_nscope_along(Compiler *c, int orig, int copy) {
       elsif a.length == 1 then r.inject(a[0]) { blk }
       else r.inject { blk } end)
    The block goes on the forms that take it (a seed and an operator leave it
-   unused). Over an Array, a Hash or a Range, whose inject is the builtin.
-   late: for a boxed receiver in a program with a method_missing, after the
+   unused). Over an Array, a Hash, a Range or an Enumerator, whose inject is
+   the builtin. late: for a boxed receiver in a program with a method_missing, after the
    passes that send the call as written to one (desugar_missing_splat_args). */
 static int reduce_splat_args(Compiler *c, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -53869,7 +53884,7 @@ static int reduce_splat_args(Compiler *c, int late) {
        native class's takes the name from the builtin: the poly fold emitters
        read the forms by arity as well) */
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE &&
-        (rt != TY_POLY || an_user_recv_defines_method(c, nm) || an_native_defines_method(c, nm)))
+        rt != TY_ENUMERATOR && (rt != TY_POLY || an_user_recv_defines_method(c, nm) || an_native_defines_method(c, nm)))
       continue;
     if (!late && rt == TY_POLY && iter_program_missing(c)) continue;
     int blk = nt_ref(nt, id, "block");
@@ -53925,8 +53940,15 @@ static int reduce_splat_args(Compiler *c, int late) {
     int if1 = bs_if(&b, eq1, &one, 1, &call, 1);
     int if2 = bs_if(&b, gt2, &rz, 1, &if1, 1);
     int if3 = bs_if(&b, eq2, &two, 1, &if2, 1);
-    int body[3] = { wr, wa, if3 };
-    int st = bs_stmts(&b, body, 3);
+    int body[3] = { wr, wa, if3 }, st;
+    if (nt_safe_nav(nt, call)) {
+      /* (`r&.inject(*a)`: nil answers itself, and the arguments are not run) */
+      int isnil = bs_bcall(&b, bs_read(&b, rn), "nil?", NULL, 0), nl = bs_new(&b, "NilNode");
+      if (isnil >= 0) nt_mark_builtin_call(nt, isnil);
+      int some[2] = { wr, bs_if(&b, isnil, &nl, 1, body + 1, 2) };
+      st = bs_stmts(&b, some, 2);
+    }
+    else st = bs_stmts(&b, body, 3);
     if (!b.ok || st < 0) continue;
     nt_node_set_ref(nt, id, "body", st);
     if (line > 0) {

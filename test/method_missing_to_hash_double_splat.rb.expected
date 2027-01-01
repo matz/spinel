@@ -1,0 +1,13 @@
+{k: 1, j: 2}
+{z: 0, k: 3}
+[1, 2]
+{a: 1, k: 3}
+3
+3
+no implicit conversion of Skipped into Hash
+can't convert Wrong to Hash (Wrong#to_hash gives Integer)
+{k: 3}
+1
+no implicit conversion of Skipped into Hash
+TypeError: no implicit conversion of Skipped into Hash
+3

@@ -1,0 +1,7 @@
+class PinnedOne < Struct[Integer]
+  attr_accessor x: Integer
+end
+class PinnedTwo < Struct[untyped]
+  attr_accessor x: Integer
+  attr_accessor y: Float
+end

@@ -7385,7 +7385,7 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
     if (is_new_name(name)) return TY_POLY;
     int ncc = 0;
     const PolyCand *ccs = comp_cmethod_candidates_at(c, id, name, &ncc);
-    for (int ki = 0; ki < ncc; ki++) {
+    for (int ki = 0; ki < ncc && r != TY_POLY; ki++) {   /* (a boxed answer takes any other in) */
       int cmi = cplan_cand_target(c, id, name, &ccs[ki], CT_CMETHOD);
       if (cmi >= 0 && cmi < c->nscopes && c->scopes[cmi].ret != TY_UNKNOWN)
         r = ty_unify(r, (TyKind)c->scopes[cmi].ret);
@@ -8347,6 +8347,8 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         if (class_inherits_builtin_exception(c, ci) && ucnew < 0)
           { *out = ty_object(ci); return 1; }
         if (ucnew >= 0) {
+          /* (a yielding one is typed by the call's block, as any class method's call is) */
+          if (c->scopes[ucnew].yields && !an_new_keeps_return(c, ci, ucnew)) { *out = an_user_call(c, id, ucnew, UC_CMETH, ci); return 1; }
           an_user_call_record(c, id, ucnew, UC_CMETH, ci);
           TyKind rr = cmethod_receiver_ret(c, ucnew, ci);
           *out = rr != TY_UNKNOWN ? rr : (TyKind)c->scopes[ucnew].ret; return 1;
@@ -8403,6 +8405,8 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         if (class_inherits_builtin_exception(c, ci) && ucnew < 0)
           { *out = ty_object(ci); return 1; }
         if (ucnew >= 0) {
+          /* (a yielding one is typed by the call's block, as any class method's call is) */
+          if (c->scopes[ucnew].yields && !an_new_keeps_return(c, ci, ucnew)) { *out = an_user_call(c, id, ucnew, UC_CMETH, ci); return 1; }
           an_user_call_record(c, id, ucnew, UC_CMETH, ci);
           TyKind rr = cmethod_receiver_ret(c, ucnew, ci);
           *out = rr != TY_UNKNOWN ? rr : (TyKind)c->scopes[ucnew].ret; return 1;

@@ -4039,39 +4039,6 @@ int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out) {
   return nullable_elem_ivar_in(c, cid, nt_str(c->nt, at, "name"), out);
 }
 
-/* The default-value node of the single `Hash.new(d)` that a local or an ivar
-   receiver is bound to, or -1. The local half is hash_new_default_arg's own;
-   the ivar half walks the class's writes of that name the way the codegen's
-   ivar_write_slot_ty does, and answers only when exactly one write exists and
-   it is that shape -- two writes, or one of another shape, are dynamic. */
-int recv_hash_new_default_arg(Compiler *c, int recv) {
-  const NodeTable *nt = c->nt;
-  if (recv < 0) return -1;
-  NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_LocalVariableReadNode) return hash_new_default_arg(c, recv);
-  if (rk != NK_InstanceVariableReadNode) return -1;
-  const char *ivn = nt_str(nt, recv, "name");
-  Scope *rs = comp_scope_of(c, recv);
-  if (!ivn || !rs || rs->class_id < 0) return -1;
-  int found = -1;
-  /* the writes of this ivar name only: a key site asks this per round, and a
-     walk of every ivar write in the program per ask was quadratic. The answer
-     does not depend on the order (one Hash.new write, or nothing). */
-  for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
-    int w = ivw_shared_node(r);
-    if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, ivn)) continue;
-    Scope *ws = comp_scope_of(c, w);
-    if (!ws || ws->class_id != rs->class_id) continue;
-    int dn = hash_new_default_arg(c, nt_ref(nt, w, "value"));
-    if (dn < 0) return -1;
-    if (found >= 0) return -1;
-    found = dn;
-  }
-  return found;
-}
-
 /* The value type a `Hash.new(d)` default contributes to its hash's value
    type. An empty `[]` or `{}` default infers no element type of its own, but
    it is still a non-scalar value the hash answers on a miss, so it widens the
@@ -4084,6 +4051,29 @@ TyKind hash_default_value_ty(Compiler *c, int dn) {
   NodeKind k = nt_kind(c->nt, dn);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) return TY_POLY;
   return TY_UNKNOWN;
+}
+
+/* The value type the `Hash.new(d)` defaults of a local or an ivar receiver contribute, TY_UNKNOWN for none. The local
+   half is hash_new_default_arg's own; the ivar half joins the defaults of the ivar's writes in the class, or in the
+   main object: `@h ||= Hash.new(1.5)` answers its default on a miss as `@h = Hash.new(1.5)` does. */
+TyKind recv_hash_default_value_ty(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return TY_UNKNOWN;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_LocalVariableReadNode) return hash_default_value_ty(c, hash_new_default_arg(c, recv));
+  if (rk != NK_InstanceVariableReadNode) return TY_UNKNOWN;
+  const char *ivn = nt_str(nt, recv, "name");
+  Scope *rs = comp_scope_of(c, recv);
+  if (!ivn || !rs) return TY_UNKNOWN;
+  int cls = ivd_class(c, rs);
+  TyKind t = TY_UNKNOWN;
+  for (int r = ivd_first(c, ivn, cls); r >= 0; r = ivd_next(r)) {
+    int w = ivd_node(r);
+    Scope *ws = comp_scope_of(c, w);
+    if (ws && ivd_class(c, ws) == cls && sp_streq(nt_str(nt, w, "name"), ivn))
+      t = ty_unify(t, hash_default_value_ty(c, hash_new_default_arg(c, nt_ref(nt, w, "value"))));
+  }
+  return t;
 }
 
 /* The key of the value constant class or module RK (CG_OBJECT: Object, not

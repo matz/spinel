@@ -3505,7 +3505,7 @@ const char *exc_builtin_parent(Compiler *c, int ci);
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int        hash_new_direct_default_arg(Compiler *c, int recv); /* direct Hash.new(d) only: d node or -1 */
 int        hash_new_default_arg(Compiler *c, int recv); /* type evidence, also through a local */
-int        recv_hash_new_default_arg(Compiler *c, int recv); /* the same through a local or ivar READ node */
+TyKind     recv_hash_default_value_ty(Compiler *c, int recv); /* the value type the defaults of a local or ivar READ node add */
 TyKind     hash_default_value_ty(Compiler *c, int dn);      /* the value type a Hash.new(d) default contributes */
 int        hash_new_blockless(Compiler *c, int recv);  /* blockless Hash.new / {} literal */
 /* The receiver of a const_get family call, as a class id: >= 0 a class of the

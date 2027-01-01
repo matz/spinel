@@ -6406,7 +6406,7 @@ static int nil_key_missed_read(Compiler *c, int v) {
   const int *av = nt_call_args(nt, v, &an);
   if (!nm || r < 0 || an < 1 || !(sp_streq(nm, "[]") || sp_streq(nm, "slice")) || cplan_user(c, v).mi >= 0) return 0;
   TyKind rt = infer_type(c, r);
-  if (ty_is_hash(rt)) return an == 1 && sp_streq(nm, "[]") && ty_hash_val(rt) == TY_STRING && recv_hash_new_default_arg(c, r) < 0;
+  if (ty_is_hash(rt)) return an == 1 && sp_streq(nm, "[]") && ty_hash_val(rt) == TY_STRING && recv_hash_default_value_ty(c, r) == TY_UNKNOWN;
   return rt == TY_STRING && infer_type(c, av[0]) == TY_REGEX;
 }
 static int nil_key_leaf(const VpLeaf *leaf, void *ud) {

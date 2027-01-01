@@ -8216,7 +8216,7 @@ int desugar_value_const_missing(Compiler *c) {
       nt_arr(nt, id, "dyn_cget_arms", &dn);
       const int *av = nt_call_args(nt, id, &ac);
       /* The emitter holds a computed name across the lookup and its miss. */
-      if ((dn <= 0 && !nt_pass_flag(nt, id, NT_PF_DYN_CBT)) || ac != 1 || !av) continue;
+      if ((dn <= 0 && !nt_pass_flag(nt, id, NT_PF_DYN_CBT)) || ac < 1 || ac > 2 || !av || nt_kind(nt, av[0]) == NK_SplatNode) continue;
       arg = av[0];
     }
     if (!nm && arg < 0) continue;

@@ -3520,6 +3520,7 @@ int        const_set_owner_to_check(Compiler *c, int call, const char *n, const 
 int        const_get_recv_below_object(Compiler *c, int rk);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
+int const_root_class(Compiler *c);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);

@@ -4411,7 +4411,7 @@ int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
    or is a name the class table lacks). */
 /* A leading :: starts at Object, even when the receiver is unknown.
    CG_NONE would let a sole nested value stand in for the root. */
-static int const_root_class(Compiler *c) {
+int const_root_class(Compiler *c) {
   int k = comp_core_class(c, CORE_OBJECT);
   return k >= 0 ? k : CG_OBJECT;
 }

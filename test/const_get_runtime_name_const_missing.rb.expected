@@ -1,0 +1,24 @@
+[:missing, :Item]
+[:missing, :Item]
+[:missing, :Item]
+Holder::Item
+Holder::Item
+Holder::Item
+Other::Item
+Other::Item
+Other::Item
+[:missing, :Extra]
+1
+[[:missing, :Item], Holder::Item]
+[:missing, :Item]
+[:missing, :Extra]
+[:missing, :Nope]
+Holder::Item
+[:missing, :Extra]
+[:missing, :Nope]
+Other::Item
+Other::Extra
+uninitialized constant Other::Nope
+uninitialized constant String::Item
+uninitialized constant String::Extra
+uninitialized constant String::Nope

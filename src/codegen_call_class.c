@@ -2781,15 +2781,18 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       TyKind rt0 = repr_as_ty(c, recv);
       int dflt = -1;
       if (rk0 != NK_ConstantReadNode && rk0 != NK_ConstantPathNode && rk0 != NK_SelfNode &&
-          (rt0 == TY_CLASS || rt0 == TY_POLY) && !const_get_resolve(c, CG_NONE, cg_qm, &dflt)) {
+          (rt0 == TY_CLASS || rt0 == TY_POLY) && !const_get_resolve(c, const_root_class(c), cg_qm, &dflt)) {
         /* each module's answer, by class index; any value constant gives up */
         int *cks = sp_xcalloc(c->nclasses > 0 ? c->nclasses : 1, sizeof *cks);
-        int any = 0, allcls = 1;
+        int any = 0, allcls = 1, miss = dflt < 0;
         const_get_leaves_begin(c);
         for (int k = 0; k < c->nclasses; k++) {
           cks[k] = dflt;
           if (!c->classes[k].name) continue;
           if (const_get_resolve(c, k, cg_qm, &cks[k])) { allcls = 0; break; }
+          /* (a constant the body of a reopened Object sets, which the walk of k's own ancestors leaves out) */
+          if (cks[k] < 0 && !class_below_object(c, k)) cks[k] = dflt;
+          if (cks[k] < 0) miss = 1;
           if (cks[k] != dflt) any = 1;
         }
         const_get_leaves_end();
@@ -2807,15 +2810,18 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           buf_puts(b, " default: break; } ");
           /* a module with no such constant and none at the top level: NameError,
              with the receiver staged and the message qualified by its name as
-             the literal rule below does -- but for Object and its kin */
-          if (dflt < 0) {
+             the literal rule below does -- but for Object */
+          if (miss && g_cg.arm.cget_miss) {
+            buf_printf(b, "if (_ck%d < 0) goto _cgmiss%d; ", t, g_cg.arm.cget_miss);
+            g_cg.arm.cget_miss = 0;   /* (the receiver's const_missing, as in emit_const_get_guard) */
+          }
+          else if (miss) {
             buf_printf(b, "if (_ck%d < 0) { const char *_cn%d = sp_class_to_s(_cr%d); "
                           "sp_exc_stage_recv(sp_box_class(_cr%d)); "
-                          "if (strcmp(_cn%d, \"Object\") == 0 || strcmp(_cn%d, \"Kernel\") == 0 || "
-                          "strcmp(_cn%d, \"BasicObject\") == 0) "
+                          "if (strcmp(_cn%d, \"Object\") == 0) "
                           "sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                           "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
-                       t, t, t, t, t, t, t, c_lit_text(cg_qm), c_fmt_text(cg_qm), t);
+                       t, t, t, t, t, c_lit_text(cg_qm), c_fmt_text(cg_qm), t);
           }
           if (boxed) buf_printf(b, "sp_box_class((sp_Class){_ck%d}); })", t);
           else buf_printf(b, "(sp_Class){_ck%d}; })", t);

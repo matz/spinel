@@ -12744,7 +12744,7 @@ int ext_param_ty_checked(TyKind t) {
   switch (t) {
   case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_POLY:
   case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
-  case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY:
+  case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY: case TY_STR_ARRAY_ARRAY:
   case TY_SYM_POLY_HASH: case TY_STR_POLY_HASH: case TY_POLY_POLY_HASH:
     return 1;
   default:

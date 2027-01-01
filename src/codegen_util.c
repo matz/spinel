@@ -5304,6 +5304,7 @@ const char *ptr_array_stamp(Compiler *c, TyKind t) {
   (void)c;
   if (t == TY_INT_ARRAY_ARRAY)   return "SP_PTR_ELEM_INT_ROWS, -1";
   if (t == TY_FLOAT_ARRAY_ARRAY) return "SP_PTR_ELEM_FLT_ROWS, -1";
+  if (t == TY_STR_ARRAY_ARRAY)   return "SP_PTR_ELEM_STR_ROWS, -1";
   snprintf(buf, sizeof buf, "SP_PTR_ELEM_OBJ, %d", ty_obj_array_class(t));
   return buf;
 }

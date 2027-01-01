@@ -17680,10 +17680,9 @@ static TyKind infer_array_literal(Compiler *c, int id) {
       return infer_empty_array_kind(c, id);
     }
     /* A callee stores elements of another kind into the literal it is
-       passed (widen_arg_array); a table of Integer or Float rows is built as
+       passed (widen_arg_array); a table of typed rows is built as
        one where a pass decided it (block_elem_ty, oa_stamp_walked_tables). */
-    if (c->arr_want && id < c->node_cap && (c->arr_want[id] == TY_POLY_ARRAY || c->arr_want[id] == TY_INT_ARRAY_ARRAY ||
-                                            c->arr_want[id] == TY_FLOAT_ARRAY_ARRAY))
+    if (c->arr_want && id < c->node_cap && (c->arr_want[id] == TY_POLY_ARRAY || ty_is_row_table(c->arr_want[id])))
       return c->arr_want[id];
     TyKind e = TY_UNKNOWN;
     for (int k = 0; k < n; k++) {

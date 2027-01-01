@@ -19426,8 +19426,9 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
   if (a->vis != SP_VIS_PUBLIC) {
     const char *vrn = class_ruby_name(c, a->cls) ? class_ruby_name(c, a->cls) : c->classes[a->cls].name;
     int is_mod = comp_class_is_module(c, &c->classes[a->cls]);
-    buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])), sp_box_nil()) : ",
-               a->vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(nm), is_mod ? "module" : "class", vrn);
+    buf_printf(b, "(sp_raise_cls(\"NoMethodError\", sp_stage_recv_args_msg((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), "
+                  "_t%d, 0, (sp_RbVal[]){sp_box_nil()})), sp_box_nil()) : ",
+               a->vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(cls_side_plain(nm)), is_mod ? "module" : "class", vrn, tv);
     return;
   }
   Buf cb; memset(&cb, 0, sizeof cb);
@@ -19591,13 +19592,14 @@ static void cls_dispatch_miss(Compiler *c, int id, int tv, const char *nm, int a
   const char *written = cls_value_raise_name(c->nt, id, nm);
   /* A call rewritten to method_missing has the written arguments
      after the name. Read the already hoisted values. */
-  int n = written != nm && argc > 1 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)
-            ? argc - 1 : 0;
+  int from = cls_value_raise_mm(c->nt, id, nm);
+  int n = written != nm && argc > from && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)
+            ? argc - from : 0;
   buf_printf(out, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(written), tv, n);
   if (!n) buf_puts(out, "sp_box_nil()");
-  for (int i = 1; i <= n; i++) {
-    if (i > 1) buf_puts(out, ", ");
-    emit_boxed(c, argv[i], out);
+  for (int i = 0; i < n; i++) {
+    if (i) buf_puts(out, ", ");
+    emit_boxed(c, argv[from + i], out);
   }
   buf_puts(out, "}))");
 }
@@ -20064,8 +20066,8 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   g_gap_behind_arms = NULL;
   /* A desugared method_missing carries the original name as an argument. */
   const char *nm = cls_value_raise_name(nt, id, name);
-  if (nm != name && argc > 0) { argv++; argc--; }
-  else nm = name;
+  if (cls_value_raise_mm(nt, id, name) && argc > 0) { argv++; argc--; }
+  else nm = cls_side_plain(name);
   /* (a variable-like call on the self a rebinding gave a literal, ie_rself_give_self: CRuby's NameError, naming
      that self, as emit_poly_last_default's arm has it) */
   if (nm == name && argc == 0 && recv >= 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) &&
@@ -23430,6 +23432,7 @@ void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send
    intervening lookup decides which exception to report. */
 static void emit_staged_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, int staged, int argc, int t0, Buf *b) {
   const NodeTable *nt = c->nt;
+  name = cls_side_plain(name);
   buf_puts(b, staged ? "sp_raise_nomethod(sp_nomethod_msg_args(\"" : "sp_raise_nomethod(sp_nomethod_msg(\"");
   emit_c_escaped(b, name);
   buf_printf(b, "\", _t%d", tr);

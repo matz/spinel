@@ -3491,6 +3491,7 @@ int comp_method_in_class(Compiler *c, int class_id, const char *name) {
 }
 
 int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
+  name = cls_side_plain(name);
   if (g_method_table_check) mtab_read(c, MT_CMETHOD_IN_CLASS, class_id, MTS_CMETH, name);
   int mi = sm_lookup(c, class_id, name, 1);
   if (mi >= 0) IMEMO_DEP_SCOPE(mi);
@@ -3817,6 +3818,7 @@ static int cab_classes_below(Compiler *c, int k, const int **out) {
 int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n) {
   *out = NULL; *n = 0;
   if (is_cm < 0 || is_cm > 2) return 0;
+  if (is_cm == 1) name = cls_side_plain(name);
   int j = cmc_slot_idx(c, name);
   if (j == -1) return 0;
   CompCaches *cc = comp_caches(c);
@@ -3972,6 +3974,11 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
   return mi;
 }
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
+  const char *side = cls_side_name(name);
+  if (side) {
+    if (is_cm != 1) return -1;
+    name = side;
+  }
   int j = class_id >= 0 && class_id < c->nclasses ? cmc_slot_idx(c, name) : -1;
   return chain_lookup_at(c, class_id, name, def_class, is_cm, j);
 }
@@ -4155,6 +4162,7 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
    insertion grows and rehashes the table, so the slot is found again before
    the list is stored, or the list would land under another name. */
 const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, int *n) {
+  if (is_cm == 1) name = cls_side_plain(name);
   int sid = cmc_slot(c, name, is_cm);
   if (sid == -2) {
     *n = 0;
@@ -4198,6 +4206,7 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
 }
 
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
+  if (is_cm == 1) name = cls_side_plain(name);
   const int *resp = comp_name_responders_nodep(c, name, is_cm, n);
   /* (the responders are read over every class, and each method found is
      what the asker reads next. The list is the memo's, kept while the class
@@ -4874,6 +4883,7 @@ void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
    (elab_only_inherited_words): a later change of the parent's reaches it. */
 int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *at) {
   if (!name) return SP_VIS_PUBLIC;
+  name = cls_side_plain(name);
   int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, 6) : -1;
   if (sid == -2) return SP_VIS_PUBLIC;
   if (sid >= 0) {

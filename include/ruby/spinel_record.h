@@ -106,6 +106,7 @@ VALUE rb_to_symbol(VALUE);
 #define rb_to_id(v) SYM2ID(rb_to_symbol(v))
 #define rb_intern_str(v) SYM2ID(rb_str_intern(v))
 VALUE rb_funcall(VALUE, ID, int, ...);
+VALUE rb_check_funcall(VALUE, ID, int, const VALUE *);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
 /* a send whose argument count is the Array's, known only when it runs */
@@ -151,6 +152,7 @@ VALUE rb_eval_string(const char *);
 #define rb_stderr rb_eval_string("$stderr")
 VALUE rb_catch_obj(VALUE, rb_block_call_func_t, VALUE);
 void rb_throw_obj(VALUE, VALUE) SP_CEXT_NORETURN;
+VALUE rb_eval_string_protect(const char *, int *);
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;

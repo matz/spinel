@@ -7491,6 +7491,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   dst->super_of = src->super_of;
   /* (a copy of a method the compiler wrote is one the program did not write either) */
   dst->unwritten = src->unwritten;
+  dst->else_super = src->else_super;
   dst->alias_of = src->alias_of ? sp_xstrdup(src->alias_of) : NULL;
   /* A copied &block has the same Proc-or-NULL ABI as the original. It is
      outside pnames, so copying the positional/keyword locals does not
@@ -8077,14 +8078,24 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
   }
 }
 
+/* Is link ci one an `extend` or an include made, holding a module's copies? */
+static int sg_holds_module(Compiler *c, int ci) {
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && c->scopes[s].origin_module_ci) return 1;
+  return 0;
+}
+
 /* The method `name` of class ci or of a link its singleton chain stands on: 0 for none, 1 one of the object's own or
    of a module an `extend` put there, 2 one of the object's own where `node`, which defines it again, calls super */
 static int sg_chain_defines(Compiler *c, int ci, const char *name, int node) {
-  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
+  for (int top = ci; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
     int mi = comp_method_in_class(c, ci, name);
     if (mi < 0) continue;
-    return !c->scopes[mi].origin_module_ci &&
-           (nt_subtree_has_kind(c->nt, node, NK_SuperNode) || nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) ? 2 : 1;
+    if (!nt_subtree_has_kind(c->nt, node, NK_SuperNode) && !nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) return 1;
+    if (!c->scopes[mi].origin_module_ci) return 2;
+    /* (a module's under a link of the object's own: that link stands in front of the module already, and one more
+       would leave its defs under the new one, for the super of a def written again to reach) */
+    return sg_holds_module(c, top);
   }
   return 0;
 }
@@ -8099,6 +8110,29 @@ static int sg_body_replaces(Compiler *c, int node, int ci) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { int r = sg_body_replaces(c, _ch, ci); if (r > most) most = r; } }
   return most;
 }
+/* Does a method of class k, or of a class above it, give its object `class << self` accessors? */
+static int sg_makes_self_accessors(Compiler *c, int k) {
+  if (!c->n_self_attrs) return 0;
+  for (int id = 0; id < c->nt->count; id++) {
+    if (nt_kind(c->nt, id) != NK_SingletonClassNode || !nt_int(c->nt, id, "sg_self_attrs", 0)) continue;
+    int sc = id < c->node_cap ? c->nscope[id] : -1, of = sc >= 0 ? c->scopes[sc].class_id : -1;
+    for (int p = k, h = 0; of >= 0 && p >= 0 && h <= c->nclasses; h++, p = an_class_parent(c, p))
+      if (p == of) return 1;
+  }
+  return 0;
+}
+
+/* Is link ci one an `extend` or an include made, holding a module's copies, and singleton node `id` one that
+   defines a method? Ruby's singleton class stands above every module the object takes, so the def gets a link of
+   its own there: on the module's it would write over the copy that super is to reach. */
+static int sg_over_module_link(Compiler *c, int id, int ci, int k, int is_scls) {
+  if (is_scls && !nt_subtree_has_kind(c->nt, id, NK_DefNode)) return 0;
+  /* (an object with accessors its own method makes keeps the one link: a dispatch typed as the last link knows
+     only that link's accessor class, so a read between the extend and the def would find none) */
+  if (sg_makes_self_accessors(c, k)) return 0;
+  return sg_holds_module(c, ci);
+}
+
 /* Does singleton node `id` define again a method the object of write `wnode`,
    whose singleton chain ends at `ci`, has from an earlier one? The calls
    between the two run the first body, so the second gets a link of its own,
@@ -8584,7 +8618,8 @@ void register_singleton_defs(Compiler *c) {
     /* (the body's defs go on a link of their own, ahead of the modules the body includes) */
     int incl = is_scls ? sg_body_includes(c, &m, &ix, id, wnode, parent_ci) : -1;
     if (incl >= 0) newci = sg_chain_link(c, &m, wnode, parent_ci);
-    else newci = curci >= 0 && sg_replaces(c, id, wnode, curci, is_dsm, is_scls)
+    else newci = curci >= 0 && (sg_over_module_link(c, id, curci, parent_ci, is_scls) ||
+                                sg_replaces(c, id, wnode, curci, is_dsm, is_scls))
                ? sg_chain_link(c, &m, wnode, parent_ci) : sg_get_or_make(c, &m, wnode, parent_ci);
     sg_mark_activation(nt, id, newci);
     sg_own_link(nt, id, newci, is_scls);
@@ -11769,6 +11804,68 @@ void register_ffi_decls(Compiler *c) {
   ffi_order_sources(c);
   ffi_resolve_struct_specs(c);
   bare_c_func_calls(c);
+}
+
+/* Does module `mod` bind `name` to C: a function, a buffer, or an accessor? */
+static int ffi_module_binds(Compiler *c, const char *mod, const char *name) {
+  int si, fi;
+  return comp_native_find(c, mod, name) >= 0 || ffi_find_func(c, mod, name) >= 0 || ffi_find_buf(c, mod, name) >= 0 ||
+         ffi_find_reader(c, mod, name) >= 0 || ffi_find_writer(c, mod, name) >= 0 ||
+         ffi_struct_method(c, mod, name, &si, &fi) != FFI_SM_NONE;
+}
+
+/* `D = C; D.strlen(p)`: a binding is found by the name of the module that
+   declares it, so a call on another constant holding that module reads the
+   module itself. */
+void rewrite_ffi_alias_calls(Compiler *c) {
+  if (c->n_ffi_funcs + c->n_ffi_bufs + c->n_ffi_readers + c->n_ffi_writers + c->n_ffi_structs + c->n_native_funcs == 0) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  /* The aliases are read against the tree as it is: every new node would
+     have the index of constant writes built again. */
+  int *at = NULL, *to = NULL, n = 0, cap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    const char *key = const_key_at(c, recv);
+    if (!key || ffi_module_binds(c, key, name)) continue;
+    int ci = -1;
+    for (int d = 0; key && ci < 0 && d <= c->nconsts; d++) {
+      ci = resolve_class_alias_id(c, key);
+      key = const_alias_source(c, key);
+    }
+    if (ci < 0 || !c->classes[ci].name || !ffi_module_binds(c, c->classes[ci].name, name)) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 16;
+      at = sp_xrealloc(at, sizeof *at * (size_t)cap);
+      to = sp_xrealloc(to, sizeof *to * (size_t)cap);
+    }
+    at[n] = id; to[n++] = ci;
+  }
+  for (int i = 0; i < n; i++) {
+    int recv = ast_const_read(nt, c->classes[to[i]].name);
+    comp_node_set_class(c, recv, to[i]);
+    int id = at[i], alias = nt_ref(nt, id, "receiver");
+    if (!an_const_read_may_raise(c, alias)) {
+      nt_node_set_ref(nt, id, "receiver", recv);
+      continue;
+    }
+    /* an alias not yet assigned is a NameError ahead of the arguments:
+       `(D; C.strlen(p))` */
+    int call = nt_clone_node(nt, id);
+    nt_node_set_ref(nt, call, "receiver", recv);
+    int body[2] = { alias, call };
+    int stmts = ast_stmts(nt, body, 2);
+    nt_node_set_type(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    comp_stamp_scope_from(c, recv, id);
+  }
+  free(at); free(to);
 }
 
 /* Determine whether any ffi_callback is active in the program: every callback
@@ -19709,6 +19806,8 @@ void specialize_inherited_cls_new(Compiler *c) {
           sp_streq(c->scopes[d].name, src->name) &&
           is_descendant(c, c->scopes[d].class_id, src->class_id)) { specialized = 1; break; }
     if (!specialized) continue;
+    /* (a guarded mixin's copy stays: its entry runs it by no call node of the program's) */
+    if (src->mixin_guarded) continue;
     /* keep it if some <Class>.<name> call still resolves HERE: the defining
        class itself, or a subclass that got no specialized copy of its own
        (`Sub2.describe` when only Sub needed one) -- that call is emitted

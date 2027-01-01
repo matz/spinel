@@ -3801,14 +3801,16 @@ static int ct_bind_self_name(const CtBind *b, int id) {
 /* Is nm, called on self in a macro's residual, a reader the class has at the
    call's point (`class << self; attr_reader :all; end`, `all[n] = 1`)? It
    runs there as a def of the program's does (ct_macro_def). */
-static int ct_bind_self_reader(const CtBind *b, const char *nm) {
-  if (b->e->self_macro != ct_macro_def) return 0;
-  const CtMacroHost *m = b->e->host;
+static int ct_macro_reader(void *host, const char *nm) {
+  const CtMacroHost *m = host;
   const LrDef *d = NULL;
   if (m->past) return 0;   /* (a call the record does not follow may have made another one) */
   return elab_method_at(m->c, m->cls, nm, 1, m->p, &d) == ELAB_YES && d->kind == LR_READER && !d->may &&
          !elab_name_body_any(m->c, nm, m->cls, 0) && !elab_name_body_held(m->c, nm, m->cls) &&
          !ct_object_answers(m->c, m->cls, nm, m->p, d);
+}
+static int ct_bind_self_reader(const CtBind *b, const char *nm) {
+  return b->e->self_macro == ct_macro_def && ct_macro_reader(b->e->host, nm);
 }
 
 /* Is call `id`, in a macro's residual, one of Kernel's functions that read nothing of self or of the frame, one that
@@ -6089,6 +6091,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_read = ct_macro_self_read; e.self_class = ct_macro_class; e.self_class_below = ct_macro_class_below; e.self_class_plain = ct_macro_class_plain; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
   e.self_const_stays = ct_macro_const_stays;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
+  e.self_reader = ct_macro_reader;
   e.host = &mh;
   e.raise_plain = raise_plain;
   /* self's state as the class's statements before the call leave it */

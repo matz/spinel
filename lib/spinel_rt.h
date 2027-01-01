@@ -1123,6 +1123,8 @@ const char *sp_File_readpartial(sp_File *f, sp_int n);
    ArgumentError, raised before the stream is checked, each in CRuby's words */
 const char *sp_File_readpartial_checked(sp_File *f, sp_int n);
 const char *sp_File_sysread_checked(sp_File *f, sp_int n);
+const char *sp_File_sysread_or_nil(sp_File *f, sp_int n);
+const char *sp_File_sysread_into(sp_File *f, sp_int n, sp_String *buf);
 /* The same read answering NULL at EOF instead of raising: a boxed output
    buffer is emptied before the EOFError (the codegen's output-buffer path). */
 const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n);
@@ -1888,6 +1890,7 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v);
 /* The first n of them, all a receiver of n elements reads: an endless Range
    or Enumerator stops there. */
 sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n);
+sp_PolyArray *sp_zip_arg_row(sp_RbVal v, sp_int n);
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
 sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 static inline int sp_poly_is_user_obj(sp_RbVal v);
@@ -9219,6 +9222,8 @@ sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recvfrom_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
+/* a boxed Addrinfo's or Socket's bind, connect and listen, of one argument or none */
+sp_RbVal sp_sock_or_addrinfo_call(sp_RbVal v, const char *m, int argc, sp_RbVal arg);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
@@ -9919,7 +9924,7 @@ extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 static void (*sp_user_init_copy_hook)(sp_RbVal, sp_RbVal, int) = NULL;
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 #endif
-/* dup / clone (keep_frozen) of a builtin subclass instance boxed as its
+/* dup (0) or clone (1, freeze: true 2, false 3) of a subclass boxed as its
    builtin (#7449): the program's own copy of its class, with the class's
    initialize_copy; *handled stays FALSE for anything else. NULL in a
    program with no such class. sp_poly_dup (lib/sp_poly_cold.c) reads
@@ -10631,11 +10636,15 @@ static SP_O0_INLINE sp_RbVal sp_poly_store(sp_RbVal v, sp_RbVal k, sp_RbVal val)
    hash outer. Codegen yields the rhs separately, so the return is advisory. */
 /* The element at outer[oidx], read the way the container itself indexes: an
    integer names a KEY in a hash, not a position, and reading one as a position
-   answered nil -- the write-back below then replaced the value with it (#3940). */
+   answered nil -- the write-back below then replaced the value with it (#3940).
+   A receiver of any other kind (a String, a Proc, a MatchData, nil) answers its
+   own [], or raises for having none. */
 static SP_O0_INLINE sp_RbVal sp_poly_slot_inner(sp_RbVal outer, sp_int oidx) {
-  if (outer.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(outer.cls_id))
-    return sp_poly_index_poly(outer, sp_box_int(oidx));
-  return sp_poly_arr_get(outer, oidx);
+  if (outer.tag == SP_TAG_OBJ && sp_poly_is_array_kind(outer.cls_id))
+    return sp_poly_arr_get(outer, oidx);
+  /* (a default block or a Proc may run) */
+  SP_GC_ROOT_RBVAL(outer);
+  return sp_poly_index_poly(outer, sp_box_int(oidx));
 }
 /* Store `res`, what a change through outer[oidx] made of the element
    `inner`, back into outer's slot. An element changed in place (the same
@@ -10647,6 +10656,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_slot_inner(sp_RbVal outer, sp_int oidx) {
    place. */
 static SP_O0_INLINE void sp_poly_slot_store_back(sp_RbVal outer, sp_int oidx, sp_RbVal inner, sp_RbVal res) {
   if (res.tag == inner.tag && res.cls_id == inner.cls_id && res.v.p == inner.v.p) return;
+  /* only a container has a slot: what another receiver's [] answered is no part of it */
+  if (outer.tag != SP_TAG_OBJ || !(sp_poly_is_array_kind(outer.cls_id) || sp_poly_is_hash_kind(outer.cls_id))) return;
   if (outer.tag == SP_TAG_OBJ && outer.cls_id == SP_BUILTIN_POLY_ARRAY && outer.v.p) {
     sp_PolyArray *pa = (sp_PolyArray *)outer.v.p;
     sp_int i = oidx < 0 ? oidx + pa->len : oidx;
@@ -13113,6 +13124,7 @@ sp_StrArray *sp_dir_glob_flags(const char *pattern, const char *base, sp_int fla
    (a match two patterns share kept twice, as CRuby does). */
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given);
+sp_StrArray *sp_dir_aref(sp_PolyArray *patterns, sp_RbVal opts);
 sp_StrArray *sp_dir_glob_dot(const char *pattern);
 /* Dir.entries / Dir.children: every entry of one directory, dotfiles
    included; children drops "." / "..". Sorted for determinism (CRuby
@@ -14251,6 +14263,7 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v);
 /* Block zip snapshots Array operands and bounds Enumerator preparation by
    the initial receiver length. A Range is read one element at a time. */
 sp_RbVal sp_zip_block_arg(sp_RbVal v, sp_int n);
+sp_RbVal sp_zip_block_arg_row(sp_RbVal v, sp_int n);
 sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_int n);
 /* The boxed-receiver entry points the poly surface above forwards to: an
    Enumerator read out of a container answers #to_a / #next like the typed

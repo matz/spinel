@@ -199,7 +199,7 @@ jobs:
       - name: Run the tests the pull request adds or changes
         if: github.event_name == 'pull_request'
         run: |
-          names=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- test 'packages/*/test' |
+          names=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- test 'packages/*/test/*' |
             sed -nE -e 's!^test/([A-Za-z0-9_]+)\.rb(\.expected)?$!\1!p' \
                     -e 's!^packages/([A-Za-z0-9_-]+)/test/([A-Za-z0-9_]+)\.rb(\.expected)?$!pkg.\1.\2!p' | sort -u)
           make -s test-list LIST=run | sed -nE -e 's!^test/([A-Za-z0-9_]+)\.rb$!\1!p' \

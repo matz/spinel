@@ -3758,6 +3758,25 @@ static const LowerRow lower_rows[] = {
     "__sp_socket_open", "builtins/socket_open" },
   { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UNIXSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },
+  /* Socket.tcp(host, port) { |s| ... } and Socket.unix(path) { |s| ... }: the same */
+  { LR_SOCKET_OPEN_BLOCK, "tcp", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "unix", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  /* Socket.tcp_server_sockets(host, port) { |sockets| ... }: the same of each socket in the Array */
+  { LR_SOCKET_OPEN_BLOCK, "tcp_server_sockets", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_sockets_open", "builtins/socket_open" },
+  /* Addrinfo.tcp(host, port).connect { |s| ... } and the others that make a Socket of an Addrinfo: the same */
+  { LR_ADDRINFO_OPEN, "connect", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "connect_from", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "connect_to", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "listen", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "bind", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
   /* File.foreach(path).first(n): the first n lines, read one at a time */
   { LR_FOREACH_FIRST, "first", LR_RECV_CALL, "foreach", "File", NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS,
     1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, "__sp_foreach_first", "builtins/file_foreach_first" },
@@ -3798,8 +3817,10 @@ static const LowerRow lower_rows[] = {
     "__enumw_select", "builtins/enumerator" },
   { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_sum0", "builtins/enumerator" },
-  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS | LR_NO_SPLAT, 0, 0, 0,
     "__enumw_sum1", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sum_splat", "builtins/enumerator" },
   /* a Proc or a Method for the pattern of a query is called with each
      element (Proc#===, Method#===) */
   { LR_QUANT_CALLABLE, "any?", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, 0,
@@ -3902,6 +3923,23 @@ static const LowerRow lower_rows[] = {
   /* Socket.getifaddrs: builtins/socket_ifaddr.rb defines it, with Socket::Ifaddr */
   { LR_GETIFADDRS, "getifaddrs", LR_RECV_CONST, "Socket", NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "getifaddrs", "builtins/socket_ifaddr" },
+  /* Socket's server methods: builtins/socket_server.rb defines them, with Socket::UDPSource */
+  { LR_SOCKET_SERVER, "accept_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "accept_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "tcp_server_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "tcp_server_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_loop_on", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_loop_on", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_recv", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_recv", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_sockets", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_sockets", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "unix_server_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "unix_server_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "unix_server_socket", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "unix_server_socket", "builtins/socket_server" },
   /* sock.recvmsg / .recvmsg_nonblock, or a bare call in a socket's own method: their answer holds a
      Socket::AncillaryData per control message */
   { LR_RECVMSG, "recvmsg", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
@@ -4776,6 +4814,6 @@ int poly_splat_keyed(const char *name) {
   static const char *const splat_keyed[] = {
     "slice", "values_at", "fetch_values", "dig", "except", "delete", "start_with?", "end_with?", NULL };
   if (is_line_read(name)) return 1;
-  for (int k = 0; splat_keyed[k]; k++) if (sp_streq(name, splat_keyed[k])) return 1;
+  for (int k = 0; name && splat_keyed[k]; k++) if (sp_streq(name, splat_keyed[k])) return 1;
   return 0;
 }

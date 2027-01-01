@@ -1530,38 +1530,6 @@ static void emit_poly_kw_arm_checks(Compiler *c, Scope *m, Scope *ms, const Poly
   }
 }
 
-/* 1 when a collapsed keyword hash funds one positional parameter of `m`, so
-   the arity tests below count it the way Ruby does. */
-static int kwh_fills_slot(Compiler *c, Scope *m, int kwh, int pos_argc) {
-  return (m && kwh_positional_slot(c, m, kwh, pos_argc) >= 0) ? 1 : 0;
-}
-
-/* How many of `m`'s DECLARED keyword parameters the call's keyword hash
-   names. A method taking only required keywords has nrequired counting
-   them, and the candidate filter compared that against pos_argc alone --
-   so `resume(user_agent:, ip_address:)` looked arity-impossible for
-   `s.resume(user_agent: ..., ip_address: ...)`, every arm dropped, and the
-   call lowered to the unresolved raise (#4205). A key written twice names
-   its parameter once. */
-static int kwh_named_kwarg_fills(Compiler *c, Scope *m, int kwh) {
-  if (!m || kwh < 0) return 0;
-  const NodeTable *nt = c->nt;
-  int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
-  int n = 0;
-  for (int e = 0; e < en; e++) {
-    if (nt_kind(nt, els[e]) == NK_AssocSplatNode)
-      return repr_scope_params(c, m->idx).nkw;
-    int key = nt_ref(nt, els[e], "key");
-    const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
-    for (int e2 = 0; kn && e2 < e; e2++) {
-      int k2 = nt_ref(nt, els[e2], "key");
-      if (k2 >= 0 && nt_str(nt, k2, "value") && sp_streq(nt_str(nt, k2, "value"), kn)) kn = NULL;
-    }
-    if (kn && callee_param_is_declared_kwarg(c, m, kn)) n++;
-  }
-  return n;
-}
-
 /* Append one positional parameter's C ABI type token (eight chars) to `out`.
    Each scalar kind gets its own small token (TY_UNKNOWN keeps 0 as the
    wildcard), so a bool parameter never accepts an int and a symbol never
@@ -1809,7 +1777,10 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
       t = &c->bmt_cls[c->nbmt_cls++];
       *t = (struct BmtCls){ mi, self_cls, 0, 0, 0, name_dup(nm) };
       int ok, tmin = 0, tmax = 0, ix = (int)(t - c->bmt_cls);
+      int sv_held = c->sg_held;
+      if (sg_held_scope(c, mi)) c->sg_held = mi + 1;
       ok = emit_method_tramp_fn(c, ts, 0, nm, 1, self_cls, &tmin, &tmax);   /* (may bind more: t moves) */
+      c->sg_held = sv_held;
       t = &c->bmt_cls[ix];
       t->ok = ok; t->tmin = tmin; t->tmax = tmax;
       if (ok) buf_printf(&g_pbuf.proc_protos, "static sp_int %s(void *cap, sp_int argc, sp_int *args);\n", nm);
@@ -1833,8 +1804,12 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
     int shift = (recv_bound && tm->class_id < 0 && !tm->is_cmethod) ? 1 : 0;
     int ok = 0, tmin = 0, tmax = 0;
     char nm[48]; snprintf(nm, sizeof nm, "_bmt_%d_%d", mi, recv_bound ? 1 : 0);
-    if (!cmethod_takes_self_cls(c, tm) && tm->body >= 0 && tm->name && !tm->cs_synth)
+    if (!cmethod_takes_self_cls(c, tm) && tm->body >= 0 && tm->name && !tm->cs_synth) {
+      int sv_held = c->sg_held;
+      if (sg_held_scope(c, mi)) c->sg_held = mi + 1;
       ok = emit_method_tramp_fn(c, tm, shift, nm, 1, -1, &tmin, &tmax);
+      c->sg_held = sv_held;
+    }
     g_bmt_name[key] = sp_xstrdup(ok ? nm : "");
     g_bmt_min[key] = tmin; g_bmt_max[key] = tmax;
     if (ok) buf_printf(&g_pbuf.proc_protos, "static sp_int %s(void *cap, sp_int argc, sp_int *args);\n", nm);
@@ -2869,6 +2844,8 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
                                      int argc, const int *argv, const int *atmp,
                                      const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
                                      int label, Buf *b) {
+  /* (a slot of the call's own type is checked below; a String's is boxed) */
+  if (ret == TY_POLY && cplan_poly_own_only(c, id, name, argc)) return 0;
   /* a bare puts or print of a splat (sbo_splat_output): each value through the object's write, as one without a splat */
   if (argc == 1 && atmp && ret == TY_POLY && tr >= 0 && nt_int(c->nt, id, "kernel_out", 0) &&
       nt_kind(c->nt, argv[0]) == NK_SplatNode) {
@@ -2992,6 +2969,7 @@ int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char
   return ok;
 }
 typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi; Repr result; } BuiltinDefaultProbe;
+/* poly_splat_keyed is defined in builtin_names.c. */
 static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   BuiltinDefaultProbe *pr = ctx;
   /* a boxed slot takes an Integer / Float answer that can be nil (a boxed
@@ -4562,88 +4540,13 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int ty_h, int bo
    the other, the gate took the attr-writer arms for the plan alone, and a
    subclass whose attr_accessor overrides an inherited writer was left with
    no arm for an Integer that can be nil. */
-TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v) {
-  (void)name; (void)pos_argc;
-  TyKind at = cplan_poly_arg_storage(c, v);
-  if (ty_is_nil_void_or_unknown(at) || (oint_kind(at) && repr_has_opt(c, v)))
-    return TY_POLY;
-  return at;
-}
+/* poly_arg_temp_ty, poly_arm_count, poly_arm_refuses_none, poly_arm_layout
+   are defined in call_plan.c. */
 
 /* `sp_raise_cls("ArgumentError", msg);` with msg a C string literal: a
    keyword's #inspect in it (`unknown keyword: "s"`) carries quotes. */
 void emit_poly_arity_raise(Buf *b, const char *msg) {
   buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg ? c_lit_text(msg) : "");
-}
-
-/* How a poly-dispatch arm takes the call's argument count: 1 binds it, -1
-   refuses it (the arm raises ArgumentError with `exp`, in CRuby's words and
-   order: a `**nil` callee given a keyword, the positional count, a missing
-   keyword, an unknown one), 0 drops the arm. What the keyword hash is and
-   what it adds to the count are the plan's (kw_plan), as for every other
-   call path: the arm judged the hash by its own rules, so a missing required
-   keyword dropped the arm and the call answered NoMethodError, and a `**nil`
-   callee given a key did too. A splat (`splat` >= 0) leaves the count to the
-   run time, which the arm's gather judges ahead of the keywords
-   (emit_poly_arm_args). Synthesized parameters keep the old judgement. */
-int poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat,
-                   char *exp, size_t n) {
-  int judged = !m->cs_synth, need = m->nrequired;
-  for (int i = 0; i < m->nparams; i++) {
-    const char *pn = m->pnames ? m->pnames[i] : NULL;
-    int dflt = m->pdefault && m->pdefault[i] >= 0;
-    int slot = i == m->rest_idx || i == m->kwrest_idx;
-    if ((slot || dflt) && i < m->nrequired) need--;
-    if (!slot && (!pn || scope_param_synthesized(c, m, i))) judged = 0;
-  }
-  if (!judged) {
-    if (splat >= 0) return 1;
-    int fills = kwh_fills_slot(c, m, kwh, pos_argc);
-    int named = fills ? 0 : kwh_named_kwarg_fills(c, m, kwh);
-    return pos_argc + fills + named >= need ? 1 : 0;
-  }
-  KwPlan P;
-  kw_plan(c, m, kwh, &P);
-  if (P.role == KWH_REFUSED && P.literal) {
-    snprintf(exp, n, "no keywords accepted");
-    return -1;
-  }
-  if (splat >= 0) return 1;
-  /* a hash of `**` spreads alone counts by what the run time finds in it:
-     the arm's gather, or its keyword checks, judge it */
-  if (P.count != KWC_NONEMPTY) {
-    int req = 0, tot = 0;
-    positional_arity(c, m, &req, &tot);
-    int given = pos_argc + P.count;
-    if (given < req || (m->rest_idx < 0 && given > tot)) {
-      char kw[256];
-      scope_arity_kw_suffix(c, m, kw, sizeof kw);
-      arity_message(exp, n, given, req, m->rest_idx >= 0 ? -1 : tot, kw);
-      return -1;
-    }
-  }
-  return kw_plan_error(&P, exp, n) ? -1 : 1;
-}
-
-/* A zero-argument call that method `mi` refuses by count: its poly-dispatch
-   arm raises ArgumentError (`exp` holds its message) where the arm
-   used to be dropped for a nonzero nrequired, which answered NoMethodError.
-   nrequired is an index, not a count: `def h(a = {}, c)` has 2. */
-int poly_arm_refuses_none(Compiler *c, int mi, char *exp, size_t n) {
-  return mi >= 0 && poly_arm_count(c, &c->scopes[mi], -1, 0, -1, exp, n) < 0;
-}
-
-/* The positional layout of the call into one arm's callee (arg_layout). The
-   arm has no in-place spread -- its arguments are temps, not nodes -- so,
-   as for an inlined call, any splat gathers. A hash the callee takes as
-   keywords, or refuses, is no positional at all: the layout is the
-   positionals', and the plan judges the hash (poly_arm_count). */
-void poly_arm_layout(Compiler *c, Scope *ms, const PolyArgs *A, ArgLayout *L) {
-  int kwh = A->kw ? A->kw->kwh : -1;
-  KwPlan P;
-  kw_plan(c, ms, kwh, &P);
-  arg_layout(c, ms, A->argv, A->pos_argc, P.role == KWH_POSITIONAL ? kwh : -1, 1, L);
-  L->kw = P;
 }
 
 /* Temp `tmp` of type `at` as a parameter of type `pt`. */
@@ -4913,7 +4816,7 @@ static int poly_arg_held(Compiler *c, int node, TyKind held, int held_h) {
   return nt_is_read_or_lit_kind(nt_kind(c->nt, node));
 }
 
-static LocalVar *poly_anon_kwrest(Compiler *c, int node);
+/* poly_anon_kwrest is declared in call_plan.h. */
 
 /* Can building the call's keyword hash `kwh` run code, after the
    positional temps are made? A value or key that is not inert (poly_inert,
@@ -5266,57 +5169,8 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
   g_pre = sv_pre;
 }
 
-/* The enclosing method's anonymous keyword rest, which a bare `**` forwards,
-   or NULL outside such a method. */
-static LocalVar *poly_anon_kwrest(Compiler *c, int node) {
-  Scope *sc = comp_scope_of(c, node);
-  if (!sc || sc->kwrest_idx < 0 || sc->kwrest_idx >= sc->nparams || !sc->pnames) return NULL;
-  const char *nm = sc->pnames[sc->kwrest_idx];
-  return nm && sp_streq(nm, "__anon_kwrest") ? scope_local(sc, nm) : NULL;
-}
-
-static int poly_kw_empty_literal(const NodeTable *nt, int src) {
-  int n = 0;
-  if (nt_kind(nt, src) != NK_HashNode) return 0;
-  nt_arr(nt, src, "elements", &n);
-  return n == 0;
-}
-
-/* A `**` operand that brings no keywords: nil, or one of another class,
-   which is converted where it stands (emit_kw_splat_operand_inline) and
-   raises CRuby's TypeError unless it is nil at run time. */
-static int poly_kw_brings_none(Compiler *c, int src) {
-  return repr_as_ty(c, src) == TY_NIL || kw_splat_checked_boxed(c, src) || kw_splat_raises(c, src);
-}
-
-/* Can the keyword hash's `**` element be merged into the arms' one
-   keyword hash: a named hash, an anonymous `**`, or a literal? A hash of
-   any key merges too: a key that is no Symbol is an unknown keyword to an
-   arm, which the arm's check raises, where the whole hash degraded to a
-   positional and every keyword-only arm raised `wrong number of arguments`.
-   So does an operand that brings no keywords (poly_kw_brings_none). */
-int poly_kw_splat_ok(Compiler *c, int el) {
-  const NodeTable *nt = c->nt;
-  int src = nt_ref(nt, el, "value");
-  if (src < 0) return poly_anon_kwrest(c, el) != NULL;
-  if (poly_kw_empty_literal(nt, src)) return 1;
-  TyKind st = repr_as_ty(c, src);
-  return st == TY_POLY || ty_is_hash(st) || poly_kw_brings_none(c, src);
-}
-
-/* 1 when a `**` of the keyword hash may carry a key that is no Symbol, so
-   the arms' keyword hash has to hold any key. */
-int poly_kw_any_key(Compiler *c, int kwh) {
-  const NodeTable *nt = c->nt;
-  int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
-  for (int e = 0; e < en; e++) {
-    int src = nt_kind(nt, els[e]) == NK_AssocSplatNode ? nt_ref(nt, els[e], "value") : -1;
-    if (src < 0 || poly_kw_empty_literal(nt, src) || poly_kw_brings_none(c, src)) continue;
-    Repr sr = repr_of(c, src);
-    if (sr.as_ty == TY_POLY || sr.key != TY_SYMBOL) return 1;
-  }
-  return 0;
-}
+/* poly_anon_kwrest, poly_kw_empty_literal, poly_kw_brings_none,
+   poly_kw_splat_ok, and poly_kw_any_key are defined in call_plan.c. */
 
 /* `node` boxed (or as itself) into `val`, its prelude written to `b` ahead
    of the statement using it once something has run (`ran`), as
@@ -5421,45 +5275,7 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
   }
 }
 
-/* Does native class k's binding of name take a poly arm's n argument
-   temps of types atmp_ty? Its index into native_methods, or -1, with the
-   value type it answers in *mret. */
-int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int *argv,
-                         const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h) {
-  if (mret_h) *mret_h = 0;
-  /* by the argument types too: puts(Array) takes the [:any] binding, not
-     the [:string] one declared first */
-  /* a subclass of a native class takes the class's bindings (#9269) */
-  int nk = comp_native_binding_class(c, k, name);
-  int nmi = comp_native_method_find_typed(c, nk >= 0 ? nk : k, name, n, 0, atmp_ty);
-  if (nmi < 0 || !native_takes(&c->native_methods[nmi], n)) return -1;
-  NativeMethod *nmet = &c->native_methods[nmi];
-  const NativeMethod *mre, *mstr;
-  for (int ai = 0; ai < nmet->nargs; ai++) {
-    const char *spec = nmet->args[ai];
-    if (!spec || sp_streq(spec, "any")) continue;
-    if (sp_streq(spec, "regexp")) {
-      /* a boxed pattern picks the Regexp or the String binding at run time */
-      if (native_pattern_boxes(c, argv[ai], atmp_ty[ai]) && native_pattern_pair(c, nmi, &mre, &mstr)) continue;
-      if (re_lit_index(c, argv[ai]) < 0 && atmp_ty[ai] != TY_REGEX) return -1;
-      continue;
-    }
-    /* a write payload takes any operand, as its #to_s */
-    if (sp_streq(spec, "text")) continue;
-    TyKind aw = ffi_spec_to_ty(spec);
-    if (aw == TY_UNKNOWN) return -1;
-    /* (an :int or :string converts any other class, or raises, at run time) */
-    if (!(atmp_ty[ai] == TY_POLY || atmp_ty[ai] == aw || sp_streq(spec, "int") || sp_streq(spec, "string") ||
-          (aw == TY_FLOAT && atmp_ty[ai] == TY_INT)))
-      return -1;
-  }
-  int keeps = nmet->kind == 0 && (nmet->share & NSH_KEEPS) && nmet->share_csym &&
-              nmet->nargs == 1 && !nmet->rest && n == 1 &&
-              ((atmp_h && atmp_h[0]) || atmp_ty[0] == TY_POLY);
-  *mret = keeps ? TY_STRING : comp_native_ret_ty(c, nmi, k);
-  if (mret_h) *mret_h = keeps;
-  return nmi;
-}
+/* poly_native_arm_fits is defined in call_plan.c. */
 
 /* Does a binding's :int or :string slot convert an operand held as t (#to_int, #to_str, or the TypeError)? */
 static int native_temp_converts(const char *spec, TyKind t) {
@@ -5746,7 +5562,7 @@ static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name
     size_t body = g_root_body;
     int sv_split = g_arm.root_split;
     g_arm.root_split = id + 1;
-    int done = emit_poly_defaults0(c, id, recv, name, ps, ret, tv, tr, 0, &rest);
+    int done = ps->own ? 0 : emit_poly_defaults0(c, id, recv, name, ps, ret, tv, tr, 0, &rest);
     emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, done, &rest);
     g_arm.root_split = sv_split;
     long at = switch_default_end(rest.p);
@@ -5831,22 +5647,22 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   buf_printf(b, "%s; ", tr_o ? oint_nil(ret) : is_scalar_ret(ret) ? default_value_from_compiler(c, ret) : "0");
   int pa_frame0 = g_plan_check ? pa_begin(id) : -1;
   int sv_csd0 = g_cg.fn.cls_tag_skip;
-  emit_poly_prearms0(c, id, name, &ps, ret, tv, tr, b);
+  if (!ps.own) emit_poly_prearms0(c, id, name, &ps, ret, tv, tr, b);
   emit_poly_prearms0_blk(c, id, name, &ps, ret, tv, tr, blk_tmp0, b);
-  emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
+  if (!ps.own) emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
   emit_poly_bigint_prearm(c, id, 0, &(PolyArgs){0}, blk_tmp0, ret, tv, tr, b);
   buf_puts(b, "switch ("); emit_poly_method_key(c, id, &pform, tv, name, b); buf_puts(b, ") {");
   if (g_plan_check) { pa_resume(pa_frame0); pa_flags(form); }
   emit_poly_user_arms0(c, id, name, argc, ret, tv, tr, blk_tmp0, &pform, b);
   emit_poly_enum_includer_arms0(c, id, name, ret, tv, tr, blk_tmp0, &pform, b);
   if (g_plan_check) pa_resume(pa_frame0);
-  emit_poly_cases0(c, id, recv, name, &ps, ret, tv, tr, b);
+  if (!ps.own) emit_poly_cases0(c, id, recv, name, &ps, ret, tv, tr, b);
   if (g_plan_check) pa_resume(pa_frame0);
   g_pd_extra = 0;
   if (!emit_poly_root_split0(c, id, recv, name, &ps, ret, tv, tr, blk_tmp0, b)) {
     int obj_default_done = emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &blk_tmp0, b);
     if (g_plan_check) pa_resume(pa_frame0);
-    obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
+    if (!ps.own) obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
     if (g_plan_check) pa_resume(pa_frame0);
     emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, obj_default_done, b);
   }
@@ -6227,7 +6043,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     buf_puts(b, "; ");
   }
   ptemps.kwh_tmp = emit_poly_callable_kwh_decl(c, name, &ps, &ptemps, &D.kw, b);
-  emit_poly_prearms_n(c, id, name, &ps, &ptemps, &D.kw, b);
+  if (!ps.own) emit_poly_prearms_n(c, id, name, &ps, &ptemps, &D.kw, b);
   int sv_csd2 = g_cg.fn.cls_tag_skip;
   emit_poly_prearms_n_blk(c, id, name, &ps, &ptemps, D.atmp, D.atmp_ty, &D.kw, D.htmp,
                           D.is_setter_val, D.splat_a, D.splat_last, D.stk, blk_tmp2, b);
@@ -6272,7 +6088,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   int is_fetch_arm = is_fetch_name(name) && (argc == 1 || argc == 2) && D.splat_a < 0 &&
                      nt_ref(nt, id, "block") < 0;
   if (g_plan_check) pa_resume(pa_frame);
-  emit_poly_cases_n(c, id, name, &ps, &ptemps, &D.kw, D.splat_a, is_aref, is_fetch_arm, b);
+  if (!ps.own) emit_poly_cases_n(c, id, name, &ps, &ptemps, &D.kw, D.splat_a, is_aref, is_fetch_arm, b);
   if (g_plan_check) pa_resume(pa_frame);
   emit_poly_defaults_n(c, id, recv, name, &ps, &ptemps, &D.kw, D.splat_a, is_aref, is_aref2, is_fetch_arm,
                        blk_tmp2, D.is_setter_val, b);

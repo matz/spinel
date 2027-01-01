@@ -27,7 +27,8 @@
 #include "sp_kernel_private.h"
 #include "sp_cruby_consts.h"
 #if !defined(__wasi__) && !defined(_WIN32) && !defined(__NEWLIB__)
-#include <grp.h>   /* initgroups, getgrnam */
+#include <grp.h>   /* initgroups */
+#include "sp_userdb.h"
 #endif
 
 /* Object conversion probing helpers (used exclusively within sp_poly_cold.c). */
@@ -543,9 +544,9 @@ void sp_cext_hash_empty(sp_RbVal hash) { sp_cext_hash_check(hash); sp_poly_clear
 sp_int sp_cext_object_to_int(sp_RbVal object) {
   return sp_poly_arg_int_obj(object);
 }
-/* a Rational or a Complex as its to_int answers, an Integer that fits the word
-   in it; any other value as it is */
+/* The integer part of a Float, Rational or Complex, retaining large values. */
 sp_RbVal sp_cext_integer_part(sp_RbVal v) {
+  if (v.tag == SP_TAG_FLT) return sp_box_f_to_int(v.v.f);
   if (v.tag != SP_TAG_OBJ || !v.v.p) return v;
   if (v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex c = *(sp_Complex *)v.v.p;
@@ -4580,9 +4581,11 @@ static gid_t sp_process_gid_arg(sp_RbVal v) {
   if (name) {
     SP_GC_ROOT_STR(name);
     if (memchr(name, 0, sp_str_byte_len(name))) sp_raise_cls("ArgumentError", SPL("string contains null byte"));
-    struct group *g = getgrnam(name);
-    if (!g) sp_raise_cls("ArgumentError", sp_sprintf("can't find group for %s", name));
-    return g->gr_gid;
+    struct group g;
+    char *buf = sp_userdb_group(name, &g);
+    if (!buf) sp_raise_cls("ArgumentError", sp_sprintf("can't find group for %s", name));
+    free(buf);
+    return g.gr_gid;
   }
   if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long'");
   long long n = sp_poly_to_int_arg(v);
@@ -8672,7 +8675,7 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   SP_GC_ROOT(e);
   /* (a live one's walk reads a copy of its own: sp_enum_walk) */
   if (sp_enum_live(e)) return sp_box_obj(sp_enum_walk_copy(e), SP_BUILTIN_ENUMERATOR);
-  if (!e->gen && !e->endless) return sp_box_nil();
+  if (!e->gen && !e->endless && !(e->str_tail && sp_enum_str(e)->has_ary && !sp_enum_str(e)->ary_hash)) return sp_box_nil();
   sp_Enumerator *w = sp_enum_fresh_run(e);
   SP_GC_ROOT(w);
   sp_PolyArray *buf = sp_PolyArray_new();
@@ -18409,6 +18412,7 @@ sp_RbVal sp_poly_str_aset_key(sp_RbVal v, sp_RbVal key, sp_RbVal val) { v = sp_a
 }
 
 sp_RbVal sp_poly_slot_set(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val) {
+  SP_GC_ROOT_RBVAL(val);   /* the read may run a default block or a Proc */
   sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
   /* A String inner splices into a FRESH buffer, so the result has to be stored
      back; widen_and_set has no string arm and dropped the write (#4067). */
@@ -18442,6 +18446,7 @@ sp_RbVal sp_poly_arr_set_callers(sp_RbVal v, sp_int idx, sp_RbVal val) {
    caller's values, and a promoted copy stored back into the rest, which is
    the call's own Array, is the same loss. */
 sp_RbVal sp_poly_slot_set_callers(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val) {
+  SP_GC_ROOT_RBVAL(val);   /* the read may run a default block or a Proc */
   sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
   if (inner.tag == SP_TAG_OBJ &&
       (inner.cls_id == SP_BUILTIN_INT_ARRAY || inner.cls_id == SP_BUILTIN_FLT_ARRAY ||
@@ -18963,9 +18968,8 @@ sp_StrArray *sp_dir_glob_multi(sp_RbVal pats) {
   sp_PolyArray *ps = sp_enum_items_from(pats);
   SP_GC_ROOT(ps);
   for (sp_int i = 0; ps && i < ps->len; i++) {
-    sp_RbVal pv = ps->data[i];
-    const char *pat = sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : NULL;
-    if (!pat) continue;
+    const char *pat = sp_poly_arg_path(ps->data[i]); SP_GC_ROOT_STR(pat);
+    sp_file_path_check(pat);
     sp_StrArray *one = sp_dir_glob(pat);
     SP_GC_ROOT(one);
     for (sp_int j = 0; one && j < one->len; j++)
@@ -21966,7 +21970,21 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
   }
   return sp_int_bit_range(n, r.first, sp_range_bit_width(r, r.first));
 }
+/* (CRuby reads a Bignum's field as the begin, the width and their sum, each a
+   64-bit signed word, and raises where the sum does not fit: `n[1, 2**63 - 1]`.
+   A value in Fixnum range takes CRuby's shift and mask instead, which has no
+   such check: an sp_Bigint can hold one, as `x - x + 5` does.) */
+static void sp_bigint_field_end_check(sp_Bigint *n, sp_int start, sp_int len) {
+  if (len < 0 || (int64_t)start <= INT64_MAX - (int64_t)len) return;
+  if (sp_bigint_bit_length(n) <= 62) return;
+  sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+}
+static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len);
 sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
+  sp_bigint_field_end_check(n, start, len);
+  return sp_bigint_bit_field(n, start, len);
+}
+static sp_Bigint *sp_bigint_bit_field(sp_Bigint *n, sp_int start, sp_int len) {
   SP_GC_ROOT(n);
   /* (a field below bit 0 holds only the zeros a left shift brings in, and 0
      has no set bit; the most negative start has no positive shift, and CRuby
@@ -21986,6 +22004,7 @@ sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
 }
 sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len) {
   if (len <= 0 || len > 63) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range(n, start, len));
+  sp_bigint_field_end_check(n, start, len);
   uint64_t mask = ((uint64_t)1 << len) - 1, w;
   if (start >= 0) w = sp_bigint_low_u64(sp_bigint_shr(n, (int64_t)start));
   else w = start <= -64 ? 0 : sp_bigint_low_u64(n) << -start;
@@ -22009,6 +22028,8 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
     sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
   }
   if (r.noend || r.last < r.first) return sp_bigint_bit_range(n, r.first, -1);
+  /* (`n[i..i]` reads the one bit i, with no sum to check) */
+  if (r.last == r.first && !r.excl) return sp_bigint_bit_field(n, r.first, 1);
   /* (the width checked before the inclusive end adds 1, which can wrap it) */
   uintptr_t d = (uintptr_t)r.last - (uintptr_t)r.first;
   if (d > (uintptr_t)INTPTR_MAX - (r.excl ? 0 : 1)) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
@@ -22017,7 +22038,7 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
 }
 sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r) {
   /* (the typed int field is a literal Range of a begin and an end, at most 31 bits) */
-  if (r.nobeg || r.noend || r.last < r.first) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range_of(n, r));
+  if (r.nobeg || r.noend || r.last <= r.first) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range_of(n, r));
   return sp_bigint_bit_range_i(n, r.first, (sp_int)((uintptr_t)r.last - (uintptr_t)r.first + (r.excl ? 0 : 1)));
 }
 
@@ -22809,9 +22830,9 @@ sp_String *sp_io_read_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
     if (out && rest) sp_String_set_bin_enc(out, bytes ? bytes : sp_str_empty);
     else if (out) sp_String_set_bin(out, bytes ? bytes : sp_str_empty);
   } else if (out) {
-    bytes = sp_File_readpartial_into(f, n, out);
+    bytes = sysread ? sp_File_sysread_into(f, n, out) : sp_File_readpartial_into(f, n, out);
   } else {
-    bytes = sp_File_readpartial_or_nil(f, n);
+    bytes = sysread ? sp_File_sysread_or_nil(f, n) : sp_File_readpartial_or_nil(f, n);
   }
   if (!bytes) {
     if (!read) sp_raise_cls("EOFError", "end of file reached");
@@ -23017,6 +23038,35 @@ sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_
   sp_int len, flags;
   sp_String *out = sp_sock_recv_list(a, 0, &len, &flags);
   return sp_sock_recvfrom_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
+}
+
+/* bind, connect and listen (m) with `argc` arguments, none or one, on a value
+   known only at run time: an Addrinfo's open a socket, and a Socket's take
+   the address or the backlog and answer 0. */
+sp_RbVal sp_sock_or_addrinfo_call(sp_RbVal v, const char *m, int argc, sp_RbVal arg) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(arg);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ADDRINFO && v.v.p) {
+    sp_Addrinfo *a = (sp_Addrinfo *)v.v.p;
+    int kw = argc && arg.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(arg.cls_id);
+    if (m[0] != 'l' && argc && !(kw && m[0] == 'c')) sp_arity_check(argc, 0, 0, NULL);
+    sp_File *made = m[0] == 'l' ? sp_addrinfo_listen(a, arg)
+                  : m[0] == 'c' ? sp_addrinfo_connect(a, arg) : sp_addrinfo_bind(a);
+    return sp_box_obj(made, SP_BUILTIN_IO);
+  }
+  sp_File *f = sp_poly_as_io(v, m);
+  SP_GC_ROOT(f);
+  if (!argc) {
+    const char *k = sp_io_kind_name(f);
+    int any = strcmp(k, "Socket") == 0, udp = strcmp(k, "UDPSocket") == 0;
+    int server = strcmp(k, "TCPServer") == 0 || strcmp(k, "UNIXServer") == 0;
+    if (any || (m[0] == 'l' ? server : udp)) sp_arity_check(0, udp ? 2 : 1, udp ? 2 : 1, NULL);
+    sp_raise_nomethod(sp_nomethod_msg(m, v));
+  }
+  if (m[0] == 'l') return sp_box_int(sp_sock_listen(f, sp_int_to_cint(sp_poly_arg_int_chk(arg))));
+  const char *sa = sp_sock_addr_arg(arg);
+  SP_GC_ROOT_STR(sa);
+  sp_int len = (sp_int)sp_str_byte_len(sa);
+  return sp_box_int(m[0] == 'b' ? sp_sock_bind_sa(f, sa, len) : sp_sock_connect_sa(f, sa, len));
 }
 
 /* builtins/socket_ancillary_data.rb's lambda, which makes a
@@ -23402,6 +23452,7 @@ SP_INSP_PTR(sp_insp_strs, sp_StrArray *, sp_StrArray_inspect(v))
 SP_INSP_PTR(sp_insp_polys, sp_PolyArray *, sp_PolyArray_inspect(v))
 SP_INSP_PTR(sp_insp_int_rows, sp_PtrArray *, sp_IntArrayPtrArray_inspect(v))
 SP_INSP_PTR(sp_insp_float_rows, sp_PtrArray *, sp_FloatArrayPtrArray_inspect(v))
+SP_INSP_PTR(sp_insp_str_rows, sp_PtrArray *, sp_StrArrayPtrArray_inspect(v))
 SP_INSP_PTR(sp_insp_str_int, sp_StrIntHash *, sp_StrIntHash_inspect(v))
 SP_INSP_PTR(sp_insp_str_str, sp_StrStrHash *, sp_StrStrHash_inspect(v))
 SP_INSP_PTR(sp_insp_int_int, sp_IntIntHash *, sp_IntIntHash_inspect(v))
@@ -24134,25 +24185,49 @@ sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text) {
   return sp_user_write_hook(recv, 2, av);
 }
 
+/* Dir[] accepts base: and sort: only. Bind them after ** expansion. */
+sp_StrArray *sp_dir_aref(sp_PolyArray *patterns, sp_RbVal opts) {
+  SP_GC_ROOT(patterns); SP_GC_ROOT_RBVAL(opts);
+  /* A lone String gets CRuby's distinct NUL diagnostic, even after a splat. */
+  sp_RbVal pattern = patterns->len == 1 && sp_rbval_is_string(patterns->data[0])
+    ? patterns->data[0] : sp_box_poly_array(patterns);
+  if (opts.tag == SP_TAG_NIL)
+    return sp_dir_glob_keywords(pattern, sp_box_nil(), sp_box_nil(), 0, sp_box_nil(), 0);
+  static const char *const keys[] = { "base", "sort", NULL };
+  static const char *const none[] = { NULL };
+  sp_kwargs_verify(opts, keys, none, none, 1);
+  sp_bool has_base = 0, has_sort = 0;
+  sp_RbVal base = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("base")), &has_base);
+  SP_GC_ROOT_RBVAL(base);
+  sp_RbVal sort = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("sort")), &has_sort);
+  return sp_dir_glob_keywords(pattern, has_base ? base : sp_box_nil(), sp_box_nil(), 0, sort, has_sort);
+}
+
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given) { pattern = sp_arr_res(pattern);
-  SP_GC_ROOT_RBVAL(pattern);
-  int many = pattern.tag == SP_TAG_OBJ && sp_poly_is_array_kind(pattern.cls_id);
-  const char *p = many ? NULL : sp_poly_arg_path(pattern); SP_GC_ROOT_STR(p);
-  const char *bp = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base); SP_GC_ROOT_STR(bp);
+  SP_GC_ROOT_RBVAL(pattern); SP_GC_ROOT_RBVAL(base); SP_GC_ROOT_RBVAL(sort);
   sp_int f = flags_given ? sp_poly_arg_int_chk(flags) : 0;
   sp_RbVal sv = sort_given ? sort : sp_box_bool(TRUE);
-  if (many) {
-    if (sv.tag != SP_TAG_BOOL)
-      sp_raise_cls("ArgumentError", sp_sprintf("expected true or false as sort: %s", sp_poly_inspect(sv)));
+  /* Check sort before any to_path callback, and base even with no patterns. */
+  if (sv.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("expected true or false as sort: %s", sp_poly_inspect(sv)));
+  const char *bp = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base); SP_GC_ROOT_STR(bp);
+  if (bp) sp_file_path_check(bp);
+  if (pattern.tag == SP_TAG_OBJ && sp_poly_is_array_kind(pattern.cls_id)) {
     sp_StrArray *out = sp_StrArray_new(); SP_GC_ROOT(out);
     for (sp_int i = 0; i < sp_poly_length(pattern); i++) {
       const char *pi = sp_poly_arg_path(sp_poly_arr_get(pattern, i)); SP_GC_ROOT_STR(pi);
+      sp_file_path_check(pi);
       sp_StrArray *one = sp_dir_glob_flags(pi, bp, f, sv); SP_GC_ROOT(one);
       for (sp_int j = 0; one && j < one->len; j++) sp_StrArray_push_e(out, sp_StrArray_get_e(one, j));
     }
     return out;
   }
+  const char *p = sp_poly_arg_path(pattern); SP_GC_ROOT_STR(p);
+  if (sp_rbval_is_string(pattern)) {
+    if (memchr(p, '\0', sp_str_byte_len(p)))
+      sp_raise_cls("ArgumentError", "nul-separated glob pattern is deprecated");
+  } else sp_file_path_check(p);
   return sp_dir_glob_flags(p, bp, f, sv);
 }
 
@@ -24489,6 +24564,15 @@ sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n) {
     return sp_IntArray_to_poly(a);
   }
   return sp_zip_arg(v);
+}
+
+/* ...beside an Array receiver with no row: Array#zip does not ask nil for
+   #each there, which Enumerable#zip does */
+sp_PolyArray *sp_zip_arg_row(sp_RbVal v, sp_int n) {
+  return !n && v.tag == SP_TAG_NIL ? sp_PolyArray_new() : sp_zip_arg_n(v, n);
+}
+sp_RbVal sp_zip_block_arg_row(sp_RbVal v, sp_int n) {
+  return !n && v.tag == SP_TAG_NIL ? sp_box_poly_array(sp_PolyArray_new()) : sp_zip_block_arg(v, n);
 }
 
 sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise) {

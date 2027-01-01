@@ -1,0 +1,28 @@
+nil
+5
+nil
+3
+nil
+7
+nil
+7
+[TypeError, "no implicit conversion of String into Integer"]
+[TypeError, "no implicit conversion of String into Integer"]
+[TypeError, "no implicit conversion of Symbol into Integer"]
+[TypeError, "no implicit conversion of Symbol into Integer"]
+[TypeError, "no implicit conversion of Array into Integer"]
+[TypeError, "no implicit conversion of Array into Integer"]
+[TypeError, "no implicit conversion of Hash into Integer"]
+[TypeError, "no implicit conversion of Hash into Integer"]
+[TypeError, "no implicit conversion of true into Integer"]
+[TypeError, "no implicit conversion of true into Integer"]
+[TypeError, "no implicit conversion of Class into Integer"]
+[TypeError, "no implicit conversion of Class into Integer"]
+[TypeError, "can't convert Wrong to Integer (Wrong#to_int gives String)"]
+[TypeError, "can't convert Wrong to Integer (Wrong#to_int gives String)"]
+[TypeError, "no implicit conversion of Proc into Integer"]
+[TypeError, "no implicit conversion of Proc into Integer"]
+7
+7
+[TypeError, "no implicit conversion of String into Integer"]
+[TypeError, "no implicit conversion of Array into Integer"]

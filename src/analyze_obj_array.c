@@ -8402,9 +8402,14 @@ static int oa_no_thread_value_read_scan(Compiler *c) {
   }
   return 1;
 }
-/* whether a method of the program's named `name` yields: a call to one has the block's value for its own, where a
-   builtin like each answers its receiver */
-static int oa_program_yields_under(Compiler *c, const char *name) {
+/* whether the call may reach a method of the program's that yields: such a call has the block's value for its own,
+   where a builtin like each answers its receiver. An Array nobody reopened with the name keeps its builtin, whatever
+   other class of the program's (any Struct has an each) defines the name too. */
+static int oa_program_yields_under(Compiler *c, int call) {
+  const char *name = nt_str(c->nt, call, "name");
+  int recv = nt_ref(c->nt, call, "receiver");
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  if ((ty_is_array(rt) || ty_is_obj_array(rt)) && !cplan_builtin_overridden(c, "Array", name)) return 0;
   for (int i = 0; name && i < c->nscopes; i++)
     if (c->scopes[i].yields && c->scopes[i].name && sp_streq(c->scopes[i].name, name) && !comp_scope_is_prelude(c, i))
       return 1;
@@ -8433,7 +8438,7 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
        in its own C result, which stays the boxed Array: no return slot
        follows it there) */
     if (ms >= 0 && !c->scopes[ms].yields && c->scopes[ms].ret == TY_POLY_ARRAY && nt_kind(nt, v) == NK_CallNode &&
-        nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode && oa_program_yields_under(c, nt_str(nt, v, "name")))
+        nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode && oa_program_yields_under(c, v))
       return 0;
     return dn && ms >= 0 && !oa_entered_unseen(&c->scopes[ms]) &&
            oa_name_only_dropped_calls(c, par, named, dn, depth + 1, c->scopes[ms].class_id, c->scopes[ms].is_cmethod);

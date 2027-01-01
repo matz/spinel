@@ -1,0 +1,123 @@
+# A block argument that may be a Symbol made at run time, in a program whose
+# class method has the name of a builtin's method and takes another count of
+# arguments: the shared dispatch of such sends is no send of a sliced name.
+class Word
+  def initialize(s) = @s = s
+  def m0(*a) = "0#{@s}#{a.size}"
+  def m1(*a) = "1#{@s}#{a.size}"
+  def m2(*a) = "2#{@s}#{a.size}"
+  def m3(*a) = "3#{@s}#{a.size}"
+  def m4(*a) = "4#{@s}#{a.size}"
+  def m5(*a) = "5#{@s}#{a.size}"
+  def m6(*a) = "6#{@s}#{a.size}"
+  def m7(*a) = "7#{@s}#{a.size}"
+  def m8(*a) = "8#{@s}#{a.size}"
+  def m9(*a) = "9#{@s}#{a.size}"
+  def m10(*a) = "10#{@s}#{a.size}"
+  def m11(*a) = "11#{@s}#{a.size}"
+  def m12(*a) = "12#{@s}#{a.size}"
+  def m13(*a) = "13#{@s}#{a.size}"
+  def m14(*a) = "14#{@s}#{a.size}"
+  def m15(*a) = "15#{@s}#{a.size}"
+  def m16(*a) = "16#{@s}#{a.size}"
+  def m17(*a) = "17#{@s}#{a.size}"
+  def m18(*a) = "18#{@s}#{a.size}"
+  def m19(*a) = "19#{@s}#{a.size}"
+  def m20(*a) = "20#{@s}#{a.size}"
+  def m21(*a) = "21#{@s}#{a.size}"
+  def m22(*a) = "22#{@s}#{a.size}"
+  def m23(*a) = "23#{@s}#{a.size}"
+  def m24(*a) = "24#{@s}#{a.size}"
+  def m25(*a) = "25#{@s}#{a.size}"
+  def m26(*a) = "26#{@s}#{a.size}"
+  def m27(*a) = "27#{@s}#{a.size}"
+  def m28(*a) = "28#{@s}#{a.size}"
+  def m29(*a) = "29#{@s}#{a.size}"
+  def m30(*a) = "30#{@s}#{a.size}"
+  def m31(*a) = "31#{@s}#{a.size}"
+  def m32(*a) = "32#{@s}#{a.size}"
+  def m33(*a) = "33#{@s}#{a.size}"
+  def m34(*a) = "34#{@s}#{a.size}"
+  def m35(*a) = "35#{@s}#{a.size}"
+  def m36(*a) = "36#{@s}#{a.size}"
+  def m37(*a) = "37#{@s}#{a.size}"
+  def m38(*a) = "38#{@s}#{a.size}"
+  def m39(*a) = "39#{@s}#{a.size}"
+  def m40(*a) = "40#{@s}#{a.size}"
+  def m41(*a) = "41#{@s}#{a.size}"
+  def m42(*a) = "42#{@s}#{a.size}"
+  def m43(*a) = "43#{@s}#{a.size}"
+  def m44(*a) = "44#{@s}#{a.size}"
+  def m45(*a) = "45#{@s}#{a.size}"
+  def m46(*a) = "46#{@s}#{a.size}"
+  def m47(*a) = "47#{@s}#{a.size}"
+  def m48(*a) = "48#{@s}#{a.size}"
+  def m49(*a) = "49#{@s}#{a.size}"
+  def m50(*a) = "50#{@s}#{a.size}"
+  def m51(*a) = "51#{@s}#{a.size}"
+  def m52(*a) = "52#{@s}#{a.size}"
+  def m53(*a) = "53#{@s}#{a.size}"
+  def m54(*a) = "54#{@s}#{a.size}"
+  def m55(*a) = "55#{@s}#{a.size}"
+  def m56(*a) = "56#{@s}#{a.size}"
+  def m57(*a) = "57#{@s}#{a.size}"
+  def m58(*a) = "58#{@s}#{a.size}"
+  def m59(*a) = "59#{@s}#{a.size}"
+  def m60(*a) = "60#{@s}#{a.size}"
+  def m61(*a) = "61#{@s}#{a.size}"
+  def m62(*a) = "62#{@s}#{a.size}"
+  def m63(*a) = "63#{@s}#{a.size}"
+  def m64(*a) = "64#{@s}#{a.size}"
+  def m65(*a) = "65#{@s}#{a.size}"
+  def m66(*a) = "66#{@s}#{a.size}"
+  def m67(*a) = "67#{@s}#{a.size}"
+  def m68(*a) = "68#{@s}#{a.size}"
+  def m69(*a) = "69#{@s}#{a.size}"
+  def m70(*a) = "70#{@s}#{a.size}"
+  def m71(*a) = "71#{@s}#{a.size}"
+  def m72(*a) = "72#{@s}#{a.size}"
+  def m73(*a) = "73#{@s}#{a.size}"
+  def m74(*a) = "74#{@s}#{a.size}"
+  def m75(*a) = "75#{@s}#{a.size}"
+  def m76(*a) = "76#{@s}#{a.size}"
+  def m77(*a) = "77#{@s}#{a.size}"
+  def m78(*a) = "78#{@s}#{a.size}"
+  def m79(*a) = "79#{@s}#{a.size}"
+  def m80(*a) = "80#{@s}#{a.size}"
+  def m81(*a) = "81#{@s}#{a.size}"
+  def m82(*a) = "82#{@s}#{a.size}"
+  def m83(*a) = "83#{@s}#{a.size}"
+  def m84(*a) = "84#{@s}#{a.size}"
+  def m85(*a) = "85#{@s}#{a.size}"
+  def m86(*a) = "86#{@s}#{a.size}"
+  def m87(*a) = "87#{@s}#{a.size}"
+  def m88(*a) = "88#{@s}#{a.size}"
+  def m89(*a) = "89#{@s}#{a.size}"
+  def m90(*a) = "90#{@s}#{a.size}"
+  def m91(*a) = "91#{@s}#{a.size}"
+  def m92(*a) = "92#{@s}#{a.size}"
+  def m93(*a) = "93#{@s}#{a.size}"
+  def m94(*a) = "94#{@s}#{a.size}"
+  def m95(*a) = "95#{@s}#{a.size}"
+  def m96(*a) = "96#{@s}#{a.size}"
+  def m97(*a) = "97#{@s}#{a.size}"
+  def m98(*a) = "98#{@s}#{a.size}"
+  def m99(*a) = "99#{@s}#{a.size}"
+end
+class Tool
+  def self.first(a, b, c, d) = [a, b, c, d]
+end
+def run(x, &b) = b.call(x)
+def pass0(x, f) = run(x, &f)
+def pass1(x, f) = run(x, &f)
+def pass2(x, f) = run(x, &f)
+def all(x, f) = [pass0(x, f), pass1(x, f), pass2(x, f)]
+sym = "m#{ARGV.size + 1}".to_sym
+p all(Word.new('w'), sym), all(Word.new('w'), ->(x) { x.m3 })
+p Tool.first(1, 2, 3, 4)
+p [:first, :last, :sort, :map, :join, :split, :sub, :gsub, :include?, :fetch, :dig, :index, :count, :push].size
+begin
+  all(Word.new('w'), "n#{ARGV.size}".to_sym)
+rescue NoMethodError => e
+  puts e.message
+end

@@ -10,12 +10,6 @@ class Struct
     new(*object['v'])
   end
 
-  # Helper for JSON::Loader#__addition so `klass.new(*args)` is only compiled
-  # when json/add/struct is required.
-  def self.__json_create_for(path, object)
-    Object.const_get(path).new(*object['v'])
-  end
-
   # Methods <tt>Struct#as_json</tt> and +Struct.json_create+ may be used
   # to serialize and deserialize a \Struct object;
   # see Marshal[https://docs.ruby-lang.org/en/master/Marshal.html].

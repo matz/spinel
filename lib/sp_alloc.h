@@ -190,6 +190,7 @@ extern int sp_gc_disabled;             /* GC.disable: no collection but one the 
 int  sp_gc_set_disabled(int off);       /* GC.disable / GC.enable: was it disabled before? */
 void sp_stw_collect(void);   /* lib/sp_sched.c: stop-the-world collect (threaded) */
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_start(int full_mark);    /* GC.start(full_mark:): a full collection, or a minor one when 0 */
 void sp_gc_join_collection(void);   /* park for a collection another thread asked */
 
 /* SPINEL_ALLOC_REPORT counters (#1336): defined in sp_alloc.c. The `on` flag
@@ -527,8 +528,13 @@ static inline struct sp_String_s*sp_str_born_owner(const char*s){
 static inline int sp_str_ascii_name(const char *s) {
   if (!s) return 0;
   unsigned char mk = sp_str_marker_load(s);
-  struct sp_String_s *owner = mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
-    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
+  struct sp_String_s *owner = sp_str_fd_owner(s);
+  if (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) {
+    /* Retained bytes keep the tag, though a slot cannot adopt their handle. */
+    const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
+    owner = (struct sp_String_s *)SP_STR_BORN_LINK(h);
+    if (!owner || (const char *)(owner + 1) != (const char *)h) return 0;
+  }
   return owner && owner->ascii_name;
 }
 static inline int sp_str_high_bytes(const char *s) {

@@ -66,12 +66,9 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     SP_GC_ROOT_STR(host);
     sp_RbVal hint[4];
     for (int i = 0; i < 4; i++) hint[i] = i + 2 < argc ? argv[i + 2] : sp_box_nil();
-    /* a service name is looked up for the socket type asked for; the lookup can wait */
-    sp_int st = hint[1].tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(hint[1], 0);
-    sp_int port = 0;
-    if (argv[1].tag != SP_TAG_NIL) FX_UNLOCKED(port = sp_sock_port_arg_st(argv[1], st));
-    sp_PolyArray *list;
-    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
+    sp_RbVal node = host ? sp_box_str_new(host) : sp_box_nil();
+    sp_PolyArray *list;   /* the lookup can wait */
+    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(node, argv[1], hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
     *out = sp_box_poly_array(list);
     return 1;
   } else if (FX_IS("new") && argc >= 1 && argc <= 4) {
@@ -170,16 +167,16 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       }
       if (!host && (flags & sp_sock_const("AI_PASSIVE"))) {
         sp_int v6 = sp_sock_const("AF_INET6");
-        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(fam == v6 ? "::" : "0.0.0.0", port, fam, st, rl), SP_GC_ROOT(a));
+        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(fam == v6 ? "::" : "0.0.0.0", port, fam, st, 0, 0, rl), SP_GC_ROOT(a));
         if (fam == 0) {
           SP_GC_ROOT(a);
           sp_PolyArray *b;
-          FX_UNLOCKED_ROOT(b = sp_sock_getaddrinfo("::", port, v6, st, rl), SP_GC_ROOT(b));
+          FX_UNLOCKED_ROOT(b = sp_sock_getaddrinfo("::", port, v6, st, 0, 0, rl), SP_GC_ROOT(b));
           SP_GC_ROOT(b);
           for (sp_int i = 0; i < b->len; i++) sp_PolyArray_push(a, sp_PolyArray_get(b, i));
         }
       } else {
-        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st, rl), SP_GC_ROOT(a));
+        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st, 0, 0, rl), SP_GC_ROOT(a));
       }
       *out = sp_box_poly_array(a);
       return 1;
@@ -229,7 +226,8 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       sp_RbVal tv = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("connect_timeout")));
       sp_float secs = tv.tag == SP_TAG_NIL ? -SP_FLT(1.0) : fx_time_interval(tv, 0);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_timeout(host, port, secs), SP_GC_ROOT(f));
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_from(host, port, sp_box_nil(), sp_box_nil(),
+                                                    secs < 0 ? sp_box_nil() : sp_box_float(secs)), SP_GC_ROOT(f));
     } else {
       FX_UNLOCKED_ROOT(f = sp_sock_tcp_client(host, port), SP_GC_ROOT(f));
     }
@@ -257,7 +255,7 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     } else {
       sp_float secs = fx_time_interval(tv, 0);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_timeout(host, port, secs), SP_GC_ROOT(f));
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_from(host, port, sp_box_nil(), sp_box_nil(), sp_box_float(secs)), SP_GC_ROOT(f));
       f->mode = SPL("socket");   /* Socket.tcp returns a Socket, as in sp_sock_tcp_socket */
     }
   } else if (!strcmp(cn, "Socket") && FX_IS("unix") && argc == 1) {
@@ -387,7 +385,8 @@ static int fx_sock_core(sp_File *f, const char *name, int argc, sp_RbVal *argv, 
     const char *host = argc == 4 ? sp_poly_arg_str_chk(argv[2]) : NULL;
     SP_GC_ROOT_STR(host);
     sp_int port = argc == 4 ? sp_poly_arg_int_chk(argv[3]) : 0, n;
-    FX_UNLOCKED(n = sp_sock_send(f, msg, (sp_int)sp_str_byte_len(msg), flags, host, port));
+    if (argc == 4) FX_UNLOCKED(n = sp_sock_send_to(f, msg, (sp_int)sp_str_byte_len(msg), flags, host, port));
+    else FX_UNLOCKED(n = sp_sock_send(f, msg, (sp_int)sp_str_byte_len(msg), flags));
     *out = sp_box_int(n);
     return 1;
   }

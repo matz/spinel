@@ -101,7 +101,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
-               rb_path2class rb_str_append rb_str_buf_append
+               rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_to_symbol
                rb_range_values
                rb_ary_each].freeze
@@ -126,7 +126,7 @@ module CextRecord
   # reaches Ruby only through the extension's own calls, which are on the
   # lists.
   HOST_CLOSED_API = %w[
-    rb_absint_size rb_apply rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_absint_size rb_apply rb_array_const_ptr rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
     rb_ary_cat rb_hash_bulk_insert
     rb_any_to_s
     rb_absint_numwords
@@ -141,22 +141,26 @@ module CextRecord
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
     rb_check_typeddata rb_class2name rb_class_real rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_const_defined_at
     rb_const_set
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
     rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_each
+    rb_cloexec_dup rb_cloexec_fcntl_dupfd rb_cloexec_open rb_fd_fix_cloexec
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
+    rb_define_protected_method
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
-    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
+    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
+    rb_Float rb_big2dbl rb_float_value
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
@@ -168,14 +172,17 @@ module CextRecord
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
     rb_intern rb_intern2 rb_io_path rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_io_print
     rb_isalnum rb_isalpha rb_isdigit rb_islower rb_isupper rb_isxdigit
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
+    rb_long2int
     rb_make_backtrace
+    rb_name_error
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
-    rb_check_frozen rb_error_frozen_object rb_error_frozen
+    rb_check_frozen rb_error_frozen_object rb_error_frozen rb_io_taint_check
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
@@ -195,6 +202,7 @@ module CextRecord
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror
     rb_to_symbol
+    rb_thread_call_with_gvl
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
@@ -209,11 +217,12 @@ module CextRecord
     ruby_strtod
     ruby_malloc_size_overflow
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert sp_cext_convert_must
+    sp_cext_coderange_clean_p
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
     sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
-    sp_cext_struct_get sp_cext_to_str sp_st_murmur_finish sp_st_murmur_step
+    sp_cext_struct_get sp_cext_to_str sp_st_bucket sp_st_murmur_finish sp_st_murmur_step sp_st_rebuild
   ].freeze
   # Each hands back a value the closed host does not hold: a constant or a
   # class by a name (rb_const_get and rb_path2class are closed for a literal
@@ -223,8 +232,10 @@ module CextRecord
   # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
-    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_catch_obj rb_throw_obj
+    rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
+    rb_define_class_id
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
   HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
@@ -235,6 +246,17 @@ module CextRecord
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
   SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
+
+  OPERATOR_ID = /\A[-+*\/%<>!~^&|`]\z/
+
+  # The operator a C character literal spells, escaped or not, else nil.
+  def operator_id(token)
+    return unless token.start_with?("'")
+    char = c_string([%("#{token[1...-1]}")])
+    char if char.match?(OPERATOR_ID)
+  rescue Refusal
+    nil
+  end
 
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
@@ -273,6 +295,8 @@ module CextRecord
         end
         names << value
       when "rb_funcall", "rb_funcallv", "rb_block_call"
+        # A single-character operator ID can be written as a C character.
+        Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         a = args[2]
         # rb_funcallv with a count it computes (sqlite3's aggregator hands on
         # what SQLite gave it) is a spread send: the stub takes the arguments
@@ -298,7 +322,11 @@ module CextRecord
       when "rb_ary_each"
         names << "each"
         arities << 0
+      when "rb_Float"
+        names.concat(%w[respond_to? to_f])
+        arities.concat([0, 2])
       when "rb_apply"
+        Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true
       when "rb_iv_get", "rb_iv_set"
@@ -340,6 +368,7 @@ module CextRecord
     end
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
+      "operator_ids" => (true if tokens.any? { |token| operator_id(token) }),
       "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?),
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
   end
@@ -507,6 +536,22 @@ module CextRecord
     names
   end
 
+  def link_imports(compiler, dir, symbols, links)
+    probe = File.join(dir, "import-probe.c")
+    declarations = symbols.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
+    File.write(probe, declarations + "\nvoid (*volatile imports[])(void)={" + symbols.join(",") + "};\nint main(void){return imports[0]==0;}\n")
+    command(*compiler, probe, *links, "-o", File.join(dir, "import-probe"))
+  end
+
+  # A missing weak hook must keep its null address when Init runs.
+  def missing_weak?(compiler, dir, symbol, links)
+    link_imports(compiler, dir, [symbol], links)
+    false
+  rescue Refusal => error
+    raise unless error.message.include?(symbol)
+    true
+  end
+
   def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
     raise Refusal, "invalid extension name" unless name =~ /\A[A-Za-z_][A-Za-z_0-9]*\z/
     raise Refusal, "invalid Init symbol" unless init =~ /\AInit_[A-Za-z_0-9]+\z/
@@ -524,7 +569,7 @@ module CextRecord
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
       objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
-      paths = []; host_open = []
+      paths = []; host_open = []; operators = false
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -540,6 +585,8 @@ module CextRecord
           objects << obj
           next
         end
+        # mkmf compiles by local name. Keep __FILE__ the same in the scan and the retained object.
+        compile += ["-fmacro-prefix-map=#{File.dirname(source)}/="]
         preprocessed=command(*compile,"-E",source)
         tokens=preprocessed.scan(TOKEN)
         callable.concat(callable_symbols(tokens))
@@ -548,6 +595,7 @@ module CextRecord
         ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
+        operators ||= bridge["operator_ids"]
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
@@ -560,13 +608,20 @@ module CextRecord
       # nm's portable format on Darwin and GNU binutils, stripping Darwin's
       # single ABI underscore only (not the C identifier's own underscore).
       darwin = RUBY_PLATFORM.include?("darwin")
-      defined = []; undefined = []; own = []
+      defined = []; undefined = []; own = []; required = []
       [rec, *objects].each do |obj|
+        # Darwin's portable nm output labels weak imports U as well.
+        weak = []
+        if darwin && obj != rec && !libs.nil?
+          weak = command("nm", "-gm", obj).lines.map { |line| line.split.last if line.include?("(undefined) weak external ") }.compact
+        end
         command("nm", "-g", "-P", obj).lines.each do |line|
           sym, type, = line.split
           next unless sym && type
+          type = "w" if type == "U" && weak.include?(sym)
           sym = sym.delete_prefix("_") if darwin
           if type == "U" || type == "w" || type == "v"
+            required << sym if type == "U"
             undefined << sym unless obj == rec
           else
             defined << sym
@@ -576,16 +631,18 @@ module CextRecord
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - LIBC_HELPERS - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
-      imports=[]; links=[]; record_objects=objects
+      imports=[]; links=[]; weak_flags=[]; record_objects=objects
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
         invalid=unknown-callable
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
-        probe=File.join(dir,'import-probe.c')
-        probe_declarations=unknown.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
-        File.write(probe,probe_declarations+"\nvoid (*volatile imports[])(void)={"+unknown.join(',')+"};\nint main(void){return imports[0]==0;}\n")
-        command(*compiler,probe,*links,'-o',File.join(dir,'import-probe'))
+        missing = (unknown - required).select { |sym| missing_weak?(compiler, dir, sym, links) }
+        unknown -= missing
+        weak_flags = missing.map { |sym| "-Wl,-U,_#{sym}" } if darwin
+        link_imports(compiler, dir, unknown, links) unless unknown.empty?
+      end
+      unless unknown.empty?
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
@@ -606,7 +663,7 @@ module CextRecord
       # Match the program's archive link so an unrelated object defining main stays out.
       recorded = File.join(dir, "recorded.a")
       command("ar", "rcs", recorded, *record_objects)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), *weak_flags, "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -633,11 +690,17 @@ module CextRecord
         names << "each"
         arities << 0
       end
+      # An extension can register rb_io_print directly as a method.
+      if undefined.include?("rb_io_print")
+        names << "write"
+        arities << 1
+      end
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["link_flags"] = weak_flags unless weak_flags.empty?
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -647,6 +710,7 @@ module CextRecord
       end
       manifest["constructors"] = constructors.uniq.sort unless constructors.empty?
       manifest["computed_ids"] = true if computed_ids
+      manifest["operator_ids"] = true if operators
       manifest["spread_sends"] = true if spread_sends
       # (the Ruby API the extension calls: what its own objects leave undefined, not what the recorder defines)
       manifest["host"] = host_facts(undefined.uniq - own, paths, host_open, computed_ids, constructors)
@@ -740,6 +804,7 @@ module CextRecord
       literal = args.map { |a| a.is_a?(String) ? a.dump : a.inspect }.join(", ")
       lines << "__cext_#{d['kind']}(#{literal})"
     end
+    lines << "__cext_operator_ids()" if manifest["operator_ids"]
     manifest["literal_ids"].each { |id| lines << "__cext_literal_id(#{id.dump})" }
     manifest["funcall_arities"].each { |arity| lines << "__cext_funcall_arity(#{arity})" }
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }

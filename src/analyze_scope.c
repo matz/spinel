@@ -8358,6 +8358,16 @@ static int ox_write_traced(Compiler *c, int w, int rv) {
   nt_node_set_ref(nt, w, "value", was);
   return tr;
 }
+/* May a class get a method `extend` in a way that is no def in it: an alias, a define_method, a module's def? Those
+   are in no class's table yet. */
+static int ox_extend_given(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) if (lit_name_is(nt, nt_ref(nt, a, "new_name"), "extend")) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, call) if (dyn_def_binds_name(nt, call, "extend")) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_class_is_module(c, &c->classes[k]) && comp_method_in_class(c, k, "extend") >= 0) return 1;
+  return 0;
+}
 /* `x = C.new.extend(M)`, and `x.extend(M)` where M has a `self.extended`: the extend stands on the variable, as
    register_singleton_defs traces it to the object, and the hook's call behind it, where CRuby runs the hook:
    `x = C.new; x.extend(M); M.extended(x)`. A `C.new.extend(M)` in another place takes a hidden local:
@@ -8365,7 +8375,7 @@ static int ox_write_traced(Compiler *c, int w, int rv) {
 int desugar_object_extends(Compiler *c) {
   mtab_enter(c);   /* (construction, as register_singleton_defs, which follows) */
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, own = -1;   /* (own: the program may define an `extend`, asked once) */
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
     int rv = nt_name_is(nt, id, SYM_EXTEND) ? nt_ref(nt, id, "receiver") : -1, an = 0;
     if (rv < 0 || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "safe_nav", 0)) continue;
@@ -8373,7 +8383,7 @@ int desugar_object_extends(Compiler *c) {
     int hook = 0, mods = an > 0, ci = sg_new_class_ci(c, rv), fresh = ci >= 0;
     for (int a = 0; a < an && mods; a++) {
       int m = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? const_node_class_index(c, av[a]) : -1;
-      mods = m >= 0 && comp_class_is_module(c, &c->classes[m]);
+      mods = m >= 0 && comp_class_is_module(c, &c->classes[m]) && comp_cmethod_in_chain(c, m, "extend_object", NULL) < 0;
       hook |= mods && comp_cmethod_in_chain(c, m, "extended", NULL) >= 0;
     }
     if (!mods || (hook && an > 1)) continue;
@@ -8382,6 +8392,8 @@ int desugar_object_extends(Compiler *c) {
       if (!hook || sg_binding(c, id, rv, &bk, &rn, &owner) < 0 || sg_single_new_write(c, rn, bk, owner, id, &ci) < 0) continue;
     }
     if (ci < 0 || comp_method_in_chain(c, ci, "extend", NULL) >= 0) continue;
+    if (own < 0) own = ox_extend_given(c);
+    if (own) break;
     const int *up = nt_parents(nt);
     int base = nt->count, wr = -1, at = id, list = up[id], seq[5], n = 0, rd;
     if (fresh && list >= 0 && ox_read_type(nt_kind(nt, list)) && up[list] >= 0 &&
@@ -8390,7 +8402,7 @@ int desugar_object_extends(Compiler *c) {
       list = up[wr];
     }
     /* (behind the statement it is or whose write it is, else in parentheses in its place) */
-    int own = list >= 0 && nt_kind(nt, list) == NK_StatementsNode && (wr >= 0 || !fresh);
+    int in_list = list >= 0 && nt_kind(nt, list) == NK_StatementsNode && (wr >= 0 || !fresh);
     int mod = hook ? nt_clone_subtree(nt, av[0]) : -1;
     if (wr >= 0) {
       rd = nt_new_node(nt, ox_read_type(nt_kind(nt, wr)));
@@ -8408,7 +8420,7 @@ int desugar_object_extends(Compiler *c) {
     }
     else rd = rv;
     nt_node_set_ref(nt, id, "receiver", rd);
-    int call = own ? id : nt_new_node(nt, "ParenthesesNode");
+    int call = in_list ? id : nt_new_node(nt, "ParenthesesNode");
     seq[n++] = call;
     if (hook) {
       int h = nt_new_node(nt, "CallNode"), as = nt_new_node(nt, "ArgumentsNode"), x = nt_clone_subtree(nt, rd);
@@ -8421,7 +8433,7 @@ int desugar_object_extends(Compiler *c) {
       seq[n++] = h;
     }
     seq[n++] = nt_clone_subtree(nt, rd);
-    if (own) {
+    if (in_list) {
       int ln = 0, ix = 0;
       const int *b = nt_arr(nt, list, "body", &ln);
       while (ix < ln && b[ix] != at) ix++;
@@ -8659,6 +8671,8 @@ void register_singleton_defs(Compiler *c) {
             comp_cmethod_in_chain(c, const_node_class_index(c, args[j]), "extended", NULL) >= 0) {
           all_mods = 0; break;
         }
+        /* (`self.extend_object` decides whether the methods are added at all) */
+        if (comp_cmethod_in_chain(c, const_node_class_index(c, args[j]), "extend_object", NULL) >= 0) { all_mods = 0; break; }
       }
       if (!all_mods) continue;
       /* One link per module, in argument order, so `extend(A, B)` leaves B

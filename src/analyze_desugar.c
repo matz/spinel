@@ -16211,6 +16211,88 @@ int desugar_public_send_recv(Compiler *c) {
   return changed;
 }
 
+/* Does subtree n of a def's body read its self itself: self, an instance
+   variable or a super, outside a nested def or class body? */
+static int body_reads_own_self(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  switch (k) {
+  case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode:
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
+    return 1;
+  default: break;
+  }
+  if (k == NK_DefNode || nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
+    if (body_reads_own_self(nt, ch)) return 1;
+  return 0;
+}
+/* ...or does the def itself, in its body or a parameter's default? */
+int def_reads_own_self(const NodeTable *nt, int def) {
+  return def >= 0 && (body_reads_own_self(nt, nt_ref(nt, def, "body")) || body_reads_own_self(nt, nt_ref(nt, def, "parameters")));
+}
+
+/* The top-level def that call id, a send with a block (`o.send(:each_twice, 3) { }`), reaches on a receiver of any
+   class, as Object's private method: one that takes the block, where no class has a method of the name. -1 for none. */
+int send_block_top_def(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_ref(nt, id, "block") < 0 || nt_kind(nt, recv) == NK_SelfNode || !nt_send_blind(nt, id) ||
+      nt_safe_nav(nt, id) || cplan_builtin_call(c, id)) return -1;
+  const char *nm = nt_str(nt, id, "name");
+  int mi = nm ? call_target(c, id, -1, nm, CT_TOP, NULL) : -1;
+  if (mi < 0 || c->scopes[mi].is_cmethod || c->scopes[mi].class_id >= 0 || !(c->scopes[mi].yields || c->scopes[mi].blk_param)) return -1;
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_UNKNOWN || (ty_is_object(rt) && class_is_blank_slate(c, ty_object_class(rt)))) return -1;
+  /* (asked of any class, so that a receiver typed another class later stays right; a literal's and a `C.new`'s does not
+     change) */
+  NodeKind rk = nt_kind(nt, recv);
+  int fixed = rk == NK_ArrayNode || rk == NK_HashNode || nt_is_str_or_sym_kind(rk) || rk == NK_IntegerNode || rk == NK_FloatNode ||
+              (rk == NK_CallNode && ty_is_object(rt) && sp_streq(nt_str(nt, recv, "name"), "new") &&
+               nt_ref(nt, recv, "receiver") >= 0 && nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, recv, "receiver"))));
+  return send_blind_recv_owns(c, id, recv, rt, nm) || (!fixed && send_blind_recv_owns(c, id, recv, TY_POLY, nm)) ? -1 : mi;
+}
+/* Does a call of nm with no receiver, where call id is, run the top-level def mi: is self main, with no singleton method
+   of the name, or has no class a method of it? */
+static int bare_call_runs_top_def(Compiler *c, int id, int mi, const char *nm) {
+  const Scope *in = comp_scope_of(c, id);
+  int pk[1];
+  int main_self = in && in->class_id < 0 && c->node_cbody[id] < 0 && ie_class_of(c, id) < 0 && ie_poly_classes_at(c, id, pk, 1) == 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (s != mi && sc->name && sp_streq(sc->name, nm) && (sc->is_cmethod || sc->class_id >= 0) && !(main_self && sc->class_id >= 0)) return 0;
+  }
+  if (main_self) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (sp_streq(c->classes[k].alias_new[a], nm)) return 0;
+  return !comp_name_reader_any(c, nm);
+}
+static void fwd_move_call(Compiler *c, int id, int call, const char *kind);
+/* Such a send is the bare call after its receiver, `(o; each_twice(3) { })`, whose yields run the block. A def that reads
+   its self is left: its body has main's self alone, and emit_send_blind refuses the call as it does one with no block. */
+int desugar_send_block_top_def(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  if (g_infer_optimistic) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int mi = send_block_top_def(c, id);
+    if (mi < 0 || def_reads_own_self(nt, c->scopes[mi].def_node) || !bare_call_runs_top_def(c, id, mi, nt_str(nt, id, "name"))) continue;
+    int base = nt->count, recv = nt_ref(nt, id, "receiver"), call = nt_new_node(nt, "CallNode");
+    fwd_move_call(c, id, call, "ParenthesesNode");
+    nt_node_set_ref(nt, call, "receiver", -1);
+    int body[2] = { recv, call };
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+    comp_grow_node_arrays(c);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* n.step(to: X[, by: Y]) is the keyword form of n.step(X, Y) (by defaults to 1).
    The step passes read positional arguments, so a lone KeywordHashNode argument
    is otherwise mis-read as an integer limit (an int-from-pointer miscompile).
@@ -20880,6 +20962,17 @@ typedef struct {
   char **own; int nown;
   char **use; int nuse;
 } DsendSite;
+/* Does no method of the program's named cn take the send's arguments, so that the name needs no arm? A receiver that may
+   be a builtin value needs it where the builtin's method takes them: beside a top-level `def size(a)`,
+   `"abc".public_send(m)` is String's size. (Not a name of a class method's: dsend_cmethod_arity_hidden.) */
+static int dsend_arity_excludes_arm(Compiler *c, const DsendSite *st, const char *cn) {
+  if (!dsend_defined_arity_excludes(c, cn, st->nrest)) return 0;
+  int lo = 0, hi = -1;
+  if (st->recv < 0 || st->class_recv >= 0 || st->obj_recv >= 0 || !builtin_recv_arity_span(cn, &lo, &hi) ||
+      st->nrest < lo || (hi >= 0 && st->nrest > hi)) return 1;
+  TyKind rt = infer_type(c, st->recv);
+  return rt == TY_CLASS || ty_is_object(rt) || dsend_cmethod_named(c, st->id, cn);
+}
 
 /* Non-computed send: select candidates from spelled literals, narrow to local/
    method_missing literal sets when arity fits, and prioritize receiver answers
@@ -20918,7 +21011,7 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
       dsend_anh_free_keys(&held_names);
     }
     int fits = st->splat_src >= 0;
-    for (int k = 0; k < st->nown && !fits; k++) fits = !dsend_defined_arity_excludes(c, st->own[k], st->nrest);
+    for (int k = 0; k < st->nown && !fits; k++) fits = !dsend_arity_excludes_arm(c, st, st->own[k]);
     if (fits) { st->use = st->own; st->nuse = st->nown; }
     else { dsend_free_names(st->own, st->nown); st->own = NULL; st->nown = 0; }
   }
@@ -21401,7 +21494,7 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
   }
   else if (!record_ctor && st->splat_src < 0 && !st->rest_variadic && !st->builtin_recv && !st->sock_name &&
            !(st->obj_recv >= 0 && dsend_mixed_takes(c, id, st->obj_recv, cn, st->nrest)) &&
-           dsend_defined_arity_excludes(c, cn, st->nrest) &&
+           dsend_arity_excludes_arm(c, st, cn) &&
            !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, cn, st->nrest))) {
     dsend_note_arity_miss(amiss, cn);
     return 0;
@@ -34101,6 +34194,19 @@ static int ee_reopens_walk(Compiler *c, const NodeTable *nt, const char *name) {
   }
   return 0;
 }
+/* What a twin's each takes and hands on (`K.to_a(5)` walks `K.each(5)`): nothing, unless an each of the program's has
+   parameters; keywords only where one names some. */
+static const char *ee_each_params(const NodeTable *nt) {
+  const char *ps = "";
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int pn = nt_str_is(nt, d, "name", "each") && !nt_int(nt, d, "node_bi", 0) ? nt_ref(nt, d, "parameters") : -1, kn = 0;
+    if (pn < 0) continue;
+    nt_arr(nt, pn, "keywords", &kn);
+    if (kn > 0 || nt_ref(nt, pn, "keyword_rest") >= 0) return "(*a, **k)";
+    ps = "(*a)";
+  }
+  return ps;
+}
 int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
@@ -34391,6 +34497,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   /* then the twins, each the first statements of its class's first body:
      only where a call asks for one, as a class that never calls them need
      not define #each */
+  const char *each_params = ee_each_params(nt);
   for (int i = 0; i < nv; i++) {
     if (!v[i].in_set || !v[i].used) continue;
     char path[512];
@@ -34398,7 +34505,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     size_t pl = strlen(path);
     if (pl >= 2) path[pl - 2] = 0;   /* the key's trailing "::" */
     Buf text; memset(&text, 0, sizeof text);
-    buf_printf(&text, "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\n", twin, path);
+    buf_printf(&text, "class %s\n  include Enumerable\n  def each%s\n    %s.each%s { |*x| yield(*x) }\n  end\n", twin, each_params, path, each_params);
     for (int q = 0; q < NSELF; q++)
       if (self_wanted[q])
         buf_printf(&text, "  def %s(%s, &b)\n    return super unless b\n    r = super\n    r.equal?(self) ? %s : r\n  end\n", answers_self[q], self_params[q], path);
@@ -48581,10 +48688,22 @@ static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
 }
 int an_name_binder_free(Compiler *c, const char *name) { return value_block_name_free(c, name, NB_MM); }
 int an_name_maker_free(Compiler *c, const char *name, unsigned how) { return value_block_name_free(c, name, how); }
+/* Is every method named name of the program's a top-level def, private in Object at every call? No call on another
+   object than self runs one. */
+static int name_only_private_top_def(Compiler *c, const char *name) {
+  int any = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    if (!c->scopes[s].name || !sp_streq(c->scopes[s].name, name)) continue;
+    if (c->scopes[s].class_id >= 0 || c->scopes[s].is_cmethod) return 0;
+    any = 1;
+  }
+  return any && elab_main_always_private(c, name);
+}
 int desugar_value_form_drop_block(Compiler *c) {
   static const char *const names[] = { "count", "any?", "all?", "none?", "one?", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, nok[5] = { -1, -1, -1, -1, -1 }, nodef[5] = { -1, -1, -1, -1, -1 };
+  int changed = 0, top[5] = { -1, -1, -1, -1, -1 };
+  int nok[2][5] = { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } }, nodef[2][5] = { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } };
   int *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -48613,13 +48732,17 @@ int desugar_value_form_drop_block(Compiler *c) {
     int w = 0;
     while (names[w] && !sp_streq(names[w], nm)) w++;
     if (!names[w]) continue;
-    if (nok[w] < 0) nok[w] = value_block_name_free(c, nm, NB_MM);
+    if (top[w] < 0) top[w] = name_only_private_top_def(c, nm);
+    if (top[w] && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode) continue;
+    int past = top[w] && !nt_send_blind(nt, id);   /* (a send reaches the private def on any object) */
+    unsigned defs = past ? NB_NO_DEFS : 0;
+    if (nok[past][w] < 0) nok[past][w] = value_block_name_free(c, nm, NB_MM | defs);
     /* (a method_missing of the program's takes the block only from a class the receiver may be that misses
        the name: where none is one, a delegator's `target.__send__(m, *args, &block)` reaching count(v), the
        value form is the builtin's all the same, which counted by the nil block and answered 0) */
-    if (!nok[w]) {
-      if (nodef[w] < 0) nodef[w] = value_block_name_free(c, nm, 0);
-      if (!nodef[w] || !call_block_reaches_no_method_missing(c, id)) continue;
+    if (!nok[past][w]) {
+      if (nodef[past][w] < 0) nodef[past][w] = value_block_name_free(c, nm, defs);
+      if (!nodef[past][w] || !call_block_reaches_no_method_missing(c, id)) continue;
     }
     /* an Enumerator's any?(v) and its siblings have no value-form emitter:
        the call keeps its block, and the path it took before */

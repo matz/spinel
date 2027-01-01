@@ -481,6 +481,7 @@ char *sp_cext_string_ptr(VALUE);
 long sp_cext_string_len(VALUE);
 #define RSTRING_PTR(v) sp_cext_string_ptr(v)
 #define RSTRING_LEN(v) sp_cext_string_len(v)
+#define RSTRING_LENINT(v) rb_long2int(RSTRING_LEN(v))
 #define RSTRING_END(v) (RSTRING_PTR(v) + RSTRING_LEN(v))
 #define RSTRING_GETMEM(str, ptrvar, lenvar) \
     do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
@@ -635,6 +636,8 @@ VALUE rb_ary_includes(VALUE, VALUE);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)
+#define RARRAY_LENINT(v) rb_long2int(RARRAY_LEN(v))
+#define rb_array_len sp_cext_array_len
 #define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
 #define RARRAY_ASET(v,i,x) rb_ary_store((v),(i),(x))
 /* Read-only snapshot for the current C call. Take a fresh snapshot after mutation. */
@@ -643,7 +646,7 @@ const VALUE *rb_array_const_ptr(VALUE);
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-extern VALUE rb_eNotImpError, rb_eLoadError;
+extern VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
@@ -664,6 +667,7 @@ void rb_set_errinfo(VALUE);
 #endif
 void rb_memerror(void) SP_CEXT_NORETURN;
 void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
+void rb_name_error(ID, const char *, ...) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)
@@ -691,6 +695,12 @@ void rb_eof_error(void) SP_CEXT_NORETURN;
 void rb_loaderror(const char *, ...) SP_CEXT_NORETURN;
 void rb_bug(const char *, ...) SP_CEXT_NORETURN;
 void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
+
+static inline int rb_long2int(long number) {
+    if (number > INT_MAX) rb_raise(rb_eRangeError, "integer %ld too big to convert to 'int'", number);
+    if (number < INT_MIN) rb_raise(rb_eRangeError, "integer %ld too small to convert to 'int'", number);
+    return (int)number;
+}
 
 /* APIs requiring CRuby's layout or VM are deliberately diagnosed at the
  * call site. No dummy layout or unresolved linker symbol is supplied. */

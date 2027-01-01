@@ -24555,6 +24555,8 @@ static int call_yields_inside_lifted_body(Compiler *c, int id) {
      blk.nil?` is that callee, and campfire's `yield response` inside the
      block it is given raised LocalJumpError (#4438). */
   if (a_block_is_lifted(c, id)) return 1;
+  /* and for one its consumer keeps as a proc: a Hash's default, an at_exit or trap handler */
+  if (is_handler_proc_block(c, id)) return 1;
   /* and for a block the call also hands on as a proc beside its inline
      walk: a boxed receiver's `each { yield x }` that may hold a
      collector's or a generator's Enumerator (an_each_collector_arm) */
@@ -40186,6 +40188,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_enumerable_chain, ANPF_NONE),  /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
   FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self */
   FP_MUT(desugar_public_send_recv, ANPF_NONE),  /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
+  FP_MUT(desugar_send_block_top_def, ANPF_NONE),  /* o.send(:top, a) { } -> (o; top(a) { }) */
   FP_MUT(desugar_record_value_aliases, ANPF_NONE),
   FP_MUT(desugar_core_initialize_calls, ANPF_NONE),  /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
   FP_MUT(desugar_random_number_calls, ANPF_NONE),  /* Random.random_number(10) -> Random.rand(10) */
@@ -40424,6 +40427,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
          concretely, so this second stage widens only what really is open. */
       if (g_infer_optimistic) {
         g_infer_optimistic = 0; comp_touch_global();   /* (a mode inference reads) */
+        cmr_opt_turn(c, fp_opt);
         /* settled, and on the last round the cap allows: the second stage
            still has its round to run */
         if (iter + 1 == rc.cap) rc.cap++;

@@ -2758,6 +2758,7 @@ void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept throug
 int psb_no_hold(Compiler *c);    /* and whether each still holds */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
+void cmr_opt_turn(Compiler *c, int opt);
 void cmr_opt_drop_typed(Compiler *c);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);
@@ -2960,6 +2961,7 @@ int comp_lwrite_next(const Compiler *c, int w);
 /* Is node n a statement the next statement follows (through parentheses),
    so its value is dropped? (analyze_util.c, on vp_climb) */
 int comp_value_dropped(Compiler *c, int n);
+int comp_value_tested(Compiler *c, int n);   /* read for its truth alone */
 int comp_kind_first(Compiler *c, int kind);
 int comp_kind_next(const Compiler *c, int id);
 /* Does a bare-form gets or readline read ARGF's next line (compiler.c, bare_gets_scan)? kernel_self: the call's self
@@ -3006,6 +3008,8 @@ int    comp_cbody_call_mi(Compiler *c, int call_node, const char *name);
    constant's class method -- rather than through a top-level def? srt is
    recv's type. */
 int    send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name);
+int    send_block_top_def(Compiler *c, int id);   /* the top-level def a send with a block reaches, or -1 (analyze_desugar.c) */
+int    def_reads_own_self(const NodeTable *nt, int def);   /* (analyze_desugar.c) */
 /* What a dispatch of `name` over cid's subtree answers: r (the base method
    base_mi's answer) unified with the return of every other implementation a
    class in the subtree runs -- its chain's, so a module a subclass includes

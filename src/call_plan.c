@@ -11643,6 +11643,10 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (ver_face_raise(face) && own < 0 && ix >= 0 && c->ver_entries[ix].anyform) nface = VF_NONE, nix = ix;
     int runs = in && (comp_scope_may_run(c, (int)(in - c->scopes)) ||
                       (rcls >= 0 && ct_builtin_copy(c, in) && !is_builtin_reopen(c->classes[rcls].name)));
+    /* A send can first reach this body after entry demand. Its super
+       still needs the miss arm of a lone conditional definition. */
+    if (!runs && site && nc == 1 && chain.def && mi >= 0 &&
+        nt_pass_flag(c->nt, c->scopes[mi].def_node, NT_PF_COND_LONE)) runs = 1;
     /* A type probe for a presence test on a lone def needs no callable entry. */
     if (runs && nt_pass_flag(c->nt, id, NT_PF_RT_PROBE) && ver_plain_fallback(c, rcls, flags, name) >= 0) runs = 0;
     if (none && settled && runs && c->ver_built && !ml->survey &&

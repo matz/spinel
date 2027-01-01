@@ -1,0 +1,15 @@
+stopped
+go 3 here 1
+go 3 there 1
+{go: "goes", stop: "stops"}
+[:cmd_go, :cmd_stop, :run]
+"neg"
+"zero"
+"pos"
+[Checks, "h3"]
+[6, []]
+[15, [6, 7]]
+wrong number of arguments (given 0, expected 1)
+"plan"
+"pending"
+false

@@ -1,0 +1,15 @@
+printed
+:white
+[1, 2]
+[3, 4]
+:none
+:red
+2
+[:x, :y]
+Shade
+Shade
+3
+true
+false
+true
+#<struct Point x=0>

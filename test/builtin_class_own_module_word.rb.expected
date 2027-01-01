@@ -1,0 +1,18 @@
+[:alias, [:yy, :zz]]
+[:attr, [:q]]
+[:define, [:w]]
+[:undef, [:zz]]
+[:remove, [:zz]]
+[:private, [:zz]]
+[:attr, [:later]]
+false
+:none
+false
+false
+false
+false
+1
+[:alias, :yell, :shout]
+[:define, :twice]
+"AB!"
+"abab"

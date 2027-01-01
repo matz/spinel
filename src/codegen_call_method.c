@@ -5300,11 +5300,9 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
     emit_guarded_public_capture(c, id, bsym, -1, st->tbr, b);
     emit_boxed_public_capture_closed(c, id, bsym, st->tbr, b);
     /* (the test of the name a boxed receiver takes: the wrapper took the receiver boxed when it was made, so a
-       receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
-       too, as the wrapper's plan says it may lack the name) */
-    if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
-      emit_capture_guard(c, id, mi, bsym, st->tbr, b);
+       receiver narrowed since is tested too, an instance of an anonymous class a local holds or the Integer of a
+       method's copy for that type, as the wrapper's plan says it may lack the name) */
+    if (bsym) emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);
     buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
@@ -6949,9 +6947,9 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 /* See codegen_internal.h. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b) {
   int nl = cplan_send_split_owners(c, recv, name, NULL, 0), n = 0;
-  const char **owners = nl ? sp_xmalloc(sizeof *owners * (size_t)nl) : NULL;
-  if (nl && !owners) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  if (nl) cplan_send_split_owners(c, recv, name, owners, nl);
+  if (!nl) return 0;
+  const char **owners = sp_xmalloc(sizeof *owners * (size_t)nl);
+  cplan_send_split_owners(c, recv, name, owners, nl);
   /* No class of the program is on the list: a program object is none of
      them and passes no test. No class whose boxed value carries a tag of its
      own (an Integer, a String) is: a value of a tag is none of them. Either
@@ -6971,7 +6969,7 @@ int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int n
   for (int i = 0; i < nl; i++) {
     int s = builtin_core_class_slot(owners[i]), bid = builtin_class_id(owners[i]);
     if (no_class_values && (s == CORE_MODULE || s == CORE_CLASS)) continue;
-    if (b && !n) {
+    if (!n) {
       ti = ++g_tmp; ts = ++g_tmp;
       if (!ntag || !nprog) buf_puts(b, "(");
       if (!ntag) buf_printf(b, "_t%d.tag == SP_TAG_OBJ && ", tv);
@@ -6979,13 +6977,13 @@ int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int n
       else if (!nprog) buf_printf(b, "!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) && ", tv, tv);
       buf_printf(b, "({ int _t%d; const char *_t%d = sp_poly_class_name_id(_t%d, &_t%d); (void)_t%d; (0", ti, ts, tv, ti, ts);
     }
-    if (b && bid) buf_printf(b, " || _t%d == %d", ti, bid);
-    else if (b) buf_printf(&names, "%s\"%s\"", names.p ? ", " : "", owners[i]);
+    if (bid) buf_printf(b, " || _t%d == %d", ti, bid);
+    else buf_printf(&names, "%s\"%s\"", names.p ? ", " : "", owners[i]);
     n++;
   }
   free(owners);
-  if (b && names.p) buf_printf(b, " || sp_str_in_list(_t%d, (const char *const[]){%s, NULL})", ts, names.p);
-  if (b && n) buf_puts(b, !ntag || !nprog ? "); }))" : "); })");
+  if (names.p) buf_printf(b, " || sp_str_in_list(_t%d, (const char *const[]){%s, NULL})", ts, names.p);
+  if (n) buf_puts(b, !ntag || !nprog ? "); }))" : "); })");
   free(names.p);
   return n;
 }
@@ -7004,6 +7002,7 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
     const CallPlan plan = cplan_user(c, id);
     if ((plan.via == UC_SEND_BLIND && plan.mi >= 0 && c->scopes[plan.mi].class_id < 0) || plan.send_fallback >= 0)
       refuse_top_def_on_other_self(c, id, nt_str(c->nt, id, "name"));
+    else if (plan.mi < 0 && send_block_top_def(c, id) >= 0) refuse_top_def_on_other_self(c, id, nt_str(c->nt, id, "name"));
     if (plan.via == UC_SEND_BLIND) { emit_method_call(c, id, b); return 1; }
     int smi = plan.send_fallback;
     if (smi >= 0) {

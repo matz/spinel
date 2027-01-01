@@ -1,0 +1,15 @@
+true
+false
+"quiet\n"
+:none
+true
+true
+true
+true
+"secret"
+"secret\r\nPassword: \r\n"
+true
+"x"
+Errno::ENOTTY
+Errno::ENOTTY
+Errno::ENOTTY

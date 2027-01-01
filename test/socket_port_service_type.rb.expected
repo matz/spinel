@@ -1,0 +1,8 @@
+TCPSocket: Socket::ResolutionError
+with a timeout: Socket::ResolutionError
+the local port: Socket::ResolutionError
+TCPServer: Socket::ResolutionError
+-1: Socket::ResolutionError
+-2147483647: Socket::ResolutionError
+-2147483648: Socket::ResolutionError
+a Rational timeout: true

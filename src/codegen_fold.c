@@ -273,7 +273,6 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
     return;
   }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  emit_callee_name(c, mi, name);
   /* a top-level alias resolves to the target's scope: emit ITS symbol, since
      the alias has no function of its own (#3730) */
   if (m) {
@@ -314,6 +313,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
       buf_puts(b, "NULL");
     }
   }
+  emit_callee_name(c, mi, name);
   buf_puts(b, ")");
 }
 
@@ -9362,6 +9362,7 @@ int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
    hash was keywords, not a positional argument, and handing it to a poly or
    hash-typed positional binds it a second time (#3525). One function because
    the options-hash collapse is written in two call paths. */
+static KwhRole kw_role(Compiler *c, const Scope *m, int kwh, int declares);
 static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh) {
   if (kwh < 0 || !m) return 0;
   /* What the hash is, is the plan's (kw_plan): keywords for a callee that
@@ -9370,9 +9371,8 @@ static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh) {
      takes a `**h` with no key to match by name, which bound `f(1, **h)`
      against `def f(a, b = 5, k: 1)` to b as well -- and nothing a `**nil`
      callee binds: holding a key the call is refused. */
-  KwPlan P;
-  kw_plan(c, m, kwh, &P);
-  return P.role == KWH_KEYWORDS || P.role == KWH_REFUSED;
+  KwhRole role = kw_role(c, m, kwh, callee_declares_kwargs(c, m));
+  return role == KWH_KEYWORDS || role == KWH_REFUSED;
 }
 
 /* Pack argv[from..pos_argc) into a rest Array, with `kwh` (an unconsumed
@@ -10413,12 +10413,17 @@ int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root) {
 }
 
 /* See codegen_internal.h. */
-int hold_and_bind_pre(Compiler *c, int node, int root) {
-  Repr r = repr_of(c, node);
+HeldOperand hold_for_binding_pre(Compiler *c, int node, Repr r, int root) {
   int t = hold_operand_pre_repr(c, node, r, ++g_tmp, root);
-  TyKind ty = r.as_ty;
-  ran_first_bind_o(node, t, repr_storage_is_handle(ty) ? t : -1, r.kind == RK_OPT && oint_kind(ty));
-  return t;
+  return (HeldOperand){ t, repr_storage_is_handle(r.as_ty) ? t : -1, r.kind == RK_OPT && oint_kind(r.as_ty) };
+}
+int bind_held_operand(int node, HeldOperand held) {
+  return ran_first_bind_o(node, held.temp, held.handle, held.optional);
+}
+int hold_and_bind_pre(Compiler *c, int node, int root) {
+  HeldOperand held = hold_for_binding_pre(c, node, repr_of(c, node), root);
+  bind_held_operand(node, held);
+  return held.temp;
 }
 
 /* The walk of read_rebound_by and read_code_rebound_by. `bound`: a node
@@ -11626,17 +11631,13 @@ void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, 
   if (plv && oint_kind(pt) && slot_is_oint(plv)) buf_printf(g_pre, "%s%s", vol ? "volatile " : "", oint_ctype(pt));
   else emit_local_repr_ctype(c, pr, vol, g_pre);
   buf_printf(g_pre, " lv_%s = %s;\n", uniq, val ? val : default_value_from_compiler(c, pt));
-  if (needs_root(pt)) {
+  /* A later default can collect while this binding is the only
+     owner of a reference, including a field of a by-value argument. */
+  if (ty_gc_holds_refs(c, pt)) {
     char vn[64]; snprintf(vn, sizeof vn, "lv_%s", uniq);
     emit_indent(g_pre, g_indent);
-    emit_gc_root_var_h(c, pt, pt_h, vn, g_pre);
+    emit_gc_root_var_refs_h(c, pt, pt_h, vn, g_pre);
     buf_puts(g_pre, "\n");
-  }
-  /* A String Range is a by-value pair of Strings. A later argument or
-     default can collect while this named copy is their only root. */
-  else if (pt == TY_STR_RANGE) {
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "SP_GC_ROOT_SRANGE(lv_%s);\n", uniq);
   }
   emit_pd_cell_alias(c, plv, uniq);
   /* Register the rename AFTER emitting temp i so param i+1's default reads
@@ -11653,7 +11654,7 @@ void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, 
    the call passes the alias, which takes the cell's value. names[i] is
    parameter i's bound name. */
 void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]) {
-  for (int i = 0; i < m->nparams && i < 64; i++) {
+  for (int i = 0; i < m->nparams; i++) {
     LocalVar *cp = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
     if (!cp || !cp->is_cell) continue;
     for (int j = i + 1; j < m->nparams; j++)
@@ -11848,6 +11849,12 @@ static void kw_plan_clear(KwPlan *P, int kwh) {
   P->missing[0] = P->unknown[0] = P->first_sym[0] = '\0';
   P->args_first = 0;
 }
+/* What the keyword hash kwh is to callee m (KwPlan.role), which declares keywords or not, whatever keys it holds */
+static KwhRole kw_role(Compiler *c, const Scope *m, int kwh, int declares) {
+  if (kwh < 0) return KWH_NONE;
+  if (scope_refuses_keywords(c, m)) return KWH_REFUSED;
+  return declares || m->kwrest_idx >= 0 ? KWH_KEYWORDS : KWH_POSITIONAL;
+}
 void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
   const NodeTable *nt = c->nt;
   kw_plan_clear(P, kwh);
@@ -11876,13 +11883,8 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
      source order, and the check reads what they left (emit_ds_kwarg_check
      ran ahead of the positionals and the literal values after the `**`) */
   if (P->spread && declares) P->args_first = 1;
-  if (kwh < 0) P->role = KWH_NONE;
-  else if (scope_refuses_keywords(c, m)) P->role = KWH_REFUSED;
-  else if (declares || m->kwrest_idx >= 0) P->role = KWH_KEYWORDS;
-  else {
-    P->role = KWH_POSITIONAL;
-    P->count = P->literal ? KWC_ONE : KWC_NONEMPTY;
-  }
+  P->role = kw_role(c, m, kwh, declares);
+  if (P->role == KWH_POSITIONAL) P->count = P->literal ? KWC_ONE : KWC_NONEMPTY;
   if (!declares) return;
   int kn = 0; const int *kws = nt_arr(nt, pn, "keywords", &kn);
   /* a `**` or a computed key may name any keyword: which are missing is
@@ -13492,41 +13494,6 @@ int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L) {
   return effect && (filled >= 2 || L->kw.spread);
 }
 
-/* Is a keyword's key or value one CRuby 4.0 reads without copying the
-   call's splat first: a literal or a plain read, or an Array of them? */
-static int kw_value_plain(const NodeTable *nt, int x) {
-  switch (nt_kind(nt, x)) {
-    case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
-    case NK_StringNode: case NK_SymbolNode: case NK_RegularExpressionNode: case NK_LambdaNode:
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode:
-    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
-    case NK_ClassVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
-    case NK_NumberedReferenceReadNode: case NK_BackReferenceReadNode:
-      return 1;
-    case NK_ArrayNode: {
-      int n = 0; const int *el = nt_arr(nt, x, "elements", &n);
-      for (int i = 0; i < n; i++) if (!kw_value_plain(nt, el[i])) return 0;
-      return 1;
-    }
-    default: return 0;
-  }
-}
-
-/* Does a call of argv read its splat after the positionals that follow it: keywords, one splat, and no keyword more
-   than a plain read, as CRuby takes such a splat's elements (`m(*b, b.pop, k: 5)` spreads what the pop left)? */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh) {
-  const NodeTable *nt = c->nt;
-  if (kwh < 0) return 0;
-  int nsplat = 0, kn = 0;
-  for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
-  const int *el = nt_arr(nt, kwh, "elements", &kn);
-  for (int j = 0; j < kn; j++) {
-    int key = kw_operand_key(nt, el[j]), v = nt_ref(nt, el[j], "value");
-    if ((key >= 0 && !kw_value_plain(nt, key)) || (v >= 0 && !kw_value_plain(nt, v))) return 0;
-  }
-  return nsplat == 1;
-}
-
 /* The operands of a call with keywords, ahead of the defaults it fills. A
    spread is copied only where a later operand or such a default runs code
    that may change its source. CRuby takes the elements of the one splat
@@ -13664,7 +13631,8 @@ static void emit_args_ordered_defaults(Compiler *c, Scope *m, const ArgLayout *L
   const NodeTable *nt = c->nt;
   int uid = ++g_tmp;
   int ren_base = g_ren.n;
-  char tmpnames[ORDERED_BIND_MAX][64];
+  /* Alias handoff also orders calls wider than ORDERED_BIND_MAX. */
+  char (*tmpnames)[64] = sp_xcalloc((size_t)m->nparams, sizeof *tmpnames);
   for (int i = 0; i < m->nparams; i++) {
     int is_rest = L->from[i] == ARG_REST, is_kwrest = i == m->kwrest_idx;
     int from_gather = L->from[i] == ARG_GATHERED || L->from[i] == ARG_ELEM;
@@ -13698,6 +13666,7 @@ static void emit_args_ordered_defaults(Compiler *c, Scope *m, const ArgLayout *L
     buf_puts(out, i == 0 ? lead : ", ");
     buf_puts(out, tmpnames[i]);
   }
+  free(tmpnames);
 }
 
 /* Does plain positional argument `arg` (of type `at`) allocate a fresh
@@ -13914,7 +13883,11 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
   emit_strict_args(c, callee_idx, argv, pos_argc, kwh, &L);
 
   int kw_merged = kwh_merged(c, m, kwh);
-  int ordered = m->nparams <= ORDERED_BIND_MAX && call_defaults_ordered(c, m, &L);
+  /* A supplied argument or a default can consume a pending alias.
+     Finish binding both before the handoff, even in a wide arm. */
+  int takes_name = m->nparams && cplan_callee(c, callee_idx).takes_name;
+  int ordered = takes_name ||
+                (m->nparams <= ORDERED_BIND_MAX && call_defaults_ordered(c, m, &L));
   if (ordered && kwh >= 0) {
     emit_operands_before_defaults(c, m, &L, argv, pos_argc, kwh);
   }
@@ -13930,7 +13903,8 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
   /* the keywords a `**` brings, judged once the count has been */
   emit_ds_kwarg_check(c, m, kwh, ds_hash_tmp, ds_hash_type);
 
-  if (ordered && (splat_idx < 0 || splat_tmp >= 0)) {
+  /* Even an unexpanded splat must finish before the alias handoff. */
+  if (ordered && (takes_name || splat_idx < 0 || splat_tmp >= 0)) {
     emit_args_ordered_defaults(c, m, &L, argv, argsNode, kwh, kw_merged,
                                ds_hash_tmp, ds_hash_type, L.gather, splat_tmp, splat_at, lead, out);
     view_unbind(argov_saved);
@@ -13957,7 +13931,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
 /* from_o: the temp is the oint of `from` (the base method's parameter holds
    its nil); an arm's parameter that holds none takes the value, nil
    raising, and one that does takes a plain temp lifted */
-static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind from, int from_h, int from_o, Buf *b) {
+static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind from, int from_h, int from_o, Buf *setup, Buf *call) {
   char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp_id);
   TyKind pt = TY_POLY;
   int pt_h = 0, pto = 0;
@@ -13969,7 +13943,19 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
     }
     pto = pl && oint_kind(pt) && slot_is_oint(pl);
   }
-  buf_puts(b, ", ");
+  buf_puts(call, ", ");
+  /* The shared argument is held already. A conversion specific to
+     this arm can still allocate or raise. Finish it before publishing
+     an alias, keeping the converted value alive across later ones. */
+  int hold = setup && (pt != from || pto != from_o || pt_h != from_h);
+  Buf *b = hold ? setup : call;
+  int tmp = 0;
+  if (hold) {
+    tmp = ++g_tmp;
+    if (pto) buf_puts(b, oint_ctype(pt));
+    else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), b);
+    buf_printf(b, " _t%d = ", tmp);
+  }
   if (from_o && pt == TY_POLY) buf_printf(b, "%s(%s)", from == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", tn);
   else if (from_o && pt == from && !pto) buf_printf(b, "%s(%s)", oint_arg(pt), tn);
   else if (!from_o && pt == from && pto) buf_printf(b, "%s(%s)", oint_of(pt), tn);
@@ -13980,6 +13966,11 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
   else if (from == TY_STRING && pt == TY_STRING)
     buf_printf(b, "%s%s%s", str_face_conv_open(from_h, pt_h), tn, str_face_conv_close(from_h, pt_h));
   else buf_puts(b, tn);
+  if (hold) {
+    buf_puts(b, "; ");
+    if (ty_gc_holds_refs(c, pt)) emit_gc_root_tmp_refs_h(c, pt, pt_h, tmp, b);
+    buf_printf(call, "_t%d", tmp);
+  }
 }
 
 /* The scope a dispatch arm calls for `kmi`: the method itself when it has a
@@ -14157,7 +14148,14 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
   }
   buf_puts(call, ")");
 }
-static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *selfptr,
+/* Only the selected method can consume an alias. Emit the handoff in
+   that arm, after any argument setup that could call or raise. */
+static void emit_arm_callee_name(Compiler *c, int kmi, const char *name, Buf *b) {
+  CgPre saved = cg_pre_enter(b, 0);
+  emit_callee_name(c, kmi, name);
+  cg_pre_leave(saved);
+}
+static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *name, const char *selfptr,
                                    int argsNode, int blk_tmp, const char *blk_text, Repr slot, int rtmp, Buf *b) {
   Scope *s = &c->scopes[kmi];
   Buf apre = {0}, call = {0};
@@ -14165,6 +14163,7 @@ static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *sel
   buf_puts(b, "{ ");
   if (blk_text && arm_takes_blk(s)) buf_puts(b, blk_text);
   if (apre.p) buf_puts(b, apre.p);
+  emit_arm_callee_name(c, kmi, name, b);
   emit_disp_arm_assign(c, s, call.p, slot, rtmp, b);
   buf_puts(b, "break; }");
   free(apre.p); free(call.p);
@@ -14458,7 +14457,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
       buf_printf(ab, " case %d: ", k);
       /* (a class that has Object's method itself, `class A < Object`, takes the root's arm) */
       int ar = ml.def_class >= 0 && ml.def_class == comp_core_class(c, CORE_OBJECT) && cid != ml.def_class ? view_push_root_arm(cid) : -1;
-      emit_dispatch_arm_call(c, ml.def_class, kmi, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, ab);
+      emit_dispatch_arm_call(c, ml.def_class, kmi, name, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, ab);
       if (ar >= 0) view_pop(c, ar);
     }
     /* (no cold switch where no class is left for it) */
@@ -14483,11 +14482,11 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   else if (root) {
     nd_callee(c, g_nd.call_id, dmi, c->scopes[dmi].class_id, 1);
     int vr = view_push_root_arm(cid);
-    emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, b);
+    emit_dispatch_arm_call(c, defcls, dmi, name, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, b);
     view_pop(c, vr);
   }
   else if (dmi >= 0)
-    emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, b);
+    emit_dispatch_arm_call(c, defcls, dmi, name, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, b);
   else
     emit_dispatch_miss_default(c, cid, miss_id, name, selfptr, argsNode, NULL, 0, rtmp, slot, b);
   if (cold) buf_puts(b, " }");
@@ -14544,7 +14543,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
     }
     nd_callee(c, g_nd.call_id, kmi0, kd, 1);
     buf_printf(b, " case %d: ", k);
-    emit_dispatch_arm_call(c, kd, dispatch_arm_scope(c, kmi0), selfptr, argsNode, blk_tmp, NULL,
+    emit_dispatch_arm_call(c, kd, dispatch_arm_scope(c, kmi0), name, selfptr, argsNode, blk_tmp, NULL,
                            slot, rtmp, b);
   }
   free(arms.arm);
@@ -14681,9 +14680,7 @@ int read_unbound_by_call(Compiler *c, int node, int call) {
 }
 
 static int reopen_takes_boxed_self(Compiler *c, int cid) {
-  const char *cn = cid >= 0 ? c->classes[cid].c_name : NULL;
-  return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Array") ||
-                sp_streq(cn, "Hash") || sp_streq(cn, "Numeric"));
+  return repr_self_kind_for(c, cid, -1) == SA_SELF_BOXED;
 }
 /* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->")? */
 int self_is_vptr(Compiler *c, int cid, const char *selfptr) {
@@ -14796,14 +14793,19 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
        loops in codegen_call.c (issue #1583). */
     if (!scope_has_callable_symbol(c, kmi)) continue;
     nd_callee(c, g_nd.call_id, kmi, ml.def_class, 1);
-    Buf _ac; memset(&_ac, 0, sizeof _ac);
-    buf_printf(&_ac, "%s(", mc_method(c, &c->scopes[kmi]));
-    emit_arm_self(c, arm_self_class(c, ml.def_class, kmi), selfptr, &_ac);
-    for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
-    buf_puts(&_ac, ")");
     *at = arm_text_next(*at, nat, cat, k);
     Buf *ab = &(*at)[*nat - 1].t;
     buf_printf(ab, " case %d: { ", k);
+    Buf setup = {0};
+    int alias = np && cplan_callee_name(c, kmi, name) != NULL;
+    Buf _ac; memset(&_ac, 0, sizeof _ac);
+    buf_printf(&_ac, "%s(", mc_method(c, &c->scopes[kmi]));
+    emit_arm_self(c, arm_self_class(c, ml.def_class, kmi), selfptr, &_ac);
+    for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], alias ? &setup : NULL, &_ac);
+    buf_puts(&_ac, ")");
+    if (setup.len) buf_printf(ab, "SP_GC_SAVE(); %s", setup.p);
+    free(setup.p);
+    emit_arm_callee_name(c, kmi, name, ab);
     emit_disp_arm_assign(c, &c->scopes[kmi], _ac.p, slot, rtmp, ab);
     buf_puts(ab, "break; }");
     free(_ac.p);
@@ -14841,6 +14843,7 @@ static void disp_uniform_default(Compiler *c, int cid, int miss_id, const char *
   for (int a = 0; a < np; a++) buf_printf(&_dc, ", _t%d", atmp[a]);
   buf_puts(&_dc, ")");
   buf_puts(b, " default: { ");
+  emit_arm_callee_name(c, (int)(m - c->scopes), name, b);
   emit_disp_arm_assign(c, m, _dc.p, slot, rtmp, b);
   buf_puts(b, "break; }");
   free(_dc.p);
@@ -15213,7 +15216,7 @@ static int disp_delegated_oint(Compiler *c, int cid, const char *name, int is_vi
   return 0;
 }
 
-static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls, const char *selfptr,
+static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, const char *name, int defcls, const char *selfptr,
                              int blk_node, int blk_tmp, int needs_blk_arg, int result_id,
                              TyKind ret, int ret_is_void, Repr slot, const DispArgs *da, Buf *b) {
   int pf_d = m && m->yields ? scope_proc_form_of(c, mi) : -1;
@@ -15244,11 +15247,13 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
   } else {
     buf_printf(b, "%s((sp_%s *)%s", mc_method(c, callee), arm_self_cname(c, defcls), selfptr);
   }
+  Buf *setup = cplan_callee_name(c, mi, name) ? g_pre : NULL;
   for (int k = 0; k < da->np; k++) {
-    if (pf_d >= 0) emit_arm_arg(c, callee, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], da->atmp_o[k], b);
-    else if (m && da->atmp_o[k] && da->atmp_ty[k] != TY_POLY) emit_arm_arg(c, m, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], 1, b);
+    if (pf_d >= 0) emit_arm_arg(c, callee, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], da->atmp_o[k], setup, b);
+    else if (m && da->atmp_o[k] && da->atmp_ty[k] != TY_POLY) emit_arm_arg(c, m, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], 1, setup, b);
     else buf_printf(b, ", _t%d", da->atmp[k]);
   }
+  emit_callee_name(c, mi, name);
   if (pf_d >= 0 || needs_blk_arg) {
     if (blk_tmp >= 0) buf_printf(b, ", _t%d", blk_tmp);
     else buf_puts(b, ", NULL");
@@ -15374,13 +15379,12 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         unsupported_feature(c, g_nd.call_id, msg.p);
       }
     }
-  emit_callee_name(c, mi, name);
   int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd.call_id, cid, name, m != NULL && !root_m);
   int virtual = form >= CP_SWITCH;
   TyKind ret = m ? m->ret : TY_UNKNOWN;
   const char *call_name = g_nd.call_id >= 0 ? nt_str(nt, g_nd.call_id, "name") : NULL;
   int result_id = call_name && sp_streq(call_name, name) ? g_nd.call_id : -1;
-  if (virtual || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
+  if (virtual || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, g_nd.call_id);   /* (by the id the arms are found with) */
   /* (a root method that yields runs in its proc form without a block too) */
   if (m && m->yields && (blk_node >= 0 || root_m) && result_id >= 0 &&
       nt_ref(nt, result_id, "block") == blk_node && scope_proc_form_of(c, mi) >= 0) {
@@ -15397,7 +15401,9 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   nd_stamp(g_nd.call_id, virtual ? ND_SWITCH : ND_DIRECT);
   if (!virtual && m) nd_callee(c, g_nd.call_id, mi, defcls, 0);
   Repr slot = repr_dispatch_slot(c, virtual ? result_id : -1, ret, repr_storage_is_handle(ret));
-  if (result_id < 0 && is_eqeq_name(name) &&
+  /* A direct to_ary also boxes the selected method's return. Keep
+     a nullable Integer in that slot through a no-block proc form. */
+  if (result_id < 0 && (is_eqeq_name(name) || (!virtual && is_to_ary_name(name))) &&
       disp_delegated_oint(c, cid, name, virtual, m, ret, g_nd.call_id)) {
     slot.kind = RK_OPT;
     slot.opt_producer = 1;
@@ -15421,10 +15427,12 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   disp_eval_args(c, cid, pm, selfptr, argsNode, argv, argc, judged_d, argov_saved_d, &da);
   int needs_blk_arg = m && m->blk_param && m->blk_param[0] && !m->yields;
   int blk_tmp = needs_blk_arg ? disp_hoist_blk_proc(c, &blk_node) : -1;
-  if (!virtual)
-    disp_emit_direct(c, cid, m, mi, defcls, selfptr, blk_node, blk_tmp, needs_blk_arg,
+  /* Only hand off the alias after argument setup. An arity error
+     or a raising default never enters the method to consume it. */
+  if (!virtual) {
+    disp_emit_direct(c, cid, m, mi, name, defcls, selfptr, blk_node, blk_tmp, needs_blk_arg,
                      result_id, ret, ret_is_void, slot, &da, b);
-  else
+  } else
     disp_emit_virtual_switch(c, cid, miss_id, name, m, defcls, selfptr, &da, slot, b);
   disp_args_free(&da);
 }
@@ -15456,9 +15464,7 @@ TyKind disp_delegated_ret(Compiler *c, int id, int recv, int cid, const char *na
                !(defcls >= 0 && defcls != m->class_id);
   int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, id, cid, name, m != NULL && !root_m);
   TyKind ret = m ? repr_method_ret_ty(m) : TY_UNKNOWN;
-  const char *call_name = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
-  int result_id = call_name && sp_streq(call_name, name) ? id : -1;
-  if (form >= CP_SWITCH || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
+  if (form >= CP_SWITCH || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, id);
   if (oint_out) *oint_out = disp_delegated_oint(c, cid, name, form >= CP_SWITCH, m, ret, id);
   if (cv >= 0) view_pop(c, cv);
   g_plan_check = sv_pc;
@@ -15472,7 +15478,6 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  emit_callee_name(c, mi, name);
   if (m) nd_callee(c, id, mi, -1, 0);
   if (m) buf_printf(b, "%s(", mc_method(c, m));
   else buf_printf(b, "sp_%s(", mc_top(c, name));
@@ -15487,6 +15492,7 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
     else if (fwd) buf_puts(b, fwd);
     else buf_puts(b, "NULL");
   }
+  emit_callee_name(c, mi, name);
   buf_puts(b, ")");
 }
 

@@ -1,0 +1,37 @@
+[[:a, :b]]
+[[:c, :c=]]
+[:e]
+"private method 'a' called for an instance of Words"
+"private method 'c' called for an instance of Words"
+[1, 2, 3, 2]
+[[:a, :b]]
+[[:a]]
+"private method 'a' called for an instance of Lists"
+"private method 'b' called for an instance of Lists"
+x
+a
+[:a, :b]
+:b
+[:b]
+c
+1
+"protected method 'b' called for an instance of Shown"
+1
+1
+1
+4
+"private method 'z' called for an instance of User"
+c
+b
+z
+"private method 'c' called for an instance of Each"
+"private method 'b' called for an instance of Each"
+own zed
+own yy
+"private method 'zed' called for an instance of Defines"
+1
+[:a, :b]
+:z
+[:q]
+5
+nil

@@ -7,6 +7,7 @@ void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (
 int lazy_retry_placed(const char *file, int line) { (void)file; (void)line; return 0; }
 
 int main(void) {
+  codegen_view_init();
   enum { N = 65536 };
   NodeTable *nt = nt_new_table();
   for (int i = 0; i < N; i++) nt_new_node(nt, "IntegerNode");

@@ -9,21 +9,29 @@
 #include <poll.h>
 #include <errno.h>
 #include <time.h>
-void rb_fd_init(rb_fdset_t *set) { set->bits=NULL;set->capacity=0; }
+#include <limits.h>
+void rb_fd_init(rb_fdset_t *set) { set->bits=NULL;set->maxfd=0; }
 void rb_fd_term(rb_fdset_t *set) { free(set->bits);rb_fd_init(set); }
-void rb_fd_set(int fd,rb_fdset_t *set) {
-    if(fd<0)rb_raise(rb_eArgError,"negative file descriptor");
-    size_t needed=(size_t)fd/8+1;
-    if(needed>set->capacity) {
+static size_t fd_bytes(int max) { return ((size_t)max+7)/8; }
+static void fd_resize(int max,rb_fdset_t *set) {
+    if(!set || max<=set->maxfd)return;
+    size_t had=fd_bytes(set->maxfd),needed=fd_bytes(max);
+    if(needed>had) {
         unsigned char *bits=realloc(set->bits,needed);
         if(!bits)rb_raise(rb_eNoMemError,"file descriptor set allocation failed");
-        memset(bits+set->capacity,0,needed-set->capacity);
-        set->bits=bits;set->capacity=needed;
+        memset(bits+had,0,needed-had);
+        set->bits=bits;
     }
+    set->maxfd=max;
+}
+void rb_fd_set(int fd,rb_fdset_t *set) {
+    if(fd<0)rb_raise(rb_eArgError,"negative file descriptor");
+    if(fd==INT_MAX)rb_raise(rb_eArgError,"file descriptor too large");
+    fd_resize(fd+1,set);
     set->bits[fd/8]|=(unsigned char)(1u<<(fd%8));
 }
 int rb_fd_isset(int fd,const rb_fdset_t *set) {
-    return fd>=0 && (size_t)fd/8<set->capacity && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
+    return fd>=0 && fd<set->maxfd && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
 }
 typedef struct { struct pollfd *fds; nfds_t count; int canceled,result,error; double deadline; } sp_cext_select;
 static double select_now(void) {
@@ -52,6 +60,9 @@ static void *select_native(void *pointer) {
 }
 int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *except,struct timeval *timeout) {
     if(max<0 || (timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000))) { errno=EINVAL;return -1; }
+    fd_resize(max,read);
+    fd_resize(max,write);
+    fd_resize(max,except);
     VALUE handle;
     struct pollfd *fds=sp_cext_allocv(&handle,sizeof(*fds),(size_t)max);
     sp_cext_select args={.fds=fds,.deadline=timeout ? select_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1};
@@ -65,9 +76,9 @@ int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *e
     rb_thread_call_without_gvl(select_native,&args,select_unblock,&args);
     if(args.result<0) { errno=args.error;return -1; }
     for(nfds_t i=0;i<args.count;i++)if(fds[i].revents&POLLNVAL) { errno=EBADF;return -1; }
-    if(read && read->bits)memset(read->bits,0,read->capacity);
-    if(write && write->bits)memset(write->bits,0,write->capacity);
-    if(except && except->bits)memset(except->bits,0,except->capacity);
+    if(read && read->bits)memset(read->bits,0,fd_bytes(read->maxfd));
+    if(write && write->bits)memset(write->bits,0,fd_bytes(write->maxfd));
+    if(except && except->bits)memset(except->bits,0,fd_bytes(except->maxfd));
     int result=0;
     for(nfds_t i=0;i<args.count;i++) {
         struct pollfd entry=fds[i];
@@ -131,16 +142,58 @@ void sp_cext_lock_resume(unsigned depth) {
     if (cxl_depth) abort();
     sp_cext_lock(); cxl_depth = depth;
 }
+/* The mutex names a thread of the parent as its owner, and the one thread of
+ * the child has another id: an unlock there fails. */
+void sp_cext_lock_forked(void) {
+    cxl_init();
+    if (cxl_depth && pthread_mutex_lock(&cxl)) abort();
+}
 #else
 void sp_cext_lock(void) {}
 void sp_cext_unlock(void) {}
 unsigned sp_cext_lock_depth(void) { return 0; }
 unsigned sp_cext_lock_suspend(void) { return 0; }
 void sp_cext_lock_resume(unsigned depth) { (void)depth; }
+void sp_cext_lock_forked(void) {}
 #endif
+
+typedef struct {
+    unsigned depth;
+    rb_unblock_function_t *unblock;
+    void *data;
+    int repeat;
+} NativeCall;
+
+static SP_TLS NativeCall *native_call;
+
+void *rb_thread_call_with_gvl(void *(*function)(void *), void *data) {
+    NativeCall *call = native_call;
+    if (!call) return function(data);
+    native_call = NULL;
+    int depth = sp_native_callback_enter();
+#ifdef SP_THREADS
+    sp_cext_native_unregister();
+#endif
+    sp_cext_lock_resume(call->depth);
+    void *result = function(data);
+    sp_cext_lock_suspend();
+#ifdef SP_THREADS
+    /* A nested native call may have installed its own unblock function. */
+    if (!sp_cext_native_restore(call->unblock, call->data, call->repeat) && call->unblock)
+        call->unblock(call->data);
+#endif
+    sp_native_callback_leave(depth);
+    native_call = call;
+    return result;
+}
 
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
                                   rb_unblock_function_t *unblock, void *unblock_data) {
+    return rb_nogvl(function, data, unblock, unblock_data, 0);
+}
+
+void *rb_nogvl(void *(*function)(void *), void *data,
+               rb_unblock_function_t *unblock, void *unblock_data, int flags) {
     void *result = NULL;
     SP_STACK_ASK(2048);
 #ifdef SP_THREADS
@@ -160,12 +213,16 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     int run = sp_cext_native_register(unblock, unblock_data,repeat);
 #else
     int run = 1;
-    (void)unblock; (void)unblock_data;
+    int repeat = 0;
 #endif
     if (run) {
+        NativeCall call = {depth, unblock, unblock_data, repeat};
+        NativeCall *outer = native_call;
+        native_call = &call;
         sp_native_enter();
         result = function(data);
         sp_native_leave();
+        native_call = outer;
 #ifdef SP_THREADS
         sp_cext_native_unregister();
 #endif
@@ -174,7 +231,7 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     if(repeat)pthread_sigmask(SIG_SETMASK,&previous_mask,NULL);
 #endif
     sp_cext_lock_resume(depth);
-    sp_fiber_fire_inject_if_pending();
+    if (!(flags & RB_NOGVL_INTR_FAIL)) sp_fiber_fire_inject_if_pending();
     return result;
 }
 #endif

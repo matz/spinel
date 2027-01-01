@@ -1,0 +1,8 @@
+FrozenError
+[:c, :a, :b]
+FrozenError
+[3, 1, 2]
+FrozenError
+[2.5, 1.0]
+FrozenError
+["b", "a"]

@@ -1280,43 +1280,34 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
   if (argc) return 0;
   if (!FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
   SP_GC_ROOT_RBVAL(r);
-  /* scrub { |bad| } and scrub! { }: the block answers the replacement of
-     each invalid byte sequence (sp_str_scrub_bad finds them). The bytes
-     are read once, as the block can change the String. */
+  /* The interpreter supplies the block and handles control transfers.
+     Use the compiled walk's replacement and mutation checks. */
   if (name[0] == 's') {
     const char *s = FX_IS("scrub!") ? fx_str_mut(r, name) : sp_poly_recv_s(r, name);
+    SP_GC_ROOT_STR(s);
+    sp_String *owner = sp_poly_recv_strbuf(r, name);
     sp_int bl = (sp_int)sp_str_byte_len(s);
-    char *src = malloc((size_t)bl + 1), *o = malloc((size_t)bl + 1);
-    memcpy(src, s, (size_t)bl);
-    sp_int n = 0, cap = bl + 1;
-    for (sp_int i = 0; i < bl;) {
-      sp_int len, bad = sp_str_scrub_bad(src, bl, i, &len);
-      memcpy(o + n, src + i, (size_t)(bad - i));
-      n += bad - i;
-      i = bad;
-      if (bad >= bl) break;
-      char *c = sp_str_alloc((size_t)len);
-      memcpy(c, src + i, (size_t)len);
-      c[len] = 0;
-      sp_RbVal y = fx_y1(blk, sp_box_str_new(c));
-      if (L.ctl != FX_CTL_NONE) { free(src); free(o); *out = sp_box_nil(); return 1; }
-      const char *rep = sp_str_scrub_repl(sp_poly_arg_str_chk(y));
-      sp_int rl = (sp_int)sp_str_byte_len(rep);
-      if (n + rl + (bl - i) >= cap) o = realloc(o, (size_t)(cap = (n + rl + bl - i) * 2 + 1));
-      memcpy(o + n, rep, (size_t)rl);
-      n += rl;
-      i += len;
+    sp_str_coderange_checked(s);
+    if (sp_str_scrub_copy_only(s)) {
+      *out = FX_IS("scrub!") ? r : sp_box_str_new(sp_str_dup(s));
+      return 1;
     }
-    free(src);
-    char *t = sp_str_alloc((size_t)n);
-    memcpy(t, o, (size_t)n);
-    t[n] = 0;
-    free(o);
+    sp_String *o = sp_String_new("");
+    SP_GC_ROOT(o);
+    for (sp_int i = 0; i < bl;) {
+      sp_int len, bad = sp_str_scrub_bad(s, bl, i, &len);
+      sp_fd_append_len(o, s + i, bad - i);
+      if (bad >= bl) break;
+      sp_RbVal y = fx_y1(blk, sp_box_str_new(sp_str_substr(s, bad, len)));
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      sp_String_append_bin(o, sp_scrub_yielded(owner, s, bl, y));
+      i = bad + len;
+    }
     if (FX_IS("scrub!")) {
-      sp_poly_str_become(r, t);
+      sp_poly_str_become(r, o->data);
       *out = r;
     } else {
-      *out = sp_box_str_new(t);
+      *out = sp_box_str_new(o->data);
     }
     return 1;
   }
@@ -2967,7 +2958,7 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_poly_truthy(fx_send(r, "frozen?", 0, NULL)))
       sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Proc: %s", sp_poly_inspect(r)));
     if (p->b.node && fx_r2k_block(p->b.node)) {
-      fx_r2k_note(p->b.node);
+      fx_side(p->b.node)->r2k = 1;
       fx_r2k_used = 1;
     } else if (fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
       sp_RbVal msg = sp_box_str_new(sp_sprintf("warning: Skipping set of ruby2_keywords flag for proc (%s)\n", p->b.node

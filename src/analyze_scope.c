@@ -777,15 +777,17 @@ void refuse_initialize_call_value(Compiler *c) {
    sets the members, which has no method scope to forward into. Spell the
    forward out from the synthesized params, `super(__fwd_0, .., k: k)`, so it
    sets the members as the same explicit super would. A Data's bare `super` with positional parameters is
-   spelled out too: a sole Hash among them is the keywords (emit_struct_super_spread). */
-static void expand_data_zsuper(Compiler *c, int id) {
+   spelled out too: a sole Hash among them is the keywords (emit_struct_super_spread). So is a Struct's that hands on
+   a rest, keywords beside positionals, or more than there are members: which of them reach a member, and the error
+   for the ones that do not, are the explicit super's to tell. */
+static void expand_record_zsuper(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int si = id < c->node_cap ? c->nscope[id] : -1;
   if (si <= 0 || si >= c->nscopes) return;
   Scope *s = &c->scopes[si];
   if (s->is_cmethod || s->class_id < 0 || !s->name || !is_initialize_name(s->name) || s->def_node < 0) return;
   ClassInfo *cls = &c->classes[s->class_id];
-  if (!cls->is_data || (cls->parent >= 0 && call_target(c, -1, cls->parent, "initialize", 0, NULL) >= 0)) return;
+  if ((!cls->is_data && !cls->is_struct) || (cls->parent >= 0 && call_target(c, -1, cls->parent, "initialize", 0, NULL) >= 0)) return;
   int pn = nt_ref(nt, s->def_node, "parameters");
   if (pn < 0) return;
   int nreq = 0, nopt = 0, npost = 0;
@@ -793,7 +795,17 @@ static void expand_data_zsuper(Compiler *c, int id) {
   nt_arr(nt, pn, "optionals", &nopt);
   nt_arr(nt, pn, "posts", &npost);
   int rest = s->rest_idx >= 0 && s->rest_idx < s->nparams;
-  if (npost || nreq + nopt + rest == 0) return;
+  int kwrest = s->kwrest_idx >= 0 && s->kwrest_idx < s->nparams, npos = nreq + nopt;
+  if (npost || (cls->is_data ? npos + rest == 0
+                             : !rest && !kwrest && npos <= cls->nmembers && (!npos || s->nparams == npos))) return;   /* (nparams counts no block) */
+  /* (a Struct's in a block is left: the block may run with another self. desugar_kw_init_zsuper knows which do not) */
+  if (!cls->is_data) {
+    const int *par = nt_parents_pin(nt);
+    int q = par[id];
+    while (q >= 0 && q != s->def_node && !nt_is_block_kind(nt_kind(nt, q))) q = par[q];
+    nt_parents_unpin(nt);
+    if (q != s->def_node) return;
+  }
   for (int p = 0; p < s->nparams; p++)
     if (!s->pnames[p] || !scope_local(s, s->pnames[p])) return;
   /* (a rest the body assigned again is read from the copy its writes moved to) */
@@ -810,7 +822,7 @@ static void expand_data_zsuper(Compiler *c, int id) {
   for (int p = 0; p < s->nparams; p++) {
     int lr = ast_lvar_read(nt, rest && p == s->rest_idx ? rn : s->pnames[p]);
     nt_node_set_int(nt, lr, "depth", 0);
-    if (p < nreq + nopt) na[nn++] = lr;
+    if (p < nreq + nopt || strncmp(s->pnames[p], "__fwd_", 6) == 0) na[nn++] = lr;   /* (a positional of `...` too) */
     else if (p == s->rest_idx) {
       int sp = nt_new_node(nt, "SplatNode");
       nt_node_set_ref(nt, sp, "expression", lr);
@@ -848,7 +860,7 @@ void expand_struct_forwarding_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_data_zsuper(c, id); continue; }
+    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_record_zsuper(c, id); continue; }
     if (nt_kind(nt, id) != NK_SuperNode) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0;
@@ -4894,9 +4906,9 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   else if (ty_k == NK_CallNode) {
     if (walk_scope_call(c, id, &w, proc, &child, &child_class)) return 0;
   }
-  /* (`made = field :a`: the macro's statements run ahead of the write, which takes the value it answers) */
-  else if (ty_k == NK_LocalVariableWriteNode && w.slot && class_id >= 0 && !dead && nt_kind(c->nt, nt_ref(c->nt, id, "value")) == NK_CallNode) {
-    int v = nt_ref(c->nt, id, "value");
+  /* (`made = field :a`, `NAMES = fields(:a, :b)`: the macro's statements run ahead of the statement, which takes the value it answers) */
+  int v = w.slot && class_id >= 0 && !dead ? ct_value_call(c->nt, id) : -1;
+  if (v >= 0) {
     c->nscope[v] = scope_idx;
     int first = ct_macro_form(c, v, w.pos.list, w.slot - 1);
     if (first >= 0) { walk_scope_in(c, first, w); return 0; }
@@ -7620,6 +7632,102 @@ static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, i
                             SCM_COPY_SHADOW | SCM_COPY_REACHABLE | SCM_COPY_PARAM_TYPES);
 }
 
+/* The modules `extend` and a singleton body's `include` put on an object's links, for the load record to take as
+   those links' includes once every singleton def is filed (sg_note_extends). */
+typedef struct { int cls, mod, node, arg; } SgExtend;
+static struct { SgExtend *v; int n, cap; } g_sg_ext;
+/* The singleton links a `def obj.m`, a define_singleton_method or a `class << obj` body puts anything of its own on,
+   past the modules it includes, and those a method's `class << self` accessors make: the record is told of none of
+   it. */
+static struct { int *v; int n, cap; } g_sg_own;
+
+static void sg_own_push(int cls) {
+  SP_VEC_ENSURE(g_sg_own.v, g_sg_own.cap, g_sg_own.n + 1, 8);
+  g_sg_own.v[g_sg_own.n++] = cls;
+}
+
+static void sg_own_link(const NodeTable *nt, int id, int cls, int is_scls) {
+  int bn = 0, own = !is_scls;
+  int body = is_scls ? nt_ref(nt, id, "body") : -1;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int k = 0; k < bn && !own; k++) own = !nt_int(nt, bb[k], "sg_included", 0);
+  if (is_scls && body >= 0 && !bb) own = 1;
+  if (own) sg_own_push(cls);
+}
+
+static void sg_extend_pending(int cls, int mod, int node, int arg) {
+  SP_VEC_ENSURE(g_sg_ext.v, g_sg_ext.cap, g_sg_ext.n + 1, 8);
+  g_sg_ext.v[g_sg_ext.n++] = (SgExtend){ cls, mod, node, arg };
+}
+
+/* Does a visibility word of module mod leave one of its methods' visibility to the run (`private :m if c`)? */
+static int sg_module_vis_unsure(Compiler *c, int mod) {
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id != mod || m->is_cmethod || !m->name || !elab_history_vis_word(c, mod, 0, m->name)) continue;
+    ElabVersion v[2];
+    if (elab_history_versions(c, mod, 0, m->name, v, 2) == 1 && elab_version_vis(c, &v[0]) == -1) return 1;
+  }
+  return 0;
+}
+
+static int sg_link_root(const Compiler *c, int k) {
+  for (int d = 0; d < c->nclasses && c->classes[k].is_singleton_of > 0; d++) k = c->classes[k].is_singleton_of - 1;
+  return k;
+}
+
+/* Do the pending extends over class root leave a method's visibility to the run, with nothing of its own on any of
+   those objects' links? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
+   1 no, 2 yes). */
+static int sg_root_takes_record(Compiler *c, int root, const int *roots, signed char *vis) {
+  for (int j = 0; j < g_sg_own.n; j++)
+    if (sg_link_root(c, g_sg_own.v[j]) == root) return 0;
+  for (int j = 0; j < g_sg_ext.n; j++) {
+    int mod = g_sg_ext.v[j].mod;
+    if (roots[j] != root) continue;
+    if (!vis[mod]) vis[mod] = sg_module_vis_unsure(c, mod) ? 2 : 1;
+    if (vis[mod] == 2) return 1;
+  }
+  return 0;
+}
+
+/* Hand the record the pending extends of each object whose modules leave a visibility to the run, so a call reads
+   the cells their words write. An object with anything of its own on a singleton link, or a program that removes or
+   undefines methods, keeps the static table's answer. Each class's objects are asked about once: asked per extend,
+   N of them cost N*N scans of the scopes. */
+static void sg_note_extends(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int gone = an_calls_named_first(c, "remove_method") >= 0 || an_calls_named_first(c, "undef_method") >= 0;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; gone = 1; }
+  int noted = 0;
+  if (g_sg_ext.n && !gone) {
+    int *roots = sp_xmalloc(sizeof *roots * (size_t)g_sg_ext.n);
+    signed char *vis = sp_xcalloc((size_t)c->nclasses, 1), *takes = sp_xcalloc((size_t)c->nclasses, 1);
+    for (int i = 0; i < g_sg_ext.n; i++) roots[i] = sg_link_root(c, g_sg_ext.v[i].cls);
+    for (int i = 0; i < g_sg_ext.n; i++) {
+      int root = roots[i];
+      if (!takes[root]) takes[root] = sg_root_takes_record(c, root, roots, vis) ? 2 : 1;
+      if (takes[root] != 2) continue;
+      elab_note_singleton_extend(c, g_sg_ext.v[i].cls, g_sg_ext.v[i].mod, g_sg_ext.v[i].node, g_sg_ext.v[i].arg);
+      noted = 1;
+    }
+    /* (a `class << o; include M` body's own link is read through to reach the noted ones; every other singleton
+       class stays not held) */
+    for (int k = 0; noted && k < c->nclasses; k++)
+      if (c->classes[k].is_singleton_of > 0 && takes[sg_link_root(c, k)] == 2)
+        elab_hold_singleton(c, k);
+    free(roots);
+    free(vis);
+    free(takes);
+  }
+  free(g_sg_ext.v);
+  g_sg_ext.v = NULL;
+  g_sg_ext.n = g_sg_ext.cap = 0;
+  free(g_sg_own.v);
+  g_sg_own.v = NULL;
+  g_sg_own.n = g_sg_own.cap = 0;
+}
+
 /* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */
 static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
   /* Record the membership the way `include` does, so the extended object
@@ -7956,28 +8064,34 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
   }
 }
 
-/* Does class ci, or a link its singleton chain stands on, define `name`? */
-static int sg_chain_defines(Compiler *c, int ci, const char *name) {
-  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent)
-    if (comp_method_in_class(c, ci, name) >= 0) return 1;
+/* The method `name` of class ci or of a link its singleton chain stands on: 0 for none, 1 one of the object's own or
+   of a module an `extend` put there, 2 one of the object's own where `node`, which defines it again, calls super */
+static int sg_chain_defines(Compiler *c, int ci, const char *name, int node) {
+  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
+    int mi = comp_method_in_class(c, ci, name);
+    if (mi < 0) continue;
+    return !c->scopes[mi].origin_module_ci &&
+           (nt_subtree_has_kind(c->nt, node, NK_SuperNode) || nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) ? 2 : 1;
+  }
   return 0;
 }
-/* Does a def in the body of a `class << obj`, or under an `if` in it, name a
-   method the chain at ci has already? */
+/* ...for the defs in the body of a `class << obj`, or under an `if` in it: the greatest of them */
 static int sg_body_replaces(Compiler *c, int node, int ci) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_module_body_kind(k)) return 0;
-  if (k == NK_DefNode) return nt_ref(nt, node, "receiver") < 0 && sg_chain_defines(c, ci, nt_str(nt, node, "name"));
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (sg_body_replaces(c, _ch, ci)) return 1; }
-  return 0;
+  if (k == NK_DefNode) return nt_ref(nt, node, "receiver") < 0 ? sg_chain_defines(c, ci, nt_str(nt, node, "name"), node) : 0;
+  int most = 0;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { int r = sg_body_replaces(c, _ch, ci); if (r > most) most = r; } }
+  return most;
 }
 /* Does singleton node `id` define again a method the object of write `wnode`,
    whose singleton chain ends at `ci`, has from an earlier one? The calls
    between the two run the first body, so the second gets a link of its own,
-   activated where it stands. One whose body calls super keeps the shared
-   link: super skips the replaced method, and a link would reach it. So does
+   activated where it stands. One whose body calls super, over a method of the
+   object's own, keeps the shared link: super skips the replaced method, and a
+   link would reach it (a module's is what super is to reach). So does
    one in a loop or a block the object outlives, whose earlier definition may
    run again after it. */
 static int sg_replaces(Compiler *c, int id, int wnode, int ci, int is_dsm, int is_scls) {
@@ -7988,10 +8102,10 @@ static int sg_replaces(Compiler *c, int id, int wnode, int ci, int is_dsm, int i
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
     hit = sg_chain_defines(c, ci, ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                                  ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL);
+                                  ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL, id);
   }
-  else hit = sg_chain_defines(c, ci, nt_str(nt, id, "name"));
-  if (!hit || nt_subtree_has_kind(nt, id, NK_SuperNode) || nt_subtree_has_kind(nt, id, NK_ForwardingSuperNode)) return 0;
+  else hit = sg_chain_defines(c, ci, nt_str(nt, id, "name"), id);
+  if (hit != 1) return 0;
   const int *up = nt_parents((NodeTable *)nt);
   for (int p = up[id]; p >= 0; p = up[p]) {
     NodeKind k = nt_kind(nt, p);
@@ -8118,6 +8232,7 @@ static int sg_body_includes(Compiler *c, SgMap *m, SgIncIndex *ix, int id, int w
       for (int i = na - 1; i >= 0; i--) {
         newci = sg_chain_link(c, m, wnode, parent_ci);
         sg_transplant_module(c, anc[i], newci);
+        sg_extend_pending(newci, anc[i], st, av[a]);
       }
       free(anc);
     }
@@ -8176,6 +8291,7 @@ static void register_self_accessors(Compiler *c) {
         sg->parent = q;
         sg->is_singleton_of = q + 1;
         sg->sg_self = 2;
+        sg_own_push(of[q]);   /* (the accessors are the object's own: the record holds none) */
         comp_class_shape_changed();
       }
       for (int i = 0; i < n; i++) {
@@ -8439,6 +8555,7 @@ void register_singleton_defs(Compiler *c) {
         for (int i = na - 1; i >= 0; i--) {
           newci = sg_chain_link(c, &m, wnode, parent_ci);
           sg_transplant_module(c, anc[i], newci);
+          sg_extend_pending(newci, anc[i], id, args[j]);
         }
         free(anc);
       }
@@ -8457,6 +8574,7 @@ void register_singleton_defs(Compiler *c) {
     else newci = curci >= 0 && sg_replaces(c, id, wnode, curci, is_dsm, is_scls)
                ? sg_chain_link(c, &m, wnode, parent_ci) : sg_get_or_make(c, &m, wnode, parent_ci);
     sg_mark_activation(nt, id, newci);
+    sg_own_link(nt, id, newci, is_scls);
     /* reattach every DefNode in a singleton-class body, or the scope of a def
        or a dsm. The generic walk already created each as a (receiverless)
        scope; only class_id/is_cmethod need flipping, exactly like def obj.m. */
@@ -8479,6 +8597,7 @@ void register_singleton_defs(Compiler *c) {
   free(ix.use); free(ix.link);
   free(m.wkey); free(m.wci);
   register_self_accessors(c);
+  sg_note_extends(c);
   mtab_leave(c);
 }
 
@@ -18342,9 +18461,12 @@ static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_c
     int mci = call_target(c, id, ci, nm, CT_CMETHOD, NULL);
     int mdef = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml);
     if (mci >= 0 && mci != mdef) return 1;            /* ci overrides nm directly */
-    /* (a name neither has goes to method_missing, where the program has one: ci's own is an override too) */
+    /* (a name neither has, nor Class itself (`name`, `superclass`), goes to method_missing, where the program has one:
+       ci's own is an override too. Class's class_variable_get and its kin are still counted: they are read for the
+       class whose copy they are in, desugar_cmethod_cvar_reflection) */
+    const char *own = NULL;
     if (mci < 0 && mdef < 0 && !ml.unsure && !is_method_missing_method(nm) && !builtin_object_method_known(nm) &&
-        !is_kernel_module_function(nm)) {
+        !is_kernel_module_function(nm) && (is_cvar_reflection_name(nm) || !core_method_vis("Class", nm, 1, &own))) {
       int hci = call_target(c, id, ci, "method_missing", CT_CMETHOD, NULL);
       if (hci >= 0 && hci != call_target(c, id, def_cls, "method_missing", CT_CMETHOD, NULL)) return 1;
     }

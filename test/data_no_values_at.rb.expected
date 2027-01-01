@@ -1,0 +1,7 @@
+undefined method 'values_at' for an instance of Point
+undefined method 'values_at' for an instance of Point
+undefined method 'values_at' for an instance of Named
+false
+[1]
+[:own, 0]
+[4, 3]

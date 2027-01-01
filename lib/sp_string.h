@@ -145,7 +145,7 @@ static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
    full cycle's mark reaches no view of it (lib/sp_gc.c). */
 void sp_fd_retire(char *base, size_t bytes);
-/* The bytes the retired lists hold: GC.stat["retired_bytes"]. */
+/* The bytes the retired lists hold: GC.stat[:retired_bytes]. */
 size_t sp_fd_retired_held(void);
 /* The growth of a payload outside its handle: a fresh block, the old room
    copied, the old block retired. Only the test for room is inline, so an
@@ -261,9 +261,11 @@ static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   int a7=(tl==0)||sp_str_is_ascii7(t);
-  if(SP_UNLIKELY(s->ascii_name)&&!a7&&!sp_str_ascii_name(t)&&!sp_str_ascii_only(t))s->ascii_name=0;
+  if(SP_UNLIKELY(s->ascii_name)&&!a7&&!sp_str_ascii_name(t)&&!sp_bytes_all_ascii7_small(t,tl))s->ascii_name=0;
+  int unchecked = sp_str_coderange_unknown(t);
   s->len=0;
   sp_fd_append_len(s,t,(int64_t)tl);
+  SP_ATOMIC_STORE(&s->coderange_unknown, unchecked, __ATOMIC_RELAXED);
   if(a7)sp_fd_mark_ascii7(s);
 }
 /* The bytes a read put into its (len, outbuf) buffer: binary-safe, and the
@@ -559,19 +561,25 @@ enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2 };
 static inline int sp_str_encoding_mode_of(const char *s) {
   return sp_str_is_binary(s) ? SP_STR_BINARY : sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
 }
+static inline void sp_str_retag(sp_String *s, int mode, int previous, int ascii) {
+  if (previous != mode)
+    SP_ATOMIC_STORE(&s->coderange_unknown, mode != SP_STR_US_ASCII && !ascii, __ATOMIC_RELAXED);
+  s->ascii_name = mode == SP_STR_US_ASCII;
+}
 /* Start a substitution in the subject's encoding, before the first append. */
 static inline sp_String *sp_String_new_empty_like(const char *s) {
   SP_GC_ROOT_STR(s);
   sp_String *out = sp_String_new("");
   out->binary = sp_str_is_binary(s);
   out->ascii_name = sp_str_ascii_name(s);
+  sp_fd_sync_binary(out);
   return out;
 }
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  s->ascii_name=mode==SP_STR_US_ASCII;
+  sp_str_retag(s, mode, sp_str_encoding_mode_of(s->data), a7);
   s->binary=mode==SP_STR_BINARY;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
   if(s->binary)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);
@@ -591,9 +599,13 @@ static inline const char *sp_str_apply_encoding(const char *s, int mode) {
   }
   if (sp_str_marker_load(s) == SP_STR_MARKER_HEAP) {
     owner = sp_str_born_owner(s);
-    if (owner) owner->ascii_name = mode == SP_STR_US_ASCII;
+    if (owner) sp_str_retag(owner, mode, sp_str_encoding_mode_of(s), !sp_str_byte_len(s) || sp_str_is_ascii7(s));
   }
   return mode == SP_STR_BINARY ? sp_str_as_binary(s) : sp_str_as_text(s);
+}
+/* (an empty join is never BINARY: a String of that name keeps it when UTF-8 text goes in) */
+static inline const char *sp_join_result(const char *r, size_t len, int mode) {
+  return sp_str_apply_encoding(r, len || mode != SP_STR_BINARY ? mode : SP_STR_UTF8);
 }
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}
 /* Borrow the current bytes of a nullable handle (NULL for nil). */

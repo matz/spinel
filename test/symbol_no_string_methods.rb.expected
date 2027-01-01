@@ -1,0 +1,18 @@
+undefined method 'count' for an instance of Symbol
+undefined method 'index' for an instance of Symbol
+undefined method 'index' for an instance of Symbol
+undefined method 'sub' for an instance of Symbol
+undefined method 'gsub' for an instance of Symbol
+undefined method 'gsub' for an instance of Symbol
+undefined method 'tr' for an instance of Symbol
+undefined method 'index' for an instance of Symbol
+"heLLo"
+2
+"e"
+"el"
+2
+true
+true
+true
+1
+5

@@ -80,7 +80,8 @@ typedef struct {
                                   descriptor is non-blocking and a read that
                                   finds nothing parks in the runtime.
                                   SP_OWN_SOCK a connected stream socket,
-                                  SP_OWN_PIPE a pipe's read end */
+                                  SP_OWN_PIPE a pipe's read end,
+                                  SP_OWN_TTY a sync terminal */
   unsigned char park_first;    /* own_buf: the last read found nothing, so a
                                   fill on an empty rbuf parks before it reads */
   unsigned char park_first_run; /* own_buf: fills in a row that parked first */
@@ -125,12 +126,11 @@ typedef struct {
                                   of them reads a freed FILE or a descriptor
                                   number already reused (sp_io_use, sp_io.c) */
   struct sp_io_timeout *timeout;
-  unsigned char stat_snap;     /* a File::Stat that IO#stat made: the struct
-                                  stat fstat(2) of the descriptor gave follows
-                                  the handle in its own allocation, so it
-                                  describes the open file after the path
-                                  names another and after the stream closes
-                                  (sp_io_stat_handle, sp_cold.c) */
+  unsigned char stat_snap;     /* a File::Stat: the struct stat read when it
+                                  was made follows the handle in its own
+                                  allocation, so it describes that file after
+                                  the path names another and after the stream
+                                  closes (sp_stat_handle_new, sp_cold.c) */
   int popen_pid;               /* IO.popen without a block: the child the
                                   close reaps, setting $? (0 for none) */
   char *wbuf;                  /* unsent output bytes preserved when a parked
@@ -188,6 +188,7 @@ int sp_open_fifo_aware(const char *path, int fl, int perm);   /* open(2) that le
 sp_File *sp_io_fdopen_sock(int fd, const char *kind);
 #define SP_OWN_SOCK 1
 #define SP_OWN_PIPE 2
+#define SP_OWN_TTY  3   /* a terminal made sync, whose stdio stream is unbuffered (sp_File_set_sync) */
 /* IO.for_fd / IO.new over a connected stream socket, or over a pipe's read
    end that is non-blocking: the handle takes own_buf. */
 void sp_io_take_own_buf(sp_File *f);
@@ -562,7 +563,10 @@ sp_File *sp_sock_udp_new(sp_int family);
 const char *sp_sock_gethostname(void);
 sp_int sp_sock_named_const(const char *name, sp_int is_family);
 sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family);
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, int rl);
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
+                                  sp_int flags, int rl);
+sp_int sp_sock_hint_int(sp_RbVal v);
+sp_int sp_sock_hint_arg(sp_RbVal v, sp_int is_family);
 const char *sp_sock_getaddress(const char *host);
 sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer);
 const char *sp_sock_getname(sp_File *f, sp_int peer);
@@ -594,13 +598,14 @@ sp_File *sp_sock_tcp_client(const char *host, sp_int port);
 sp_File *sp_sock_unix_socket(const char *path);
 sp_File *sp_sock_tcp_socket(const char *host, sp_int port);
 /* TCPSocket.new(host, port, connect_timeout: seconds); negative is no limit */
-sp_File *sp_sock_tcp_connect_timeout(const char *host, sp_int port, double timeout_s);
+sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port, sp_RbVal timeout);
 sp_int sp_sock_bind(sp_File *f, const char *host, sp_int port);
 sp_int sp_sock_connect(sp_File *f, const char *host, sp_int port);
 /* Socket#bind / #connect with a packed sockaddr */
 sp_int sp_sock_bind_sa(sp_File *f, const char *sa, sp_int salen);
 sp_int sp_sock_connect_sa(sp_File *f, const char *sa, sp_int salen);
-sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port);
+sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags);
+sp_int sp_sock_send_to(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port);
 sp_int sp_sock_send_sa(sp_File *f, const char *data, sp_int len, sp_int flags, const char *sa);
 sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
@@ -616,6 +621,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags);
    for :wait_readable (exc 0) */
 void sp_sock_recvfrom_nb_require(sp_File *f);
 sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, struct sp_String_s *out, sp_bool exc, sp_bool *wait);
+sp_RbVal sp_sock_recv_nb(sp_File *f, sp_int len, sp_int flags, struct sp_String_s *out, sp_bool exc, sp_bool *wait);
 /* #recvmsg and #sendmsg, and their _nonblock forms (lib/sp_io.c) */
 void sp_sock_msg_require(sp_File *f, const char *m);
 int sp_sock_own_family(sp_File *f);
@@ -652,6 +658,7 @@ sp_bool sp_File_eof_p(sp_File *f);
 sp_int sp_File_readbyte(sp_File *f);
 void sp_File_ungetbyte(sp_File *f, sp_int byte);
 sp_bool sp_File_binmode_p(sp_File *f);
+sp_RbVal sp_File_set_encoding_by_bom(sp_File *f);
 void sp_File_set_binmode(sp_File *f);
 /* Encoding.default_external is ASCII-8BIT (lib/sp_cold.c) */
 extern unsigned char sp_enc_default_ext_bin;
@@ -700,6 +707,9 @@ sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp
 sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime);   /* raw! / cooked!: the mode set, no slot kept */
 sp_int sp_File_tty_set_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds);   /* ... time in tenths */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot); /* ... and back */
+sp_int sp_io_console_echo_p(sp_int fd);            /* io/console's echo? on a descriptor */
+sp_int sp_io_console_echo_set(sp_int fd, sp_int on); /* ... echo= */
+sp_int sp_io_console_flush(sp_int fd, sp_int which); /* ... iflush (0), oflush (1), ioflush (2) */
 sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size); /* #winsize= [rows, cols(, xpx, ypx)] (ioctl; Errno on a non-tty) */
 
 /* STDOUT / STDERR as shared IO handles wrapping the C stdout/stderr streams.

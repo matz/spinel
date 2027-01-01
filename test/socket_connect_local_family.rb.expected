@@ -1,0 +1,4 @@
+from 127.0.0.1: connect(2)
+from ::1: connect(2)
+IPv4 from IPv6: bind(2)
+IPv6 from IPv4: bind(2)

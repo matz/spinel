@@ -1,0 +1,18 @@
+[1, 8, [9, 10]]
+[1, 8]
+[[1], [8], [9], [3]]
+undefined method 'each' for an instance of Integer
+rewound
+1
+2
+true
+1
+2
+2
+"a\n"
+"b\n"
+"a\n"
+7
+7
+7
+7

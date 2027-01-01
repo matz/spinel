@@ -1,0 +1,26 @@
+sym -> [:a, 1]
+sym raised TypeError: no implicit conversion of String into Symbol
+sym raised TypeError: no implicit conversion of Integer into Symbol
+sym raised TypeError: no implicit conversion of Class into Symbol
+sym raised TypeError: no implicit conversion of NilClass into Symbol
+cls raised TypeError: no implicit conversion of Symbol into Class
+cls raised TypeError: no implicit conversion of String into Class
+cls raised TypeError: no implicit conversion of Integer into Class
+cls -> [ExtKind, 1]
+time raised TypeError: no implicit conversion of Symbol into Time
+time raised TypeError: no implicit conversion of String into Time
+time raised TypeError: no implicit conversion of Integer into Time
+time raised TypeError: no implicit conversion of Class into Time
+key -> [:a]
+key raised TypeError: no implicit conversion of String into Symbol
+key raised TypeError: no implicit conversion of Integer into Symbol
+key raised TypeError: no implicit conversion of Class into Symbol
+key raised TypeError: no implicit conversion of NilClass into Symbol
+text raised TypeError: no implicit conversion of Symbol into String
+text -> ["s"]
+text raised TypeError: no implicit conversion of Integer into String
+text raised TypeError: no implicit conversion of Class into String
+list raised TypeError: no implicit conversion of Symbol into Array
+list raised TypeError: no implicit conversion of String into Array
+list raised TypeError: no implicit conversion of Integer into Array
+list raised TypeError: no implicit conversion of Class into Array

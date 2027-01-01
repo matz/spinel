@@ -8,10 +8,12 @@ sp_RbVal sp_cext_backtrace(void);
 sp_RbVal sp_cext_object_class(sp_RbVal);
 VALUE sp_cext_range_field(sp_RbVal, int);
 int sp_cext_frozen(sp_RbVal);
+int sp_cext_super_error(VALUE);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
-void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
+void sp_hash_transform_remove(sp_RbVal, sp_RbVal);
+int sp_cext_hash_step(sp_RbVal, int, sp_RbVal *, sp_RbVal *);
 int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
 sp_RbVal sp_cext_hash_fetch(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_hash_delete(sp_RbVal, sp_RbVal);
@@ -29,6 +31,7 @@ sp_RbVal sp_cext_double_to_integer(double);
 enum { SP_CEXT_TO_INT_BUILTIN, SP_CEXT_TO_INT_SENT, SP_CEXT_TO_INT_NONE, SP_CEXT_TO_INT_REFUSED };
 extern int sp_cext_rational_to_int, sp_cext_complex_to_int;
 int sp_cext_type(sp_RbVal, int (*)(int));
+int sp_cext_hash_has_default_proc(sp_RbVal);
 sp_RbVal sp_cext_hash_get(sp_RbVal, sp_RbVal);
 int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
@@ -38,9 +41,14 @@ sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
 void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
 sp_int sp_cext_ary_len(sp_RbVal);
 sp_RbVal sp_cext_ary_get(sp_RbVal, sp_int);
-sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal, int *);
+sp_RbVal sp_cext_ary_sort(sp_RbVal, int, int);
+sp_RbVal sp_cext_ary_reverse(sp_RbVal);
 sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
 sp_RbVal sp_cext_rational(sp_RbVal, sp_RbVal);
+void sp_cext_ary_store(sp_RbVal, long, sp_RbVal);
+void sp_cext_ary_push(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_ary_pop(sp_RbVal);
 double sp_cext_num2dbl(sp_RbVal);
 sp_RbVal sp_cext_rational_num(sp_RbVal);
 sp_RbVal sp_cext_rational_den(sp_RbVal);
@@ -72,12 +80,16 @@ void sp_cext_unlock(void);
 unsigned sp_cext_lock_depth(void);
 unsigned sp_cext_lock_suspend(void);
 void sp_cext_lock_resume(unsigned);
+void sp_cext_lock_forked(void);   /* in a fork child: a new lock, held as the old one was */
 int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
 extern SP_TLS void *sp_cext_current_block;
 void sp_cext_yield_last(sp_Proc *, int);
 extern SP_TLS VALUE sp_cext_errinfo;
+/* The throw, break or return rb_protect stopped last, for rb_jump_tag; its value stays in the slot of its target. */
+typedef struct { int kind, target, exc_top; void *home; } sp_cext_jump;
+extern SP_TLS sp_cext_jump sp_cext_jumped;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
 extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);
@@ -93,6 +105,7 @@ extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 sp_RbVal sp_cext_class_lookup(const char *);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+extern sp_int (*sp_cext_builtin_id_fn)(const char *);
 extern int (*sp_cext_package_data_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */
@@ -104,7 +117,7 @@ sp_RbVal sp_cext_rbval(VALUE value);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
 /* Restore depth but leave handles pinned for the enclosing C call. */
 #define SP_CEXT_KEEP_PINS ((size_t)-1)
-typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; } sp_cext_arena_context;
+typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; sp_cext_jump jumped; } sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
 void sp_cext_arena_context_load(const sp_cext_arena_context *);
 void sp_cext_arena_context_dispose(sp_cext_arena_context *);
@@ -132,6 +145,7 @@ int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *ty
 void sp_cext_exceptions_init(void);
 /* Installed by the future compiler bridge for exception classes carrying
  * Ruby ivars. It must allocate the complete generated struct and scan it. */
+extern void (*sp_cext_warn_fn)(const char *);
 extern sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *);
 
 

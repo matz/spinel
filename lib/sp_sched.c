@@ -1227,14 +1227,27 @@ void sp_stw_collect(void) { sp_stw_collect_impl(0); }
    straight from a mutator, the collector waited on sweeps nobody would do and
    any threaded program calling GC.start hung (#3781). Forced: an explicit
    request collects even when neither heap is over its trigger. */
-void sp_gc_collect_request(void) {
+void sp_gc_collect_request(void) { sp_gc_start(1); }
+
+/* GC.start(full_mark:). A full collection by default, as CRuby's; with
+   full_mark: false a minor one, unless the collector needs a full one anyway
+   (sp_gc_collect). */
+void sp_gc_start(int full_mark) {
   sp_wait_room();
-  SP_ATOMIC_STORE(&sp_gc_full_next, 1, __ATOMIC_RELAXED);   /* GC.start: a full collection (sp_gc_collect) */
+  if (full_mark) SP_ATOMIC_STORE(&sp_gc_full_next, 1, __ATOMIC_RELAXED);   /* a full collection (sp_gc_collect) */
+  else SP_ATOMIC_STORE(&sp_gc_minor_next, 1, __ATOMIC_RELAXED);
 #ifdef SP_THREADS
   sp_stw_collect_impl(1);
 #else
   if (sp_gc_collect_fn) sp_gc_collect_fn();   /* (--gc=none: nothing to collect) */
 #endif
+  /* A minor request no collection took does not reach a later threshold
+     collection, where it would turn a full cycle nobody asked about into a
+     minor one: under threads, the collection this call parked for may have
+     read the flag before it was set. A full request is left as it was: it
+     only makes the next collection full, and the allocation that ran out of
+     memory may have set it too. */
+  if (!full_mark) SP_ATOMIC_STORE(&sp_gc_minor_next, 0, __ATOMIC_RELAXED);
   /* GC.start is a call of the program's, a safe point: what it freed is
      finalized before it returns, after the barrier has lifted */
   sp_fin_run_pending();
@@ -1578,15 +1591,20 @@ static sp_thread    **g_pths = NULL;     /* parallel to g_pfds: the thread waiti
 static int            g_pcap = 0;        /* capacity of g_pfds / g_pths */
 
 #ifdef SP_THREADS
-/* Is the descriptor one of the scheduler's own? (sp_io_for_fd)
+static int *g_off_fds, g_off_nfds, g_off_cfds;   /* the offload pipes' ends, pooled or in use: under the sched lock */
+/* Is the descriptor one of the scheduler's own? -1 for one that is not open (sp_io_for_fd)
    Outside the backend's own code: a platform without one (Windows) asks too. */
 int sp_sched_owns_fd(int fd) {
-  if (fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1]) return 1;
-  for (int w = 0; w < SP_MAX_WORKERS; w++) {
+  int own = fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1];
+  SCHED_LOCK();   /* (a set coming up holds low numbers until it has moved: sp_ev_worker_up) */
+  for (int w = 0; w < SP_MAX_WORKERS && !own; w++) {
     int ev = SP_ATOMIC_LOAD(&g_wslot[w].evfd, __ATOMIC_ACQUIRE);
-    if (ev > 0 && (fd == ev || fd == g_wslot[w].kick[0] || fd == g_wslot[w].kick[1])) return 1;
+    own = ev > 0 && (fd == ev || fd == g_wslot[w].kick[0] || fd == g_wslot[w].kick[1]);
   }
-  return 0;
+  for (int i = 0; i < g_off_nfds && !own; i++) own = fd == g_off_fds[i];
+  if (!own && fcntl(fd, F_GETFD) < 0) own = -1;
+  SCHED_UNLOCK();
+  return own;
 }
 #endif
 /* ---- persistent I/O registration (#4306 / #4317) -----------------------
@@ -5472,7 +5490,7 @@ static int sp_sched_start_workers(void) {
      pipe (the bytes only signal, they are drained wholesale), the reader drains
      without blocking. Created before the monitor so it sees valid fds. */
   if (sp_io_make_pipe(g_sysmon_pipe) == 0) {
-    for (int e = 0; e < 2; e++) { int fl = fcntl(g_sysmon_pipe[e], F_GETFL, 0); if (fl >= 0) fcntl(g_sysmon_pipe[e], F_SETFL, fl | O_NONBLOCK); }
+    for (int e = 0; e < 2; e++) { g_sysmon_pipe[e] = sp_fd_up(g_sysmon_pipe[e]); int fl = fcntl(g_sysmon_pipe[e], F_GETFL, 0); if (fl >= 0) fcntl(g_sysmon_pipe[e], F_SETFL, fl | O_NONBLOCK); }
   }
   else { g_sysmon_pipe[0] = g_sysmon_pipe[1] = -1; }
   if (pthread_create(&g_sysmon, NULL, sp_sysmon_main, NULL) == 0) {
@@ -6059,6 +6077,18 @@ int sp_cext_native_register(void (*unblock)(void *), void *data,int repeat) {
   sp_thread *t = g_current;
   int pending = t && t->fiber && sp_fiber_inject_pending(t->fiber);
   if (t && !pending) {
+    t->cext_unblock = unblock;
+    t->cext_unblock_data = data;
+    t->cext_repeat_unblock = repeat;
+  }
+  SCHED_UNLOCK();
+  return !pending;
+}
+int sp_cext_native_restore(void (*unblock)(void *), void *data, int repeat) {
+  SCHED_LOCK();
+  sp_thread *t = g_current;
+  int pending = t && t->fiber && sp_fiber_inject_pending(t->fiber);
+  if (t) {
     t->cext_unblock = unblock;
     t->cext_unblock_data = data;
     t->cext_repeat_unblock = repeat;
@@ -7036,7 +7066,12 @@ static int sp_fork_plain(void) {
   extern void sp_io_child_fds_given(void);
   sp_io_child_fds_given();
   pid_t pid = fork();
-  if (pid == 0) sp_sig_fork_child();
+  if (pid == 0) {
+#ifdef SP_CEXT
+    sp_cext_lock_forked();   /* (held when C code called the Ruby method that forks) */
+#endif
+    sp_sig_fork_child();
+  }
   return (int)pid;
 }
 #endif
@@ -7068,6 +7103,9 @@ int sp_sched_fork(void) {
   int fork_errno = errno;
   if (pid == 0) {
     sp_thread *self = g_current;
+#ifdef SP_CEXT
+    sp_cext_lock_forked();
+#endif
     sp_sig_fork_child();
     sp_sched_fork_child();
     { extern void sp_sig_fork_child_threads(void); sp_sig_fork_child_threads(); }   /* lib/sp_cold.c */
@@ -7195,6 +7233,14 @@ void sp_offload_ask(void) {
   /* (more than the margin and that on a stack under 16 KB) */
   if (sp_stack_short(sp_offload_need() + 1024)) sp_stack_too_deep();
 }
+/* close an offload pipe and forget its ends */
+static void sp_offload_close(const int p[2]) {
+  SCHED_LOCK();
+  for (int i = g_off_nfds - 1; i >= 0; i--)
+    if (g_off_fds[i] == p[0] || g_off_fds[i] == p[1]) g_off_fds[i] = g_off_fds[--g_off_nfds];
+  close(p[0]); close(p[1]);
+  SCHED_UNLOCK();
+}
 void sp_offload_call(void (*fn)(void *), void *arg) {
   int p[2] = { -1, -1 };
   if (sp_stack_short(sp_offload_need())) sp_stack_too_deep();
@@ -7202,7 +7248,18 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
   if (g_off_npipes) { g_off_npipes--; p[0] = g_off_pipes[2 * g_off_npipes]; p[1] = g_off_pipes[2 * g_off_npipes + 1]; }
   sp_mutex_rt_unlock(&g_off_mu);
   if (p[0] < 0) {
-    if (pipe(p) != 0) { fn(arg); return; }
+    SCHED_LOCK();   /* (on low numbers until it has moved: sp_sched_owns_fd) */
+    int made = pipe(p) == 0;
+    for (int k = 0; made && k < 2; k++) p[k] = sp_fd_up(p[k]);
+    if (made && g_off_nfds + 2 > g_off_cfds) {
+      int nc = g_off_cfds ? g_off_cfds * 2 : 8;
+      int *np = realloc(g_off_fds, sizeof(int) * (size_t)nc);
+      if (np) { g_off_fds = np; g_off_cfds = nc; }
+      else { close(p[0]); close(p[1]); made = 0; }   /* (IO.for_fd would take ends that are not listed) */
+    }
+    for (int k = 0; made && k < 2; k++) g_off_fds[g_off_nfds++] = p[k];
+    SCHED_UNLOCK();
+    if (!made) { fn(arg); return; }
     for (int k = 0; k < 2; k++) {
       fcntl(p[k], F_SETFL, fcntl(p[k], F_GETFL) | O_NONBLOCK);
       fcntl(p[k], F_SETFD, FD_CLOEXEC);
@@ -7217,7 +7274,7 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
   if (g_off_idle <= g_off_pending && g_off_threads < SP_OFFLOAD_MAX_THREADS && !sp_offload_spawn_locked() && !g_off_threads) {
     /* no offload thread at all: the call runs in place */
     sp_mutex_rt_unlock(&g_off_mu);
-    close(p[0]); close(p[1]);
+    sp_offload_close(p);
     fn(arg);
     return;
   }
@@ -7252,7 +7309,7 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
   }
   if (g_off_npipes < g_off_cpipes) { g_off_pipes[2 * g_off_npipes] = p[0]; g_off_pipes[2 * g_off_npipes + 1] = p[1]; g_off_npipes++; p[0] = -1; }
   sp_mutex_rt_unlock(&g_off_mu);
-  if (p[0] >= 0) { close(p[0]); close(p[1]); }
+  if (p[0] >= 0) sp_offload_close(p);
   sp_fiber_fire_inject_if_pending();
 }
 #endif

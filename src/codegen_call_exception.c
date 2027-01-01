@@ -243,7 +243,6 @@ typedef enum {
   EXCM_FULL_MESSAGE,
   EXCM_MESSAGE,
   EXCM_TO_S,
-  EXCM_TO_STR,
   EXCM_INSPECT,
   EXCM_EXCEPTION,
   EXCM_BACKTRACE,
@@ -258,7 +257,6 @@ static ExcMethod exc_method_kind(const char *m) {
     {"full_message",     EXCM_FULL_MESSAGE},
     {"message",          EXCM_MESSAGE},
     {"to_s",             EXCM_TO_S},
-    {"to_str",           EXCM_TO_STR},
     {"inspect",          EXCM_INSPECT},
     {"exception",        EXCM_EXCEPTION},
     {"backtrace",        EXCM_BACKTRACE},
@@ -493,7 +491,7 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
     emit_exc_render_text(c, id, recv, 1, mk == EXCM_FULL_MESSAGE, argc, argv, b);
     return 1;
   }
-  if (mk == EXCM_MESSAGE || mk == EXCM_TO_S || mk == EXCM_TO_STR) {
+  if (mk == EXCM_MESSAGE || mk == EXCM_TO_S) {
     CallPlan render = cplan_exception_render(c, id, xc);
     if (render.mi >= 0) {
       emit_exc_own_render(c, id, recv, xc, &render, b);
@@ -800,8 +798,7 @@ static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod m
     if (argc == 1) { emit_exc_exception(c, recv, argv[0], b); return 1; }
     break;
   case EXCM_MESSAGE:
-  case EXCM_TO_S:
-  case EXCM_TO_STR: {
+  case EXCM_TO_S: {
     int t = hoist_exc_recv(c, recv);
     char e[48]; snprintf(e, sizeof e, "_t%d", t);
     buf_printf(b, "(_t%d ? ", t);

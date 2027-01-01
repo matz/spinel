@@ -4454,6 +4454,8 @@ static int cplan_super_gathers(Compiler *c, int id, const Scope *s) {
   int n; const int *av = nt_call_args(nt, id, &n);
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
+    /* (in an initialize, which reaches BasicObject's here, keywords are one more argument, where they are any) */
+    if (k == NK_KeywordHashNode && i == n - 1 && s->name && is_initialize_name(comp_scope_user_name((Scope *)s))) continue;
     if (k == NK_ForwardingArgumentsNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode ||
         (k == NK_SplatNode && nt_ref(nt, av[i], "expression") < 0))
       return 0;

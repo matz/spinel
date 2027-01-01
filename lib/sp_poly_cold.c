@@ -14995,7 +14995,7 @@ sp_RbVal sp_enum_poly_plus(sp_RbVal a, sp_RbVal b) {
   sp_PolyArray *src = sp_PolyArray_new(); SP_GC_ROOT(src);
   sp_PolyArray_push(src, a);
   sp_PolyArray_push(src, b);
-  return sp_box_obj((void *)sp_enum_chain_of(sp_box_poly_array(src)), SP_BUILTIN_ENUMERATOR);
+  return sp_box_obj((void *)sp_enum_chain_live(sp_box_poly_array(src)), SP_BUILTIN_ENUMERATOR);
 }
 
 /* A Range of numbers against an object of the program's: CRuby's r_cover_p,

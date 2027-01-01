@@ -2974,7 +2974,8 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
     { "shuffle",  RKW_SHUFFLE,      1, 1, NULL, 0 },
     { "shuffle!", RKW_SHUFFLE_BANG, 1, 1, NULL, 0 },
   };
-  if (recv < 0 || !(ty_is_array(rt) || rt == TY_POLY) || nt_ref(nt, id, "block") >= 0) return 0;
+  if (recv < 0 || !(ty_is_array(rt) || rt == TY_POLY)) return 0;
+  if (!unused_block_held_ok(c, id)) return 0;
   const CallArmRow *arm = CALL_ARM_FIND(k_rkw_arms, name, argc);
   if (!arm) return 0;
   int kw = argv[argc - 1];
@@ -3000,6 +3001,7 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
     buf_printf(b, "sp_Random *_t%d = %s(", tg, draws); emit_boxed(c, g, b); buf_puts(b, ", \"rand\"); ");
   }
   else { buf_printf(b, "sp_Random *_t%d = ", tg); emit_expr(c, g, b); buf_puts(b, "; "); }
+  emit_unused_block_held_check(c, id, b);
   char call[96];
   switch (arm->op) {
   case RKW_SHUFFLE_BANG:

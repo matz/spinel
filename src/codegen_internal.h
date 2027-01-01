@@ -3008,6 +3008,8 @@ int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int unused_block_held_ok(Compiler *c, int id);
+void emit_unused_block_held_check(Compiler *c, int id, Buf *b);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_block_unused(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);

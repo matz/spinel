@@ -1528,6 +1528,28 @@ static int np_check_held(Compiler *c, int id, int fe) {
          !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
          (cplan_builtin_call(c, id) || (!comp_name_answered(c, nm, 0) && call_block_reaches_no_method_missing(c, id)));
 }
+/* An emitter of a builtin that leaves its block unused, which holds its operands in temps itself: can it take the
+   block of call id (none, a block written there, nil, a Symbol, a local), whose check, where the run has one to make,
+   emit_unused_block_held_check writes behind those temps? */
+int unused_block_held_ok(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || np_block_node == id) return 1;
+  int fe = nt_ref(nt, blk, "expression");
+  if (fe < 0 || nt_kind(nt, fe) == NK_NilNode || nt_kind(nt, fe) == NK_SymbolNode) return 1;
+  const char *cn;
+  return nt_kind(nt, fe) == NK_LocalVariableReadNode && cplan_block_arg(c, id, &cn) != CB_RAISE;
+}
+void emit_unused_block_held_check(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && np_block_node != id ? nt_ref(nt, blk, "expression") : -1;
+  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || nt_held_block_conv(nt, fe)) return;
+  const char *cn = NULL;
+  int cb = cplan_block_arg(c, id, &cn);
+  if (cb == CB_BINDS && repr_of(c, fe).kind != RK_BOXED) return;
+  buf_puts(b, "(void)"); emit_block_arg_check(c, fe, cb == CB_BINDS ? NULL : cn, b); buf_puts(b, "; ");
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;

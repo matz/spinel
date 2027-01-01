@@ -7507,7 +7507,8 @@ static int infer_poly_numeric_conc_fallback(Compiler *c, int id, const NodeTable
   if (an_poly_rule_match(c, id, &num_tbl, name, nh, argc, argv, has_blk, out)) return 1;
   if (is_round_family(name) && (argc == 1 || (argc == 2 && nt_argv_kwh(nt, argv, argc) >= 0)))
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-  if ((argc == 1 || argc == 2) && !has_blk &&
+  /* (with a block too, which these leave unused: emit_array_random_kw) */
+  if ((argc == 1 || argc == 2) &&
       (sp_streq(name, "sample") || (argc == 1 && (sp_streq(name, "shuffle") || sp_streq(name, "shuffle!"))))) {
     int nkv = 0, ka = nt_ref(nt, id, "arguments");
     const int *kv = ka >= 0 ? nt_arr(nt, ka, "arguments", &nkv) : NULL;

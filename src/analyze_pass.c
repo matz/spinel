@@ -17045,8 +17045,12 @@ static void cl_node_step(Compiler *c, ContainerLiterals *out, int depth, const v
 /* An ask from outside any walk (a fresh list) is a visit kept as the others
    are; one from inside a walk goes on in that walk's list */
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
-  struct ContainerMemo *m = cl_memo(c);
-  if (m->walking || out->count || out->levels || out->seen.n) {
+  struct ContainerMemo *m = c->container_memo;
+  int walking = m && m->walking;
+  if (walking || out->count || out->levels || out->seen.n) {
+    /* (the table is asked only by container_kept, which checks what its answers rest on itself: most asks come from
+       inside a walk and only go on) */
+    if (!walking) m = cl_memo(c);
     cl_walk_enter(m);
     container_literals_walk(c, n, out, depth);
     m->walking--;

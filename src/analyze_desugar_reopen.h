@@ -29,6 +29,7 @@ int vn_named_literal(const NodeTable *nt, const int *st, int k, int arg);
 int vn_taken(const NodeTable *nt, int n0);
 
 /* Defined in analyze_desugar_reopen.c */
+int bce_target(const NodeTable *nt, int recv, int *is_mod);
 int vwa_taken(const NodeTable *nt, const char *w, int *taken);
 int sclass_self_root(const char *cn);
 int body_static_value(Compiler *c, int body, const int *bb, int i, int x, int depth);

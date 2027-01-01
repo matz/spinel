@@ -1,0 +1,16 @@
+[[], false]
+[[5], false]
+[[5, 6], false]
+[[1, 2, 3, 4], false]
+8
+3
+24
+[9, 1, 2]
+[9, 1, 2]
+[9, 1, 2]
+12
+[0, 1, 2]
+[1, 2, 3]
+7
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 4, expected 0..3)

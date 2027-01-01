@@ -21,6 +21,8 @@
    make takes required parameters alone, and its body is one of
      Class.new(C) [do .. end], C, a parameter
      k = <one of the first>; statements on k; k
+     self, called on a constant: `class S < Base[7.1]` beside
+       `def self.[](_version) = self` inherits Base
    where a statement on k is a call that a class body may hold as well
    (sm_stmt). The arguments are constants and literals. A parameter is read
    as its argument, k as the class, and a constant by its full path, as
@@ -682,6 +684,13 @@ static int sm_note(Sm *s, int cls, int hid) {
   return on;
 }
 
+/* Is def d's body `self` alone? */
+static int sm_answers_self(const NodeTable *nt, int d) {
+  int body = nt_ref(nt, d, "body"), n = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  return n == 1 && nt_kind(nt, b[0]) == NK_SelfNode;
+}
+
 /* The superclass header cls gets for call sc: *hid the class to put ahead of
    it (-1 for a superclass that make only names), *ref the superclass; 0 when
    the call is left as it is */
@@ -719,12 +728,16 @@ static int sm_expand(Sm *s, int cls, int sc, int *hid, int *ref) {
   const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
   if (ps >= 0) for (NtChildIter it = nt_children(nt, ps); nt_child_next(nt, &it, &ch); ) kids++;
   if (rn != an || kids != rn) return 0;
+  /* (a module's self is no superclass) */
+  int owner = sm_def_owner(nt, s->par, d);
+  int self = rv >= 0 && owner >= 0 && nt_kind(nt, owner) != NK_ModuleNode && sm_answers_self(nt, d);
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     int v = -1;
     char q[800];
     if (nt_is_const_ref_kind(k)) v = sm_const_path(s, av[i], sc, 1, q, sizeof q) ? incl_const_path_node(nt, av[i], q) : -1;
-    else if (k == NK_SymbolNode || k == NK_IntegerNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) v = av[i];
+    else if (k == NK_SymbolNode || k == NK_IntegerNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode ||
+             (self && (k == NK_FloatNode || k == NK_StringNode))) v = av[i];   /* (a body that is self reads none) */
     if (v < 0 || nt_kind(nt, rq[i]) != NK_RequiredParameterNode) return 0;
     s->b[s->nb++] = (SmBind){ nt_str(nt, rq[i], "name"), 0, v, NULL };
   }
@@ -751,7 +764,7 @@ static int sm_expand(Sm *s, int cls, int sc, int *hid, int *ref) {
     *hid = sm_build(s, e, rest, nr, d);
     if (*hid >= 0) *ref = sm_hidden_read(s, sc);
   }
-  else *ref = sm_arg(s, e, d);
+  else *ref = self ? incl_const_path_node(nt, rv, recv) : sm_arg(s, e, d);
   free(rest);
   if (nt_kind(nt, e) != NK_CallNode && (*ref < 0 || !nt_is_const_ref_kind(nt_kind(nt, *ref)))) return 0;
   if (nt_kind(nt, e) == NK_CallNode && *hid < 0) return 0;
@@ -796,6 +809,7 @@ static int sm_declares_only(const NodeTable *nt, int blk) {
    has another use, it stays; 0 where that early run would show. */
 static int sm_retire(NodeTable *nt, int used, int hook, int d) {
   int body = nt_ref(nt, d, "body");
+  if (sm_answers_self(nt, d)) return 1;   /* (it makes no class: it stays) */
   if (used) {
     int ch, ok = 1, n = 0;
     const int *b = nt_arr(nt, body, "body", &n);

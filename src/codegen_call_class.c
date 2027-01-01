@@ -46,13 +46,17 @@ void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) {
   free(e.p);
 }
 
+/* Does the kind class ci's instances hold take a builtin's boxed result (class_value_fill_evidence made it one)? */
+int cv_container_fits(Compiler *c, int ci) {
+  TyKind kd = comp_ary_kind(c, ci);
+  return comp_ary_is_hash(c, ci) ? kd == TY_POLY_POLY_HASH : array_new_copies(kd);
+}
 /* Both [] and new fill a blank subclass from the builtin's boxed result. */
 void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b) {
   int hash = comp_ary_is_hash(c, ci);
   const char *ct = arysub_array_ctype(c, ci);
   TyKind kd = comp_ary_kind(c, ci);
-  /* (class_value_fill_evidence made the kind one the contents fit) */
-  if (hash ? kd != TY_POLY_POLY_HASH : !array_new_copies(kd))
+  if (!cv_container_fits(c, ci))
     unsupported(c, id, "a class value builds an Array or Hash subclass whose kind its arguments do not fit");
   buf_printf(b, "SP_GC_ROOT_RBVAL(_b); sp_%s *_s = sp_%s__alloc(); SP_GC_ROOT(_s); ", c->classes[ci].c_name, c->classes[ci].c_name);
   /* (the contents arrive as the boxed Array; a typed kind takes them by element) */
@@ -71,7 +75,7 @@ static void emit_builtin_aref_value(int hash, const char *argc_txt, const char *
   if (argc_txt) buf_printf(b, "sp_builtin_class_aref('%c', %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt);
   else buf_printf(b, "sp_builtin_class_aref_list('%c', %s); ", hash ? 'H' : 'A', argv_txt);
 }
-static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
+void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
   buf_printf(b, "case %d: { sp_RbVal _b = ", ci);
   emit_builtin_aref_value(comp_ary_is_hash(c, ci), argc_txt, argv_txt, b);
   emit_cv_container_result(c, id, ci, rt2, b);
@@ -1967,7 +1971,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
      asking a Time for acts_like_time? read false). A root class's
      method (a `class Object` reopening) is every value's. */
   buf_printf(b, "sp_int _k%d = ", tv);
-  emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, qm), b);
+  emit_poly_dispatch_key_now(c, tv, 1, 1, poly_exc_cand(c, qm), b);
   buf_puts(b, "; ");
   /* Bignum calls use separate copies of Integer methods, but the
      presence query uses Integer's visibility and definition order. */
@@ -2109,7 +2113,8 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
     else {
       /* a singleton class's own method answers once its def has run:
          the box keeps the static id, the object carries the parent's
-         until then (and in a #dup) */
+         until then (and in a #dup). Builtin subclasses key _k off
+         sp_bsub_cls_fn above, so _k already holds the current class. */
       MethodLookup dl = { .def_class = -1 };
       int dk = cplan_method_target(c, -1, k, qm, CT_METHODS, &dl) >= 0 ? dl.def_class : -1;
       /* (one its class answers publicly too is answered whatever has run) */
@@ -2122,8 +2127,13 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
         Buf run = {0};
         snprintf(obj, sizeof obj, "_t%d.v.p", tv);
         int bits = emit_sg_name_run(c, k, qm, obj, &run);
-        buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d})%s%s)",
-                   first ? "" : " || ", tv, k, tv, dk, bits ? " && " : "", bits ? run.p : "");
+        if (comp_ary_root(c, k) >= 0) {
+          if (bits) buf_printf(b, "%s(_k%d == %d && %s)", first ? "" : " || ", tv, k, run.p);
+          else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
+        }
+        else
+          buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d})%s%s)",
+                     first ? "" : " || ", tv, k, tv, dk, bits ? " && " : "", bits ? run.p : "");
         free(run.p);
       }
       else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
@@ -2349,8 +2359,8 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
      one visibility. inherit=false restricts the lookup to own definitions. */
   int md_mask = method_defined_vis_mask(name), md_family = md_mask != 0;
   /* an object whose class defines the name itself (an options object's
-     accessor) answers through that method, as its const_get does */
-  if (!md_family || (recv >= 0 && obj_defines_own(c, id, recv, name))) return 0;
+     accessor) answers through that method, as its const_get does; so does one of several classes that all do */
+  if (!md_family || (recv >= 0 && (obj_defines_own(c, id, recv, name) || cplan_recv_all_own(c, id, name)))) return 0;
   /* bare or `self.` method_defined? in a class body: respect any singleton override */
   int md_body = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? self_class_body(c, id) : -1;
   if (md_family && md_body >= 0 && elab_method_at(c, md_body, name, 1, elab_point_of(c, id), NULL) != ELAB_NO)
@@ -5387,8 +5397,9 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
       int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
       const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
       const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
-      buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); } ",
-                 vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?");
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_stage_recv_msg((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), "
+                    "sp_box_class(_t%d))); } ",
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?", tk);
       continue;
     }
     if (argc != expected && !counts) {
@@ -5420,10 +5431,10 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     buf_printf(b, "%ssp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", els, am, tr);
   } else {
     /* (a bare name on the self a rebinding gave the block, ie_rself_give_self) */
-    int bare = argc == 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
-    buf_printf(b, "%ssp_raise_cls(\"%s\", sp_str_concat3(\"undefined %s '%s' for class \", "
-                  "sp_class_to_s(_t%d), \"\")); _t%d; })", els, bare ? "NameError" : "NoMethodError",
-               bare ? "local variable or method" : "method", name, tk, tr);
+    int bare = argc == 0 && nt_bare_miss(c->nt, id);
+    buf_printf(b, "%ssp_raise_cls(\"%s\", sp_stage_recv_msg(sp_sprintf(\"undefined %s '%%s' for %%s\", \"%s\", "
+                  "sp_nomethod_recv_desc(sp_box_class(_t%d))), sp_box_class(_t%d))); _t%d; })", els,
+               bare ? "NameError" : "NoMethodError", bare ? "local variable or method" : "method", c_lit_text(name), tk, tk, tr);
   }
   view_unwind(held);
   return 1;
@@ -9225,7 +9236,8 @@ static int emit_obj_class_method_switch_arm(Compiler *c, int id, const NodeTable
     return 1;
   }
   free(plan.arms);
-  if (!class_has_subclass(c, cid)) {
+  /* (nor the accessor of cid's own where a `class` of the program's may answer another) */
+  if (!class_has_subclass(c, cid) && !comp_own_class_method_below(c, recv, cid)) {
     Buf sg_pre = {0}, sgb = {0};
     CgPre sv_pre = cg_pre_enter(&sg_pre, 0);
     int ok = emit_sg_accessor(c, id, cid, c->classes[cid].name, name, argc, argv, &sgb);

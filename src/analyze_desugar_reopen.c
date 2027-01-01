@@ -25,7 +25,7 @@
    no local from outside it and yields nothing, is the def it makes
    (`def m(params) = body`): those reopenings take defs (desugar_kernel_reopen
    hoists Kernel's, an Enumerable reopening's reach its includers). */
-static int bce_target(const NodeTable *nt, int recv, int *is_mod) {
+int bce_target(const NodeTable *nt, int recv, int *is_mod) {
   NodeKind k = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   if (!(k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0))) return 0;
   const char *leaf = nt_str(nt, recv, "name");

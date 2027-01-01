@@ -1,0 +1,7 @@
+private method 'send' called for an instance of Aliased
+private method 'send' called for an instance of AliasedLater
+private method 'send' called for an instance of Including
+private method 'send' called for class OfClass
+[:own, [:greet]]
+[:mixed, [:greet]]
+[:class, [:greet]]

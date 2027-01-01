@@ -49280,7 +49280,11 @@ int desugar_builtin_splat_forward(Compiler *c) {
           ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || plain || (ty_is_string(wt) && !affix)) &&
            !recv_may_reach_program_method(c, id, wt, nm))) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
-        nt_node_set_int(nt, id, "spl_recv_typed", any ? 1 : 2);
+        /* (2: no method of the program's is counted. A call with no keywords counts them still: a def of the name that
+           takes a rest lets a list past the cap reach the builtin, whose ArgumentError it is) */
+        int wn = 0;
+        const int *wv = nt_call_args(nt, id, &wn);
+        nt_node_set_int(nt, id, "spl_recv_typed", any && (wt == TY_POLY || nt_argv_kwh(nt, wv, wn) < 0) ? 1 : 2);
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
         continue;

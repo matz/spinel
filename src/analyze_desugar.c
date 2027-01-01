@@ -38109,6 +38109,30 @@ static int fwd_init_of_builtin(FwdCtx *fx, int def) {
   }
   return 0;
 }
+/* The builtin class above the class the node cls defines, past the program's: a core slot, or -1 */
+static int fwd_class_core_root(FwdCtx *fx, int cls) {
+  int k = cls >= 0 ? elab_header_class(fx->c, cls, NULL, NULL) : -1, core = -1;
+  for (int hop = 0; k >= 0 && hop < 64; hop++) {
+    int up = elab_class_super_now(fx->c, k, &core);
+    if (up < 0) return up == ELAB_SUP_CORE ? core : -1;
+    k = up;
+  }
+  return -1;
+}
+/* ...above the class whose own class method def is */
+static int fwd_cmethod_core_root(FwdCtx *fx, int def) {
+  const NodeTable *nt = fx->nt;
+  int r = nt_ref(nt, def, "receiver");
+  return fwd_class_core_root(fx, r < 0 ? fwd_sclass_owner(nt, def) : nt_kind(nt, r) == NK_SelfNode ? fwd_enclosing_class(nt, def) : -1);
+}
+static int fwd_core_holds_elements(int core) { return core == CORE_ARRAY || core == CORE_HASH; }
+/* Is def, a `self.new`, an Array's or a Hash's subclass's, where no such class has an initialize to hand a block to? */
+static int fwd_new_builds_elements(FwdCtx *fx, int def) {
+  if (!fwd_core_holds_elements(fwd_cmethod_core_root(fx, def))) return 0;
+  NT_FOREACH_KIND(fx->nt, NK_DefNode, d)
+    if (is_initialize_name(nt_str(fx->nt, d, "name")) && fwd_core_holds_elements(fwd_class_core_root(fx, fwd_enclosing_class(fx->nt, d)))) return 0;
+  return 1;
+}
 /* A replacement of Module's own word supers past the builtin. Even a
    missing super observes the actual arguments (NoMethodError#args).
    A union of the callers' named slots would turn keys into positionals
@@ -38259,6 +38283,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         to_builtin = 1;
         sh = 1 | fwd_caller_channels(fx, "new", 6, 0);
       }
+      /* (an Array or a Hash subclass's own `self.[]`: keywords are one Hash more, and a block is not taken) */
+      if (sh == -1 && is_super && nlead >= 0 && sp_streq(dname, "[]") && fwd_core_holds_elements(fwd_cmethod_core_root(fx, def))) sh = 1;
       if (!is_super) only_super = 0;
       else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
       /* (a method_missing has no call by name to read the channels from, so
@@ -38413,7 +38439,9 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     if (self_new && only_super) nt_node_set_int(nt, def, "fwd_new_super", shifted ? 2 : 1);
     /* A pure super forwarder passes its block implicitly. A wrapper
        that also uses the block needs the explicit & for the splice. */
-    int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def);
+    /* (an Array's or a Hash's own construction takes it, named) */
+    int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def) &&
+                         !fwd_new_builds_elements(fx, def);
     int fwd_block = !implicit_block && ((shape & 4) || fwd_caller_channels(fx, dname, 4, 0));
     /* A target that yields (including a record's to_h) needs no explicit
        block where none can arrive. Splicing a block at every call doubles

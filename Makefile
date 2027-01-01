@@ -544,7 +544,8 @@ SPINEL_MEMBERS = \
 	types \
 	unit_cache \
 	value_origin \
-	value_pos
+	value_pos \
+	view_state
 SPINEL_OBJ = $(addprefix build/csrc/,$(addsuffix .o,$(SPINEL_MEMBERS)))
 CODEGEN_MEMBERS = $(filter codegen%,$(SPINEL_MEMBERS))
 $(foreach d,$(SPINEL_OBJ_DIRS),$(addprefix $(d)/,$(addsuffix .o,$(CODEGEN_MEMBERS)))): SPINEL_TU_FLAGS := -DSP_CODEGEN_TU

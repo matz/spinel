@@ -13,6 +13,8 @@ int ast_bin_logic(NodeTable *nt, const char *type, int left, int right);
 int blkp_name_written(Compiler *c, int node, const char *nm);
 int cr_has_super(const NodeTable *nt, int id);
 int def_takes_argc(const NodeTable *nt, int d, int an);
+int read_written_under(const NodeTable *nt, int read, int n);
+int sd_quiet_operand(NodeTable *nt, int a);
 int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre);
 int sd_safe_nav(NodeTable *nt, int recv, const int *body, int n);
 int srange_blockless_enum_name(const char *nm);

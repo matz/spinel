@@ -1,0 +1,15 @@
+62
+[101, 1]
+[2, 3, "odd 3"]
+[8, 9, "odd 9"]
+[101, 3]
+[102, 4]
+[108, 5]
+[101, nil]
+[102, nil]
+[108, nil]
+3
+4
+"elm3"
+nil
+["oak a62 Oak", "elm a62 Elm", "fig a62 Fig", "undefined method 'describe_the_whole_model' for nil", "undefined method 'describe_the_whole_model' for an instance of Integer"]

@@ -527,6 +527,24 @@ part_1b() {
   [ -s "$tmp/pab_board.c" ] && ! grep -q 'sp_brk_push' "$tmp/pab_board.c" || { echo "infer-test: FAIL (#4916 a break out of a walk over an object array pays a setjmp)"; ok=0; };
   compile_c test/infer/poly_dispatch_out_of_line.rb pdl.c
   [ "$(grep -c '^static .*sp_pd_[0-9a-f_]*(sp_RbVal _t0) {' "$tmp/pdl.c")" = 1 ] && [ "$(grep -o '= sp_pd_[0-9a-f_]*(' "$tmp/pdl.c" | wc -l | tr -d ' ')" = 2 ] || { echo "infer-test: FAIL (#4847 a poly dispatch is not one shared out-of-line function)"; ok=0; };
+  grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(sp_RbVal _t0);' "$tmp/pdl.c" || { echo "infer-test: FAIL (a poly dispatch two sites share is left to the C compiler to copy into each)"; ok=0; };
+  compile_c test/infer/poly_dispatch_one_site.rb pd1.c
+  [ "$(grep -o '= sp_pd_[0-9a-f_]*(' "$tmp/pd1.c" | wc -l | tr -d ' ')" = 1 ] && grep -q '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(sp_RbVal _t0, sp_int _t1);' "$tmp/pd1.c" || { echo "infer-test: FAIL (a poly dispatch with one site is kept out of line, though nothing shares it)"; ok=0; };
+  compile_c test/infer/poly_dispatch_one_site_kept_out.rb pd1k.c
+  for m in finish_the_model_at_last:NOINLINE measure_the_model_again:NOINLINE advance_the_model_once:; do
+    f=$(awk -v m="sp_Forest_${m%%:*}(" '/^static .*sp_pd_[0-9a-f_]*\(.*\{/ && index($0, m) {match($0, /sp_pd_[0-9a-f_]*/); print substr($0, RSTART, RLENGTH)}' "$tmp/pd1k.c")
+    k=$(grep "^static SP_UNUSED .*$f(.*);" "$tmp/pd1k.c" | grep -c SP_NOINLINE)
+    [ -n "$f" ] && [ "$k" = "$([ -n "${m#*:}" ] && echo 1 || echo 0)" ] || { echo "infer-test: FAIL (the one site of ${m%%:*}: out of line outside a loop or on a thread's stack, else the C compiler's to inline)"; ok=0; };
+  done
+  compile_c test/infer/poly_dispatch_one_site_library.rb pd1l.c
+  grep -q '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(' "$tmp/pd1l.c" || { echo "infer-test: FAIL (a poly dispatch with one site in a method's loop is kept out of line)"; ok=0; };
+  "$SPINEL" test/infer/poly_dispatch_one_site_library.rb -c --no-line-map --ext-init init_pd1 --ext-entry Runner.run -o "$tmp/pd1x.c" >/dev/null 2>&1 && grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(' "$tmp/pd1x.c" && ! grep -q '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(' "$tmp/pd1x.c" || { echo "infer-test: FAIL (in a library a method's poly dispatch may join the frame of a recursion on its host's small stack)"; ok=0; };
+  { for k in Forest Learner; do echo "class $k"; i=0; while [ $i -lt 40 ]; do echo "  def advance_the_model_step_$i(x) = (x * 7 + $i) & 1048575"; i=$((i+1)); done; echo end; done
+    echo "h = [Forest.new, Learner.new][ARGV.size]"; echo "x = 1"; i=0; while [ $i -lt 40 ]; do echo "2.times { x = h.advance_the_model_step_$i(x) }"; i=$((i+1)); done; echo "p x"; } > "$tmp/pd40.rb"
+  compile_c "$tmp/pd40.rb" pd40.c
+  [ "$(grep -c '^static SP_UNUSED sp_[A-Za-z]* sp_pd_[0-9a-f_]*(' "$tmp/pd40.c")" = 32 ] && [ "$(grep -c '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(' "$tmp/pd40.c")" = 8 ] || { echo "infer-test: FAIL (the poly dispatches one body may take in are not bounded)"; ok=0; };
+  "$SPINEL" test/infer/poly_dispatch_one_site.rb -c --no-line-map --incremental -o "$tmp/pd1i" >/dev/null 2>&1 && grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(sp_RbVal _t0, sp_int _t1);' "$tmp/pd1i/program.c" || { echo "infer-test: FAIL (under --incremental the prototype of a poly dispatch depends on how many sites call it)"; ok=0; };
+  "$SPINEL" test/infer/poly_dispatch_one_site.rb -c --no-line-map --target=wasm32-wasi -o "$tmp/pd1w.c" >/dev/null 2>&1 && grep -q '^static SP_UNUSED SP_NOINLINE .*sp_pd_[0-9a-f_]*(sp_RbVal _t0, sp_int _t1);' "$tmp/pd1w.c" || { echo "infer-test: FAIL (on wasm a poly dispatch may be inlined into a function with a setjmp)"; ok=0; };
   "$SPINEL" test/infer/poly_dispatch_out_of_line.rb -c -o "$tmp/pdl_lm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (poly_dispatch_out_of_line: -c with line map)"; ok=0; };
   awk '/^#line /{seen=1; d=1; next} seen && !d && !c && !/^#/ {bad++} {d=0; c=/\\$/} END{exit bad>0}' "$tmp/pdl_lm.c" || { echo "infer-test: FAIL (#4940 a C line after a statement's first is not re-anchored to its Ruby line)"; ok=0; };
   grep -B1 '^static .*sp_pd_[0-9a-f_]*(sp_RbVal _t0) {' "$tmp/pdl_lm.c" | grep -q '^#line 12 "test/infer/poly_dispatch_out_of_line.rb"' || { echo "infer-test: FAIL (#4928 an out-of-line dispatch function does not name the call site it came from)"; ok=0; };

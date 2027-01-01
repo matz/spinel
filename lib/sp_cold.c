@@ -8481,10 +8481,14 @@ void sp_sig_fiber_switch(sp_Fiber *from, sp_Fiber *to) {
   sp_sig_open_take();
   for (int i = 0; i < sp_sig_nopen; i++) {
     sp_sig_open_t *o = &sp_sig_open[i];
-    if (o->fiber != fu || !o->held) continue;
-    o->held = 0;
-    sp_sig_proc_left(o->no);
-    sp_sig_unblock(o->no, 0);
+    if (o->fiber != fu) continue;
+    if (o->held) {
+      o->held = 0;
+      sp_sig_proc_left(o->no);
+      sp_sig_unblock(o->no, 0);
+    }
+    /* (a delivery left for this proc, which held no claim, runs on to) */
+    else if (SP_ATOMIC_LOAD(&sp_sig_pending[o->no], __ATOMIC_ACQUIRE)) sp_sig_left_pending();
   }
   for (int i = 0; i < sp_sig_nopen; i++) {
     sp_sig_open_t *o = &sp_sig_open[i];
@@ -8652,6 +8656,9 @@ void sp_sig_hold_end_run(void) {
   if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
   for (int no = 1; sp_sig_nclaimed && no < SP_SIG_MAX; no++) {
     if (!sp_sig_claimed[no]) continue;
+    /* (its proc is open on this fiber, reached by a nested call: the claim
+       stays for the call that made it) */
+    if (sp_sig_open_here(no)) continue;
     if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_trap_check_depth(); return; }
     if (sp_stack_lacks(4096)) { sp_sig_claims_drop(); sp_stack_too_deep(); }
     sp_sig_claimed[no] = 0;

@@ -1244,6 +1244,12 @@ const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   if (cut) *cut = 0;
   return o[0] ? o : name;
 }
+/* The node a `&.` call's nil test reads for its receiver recv: the Enumerator behind a to_a the compiler put there
+   (enum_hop), nil where the to_a is and not run to its end by the test; else recv */
+int an_sn_hop_source(const NodeTable *nt, int recv) {
+  int e = nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_hop") ? nt_ref(nt, recv, "receiver") : -1;
+  return e >= 0 ? e : recv;
+}
 /* The Enumerator that `e.each { }` on receiver recv walks: the one behind the to_a hop (enum_each_wrap), or recv itself
    where it is a Ruby-written builtin's own receiver (`__self`), whose type settled on an Enumerator after the pass that
    makes the hop; -1 for none */

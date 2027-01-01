@@ -5722,6 +5722,7 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || g_argov.n >= MAX_ARG_OVERRIDE) return -1;
+  recv = an_sn_hop_source(nt, recv);
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
   int boxed = rr.kind == RK_BOXED;

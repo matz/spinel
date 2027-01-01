@@ -50,7 +50,10 @@ gives the requests of a WEBrick server to that call.
 
 ## Differences from Sinatra
 
-- `params` has String keys only. `params[:id]` is `nil`.
+- `params` is a Hash with String keys. `params[:id]` reads
+  `params["id"]`. `params.key?(:id)` is `false`, and
+  `params.fetch(:id)` raises `KeyError`. Write with a String key:
+  `params["title"] = "x"`.
 - A route answers a String, which is the body. An Integer or an Array
   is not a status.
 - After `halt 404, "text"`, the body is the text. Sinatra runs the

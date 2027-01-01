@@ -2414,8 +2414,11 @@ static int emit_op_not_arm(Compiler *c, int id, const NodeTable *nt, int recv, T
 
 static int emit_op_cmp_arm(Compiler *c, int id, int recv, int arg0, TyKind rt, Buf *b) {
   int cid = ty_object_class(rt);
+  /* (a super that reaches Object's `<=>` is no overridden call: dispatched it
+     would run the method it is in again) */
   if (comp_ty_value_obj(c, rt) || cplan_has_method(c, id, cid, "<=>", 0) ||
-      cplan_overridden(c, cid, "<=>", 0) || comp_native_method_find(c, cid, "<=>", 1, 0) >= 0)
+      (!cplan_builtin_call(c, id) && cplan_overridden(c, cid, "<=>", 0)) ||
+      comp_native_method_find(c, cid, "<=>", 1, 0) >= 0)
     return 0;
   const ClassInfo *rci = &c->classes[cid];
   Repr a0r = repr_of(c, arg0);

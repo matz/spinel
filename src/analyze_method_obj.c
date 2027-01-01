@@ -3583,6 +3583,10 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
     nt_node_set_int(nt, def, "bam_may_lack", 1);
   else if (p->poly_self && (p->rt == TY_POLY || p->rt == TY_EXCEPTION) && bam_obj_may_lack(c, sym))
     nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
+  /* (a method every object has but those of a class that undefines it: the capture plan asks each class's undef) */
+  else if (p->poly_self && p->rt == TY_POLY && elab_name_has_undef(c, sym) && bam_def_at_root(c, sym) &&
+           an_name_binder_free(c, RESPOND_TO_MISSING_NAME))
+    nt_node_set_int(nt, def, "bam_undef_lacks", 1);
   if (p->poly_self && p->rt == TY_POLY && an_name_never_made(c, sym)) nt_node_set_int(nt, def, "bam_never_made", 1);
   nt_node_set_str(nt, def, "bam_sym", sym);
   if (p->alias_nm) nt_node_set_str(nt, def, "bam_alias", p->alias_nm);
@@ -4457,6 +4461,7 @@ static int conv_mm_wanted(Compiler *c) {
   if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) {
     for (int i = 0; hash[i]; i++) if (an_calls_named_first(c, hash[i]) >= 0) return 1;
     NT_FOREACH_KIND(c->nt, NK_AssocSplatNode, id) if (nt_ref(c->nt, id, "value") >= 0) return 1;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (nt_is_hash_brackets(c->nt, id)) return 1;
   }
   int cap = 0, enc = 0, fmt = 0;
   for (int i = 0; format[i] && !fmt; i++) fmt = an_prog_names_method(format[i]) || an_scopes_named_first(c, format[i]) >= 0;

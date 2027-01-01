@@ -757,10 +757,12 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
                    c->scopes[mi_c].ret_obj_may_nil;
   /* (#to_str's boxed answer is checked as #to_int's is: a String, or
      CRuby's TypeError naming the class and what it gave, sp_obj_to_str_answer) */
-  char str_tail[300];
+  char str_tail[300], int_head[48];
   const char *tail = ")";
+  /* (#to_int's: an Integer, a Float not being cut to one as an argument is) */
+  snprintf(int_head, sizeof int_head, "sp_obj_to_int_answer(%d, ", ty_is_object(t) ? ty_object_class(t) : -1);
   if (mi_c >= 0 && c->scopes[mi_c].ret == TY_POLY)
-    unbox = sp_streq(conv, "to_int") ? "sp_poly_arg_int_chk("
+    unbox = sp_streq(conv, "to_int") ? int_head
           : sp_streq(conv, "to_str") ? "sp_obj_to_str_answer("
           : sp_streq(conv, "to_f") ? "sp_obj_to_f_answer("
           : NULL;  /* #to_path is wrapped by its own site, not here */
@@ -910,9 +912,11 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
   }
   /* none on the class's chain: the roots' (a top-level def, a reopened Object's), which the boxed object's bridge
      calls and judges (emit_root_conv_arms) */
-  if (lacks || cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
+  /* (or a method_missing of the program's, by its helper, which the bridge calls too: desugar_conv_method_missing) */
+  int by_mm = mi < 0 && (sp_streq(conv, "to_int") || sp_streq(conv, "to_str")) && cplan_conv_mm_helper(c, cid, conv).mi >= 0;
+  if (lacks || by_mm || cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
     int ifn = -1;
-    if (!lacks && (sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
+    if (!lacks && !by_mm && (sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
       char rmsg[256];
       snprintf(rmsg, sizeof rmsg, "an implicit conversion of an object other than main through the top-level #%s, "
                "which reads self, is not supported: it would run with main as self; define #%s in a class or in a "
@@ -1924,7 +1928,7 @@ void emit_path_expr_slot(Compiler *c, int node, const char *slot, Buf *b) {
        object's bridges call them, #to_path first (emit_root_conv_arms) */
     if (mi < 0 && (cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_path") >= 0 ||
                    (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, NULL) < 0 &&
-                    cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0))) {
+                    (cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0 || cplan_conv_mm_helper(c, cid, "to_str").mi >= 0)))) {
       int tmp; Buf *hb = conv_hold_begin(b, &tmp);
       Buf *ob = hb ? hb : b;
       buf_printf(ob, "%s(", slot); emit_boxed(c, node, ob); buf_puts(ob, ")");
@@ -32821,7 +32825,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     }
     buf_puts(b, "  const char *builtin = sp_cext_builtin_name(name);\n"
                  "  if (builtin) return sp_box_class_name(builtin);\n");
-    buf_puts(b, "  sp_raise_cls(\"NameError\", \"unknown C extension class\");\n}\n"
+    buf_puts(b, "  return sp_box_nil();\n}\n"
                  "static int _sp_cext_data_class(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return 1;\n", k);

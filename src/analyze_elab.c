@@ -7886,6 +7886,20 @@ static int lr_bform_reaches(Compiler *c, const struct LrBodyForm *f, int cls, in
   if (!lr_plain_class(c, cls) || !lr_plain_class(c, f->reach)) return 1;
   return f->rsg == sg && (cls == f->reach || is_descendant(c, cls, f->reach) || is_descendant(c, f->reach, cls));
 }
+/* Does word node run where its statement does: in no body, or in the block of a class_eval on a constant that stands
+   so itself (`K.class_eval { private :m } if c`)? */
+static int lr_word_placed(const NodeTable *nt, const int *par, int n, int node) {
+  int b;
+  while ((b = lr_body_around(nt, par, n, node)) >= 0) {
+    int call = nt_kind(nt, b) == NK_BlockNode ? par[b] : -1, ac = 0;
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode || !is_class_eval_family(nt_str(nt, call, "name")) || nt_ref(nt, b, "parameters") >= 0 ||
+        !nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, call, "receiver")))) return 0;
+    nt_call_args(nt, call, &ac);
+    if (ac) return 0;
+    node = call;
+  }
+  return 1;
+}
 static void lr_body_forms(Compiler *c, const int *par, int n) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -7950,7 +7964,7 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
     /* (an instance word placed in a class body is an entry of its name's history with a point of its own, which the plan
        orders before a body's version of the name: it bars none; a class-method word keeps barring, as the class side's
        faces read it) */
-    int placedw = k == NK_CallNode && lr_body_word(nt, id) && lr_body_around(nt, par, n, id) < 0 && !lr_body_word_cside(nt, id);
+    int placedw = k == NK_CallNode && lr_body_word(nt, id) && lr_word_placed(nt, par, n, id) && !lr_body_word_cside(nt, id);
     for (int a = 0; vis && !placedw && lr_word_name(nt, id, a, wd); a++)
       lr_bform_add(r, &cap, lr_word_name(nt, id, a, wd), id, 0, hdr, NULL, LR_UNKNOWN_CLASS, 0);
     /* (a literal send's entry bars its name only on the classes it may reach, lr_send_reach) */
@@ -39768,7 +39782,12 @@ static int lr_def_early(Compiler *c, int cls, int sg, const LrDef *v) {
   LoadRecord *r = c->lrec;
   const LrStmt *s = v->unplaced || v->body ? NULL : lr_stmt_of(r, v->node);
   if (!s || s->frame < 0 || cls >= c->nclasses) return 0;
-  if (comp_class_is_module(c, &c->classes[cls])) return r->st[s->frame].node == c->classes[cls].def_node;
+  if (comp_class_is_module(c, &c->classes[cls])) {
+    if (r->st[s->frame].node != c->classes[cls].def_node) return 0;
+    /* (Enumerable answers from the start: its first body in the program is a reopening too) */
+    return c->classes[cls].enclosing_class >= 0 || !is_enumerable_module_name(c->classes[cls].name) ||
+           !prog_code_runs_before(c->nt, c->classes[cls].def_node);
+  }
   return !elab_class_live_at(c, cls, sg, elab_point_of(c, v->node));
 }
 /* See analyze.h. */

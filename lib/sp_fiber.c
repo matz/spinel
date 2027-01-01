@@ -904,6 +904,9 @@ void sp_sigpipe_default(void) {
   sa.sa_handler = sp_sigpipe_nothing;
   sigemptyset(&sa.sa_mask);
   sa.sa_flags = SA_RESTART;
+#ifdef SA_ONSTACK
+  sa.sa_flags |= SA_ONSTACK;
+#endif
   sigaction(SIGPIPE, &sa, NULL);
 #endif
 }

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
@@ -124,6 +125,7 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
         const char *start = p++;
         int plus = 0;
         while (*p && strchr("-+ #0", *p)) { if (*p == '+') plus = 1; p++; }
+        const char *width = p;
         int star = 0;
         if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++;
         if (*p == '.') { p++; if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++; }
@@ -156,11 +158,32 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
         for (int i = 0; i < star; i++) widths[i] = va_arg(args, int);
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
-            if (bytes && strcmp(spec, "%" PRIiPTR) && strcmp(spec, "%+" PRIiPTR))
+            if (bytes && strcmp(spec + (modifier - start), PRIiPTR))
                 sp_raise_cls("ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
             const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
-            append(&out, &length, &capacity, text, sp_str_byte_len(text));
+            const char *dot = memchr(width, '.', (size_t)(modifier - width));
+            long field = *width == '*' ? widths[0] : strtol(width, NULL, 10);
+            long limit = !dot ? -1 : dot[1] == '*' ? widths[star - 1] : strtol(dot + 1, NULL, 10);
+            if (field > INT_MAX || field < -INT_MAX || limit > INT_MAX) {
+                free(out);
+                sp_raise_cls("ArgumentError", "VALUE field too long");
+            }
+            size_t n = sp_str_byte_len(text);
+            if (limit >= 0 && (size_t)limit < n) n = (size_t)limit;
+            size_t pad = (size_t)labs(field) > n ? (size_t)labs(field) - n : 0;
+            int left = field < 0 || memchr(start, '-', (size_t)(width - start));
+            if (left) append(&out, &length, &capacity, text, n);
+            if (pad) {
+                char fill[128];
+                memset(fill, !left && memchr(start, '0', (size_t)(width - start)) ? '0' : ' ', sizeof fill);
+                while (pad) {
+                    size_t chunk = pad < sizeof fill ? pad : sizeof fill;
+                    append(&out, &length, &capacity, fill, chunk);
+                    pad -= chunk;
+                }
+            }
+            if (!left) append(&out, &length, &capacity, text, n);
             continue;
         }
         char piece[512]; int n;
@@ -281,6 +304,7 @@ void rb_exc_raise(VALUE value) {
     sp_fiber_reraise(e->cls_name, sp_exc_raise_msg(e), e);
     abort();
 }
+VALUE rb_make_backtrace(void) { return sp_cext_value(sp_cext_backtrace()); }
 VALUE rb_errinfo(void) { return errinfo; }
 void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);
@@ -364,6 +388,12 @@ VALUE rb_rescue2(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE)
     return rescue(body, arg, handler, handler_arg, Qnil, &classes);
 }
 
+sp_Exception *sp_syserr_new_v(sp_int, const sp_RbVal *);
+void rb_sys_fail_str(VALUE message) {
+    int error = errno;
+    sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
+    rb_exc_raise(box_exception(sp_syserr_new_v(2, args)));
+}
 void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);

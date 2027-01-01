@@ -3022,6 +3022,11 @@ extern SP_TLS int sp_poly_bsub_ran;
    sp_poly_bitop; another pair calls the full body (sp_poly_add_slow). */
 sp_RbVal sp_poly_add_cold(sp_RbVal a, sp_RbVal b, int ov_mode);
 sp_RbVal sp_enum_poly_plus(sp_RbVal a, sp_RbVal b);   /* Enumerator#+ on a boxed Enumerator */
+/* ...and so do two numbers one of which is a Float: a loop over an array
+   that mixes Integers and Floats holds these. */
+#define SP_POLY_NUM_P(x) ((x).tag == SP_TAG_FLT || (x).tag == SP_TAG_INT)
+#define SP_POLY_NUM_F(x) ((x).tag == SP_TAG_FLT ? (x).v.f : (sp_float)(x).v.i)
+#define SP_POLY_FLT_OP(op, a, b) if (SP_POLY_NUM_P(a) && SP_POLY_NUM_P(b)) return sp_box_float(SP_POLY_NUM_F(a) op SP_POLY_NUM_F(b))
 static SP_O0_INLINE sp_RbVal sp_poly_add_slow(sp_RbVal a, sp_RbVal b) {
   a = sp_arr_res(a); b = sp_arr_res(b);
   /* Two plain numbers are what a boxed arithmetic loop actually holds (#3984). */
@@ -3031,7 +3036,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_add_slow(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i + b.v.f);
   return sp_poly_add_cold(a, b, SP_OV_MODE);
 }
-static SP_INLINE sp_RbVal sp_poly_add(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(add, a.v.i, b.v.i); return sp_poly_add_slow(a, b); }
+static SP_INLINE sp_RbVal sp_poly_add(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(add, a.v.i, b.v.i); SP_POLY_FLT_OP(+, a, b); return sp_poly_add_slow(a, b); }
 /* The walk of a sequence whose step is no number (lib/sp_poly_cold.c) adds through this unit's
    sp_poly_add, whose overflow check follows the unit's mode: a call that can make such a sequence
    sets the hook. */
@@ -3045,7 +3050,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_sub_slow(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f);
   return sp_poly_sub_cold(a, b, SP_OV_MODE);
 }
-static SP_INLINE sp_RbVal sp_poly_sub(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); return sp_poly_sub_slow(a, b); }
+static SP_INLINE sp_RbVal sp_poly_sub(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); SP_POLY_FLT_OP(-, a, b); return sp_poly_sub_slow(a, b); }
 static SP_INLINE sp_int sp_poly_arg_int_chk(sp_RbVal v);
 static SP_INLINE const char *sp_poly_check_str(sp_RbVal v);
 sp_RbVal sp_poly_mul_cold(sp_RbVal a, sp_RbVal b, int ov_mode);
@@ -3057,7 +3062,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_mul_slow(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i * b.v.f);
   return sp_poly_mul_cold(a, b, SP_OV_MODE);
 }
-static SP_INLINE sp_RbVal sp_poly_mul(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(mul, a.v.i, b.v.i); return sp_poly_mul_slow(a, b); }
+static SP_INLINE sp_RbVal sp_poly_mul(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(mul, a.v.i, b.v.i); SP_POLY_FLT_OP(*, a, b); return sp_poly_mul_slow(a, b); }
 
 /* An Integer array's sum (mul 0) or product (mul 1) folded boxed from acc:
    each step through the mode's checked operation, so --int-overflow=promote
@@ -6481,13 +6486,13 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
 /* The Integer test can come ahead of SP_POLY_NIL_RECV and class ordering
    (in lib/sp_poly_ops.c): they match a nil or a Class receiver only. */
 sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
-static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i < b.v.i; return sp_poly_lt_slow(a, b); }
+static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i < b.v.i; if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f < b.v.f; return sp_poly_lt_slow(a, b); }
 sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
-static SP_INLINE sp_bool sp_poly_le(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i <= b.v.i; return sp_poly_le_slow(a, b); }
+static SP_INLINE sp_bool sp_poly_le(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i <= b.v.i; if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f <= b.v.f; return sp_poly_le_slow(a, b); }
 sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
-static SP_INLINE sp_bool sp_poly_gt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i > b.v.i; return sp_poly_gt_slow(a, b); }
+static SP_INLINE sp_bool sp_poly_gt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i > b.v.i; if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f > b.v.f; return sp_poly_gt_slow(a, b); }
 sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
-static SP_INLINE sp_bool sp_poly_ge(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i >= b.v.i; return sp_poly_ge_slow(a, b); }
+static SP_INLINE sp_bool sp_poly_ge(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i >= b.v.i; if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f >= b.v.f; return sp_poly_ge_slow(a, b); }
 /* A typed Bignum compared with a boxed value (codegen's
    emit_bigint_cmp_inexact), in either order: an Integer at run time
    compares as a bigint, as the typed Bignum arm does, and any other value
@@ -9324,6 +9329,11 @@ static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
   return sp_poly_range_walks(v) && ((sp_Range *)v.v.p)->noend;
 }
 sp_RbVal sp_poly_range_walker(sp_RbVal v);
+/* ...and an endless String Range (a Range of Symbols too), by succ */
+sp_RbVal sp_srange_endless_walker(sp_RbVal box);
+static SP_O0_INLINE sp_bool sp_poly_srange_endless(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last;
+}
 /* What sum and zip walk by index: an Array or an endless Integer Range as it is, else its members as an Array */
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
 /* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
@@ -9336,6 +9346,7 @@ int sp_range_open_window(sp_Range r, sp_int *at, sp_int *i, sp_int step, sp_int 
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_walker_boxed(v);
   if (sp_poly_range_endless(v)) return sp_poly_range_walker(v);
+  if (sp_poly_srange_endless(v)) return sp_srange_endless_walker(v);
   return sp_box_nil();
 }
 /* sp_poly_iter_subject, but a generator or endless Enumerator as its walker
@@ -9347,9 +9358,9 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_iter_subject_w(sp_RbVal v) {
     if (w.tag != SP_TAG_NIL) return w;
   }
   if (sp_poly_range_endless(v)) return sp_poly_range_walker(v);
+  if (sp_poly_srange_endless(v)) return sp_srange_endless_walker(v);
   return sp_poly_iter_subject(v);
 }
-sp_RbVal sp_srange_endless_walker(sp_RbVal box);
 sp_RbVal sp_poly_iter_walk(sp_RbVal v);
 void sp_poly_iter_check(sp_RbVal v, const char *m);
 /* Dir is streamed by the block walk of `each` (codegen emits this check
@@ -13537,6 +13548,7 @@ void sp_Enumerator_scan(void *p);
    hash's values / keys (each pair from the generic walker, second/first
    element taken). */
 sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside);
+sp_Enumerator *sp_enum_hash_side_enum(sp_RbVal h, int keyside);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 typedef struct { const char *cls; const char *msg; const char *name; } sp_enum_raise_cap;
 void sp_enum_raise_gen(sp_Fiber *f);

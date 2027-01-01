@@ -42,7 +42,8 @@ static int oa_rows_literal(const NodeTable *nt, int node) {
    reads answer give (oa_row_use), for a table whose rows are empty literals.
    printed: a printer is handed the slot (oa_printer_takes_args).
    row_mut: a walk's block may store into the row it binds a value an
-   Integer row (bit 1) or a Float row (bit 2) cannot hold (oa_walk_arm). */
+   Integer row (bit 1) or a Float row (bit 2) cannot hold (oa_walk_arm); bits
+   4 and 8, a store into the row itself (oa_row_use), which a seed rules. */
 typedef struct OaInput {
   int slot, node;
   struct OaInput *next;
@@ -954,7 +955,7 @@ static int walk_row_store_fits(Compiler *c, int v, TyKind et) {
 }
 static int walk_row_param_kept(Compiler *c, int s, const char *nm, TyKind row, int depth, int local);
 static int walk_row_variable_kept(Compiler *c, int w, TyKind row, int depth);
-static int walk_row_answers_kept(Compiler *c, const char *mn, int any_args, TyKind row, int depth);
+static int walk_row_answers_kept(Compiler *c, int ms, const char *mn, int any_args, TyKind row, int depth);
 /* A read r yielded by a method of the program (an Enumerable method a
    builtin defines in Ruby, `yield x, i` in each_with_index): the row goes
    to the block of each call of that method, whose parameter at the same
@@ -1122,7 +1123,7 @@ static int walk_row_written_kept(Compiler *c, int n, const char *nm, TyKind row,
     }
     /* a method's value: what its calls do with it */
     for (int i = 0; i < ln; i++)
-      if (lv[i] == n && (depth >= 4 || !walk_row_answers_kept(c, c->scopes[ms].name, 1, row, depth))) return 0;
+      if (lv[i] == n && (depth >= 4 || !walk_row_answers_kept(c, ms, c->scopes[ms].name, 1, row, depth))) return 0;
     int p = par && n < nt->count ? par[n] : -1;
     if (p >= 0 && nt_ref(nt, p, "value") == n && !walk_row_variable_kept(c, p, row, depth)) return 0;
     n = p >= 0 && walk_row_value_of(nt, n, p) ? p : -1;
@@ -1146,19 +1147,37 @@ static int walk_row_same_family(const Compiler *c, int a, int b) {
   for (int k = b, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++) if (k == a) return 1;
   return a == b;
 }
+/* May call id run method ms, by what its receiver is typed? Not an instance method of a class of the program's own on
+   a builtin value (`@rows[i]` beside `def [](i)`), or on an object of a class neither above nor below it. */
+static int walk_row_call_may_run(Compiler *c, int id, int ms) {
+  const Scope *m = &c->scopes[ms];
+  int k = m->class_id, r = nt_ref(c->nt, id, "receiver");
+  if (k < 0 || m->is_cmethod || comp_class_is_module(c, &c->classes[k]) ||
+      is_builtin_reopen(c->classes[k].name) || comp_ary_root(c, k) >= 0) return 1;
+  if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) {
+    int sc = c->nscope[id], own = sc >= 0 ? c->scopes[sc].class_id : -1;
+    return own < 0 || c->scopes[sc].is_cmethod || comp_class_is_module(c, &c->classes[own]) || walk_row_same_family(c, own, k);
+  }
+  TyKind rt = infer_type(c, r);
+  if (ty_is_object(rt)) return walk_row_same_family(c, ty_object_class(rt), k);
+  return ty_is_untyped(rt) || !(ty_is_array(rt) || ty_is_ptr_array(rt) || ty_is_hash(rt) || rt == TY_STRING || rt == TY_INT);
+}
 /* The calls of name mn (any_args: also ones with arguments), each of which may answer the row: what is done to the
-   answer decides */
-static int walk_row_answers_kept(Compiler *c, const char *mn, int any_args, TyKind row, int depth) {
+   answer decides. ms is the method whose value the row is, -1 where the name alone is known (a reader). */
+static int walk_row_answers_kept(Compiler *c, int ms, const char *mn, int any_args, TyKind row, int depth) {
   const NodeTable *nt = c->nt;
   int as = WALK_ROW_ANSWERS + any_args;
-  if (walk_row_kept_has(c, -1, mn, row, as)) return 1;
+  if (walk_row_kept_has(c, ms, mn, row, as)) return 1;
+  /* (put first: a call in the method's own value (`def [](i) = @rows[i]`) asks for these answers again, which add
+     nothing; a call that does not keep the row ends the whole ask) */
+  walk_row_kept_add(c, ms, mn, row, as);
   for (int id = an_calls_named_first(c, mn); id >= 0; id = an_calls_named_next(id)) {
     int an = 0;
     if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), mn)) continue;
     nt_call_args(nt, id, &an);
-    if ((an == 0 || any_args) && !walk_row_read_kept(c, id, NULL, row, depth + 1, 1)) return 0;
+    if ((an == 0 || any_args) && (ms < 0 || walk_row_call_may_run(c, id, ms)) &&
+        !walk_row_read_kept(c, id, NULL, row, depth + 1, 1)) return 0;
   }
-  walk_row_kept_add(c, -1, mn, row, as);
   return 1;
 }
 /* Does the instance, class or global variable or the constant that write w gives the row keep it a typed one? Its
@@ -1191,7 +1210,7 @@ static int walk_row_variable_kept(Compiler *c, int w, TyKind row, int depth) {
     if (same && rk == NK_InstanceVariableReadNode) same = walk_row_same_family(c, own, comp_ivar_owner(c, r));
     if (same && !walk_row_read_kept(c, r, NULL, row, depth + 1, 1)) return 0;
   }
-  if (rk == NK_InstanceVariableReadNode && !walk_row_answers_kept(c, wn + 1, 0, row, depth)) return 0;
+  if (rk == NK_InstanceVariableReadNode && !walk_row_answers_kept(c, -1, wn + 1, 0, row, depth)) return 0;
   walk_row_kept_add(c, own, wn, row, as);
   return 1;
 }
@@ -1355,6 +1374,15 @@ static void oa_row_use(Compiler *c, OaCtx *ctx, int S, int rd) {
   int argc; const int *argv = nt_call_args(nt, p, &argc);
   int blk = nt_ref(nt, p, "block");
   if (!nm || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) { sl[S].row_escape = 1; return; }
+  /* `t[i] << 0.5`, `t[i][j] = "s"`: a value of another kind stored into the row itself. A typed row has no place for
+     it and the emitter refuses the program, though the store may never run: a boxed row checks it where it is stored.
+     (4 and 8: a seeded table keeps its rows, and the store contradicts the seed) */
+  if (blk < 0 && argc >= 1 && (is_push_alias(nm) || sp_streq(nm, "[]=")))
+    for (int a = is_push_alias(nm) ? 0 : argc - 1; a < argc; a++) {
+      if (nt_kind(nt, argv[a]) == NK_SplatNode) continue;
+      if (!walk_row_store_fits(c, argv[a], TY_INT)) sl[S].row_mut |= 4;
+      if (!walk_row_store_fits(c, argv[a], TY_FLOAT)) sl[S].row_mut |= 8;
+    }
   if (is_push_alias(nm) && argc >= 1 && blk < 0) {
     for (int a = 0; a < argc; a++) {
       TyKind at = nt_kind(nt, argv[a]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, argv[a]);
@@ -6623,6 +6651,11 @@ static int oa_empty_rows(Compiler *c, const OAS *root, int cls) {
   return rows;
 }
 
+/* Is slot s a local of a builtin's Enumerable copy? */
+static int oa_enum_copy_param(Compiler *c, const OAS *s) {
+  const char *mn = s->sidx >= 0 && s->sidx < c->nscopes ? c->scopes[s->sidx].name : NULL;
+  return !mn || strncmp(mn, "__enum_", 7) == 0;
+}
 /* narrow_object_arrays' step 4b: a call on another call's value. Its
    receiver is the slot that call answers (call_ret: a method's return slot,
    a filter's result), so `f(a).size` or `a.select { }.each { }` is a
@@ -6669,6 +6702,12 @@ static void oa_call_value_uses(Compiler *c, OaCtx *ctx, const unsigned char *dea
     int a = g_oa_carg_node[k];
     if (a >= 0 && a < nc && ctx->call_ret[a] >= 0) {
       oa_uf_union(ctx->sl, ctx->call_ret[a], g_oa_carg_slot[k]);
+      g_oa_carg_node[k] = -1;
+    }
+    /* a map with a block builds a new Array, classified as one a local is written is (not an Enumerable copy's
+       receiver: oa_call_edges takes no rows there) */
+    else if (a >= 0 && is_map_alias(nt_str(nt, a, "name")) && nt_ref(nt, a, "block") >= 0 && !oa_enum_copy_param(c, &ctx->sl[g_oa_carg_slot[k]])) {
+      oa_classify_value(c, ctx->sl, ctx->n, ctx->read_slot, ctx->call_ret, ctx->claimed, g_oa_carg_slot[k], a);
       g_oa_carg_node[k] = -1;
     }
     else if (a >= 0) {
@@ -8632,8 +8671,8 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
   /* a table whose rows a walk's block may store another kind of value
      into keeps its rows boxed */
   for (int i = 0; i < n; i++)
-    if (oa_uf_find(sl, i) == i && ((sl[i].cls == OA_CLS_IA && (sl[i].row_mut & 1)) ||
-                                   (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & 2))))
+    if (oa_uf_find(sl, i) == i && ((sl[i].cls == OA_CLS_IA && (sl[i].row_mut & (sl[i].seeded ? 1 : 5))) ||
+                                   (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & (sl[i].seeded ? 2 : 10)))))
       sl[i].alive = 0;
   /* a nested scalar table at a method's branch tail is handed on boxed by reference (#4486); any other
      narrowed Array there would meet a boxed or general Array return */

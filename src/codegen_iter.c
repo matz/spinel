@@ -8420,6 +8420,9 @@ int emit_srange_walk_open(Compiler *c, int recv, int stride, int is_step, char *
   buf_puts(b, ";\n");
   emit_indent(b, indent);
   emit_root_cstrf(b, tx, "\n", "sp_srange_first(_t%d)", tr);
+  /* (the first member is a String of its own, not the begin, which may be frozen) */
+  emit_indent(b, indent);
+  buf_printf(b, "if (_t%d && !_t%d.last) _t%d = sp_str_dup(_t%d);\n", tx, tr, tx, tx);
   emit_indent(b, indent);
   /* (a beginless Range: each's TypeError, or step's own ArgumentError,
      which CRuby's range_step raises before it looks at the stride) */
@@ -8433,9 +8436,10 @@ int emit_srange_walk_open(Compiler *c, int recv, int stride, int is_step, char *
   emit_indent(b, indent);
   buf_printf(b, "const char *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tn, tn);
   emit_indent(b, indent);
-  buf_printf(b, "for (sp_int _t%d = 0; (_t%d > 0 || _t%d == 0) && (_t%d ? _t%d < sp_StrArray_length(_t%d) : 1);"
+  /* (the empty String has no successor: a walk from it ends after it) */
+  buf_printf(b, "for (sp_int _t%d = 0; (_t%d > 0 || _t%d == 0) && (_t%d ? _t%d < sp_StrArray_length(_t%d) : _t%d == 0 || sp_str_byte_len(_t%d) > 0);"
                 " _t%d += _t%d > 0 ? _t%d : 1, _t%d = _t%d ? _t%d : _t%d) {\n",
-             ti, tk, ti, ta, ti, ta, ti, tk, tk, tx, ta, tx, tn);
+             ti, tk, ti, ta, ti, ta, ti, tx, ti, tk, tk, tx, ta, tx, tn);
   emit_indent(b, indent + 1);
   /* (the typed Array's element is a handle, read as its bytes here) */
   buf_printf(b, "const char *_t%d = _t%d ? sp_strbuf_read(sp_StrArray_get%s(_t%d, _t%d)) : _t%d;\n", tc, ta,

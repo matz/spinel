@@ -1160,8 +1160,10 @@ static void *sp_alloc_report_reader(void *arg) {
    the one a signal handler touches and it must never block. Both are
    close-on-exec, so an exec'd child does not inherit a pipe nobody reads.
    Failure here is not fatal: the handler falls back to the flag. */
+int sp_fd_up(int fd);   /* lib/sp_io.c */
 static void sp_alloc_report_start_reader(void) {
   if (pipe(sp_alloc_report_pipe) != 0) { sp_alloc_report_pipe[0] = sp_alloc_report_pipe[1] = -1; return; }
+  for (int i = 0; i < 2; i++) sp_alloc_report_pipe[i] = sp_fd_up(sp_alloc_report_pipe[i]);
   fcntl(sp_alloc_report_pipe[0], F_SETFD, FD_CLOEXEC);
   fcntl(sp_alloc_report_pipe[1], F_SETFD, FD_CLOEXEC);
   fcntl(sp_alloc_report_pipe[1], F_SETFL,

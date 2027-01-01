@@ -1,0 +1,6 @@
+:own
+:deep
+:base
+:deep
+undefined method 'width' for an instance of Shape
+undefined method 'depth' for an instance of Shape

@@ -3777,12 +3777,13 @@ static int narrowed_local_other_writes_fit(Compiler *c, int s, const LocalVar *l
    block or lambda that binds it must be such a walk of the same class, and
    nothing else may write it.
 
-   An each-family walk over a table of Integer, Float or String rows binds a row the
-   same way. Typed by the walk's binding alone, the parameter first saw the
-   table boxed (a parameter's table narrows a round later) and kept that,
-   and only the re-narrow after the fixpoint retyped it: the rewrites of
-   the rounds had already passed it by, and `row.each(&h)` stayed in a form
-   no emitter takes for a typed row. */
+   An each, map or filter over a table of Integer, Float or String rows binds
+   a row the same way. Typed by the walk's binding alone, the parameter first
+   saw the table boxed (a parameter's table narrows a round later) and kept
+   that, and only the re-narrow after the fixpoint retyped it: the rewrites of
+   the rounds had already passed it by. `row.each(&h)` stayed in a form no
+   emitter takes for a typed row, and the `r.zip(c).sum { }` of a matrix
+   product still built its pairs (desugar_zip_walk). */
 static int walk_row_kind(TyKind t) { return ty_is_prim_array(t); }
 static void nwbp_mark_block_bad(Compiler *c, int blk, Scope *bs, int s,
                                 const int *off, const char *cand_lv, char *bad) {
@@ -3843,7 +3844,7 @@ static void nwbp_visit_block(Compiler *c, int id, int blk, Scope *bs, int s,
       }
       if (!extra) {
         rt = infer_type(c, recv);
-        int table = is_each && ty_is_row_table(rt);
+        int table = is_walk_nm && ty_is_row_table(rt);
         walk = may_walk && (ty_is_obj_array(rt) || table);
         fold = may_fold && ty_is_obj_array(rt);
         /* a zip with one operand binds the receiver's element first and the

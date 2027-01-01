@@ -6210,9 +6210,9 @@ static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv) 
   return 0;
 }
 /* ...or an instance variable or a Struct's member, read as itself or through its reader, that the program gives one
-   (ivar_given_values) */
+   (ivar_given_values; a member left out is nil, which has no elements) */
 static int nil_key_given(Compiler *c, int v, void *ud) {
-  return v < 0 || for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, ud);
+  return v < 0 ? !((NilKeyWalk *)ud)->elems : for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, ud);
 }
 static int nil_key_ivar(NilKeyWalk *k, int v) {
   Compiler *c = k->c;

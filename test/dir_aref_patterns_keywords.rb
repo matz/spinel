@@ -19,6 +19,19 @@ begin
   Dir.chdir(dir) do
     # Dir[] takes any number of patterns, even without keywords.
     p Dir[]
+    p Dir[base: "."]
+    p Dir[sort: false]
+    p Dir[sort: (p true), base: (p ".")]
+    begin
+      p Dir[sort: 3]
+    rescue ArgumentError => e
+      p e.message
+    end
+    begin
+      p Dir[base: 1]
+    rescue TypeError => e
+      p e.message
+    end
     p Dir["v*", "b*", "v*"]
     p Dir["b*", "a", "v*", "a"]
     p Dir["v*", "a", GlobPattern.new]

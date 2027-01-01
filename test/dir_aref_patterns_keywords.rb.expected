@@ -3,6 +3,13 @@
 ["b.txt", "visible"]
 ["visible", "a", "a-b"]
 []
+[]
+[]
+true
+"."
+[]
+"expected true or false as sort: 3"
+"no implicit conversion of Integer into String"
 ["visible", "b.txt", "visible"]
 ["b.txt", "a", "visible", "a"]
 ["visible", "a", "b.txt"]

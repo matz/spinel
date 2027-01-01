@@ -23353,6 +23353,7 @@ static const struct { const char *name; int on, min, max, what; } elem_hand_ons[
   { "difference", HO_ARRAY, 0, 127, HO_SAME }, { "intersection", HO_ARRAY, 0, 127, HO_SAME },
   { "union", HO_ARRAY, 0, 127, HO_SAME }, { "slice!", HO_ARRAY, 2, 2, HO_SAME },
   { "itself", HO_ARRAY | HO_HASH, 0, 0, HO_SAME },
+  { "dup", HO_ARRAY | HO_HASH | HO_PLAIN, 0, 0, HO_SAME }, { "clone", HO_ARRAY | HO_HASH | HO_PLAIN, 0, 1, HO_SAME },
   { "product", HO_ARRAY | HO_PLAIN, 0, 127, HO_NESTED }, { "permutation", HO_ARRAY | HO_PLAIN, 0, 1, HO_NESTED },
   { "combination", HO_ARRAY | HO_PLAIN, 1, 1, HO_NESTED }, { "chunk_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
   { "slice_when", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
@@ -24122,7 +24123,10 @@ static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
     int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
-      if (l >= 0 && nt_kind(nt, l) == NK_CallNode && !is_fresh_array(c, l)) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
+      NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE;
+      /* (an `Array.new(n, v)` is container_literals' own, which tells the call it is asked for from a helper's others) */
+      if (lk == NK_CallNode && nt_name_is(nt, l, SYM_NEW) && is_fresh_array(c, l)) continue;
+      if (lk == NK_CallNode || lk == NK_LocalVariableReadNode) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
     }
   }
   free_container_literals(&lits);

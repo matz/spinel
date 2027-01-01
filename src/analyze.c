@@ -3428,6 +3428,11 @@ void compute_instantiated(Compiler *c, int early) {
     const char *name = call_node_own_name(nt, id);
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
+    /* A class selected before a splat length dispatch also builds its subclass. */
+    if (!cv_aref && sp_streq(name, "__class#aref")) {
+      Scope *encl = comp_scope_of(c, id);
+      if (!encl || encl->reachable) cv_aref = 1;
+    }
     /* Marshal.load / Marshal.restore -> any class can be minted. Only from a
        method something reaches: date's `Date._load` loads with Marshal, and
        a program that required date but never called Marshal kept every
@@ -28775,6 +28780,19 @@ static int splat_rest_owner_dispatch(Compiler *c, int id, const int *argv, int a
   return 0;
 }
 
+/* Length dispatch adds nodes on every rewrite. Check for class values
+   in the input once, before those edits invalidate the call plan memo. */
+static int splat_has_aref_classes(Compiler *c) {
+  static const Compiler *owner;
+  static int present;
+  if (c->has_arysub) return 1;
+  if (owner != c) {
+    present = cplan_core_aref_class_valued(c);
+    owner = c;
+  }
+  return present;
+}
+
 int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                              int sp_at, int ex, const int *range) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -28833,6 +28851,30 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
     nt_node_set_int(nt, P.given_n, "sdl_idx_given", 1);
     nt_node_set_int(nt, arm, "sdl_idx", sp_at + 1);
     nt_node_set_int(nt, arm, "sdl_idx_fixed", P.fixed);
+  }
+  /* Class constructors and Dir.[] take a vector, independent of the
+     instance index arities. Test the held receiver before the length
+     dispatch, leaving records, user methods and instances on that path. */
+  if (P.recv >= 0 && is_aref_name(P.cnm) && !nt_is_const_ref_kind(nt_kind(nt, P.frecv)) &&
+      splat_has_aref_classes(c)) {
+    TyKind rt = infer_type(c, P.frecv);
+    if (rt == TY_CLASS || rt == TY_POLY || rt == TY_UNKNOWN) {
+      int rc = spl_recv_clone(c, nt, P.recv, P.frecv);
+      int test = ast_call(nt, -1, "__class#aref?", ast_args(nt, &rc, 1));
+      int items[24];
+      for (int k = 0; k < argc; k++) {
+        if (k != sp_at) items[k] = nt_clone_subtree(nt, fargs[k]);
+        else {
+          items[k] = nt_new_node(nt, "SplatNode");
+          nt_node_set_ref(nt, items[k], "expression", splat_operand_read(c, nt, P.anm, P.adepth, P.aview));
+        }
+      }
+      int av[] = { spl_recv_clone(c, nt, P.recv, P.frecv), ast_array(nt, items, argc) };
+      int build = ast_call(nt, -1, "__class#aref", ast_args(nt, av, 2));
+      nt_copy_loc(nt, test, id);
+      nt_copy_loc(nt, build, id);
+      arm = sd_if(nt, test, build, arm);
+    }
   }
   pre[npre++] = arm;
   if (P.aw_val >= 0) pre[npre++] = nt_clone_subtree(nt, fargs[P.aw_val]);

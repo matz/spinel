@@ -14999,6 +14999,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   /* Receiverless internal desugar helpers */
   if (recv < 0) {
+    if (argc == 1 && sp_streq(name, "__class#aref?")) return TY_BOOL;
+    if (argc == 2 && sp_streq(name, "__class#aref")) return TY_POLY;
     if (sp_streq(name, "__enum_chain") && argc == 1) return TY_ENUMERATOR;
     if (argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) return TY_SYMBOL;
     { TyKind ed; if (infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }

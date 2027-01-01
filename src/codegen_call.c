@@ -8382,6 +8382,54 @@ static int emit_boxed_each_enum(Compiler *c, int id, int ea, const char *lab, in
   buf_printf(b, "} _t%d ? sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR) : _t%d; })", te, te, tr);
   return 1;
 }
+/* Cache the gaps between Array and Hash subclasses across splat sites. */
+static int next_aref_subclass(Compiler *c, int from) {
+  static CgMemo memo;
+  int k;
+  if (!c->has_arysub) return -1;
+  if (cg_memo_get(c, &memo, "[]", from, &k)) return k;
+  for (k = from; k < c->nclasses; k++)
+    if (cplan_cv_ctor_class(c, -1, CVC_AREF, k)) break;
+  if (k == c->nclasses) k = -1;
+  cg_memo_put(&memo, "[]", from, k);
+  return k;
+}
+
+/* Emit the same cases for the guard and the constructor. Only the
+   constructor has the second argument, the gathered argument vector. */
+static void emit_splat_class_aref(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  int test = argc == 1, tr = ++g_tmp, res = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tr, " ", b);
+  if (!test) {
+    buf_puts(b, "sp_PolyArray *_args = sp_poly_to_poly_array(");
+    emit_boxed(c, argv[1], b);
+    buf_puts(b, "); SP_GC_ROOT(_args); ");
+  }
+  buf_printf(b, "%s _t%d = %s; if (_t%d.tag == SP_TAG_CLASS) switch (", test ? "sp_bool" : "sp_RbVal", res,
+             test ? "FALSE" : "sp_box_nil()", tr);
+  char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", tr);
+  emit_class_value_key(c, argv[0], tmp, b);
+  buf_puts(b, ") { ");
+  const char *names[] = { "Array", "Hash", "Dir" };
+  for (int i = 0; i < 3; i++) {
+    int k = comp_builtin_class_named(c, names[i]);
+    if (k >= 0 && call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    buf_printf(b, "case %d: ", k >= 0 ? k : builtin_class_id(names[i]));
+    if (test) buf_printf(b, "_t%d = TRUE; break; ", res);
+    else buf_printf(b, "_t%d = sp_builtin_class_aref('%c', _args->len, _args->data); break; ", res, names[i][0]);
+  }
+  for (int k = next_aref_subclass(c, 0); k >= 0; k = next_aref_subclass(c, k + 1)) {
+    if (!cls_value_reaches(c, argv[0], k) || call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    if (test) buf_printf(b, "case %d: _t%d = TRUE; break; ", k, res);
+    else {
+      buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', _args->len, _args->data); ",
+                 k, comp_ary_is_hash(c, k) ? 'H' : 'A');
+      emit_cv_container_result(c, id, k, res, b);
+    }
+  }
+  buf_printf(b, "} _t%d; })", res);
+}
+
 /* Desugared internal Enumerable / exception / instance_eval / runtime helpers. */
 static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const char *name,
                                           int argc, const int *argv, Buf *b) {
@@ -8546,6 +8594,10 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], t, " ", b);
       buf_printf(b, "_t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : "
                     "({ const char *_name = sp_poly_to_name(_t%d); sp_sym_intern_n(_name, sp_str_byte_len(_name)); }); })", t, t, t);
+      return 1;
+    }
+    if ((argc == 1 && sp_streq(name, "__class#aref?")) || (argc == 2 && sp_streq(name, "__class#aref"))) {
+      emit_splat_class_aref(c, id, argc, argv, b);
       return 1;
     }
     if (sp_streq(name, "__enum#boxed") && argc == 1) { emit_boxed(c, argv[0], b); return 1; }

@@ -19969,7 +19969,9 @@ int desugar_dynamic_send(Compiler *c) {
   changed |= desugar_nested_sends(c);
   dsn_memo_begin(c);
   dtop_shared_reset(c);
+  du_hold(1);
   changed |= desugar_dynamic_send_inner(c);
+  du_hold(0);
   dsn_memo_end(c);
   return changed;
 }

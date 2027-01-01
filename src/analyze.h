@@ -2886,6 +2886,7 @@ int dsend_env_mode(void);
 const int *comp_parent_map(Compiler *c);
 int *du_parent_map(const NodeTable *nt);
 int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
+void du_hold(int on);
 int enum_call_blockless_enumerator(const NodeTable *nt, int id);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_calls_named_first(Compiler *c, const char *name);

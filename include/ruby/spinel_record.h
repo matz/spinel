@@ -45,6 +45,7 @@ VALUE rb_define_class_under(VALUE, const char *, VALUE);
 VALUE rb_define_module(const char *);
 VALUE rb_define_module_under(VALUE, const char *);
 void rb_define_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
+void rb_define_protected_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_private_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_singleton_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_module_function(VALUE, const char *, VALUE (*)(ANYARGS), int);

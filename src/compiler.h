@@ -138,6 +138,12 @@ int imemo_step_close(int rec, int *dep);
 int imemo_sub_open(void);
 int imemo_sub_close(int rec, int *dep);
 void imemo_deps_join(const int *dep, int n);
+/* The owners of the answers of a memo that drops them all at once (when the
+   edit count moves): keep answers where in the pool n owners went, and the
+   memo joins them (imemo_deps_join) each time it gives the answer. One that
+   did not left its asker's kept answer standing on fewer owners than it read. */
+typedef struct { int *v, n, cap; } ImemoDepPool;
+int imemo_pool_keep(ImemoDepPool *p, const int *dep, int n);
 /* no owner in dep[0..n) (n < 0: none at all) has moved past edit count at */
 int imemo_owners_stand(const int *dep, int n, unsigned long at);
 /* the node table's edits less those of the probes that put the tree back as it was, and whether one is under way
@@ -900,6 +906,8 @@ typedef struct {
      infer_type's memo keeps this edit count, plus one (0: not read). */
   unsigned long bp_edits;
   int bp_bits;
+  int bp_dep, bp_ndep;   /* the owners it was read from (ImemoDepPool) ... */
+  unsigned bp_gen;       /* ... in the pool of this generation */
 
   SP_TY_FIELD TyKind ret;     /* inferred return type */
   SlotWhy ret_why;  /* how `ret` came to be untyped, if it is */

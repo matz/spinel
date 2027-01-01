@@ -3407,14 +3407,29 @@ static int exc_respond_booted(Compiler *c, const CplanExcArm *arms, int n) {
   }
   return 0;
 }
-/* See call_plan.h. */
-const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held) {
+/* ...for query id. *held is 0 where a body that touches the name may run after the query: NULL then, but for a name
+   builtins/ gives some exceptions. */
+static const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held) {
   int at = (int)nt_int(c->nt, id, "respond_at", 0) - 1, boot = exc_respond_booted(c, arms, n);
   *held = 0;
   if (!boot && (at < 0 || !c->exc_order)) return NULL;
   const ExcRespond *r = exc_respond_of(c, name, arms, n);
   *held = at >= 0 && at >= r->from;
   return *held || boot ? r : NULL;
+}
+/* See call_plan.h. With no include_all argument a reopening suffices:
+   even before the visibility tables settle the exception arms answer. */
+int cplan_exc_respond_plan(Compiler *c, int id, const char *name, int argc, CplanExcRespond *out) {
+  if (argc != 1 && argc != 2) return 0;
+  if (!out && argc == 1) return cplan_exc_reopened(c, name, -1);
+  CplanExcRespond p = {0};
+  p.arms = cplan_exc_arms(c, -1, name, EXC_CALL, -1, &p.n);
+  if (!p.n) return 0;
+  p.table = cplan_exc_respond(c, id, name, p.arms, p.n, &p.held);
+  int ok = argc == 1 || p.table;
+  if (out && ok) *out = p;
+  else free(p.arms);
+  return ok;
 }
 /* Is the condition e.respond_to?(name) on a rescued value, which folds to true, asked of the value's class? */
 static int exc_respond_cond_runs(Compiler *c, int id, const char *name) {
@@ -12854,9 +12869,16 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   int r = nt_ref(nt, id, "receiver");
   PresAsk a = { id, is_respond_to_name(rn), fn, arg, 1 };
   if (is_respond_to_name(rn)) {
+    TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
+    /* A rescued value can answer from the per-name exception tables.
+       Only the generic route needs to ask every possible holder for cells. */
+    if (rt == TY_EXCEPTION && !cplan_respond_to_guard_reaches(c, rt, qm)) {
+      int argc = 0;
+      const int *av = call_args(nt, id, &argc);
+      if (argc && vis_arg_name(nt, av[0]) && cplan_exc_respond_plan(c, id, qm, argc, NULL)) return;
+    }
     ct_version_classes(c, id, qm, pres_ask_one, &a);
     /* (...and those an object with a singleton class has before it gets one: cplan_slot_may_hold) */
-    TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
     for (int k = ty_is_object(rt) ? ty_object_class(rt) : -1; k >= 0 && c->classes[k].is_singleton_of; )
       if ((k = c->classes[k].parent) >= 0) pres_ask_one(c, id, qm, k, 0, &a);
   }

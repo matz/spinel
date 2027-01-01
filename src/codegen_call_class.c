@@ -1416,12 +1416,12 @@ static void emit_const_get_own_miss(Compiler *c, int recv, int arg, const char *
 /* A reopened method answers only below its defining class. A program's own
    exception class with a public method of the name answers too, matched by
    its name. Check the builtin surface as well when neither matches. */
-static int emit_exc_respond_to(Compiler *c, int id, int recv, const char *qm, int all, Buf *b) {
-  int xn;
-  CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
-  int held = 0;
-  const ExcRespond *er = xn ? cplan_exc_respond(c, id, qm, xr, xn, &held) : NULL;
-  if (!xn || (all >= 0 && !er)) { free(xr); return 0; }
+static int emit_exc_respond_to(Compiler *c, int id, int recv, const char *qm,
+                               int argc, const int *argv, Buf *b) {
+  CplanExcRespond p;
+  if (!cplan_exc_respond_plan(c, id, qm, argc, &p)) return 0;
+  int all = argc == 2 ? argv[1] : -1;
+  const ExcRespond *er = p.table;
   int xt = ++g_tmp;
   buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
   emit_expr(c, recv, b);
@@ -1429,11 +1429,11 @@ static int emit_exc_respond_to(Compiler *c, int id, int recv, const char *qm, in
   /* (include_all, where given: a private method of the program's answers to it) */
   if (all >= 0) { buf_printf(b, "int _ia%d = ", xt); emit_cond(c, all, b); buf_puts(b, "; "); }
   char xcls[64]; snprintf(xcls, sizeof xcls, "(_t%d ? _t%d->cls_name : NULL)", xt, xt);
-  int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
+  int pk = emit_exc_reopen_pick_head(c, p.arms, p.n, xcls, b);
   /* (a reopening that makes the name private or protected shows it to include_all alone, but for a name
      the builtin class has itself. Where a body that touches the name may run after the query, a query with no
      second argument reads no visibility) */
-  int tables = held || all >= 0, unlisted = tables && er->arms_priv;
+  int tables = p.held || all >= 0, unlisted = tables && er->arms_priv;
   if (unlisted) buf_printf(b, "static const char _xv%d[] = {%s}; ", pk, er->arms_priv);
   Buf shown; memset(&shown, 0, sizeof shown);
   if (!unlisted) buf_printf(&shown, "_xi%d >= 0", pk);
@@ -1447,7 +1447,7 @@ static int emit_exc_respond_to(Compiler *c, int id, int recv, const char *qm, in
     emit_c_escaped(&shown, qm);
     buf_puts(&shown, "\"))))");
   }
-  free(xr);
+  free(p.arms);
   /* (a class of the program's that makes the name private or undefines it hides the reopening's method) */
   buf_puts(b, "(");
   if (tables && er->hidden) {
@@ -2187,8 +2187,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
     if (boxed) buf_puts(b, ")");
     return 1;
   }
-  if (recv >= 0 && rt == TY_EXCEPTION && (argc == 1 || argc == 2) &&
-      emit_exc_respond_to(c, id, recv, qm, argc == 2 ? argv[1] : -1, b)) return 1;
+  if (recv >= 0 && rt == TY_EXCEPTION && emit_exc_respond_to(c, id, recv, qm, argc, argv, b)) return 1;
   if (recv >= 0 && rt == TY_BOOL && emit_respond_to_bool_recv(c, id, recv, qm, argc, argv, boxed, b)) return 1;
   if (emit_respond_to_object_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
   if (emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;

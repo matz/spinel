@@ -73,7 +73,7 @@ static size_t next_function, next_constant, next_anonymous;
  * newly registered constant addresses, not the process-wide root registry. */
 typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
-#define current_block ((sp_Proc *)sp_cext_current_block)
+#define current_block (sp_cext_current_frame.block)
 
 extern sp_RbVal sp_poly_str_mod(sp_RbVal, sp_RbVal);
 enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2, CEXT_STR_FORMAT = -3 };
@@ -364,6 +364,8 @@ static void bind_function(const char *name, VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");
     check_recorded("method", name, binding->function_names, next_function);
+    if (!binding->method_ids) binding->method_ids = ruby_xcalloc(binding->count, sizeof(ID));
+    binding->method_ids[next_function] = name ? rb_intern(name) : 0;
     binding->functions[next_function++] = fn;
 }
 void rb_define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity) { (void)owner;(void)arity;bind_function(name,fn); }
@@ -442,6 +444,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
             rb_gc_unregister_address(addresses[i]);*addresses[i]=Qnil;
         }
         init_roots=previous_roots;free(addresses);binding=previous;
+        free(extension->method_ids);extension->method_ids=NULL;
         next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
         while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
         sp_cext_arena_restore(mark);sp_gc_nroots=roots;
@@ -2493,6 +2496,7 @@ int rb_is_local_id(ID id) { return id_kind(id)==ID_LOCAL; }
 int rb_is_attrset_id(ID id) { return id_kind(id)==ID_ATTRSET; }
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
+ID rb_frame_this_func(void) { return sp_cext_current_frame.method; }
 int rb_block_given_p(void) { return current_block!=NULL; }
 VALUE rb_block_proc(void) {
     if(!current_block)rb_raise(rb_eArgError,"tried to create Proc object without a block");
@@ -2683,14 +2687,14 @@ ID rb_intern2(const char *s, long len) {
 typedef struct {
     rb_block_call_func_t callback;
     sp_RbVal data;
-    sp_Proc *outer;
+    sp_cext_frame outer;
 } CextCallback;
 typedef struct { CextCallback base; void (*fn)(VALUE); } CextEndProc;
 static void callback_scan(void *p) {
     sp_gc_mark(p);
     CextCallback *cap = p;
     sp_mark_rbval(cap->data);
-    sp_gc_mark(cap->outer);
+    sp_gc_mark(cap->outer.block);
 }
 extern SP_TLS int _sp_proc_kwpos;
 static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
@@ -2701,12 +2705,12 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     SP_GC_ROOT(cap);
     sp_cext_lock();
     sp_cext_arena_mark mark = sp_cext_arena_enter();
-    sp_Proc *saved = current_block;
+    sp_cext_frame saved = sp_cext_current_frame;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
         sp_exc_disarm();
-        sp_cext_current_block = saved;
+        sp_cext_current_frame = saved;
         sp_cext_arena_restore(mark);
         sp_gc_nroots = entry_roots;
         sp_cext_unlock();
@@ -2714,7 +2718,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     }
     sp_exc_arm(frame);
     if (argc < 0 || argc > SP_PROC_ARG_SLOTS) rb_raise(rb_eArgError, "too many callback arguments");
-    sp_cext_current_block = cap->outer;
+    sp_cext_current_frame = cap->outer;
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
@@ -2723,7 +2727,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     else result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
-    sp_cext_current_block = saved;
+    sp_cext_current_frame = saved;
     sp_cext_arena_restore(mark);
     sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
@@ -2732,7 +2736,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
 void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
     CextEndProc *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
     SP_GC_ROOT(cap);
-    cap->base = (CextCallback){NULL, sp_cext_rbval(data), NULL};
+    cap->base = (CextCallback){NULL, sp_cext_rbval(data), {NULL, 0}};
     cap->fn = fn;
     sp_Proc *block = sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, 0, FALSE, 0, NULL, NULL);
     SP_GC_ROOT(block);
@@ -2794,7 +2798,7 @@ static sp_RbVal iterate(void *p) {
 static sp_Proc *callback_proc(rb_block_call_func_t fn, VALUE data) {
     CextCallback *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
     SP_GC_ROOT(cap);
-    cap->callback = fn; cap->data = sp_cext_rbval(data); cap->outer = current_block;
+    cap->callback = fn; cap->data = sp_cext_rbval(data); cap->outer = sp_cext_current_frame;
     return sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, -1, FALSE, 0, NULL, NULL);
 }
 VALUE rb_proc_new(rb_block_call_func_t fn, VALUE data) {
@@ -2909,12 +2913,12 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     if (SP_UNLIKELY(sp_cext_errinfo != Qnil)) sp_cext_set_errinfo(Qnil);
     const int body_roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
-    sp_Proc *saved = current_block;
+    sp_cext_frame saved = sp_cext_current_frame;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
         sp_exc_disarm();
-        sp_cext_current_block = saved;
+        sp_cext_current_frame = saved;
         sp_cext_arena_restore(mark);
         sp_gc_nroots = entry_roots;
         sp_cext_unlock();
@@ -2922,7 +2926,7 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     }
     sp_exc_arm(frame);
     if (SP_UNLIKELY(!ext->initialized)) sp_cext_init_locked(ext);
-    sp_cext_current_block = block;
+    sp_cext_current_frame = (sp_cext_frame){block, ext->method_ids ? ext->method_ids[slot] : 0};
     int argc = args ? (int)args->len : 0;
     if (arity >= 0 && argc != arity) {
         rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, arity);
@@ -2965,7 +2969,7 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     default: rb_raise(rb_eArgError, "unsupported C method arity");
     }
     sp_exc_disarm();
-    sp_cext_current_block = saved;
+    sp_cext_current_frame = saved;
     sp_RbVal value = sp_cext_rbval(result);
     sp_cext_arena_restore(mark);
     sp_gc_nroots = body_roots;

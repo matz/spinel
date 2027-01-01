@@ -870,9 +870,9 @@ static int emit_ie_own_split(Compiler *c, int id, int recv, Buf *b) {
 enum { IEOP_NONE = 0, IEOP_EVAL, IEOP_EXEC };
 
 static void emit_ie_no_block_raise(Compiler *c, int id, int is_exec, Buf *b) {
-  buf_printf(b, "(sp_raise_cls(\"%s\", \"%s\"), ",
-             is_exec ? "LocalJumpError" : "ArgumentError",
-             is_exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+  buf_puts(b, "(");
+  emit_no_block_raise(is_exec, b);
+  buf_puts(b, ", ");
   emit_ie_param_default(c, repr_as_ty(c, id), b);
   buf_puts(b, ")");
 }
@@ -1050,8 +1050,9 @@ static int emit_ie_nonobj_block_arg(Compiler *c, int id, const NodeTable *nt, in
     emit_indent(g_pre, g_indent);
     emit_root_ptr(g_pre, "sp_Proc", tp, g_cg.yield.proc_ref, "\n");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, nexec ? "LocalJumpError" : "ArgumentError",
-               nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+    buf_printf(g_pre, "if (!_t%d) { ", tp);
+    emit_no_block_raise(nexec, g_pre);
+    buf_puts(g_pre, "; }\n");
     char ref[64]; snprintf(ref, sizeof ref, "%s(_t%d, _t%d)", ie_bind_fn(nt, id), tp, tr);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref;
     if (nexec) emit_yield_proc_call(c, id, t, b, g_indent, 1);

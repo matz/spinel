@@ -6335,14 +6335,6 @@ static int cf_call_bare_kernel(CF *f, const NodeTable *nt, int v, int si, const 
     }
     return in_exec || args_dyn;
   }
-  int rk0 = is_raise_alias(nm) && argc >= 2 ? cf_is_class_const(f, argv[0]) : -1;
-  for (int i = rk0 >= 0 ? cls_set_next(&f->pool[f->desc[rk0]], -1) : -1; i >= 0;
-       i = cls_set_next(&f->pool[f->desc[rk0]], i)) {
-    int ms[VER_MAX_ARMS], ni = cf_inits(c, i, ms);
-    for (int q = 0; q < ni; q++)
-      for (int p = 0; p < c->scopes[ms[q]].nparams; p++)
-        cf_add_set(f, cf_param_el(f, ms[q], p), cf_bk_any(f));
-  }
   if (cplan_kernel_diverges(c, v, -1, -1)) {
     cf_runtime_sees(f, cf_self_recv(f, v, si, nm), argv, argc, blk);
     return in_exec || args_dyn;
@@ -6525,6 +6517,32 @@ static void cf_cvar_reflect(CF *f, int v, const char *nm, const int *argv, int a
   if (set) cf_flow(f, argv[1], el); else cf_flow(f, el, v);
 }
 
+/* `raise K, x` (on self, Kernel, a Thread or a Fiber) builds K from x, as
+   `K.new(x)` does: x is in the parameters of K's initialize, which a builtin
+   value may be in too. K a constant, or any exception class the value may
+   be. Returns 1 where a later round may add classes to that value. */
+static int cf_raise_builds(CF *f, const int *argv, int argc) {
+  Compiler *c = f->c;
+  int x = cf_is_class_const(f, argv[0]);
+  if (x >= 0) {
+    for (int i = cls_set_next(&f->pool[f->desc[x]], -1); i >= 0; i = cls_set_next(&f->pool[f->desc[x]], i)) {
+      int ms[VER_MAX_ARMS], ni = cf_inits(c, i, ms);
+      for (int q = 0; q < ni; q++)
+        for (int p = 0; p < c->scopes[ms[q]].nparams; p++)
+          cf_add_set(f, cf_param_el(f, ms[q], p), cf_bk_any(f));
+    }
+    cf_construct(f, -1, x, argv + 1, 1, -1, "new");
+    return 0;
+  }
+  if (nt_is_const_ref_kind(nt_kind(f->nt, argv[0]))) return 0;
+  int ps = cf_set_of(f, argv[0]);
+  for (int q = 0; q < f->nexc_cls; q++) {
+    int k = f->exc_cls[q];
+    if (ps == CF_ALL || cls_set_has(&f->pool[ps], c->nclasses + k)) cf_construct(f, -1, k, argv + 1, 1, -1, "new");
+  }
+  return ps != CF_ALL;
+}
+
 /* Returns 1 if call node v may produce new edges on a later round (and must
    remain in cf_solve's dynamic worklist), or 0 once all of its edges are
    permanently wired. */
@@ -6558,6 +6576,7 @@ static int cf_call(CF *f, int v) {
   CFByName *bn_slot = cf_byname_slot(f, nm);
   unsigned char nf = bn_slot->nflags;
   int args_dyn = cf_call_args_dynamic(nt, argv, argc, blk);
+  if (argc >= 2 && is_raise_alias(nm) && cf_raise_builds(f, argv, argc)) args_dyn = 1;
   if (f->round == 0 && ((nf & CF_NF_SETTER) || is_index_assign(nm))) cf_add_set(f, v, cf_bk_any(f));
   if (f->round == 0 || args_dyn) cf_scal_bind(f, v, nm, r, argv, argc, blk);
   if (f->round == 0) cf_anon_struct_value(f, v), cf_to_set_value(f, v, nm, argc);

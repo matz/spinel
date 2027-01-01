@@ -1659,7 +1659,7 @@ static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *u
 static int ct_effect_answer(const CtEnv *e, const CtFx *f, CtVal *out);
 static int ct_names_answer(const NodeTable *nt, const CtFx *f);
 /* What the frame's last statement, which has run, answers: the names an attr_* word or a super that reaches Module's
-   declared, nil for a puts, or its value */
+   declared, a define_method's name, nil for a puts, or its value */
 static int ct_frame_answer(const NodeTable *nt, CtEnv *e, int st, CtVal *value) {
   int n = 0;
   if (nt_kind(nt, st) == NK_ParenthesesNode) {
@@ -1668,7 +1668,7 @@ static int ct_frame_answer(const NodeTable *nt, CtEnv *e, int st, CtVal *value) 
     if (n) return ct_frame_answer(nt, e, b[n - 1], value);
   }
   const CtFx *f = e->nfx ? &e->fx[e->nfx - 1] : NULL;
-  if (f && f->site == st && (ct_names_answer(nt, f) ||
+  if (f && f->site == st && (ct_names_answer(nt, f) || f->k == CT_FX_DEFINE_METHOD ||
                              (f->k == CT_FX_RESIDUAL && nt_kind(nt, st) == NK_CallNode && !strcmp(nt_str(nt, st, "name"), "puts") &&
                               ct_self_core(nt, e, st, "puts")))) {
     memset(value, 0, sizeof *value);

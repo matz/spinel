@@ -1487,6 +1487,12 @@ static int cvr_const_builder(const NodeTable *nt, int id) {
   for (int b = 0; kn && b < CVR_N; b++) if (sp_strset_has(&cvr_consts[b], kn)) return cvr_shape(nt, id, b) ? b : -1;
   return -1;
 }
+/* Is recv `self.class`, by Object's own `class`, which can be read twice? */
+static int cvr_self_class(const NodeTable *nt, int recv) {
+  if (!nt_recv_self_class(nt, recv)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_name_is(nt, d, SYM_CLASS)) return 0;
+  return 1;
+}
 /* the builders (bit b of the mask) call id may be on a value */
 static int cvr_builders_of(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
@@ -1546,7 +1552,8 @@ int desugar_class_value_record_builders_at(Compiler *c, LowerCtx *lc, int id) {
   if (keep < 0) return 0;
   char mbuf[16]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, id, "name"));
   nt_node_set_str(nt, keep, "name", mbuf);
-  nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, tname));
+  /* (`self.class` stays written, which names the class to the passes that read it) */
+  nt_node_set_ref(nt, keep, "receiver", cvr_self_class(nt, recv) ? nt_clone_subtree(nt, recv) : ast_lvar_read(nt, tname));
   nt_node_set_ref(nt, keep, "arguments", nt_ref(nt, id, "arguments"));
   nt_node_set_ref(nt, keep, "block", nt_ref(nt, id, "block"));
   nt_node_set_int(nt, keep, "cvr_split", 1);

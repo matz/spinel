@@ -3402,6 +3402,21 @@ static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
 /* See compiler.h. */
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 1); }
 int *comp_scopes_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 0); }
+/* See compiler.h. */
+int comp_any_scope_named(Compiler *c, const char *name, int (*answers)(const Compiler *, int)) {
+  if (!name) return 0;
+  smx_sync(c);
+  CompCaches *cc = comp_caches(c);
+  if (!cc->smx.by_name.nb) return 0;
+  unsigned h = sp_strhash(name);
+  for (int k = cc->smx.by_name.head[h & (unsigned)(cc->smx.by_name.nb - 1)]; k >= 0; k = cc->smx.by_name.e[k].next) {
+    NT_WORK();
+    int s = cc->smx.by_name.e[k].s;
+    if (cc->smx.by_name.e[k].h != h || s < 1 || !c->scopes[s].name || !sp_streq(c->scopes[s].name, name)) continue;
+    if (answers(c, s)) return 1;
+  }
+  return 0;
+}
 /* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
    code names: more than it answers, never fewer), of the class count and shape they were read at */
 /* (and each class's direct subclasses by parent link, a list from head[]
@@ -10886,4 +10901,11 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
     if (subtree_writes_var(c, ch, nm, kind)) return 1;
   return 0;
+}
+
+int comp_class_root(Compiler *c, int cid) {
+  int hop = 0;
+  while (cid >= 0 && cid < c->nclasses && c->classes[cid].parent >= 0 && hop++ < 64)
+    cid = c->classes[cid].parent;
+  return cid;
 }

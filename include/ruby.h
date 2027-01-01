@@ -505,6 +505,7 @@ VALUE rb_str_new_static(const char *, long);
 VALUE rb_str_subseq(VALUE, long, long);
 VALUE rb_str_export_locale(VALUE);
 VALUE rb_str_encode_ospath(VALUE);
+VALUE rb_str_export(VALUE);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 VALUE rb_str_inspect(VALUE str);
@@ -613,12 +614,14 @@ VALUE rb_ary_replace(VALUE, VALUE);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);
+int rb_get_kwargs(VALUE, const ID *, int, int, VALUE *);
 VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
 VALUE rb_hash_fetch(VALUE hash, VALUE key);
 VALUE rb_hash_delete(VALUE hash, VALUE key);
 VALUE rb_hash_dup(VALUE);
 VALUE rb_hash_set_ifnone(VALUE hash, VALUE value);
 #define RHASH_SET_IFNONE(h, v) rb_hash_set_ifnone((VALUE)(h), (VALUE)(v))
+VALUE rb_extract_keywords(VALUE *);
 VALUE rb_hash_clear(VALUE);
 VALUE rb_hash_freeze(VALUE);
 /* the callback answers ST_CONTINUE or ST_STOP */

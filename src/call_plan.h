@@ -4486,6 +4486,8 @@ int cplan_builtin_ancestor_def_ran(Compiler *c, int id, int k, const char *qm);
 int cplan_is_enum_cursor_name(const char *n);
 CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                        int argc, const int *argv, int force_ia);
+/* Nil's answer is 0, 1 or 2 (the runtime include_all). *prog says
+   whether a program entry determined it, including visibility edits. */
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
 int cplan_enum_subs_edited(Compiler *c);   /* does the program change Enumerator's, Enumerable's or its subclasses' methods */

@@ -44432,7 +44432,10 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
 }
 
 static int cplan_nil_builtin_responds(const char *qm, int include_all) {
-  return qm && (is_nil_method(qm) || (include_all && builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), qm, NULL)));
+  if (!qm) return 0;
+  if (is_nil_method(qm)) return 1;
+  if (!include_all || !builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), qm, NULL)) return 0;
+  return include_all < 0 ? 2 : 1;
 }
 
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog) {
@@ -44443,7 +44446,7 @@ int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, con
   }
   int r = argc <= 2 ? cplan_nil_program_responds(c, id, qm, ia) : -1;
   *prog = r >= 0;
-  return r >= 0 ? r : cplan_nil_builtin_responds(qm, ia == 1);
+  return r >= 0 ? r : cplan_nil_builtin_responds(qm, ia);
 }
 
 /* Does recv read a MatchData slot that may hold nil? Not where nil answers

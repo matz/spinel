@@ -1025,17 +1025,10 @@ static int flag_split_root_only(Compiler *c, const char *qm) {
   }
   return 1;
 }
-/* the answer nil gives in a nil-able slot's nil arm: `_ia<ia>` the
-   run-time include_all, 0 for none */
-static void emit_nil_side_answer(Compiler *c, int id, const char *qm, int argc, const int *argv, int ia, Buf *b) {
-  int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-  if (ia && nil_too == 2) buf_printf(b, "_ia%d", ia);
-  else if (nil_prog) buf_printf(b, "%d", nil_too);
-  else {
-    buf_puts(b, "sp_poly_responds_builtin(sp_box_nil(), ");
-    emit_str_literal(b, qm);
-    buf_puts(b, ")");
-  }
+/* Use the planned nil answer, including private builtins. */
+static void emit_nil_side_answer(int answer, int ia, Buf *b) {
+  if (answer == 2) buf_printf(b, "_ia%d", ia);
+  else buf_printf(b, "%d", answer);
 }
 /* Builtin presence can depend on live method versions, include_all
    or both. Bind the receiver before the flag and read the cells after
@@ -1101,7 +1094,8 @@ static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, con
   }
   if (scalar || ptr) {
     buf_puts(b, " : ");
-    emit_nil_side_answer(c, id, qm, argc, argv, flag ? t : 0, b);
+    int nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &(int){0});
+    emit_nil_side_answer(nil_ans, t, b);
   }
   buf_puts(b, "; })");
   if (boxed) buf_puts(b, ")");
@@ -1825,7 +1819,7 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
     }
     emit_slot_truthy(rt, ref, b);
     buf_printf(b, " ? %d : ", ans);
-    emit_nil_side_answer(c, id, qm, argc, argv, ia, b);
+    emit_nil_side_answer(nil_too, ia, b);
     buf_puts(b, "; })");
     if (boxed) buf_puts(b, ")");
     return 1;
@@ -1903,7 +1897,7 @@ static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt
     if (ia_once || ia_effect) emit_boxed_respond_flag(c, tv, argv[1], ia_once, b);
     if (nil_arm) {
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
-      emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
+      emit_nil_side_answer(nil_ans, tv, b);
       buf_puts(b, ") : ");
     }
     buf_printf(b, "%ssp_poly_responds_builtin(_t%d", gone ? "(" : "", tv);
@@ -1990,7 +1984,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
     int nil_prog = 0, nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
     if (nil_prog && (nil_ans != 2 || ia_once)) {
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
-      emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
+      emit_nil_side_answer(nil_ans, tv, b);
       buf_puts(b, ") : ");
     }
   }

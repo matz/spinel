@@ -15,6 +15,9 @@ p symbols.first.respond_to?(:label)
 def check_symbol(present)
   value = :a if present
   p value.respond_to?(:label)
+  p value.respond_to?(:initialize)
+  p value.respond_to?(:initialize, true)
+  p value.respond_to?(:initialize, !present)
   p value.respond_to?(:id2name)
   p (value.respond_to?(:id2name) ? :symbol : :absent)
 end

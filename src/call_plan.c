@@ -35627,6 +35627,9 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
    written call (where the program's own index answers, the entry has a version arm for it and does not reach here). NULL for none: the entry then takes no block for the builtin, as before. */
 static const char *ver_core_block_name(Compiler *c, int cls, const char *name, int ar) {
   if (cls < 0 || !name || ar != 0 || !c->classes[cls].is_builtin_const) return NULL;
+  /* (not a name the program removes or undefines somewhere, `remove_method :map`: the arms of the entry's calls
+     are then chosen by the time of that removal, which the call with the block does not follow) */
+  if (oa_name_may_be_removed(c, name)) return NULL;
   const char *root = cu_instance_root(c, cls);
   const char *nm = root && sp_streq(root, "Array") && sp_streq(name, "index") ? "find_index" : name;
   /* (not a Hash's form that changes the Hash in place, delete_if or transform_values!: the boxed call with a block

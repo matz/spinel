@@ -18689,9 +18689,7 @@ sp_StrArray *sp_dir_glob_multi(sp_RbVal pats) {
   sp_PolyArray *ps = sp_enum_items_from(pats);
   SP_GC_ROOT(ps);
   for (sp_int i = 0; ps && i < ps->len; i++) {
-    sp_RbVal pv = ps->data[i];
-    const char *pat = sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : NULL;
-    if (!pat) continue;
+    const char *pat = sp_poly_arg_path(ps->data[i]); SP_GC_ROOT_STR(pat);
     sp_StrArray *one = sp_dir_glob(pat);
     SP_GC_ROOT(one);
     for (sp_int j = 0; one && j < one->len; j++)

@@ -1,6 +1,11 @@
 # Dir[pattern, pattern, base:, sort:]: several patterns beside the keywords,
 # each globbed in order under them, the results concatenated.
 require "tmpdir"
+
+class GlobPattern
+  def to_path = "b*".dup
+end
+
 dir = File.join(Dir.tmpdir, "sp_dir_aref_keywords_#{Process.pid}")
 Dir.mkdir(dir)
 begin
@@ -15,6 +20,12 @@ begin
     p Dir[]
     p Dir["v*", "b*", "v*"]
     p Dir["b*", "a", "v*", "a"]
+    p Dir["v*", "a", GlobPattern.new]
+    begin
+      p Dir["v*", "a", nil]
+    rescue TypeError => e
+      p e.message
+    end
     p Dir["v*", "b*", "v*", base: ".", sort: false]
     p Dir["v*", "b*", base: nil]
     p Dir["v*", "b*", sort: true]

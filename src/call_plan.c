@@ -35451,6 +35451,14 @@ void cplan_ver_pin_move(Compiler *c, int from, int to, int also) {
   const struct VerPin *pin = c->nver_pins ? ct_pin_find(c, from) : NULL;
   if (!pin) return;
   int scope = pin->scope, vis = pin->vis;
+  /* (only a pin to a reopened builtin's one version of the name, the case ver_core_block_name serves: an entry of
+     more versions keeps its calls' dispatch, typed with the builtin's) */
+  int k = scope >= 0 && scope < c->nscopes ? c->scopes[scope].class_id : -1;
+  const char *nm = nt_str(c->nt, to, "name");
+  int fd, bd, lt;
+  if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const || !nm ||
+      ver_chain_count(c, k, 0, nm, &fd, &bd, &lt) != 1)
+    return;
   cplan_ver_unpin(c, from);
   ver_pin(c, to, scope, vis);
   if (also >= 0) ver_pin(c, also, scope, vis);
@@ -35630,6 +35638,10 @@ static const char *ver_core_block_name(Compiler *c, int cls, const char *name, i
   /* (not a name the program removes or undefines somewhere, `remove_method :map`: the arms of the entry's calls
      are then chosen by the time of that removal, which the call with the block does not follow) */
   if (oa_name_may_be_removed(c, name)) return NULL;
+  /* (only the one version, the conditional def: a later def or define_method of the name gives the entry more
+     arms, whose values the call with the block does not share) */
+  { int fd, bd, lt;
+    if (ver_chain_count(c, cls, 0, name, &fd, &bd, &lt) != 1) return NULL; }
   const char *root = cu_instance_root(c, cls);
   const char *nm = root && sp_streq(root, "Array") && sp_streq(name, "index") ? "find_index" : name;
   /* (not a Hash's form that changes the Hash in place, delete_if or transform_values!: the boxed call with a block

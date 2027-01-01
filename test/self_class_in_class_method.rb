@@ -23,3 +23,17 @@ report { Leaf.ask }
 report { Leaf.ask_too }
 p Leaf.kind, Leaf.answers
 p Leaf.evaled, Leaf.new.ask, Leaf.new.made.class
+
+# its new makes a class, a module's a module
+class Top
+  def self.make = self.class.new
+  class << self
+    def make_too(flag) = flag ? self.class.new : nil
+  end
+end
+class Below < Top; end
+module Kit
+  def self.make = self.class.new
+end
+p Top.make.class, Top.make_too(true).class, Below.make.class, Kit.make.class
+p Top.make.name, Top.make.new.is_a?(Top)

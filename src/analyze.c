@@ -37087,6 +37087,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_readers_over_inherited_defs", desugar_readers_over_inherited_defs(c)); /* def r in Base; attr_reader :r in Sub < Base -> Sub: def r = @r */
   AN_STEP_V("desugar_const_vis_word_locals", desugar_const_vis_word_locals(c)); /* n = :A; private_constant n -> private_constant :A */
   lower_run(c, &lc, LW_REASSIGNED_BLOCK_PARAMS);   /* |p| p = other -> |P_<slot>| p = P_<slot>; p = other */
+  AN_STEP_V("desugar_class_side_self_class_new", desugar_class_side_self_class_new(c));   /* def self.make = self.class.new -> Class.new */
   AN_STEP_V("desugar_class_new_singletons", desugar_class_new_singletons(c));   /* k = Class.new(B); def k.m -> k = Class.new(B) { def self.m } */
   AN_STEP_V("desugar_hook_defs", desugar_hook_defs(c));   /* hooks << proc { def m }; k.class_eval(&h) -> the def in a method with an arm per class */
   AN_STEP_V("refuse_instance_eval_defs", refuse_instance_eval_defs(c));   /* K.instance_eval { def m } on an unnamed receiver: refused */

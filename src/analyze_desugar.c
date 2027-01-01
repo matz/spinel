@@ -64346,6 +64346,69 @@ static int cn_other_class_stmt(const NodeTable *nt, int s, int w) {
   return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !cn_reads_written(nt, r, w) &&
          (k == NK_DefNode || cn_singleton_def_call(nt, s, r));
 }
+/* `self.class.new` below n, where self is a class or module (made: "Class" or "Module"): that builtin's `new`. Not in
+   a block, which may run on another self */
+static int scn_rewrite(Compiler *c, int n, const char *made) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  if (k == NK_NONE || k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode ||
+      nt_is_class_or_mod_kind(k)) return 0;
+  int changed = 0, r = k == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
+  if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS) && sp_streq(nt_str(nt, n, "name"), "new") &&
+      nt_ref(nt, r, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SelfNode &&
+      nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "block") < 0 && !nt_safe_nav(nt, r) && !nt_safe_nav(nt, n) &&
+      nt_ref(nt, n, "arguments") < 0 && nt_ref(nt, n, "block") < 0) {
+    int base = nt->count, cr = fwd_new_node_like(nt, r, "ConstantReadNode");
+    if (cr < 0) return 0;
+    nt_node_set_str(nt, cr, "name", made);
+    nt_node_set_ref(nt, n, "receiver", cr);
+    comp_stamp_scope_from(c, base, n);
+    return 1;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) changed |= scn_rewrite(c, _ch, made); }
+  return changed;
+}
+/* ...in each class method of a class's or module's body (sclass: of its `class << self`) */
+static int scn_in_body(Compiler *c, int def, const char *made, int sclass) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, def, "body"), n = 0, changed = 0;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    int s = nt_arr(nt, body, "body", &n)[i], x;
+    if (nt_kind(nt, s) == NK_SingletonClassNode && !sclass && (x = nt_ref(nt, s, "expression")) >= 0 &&
+        nt_kind(nt, x) == NK_SelfNode) changed |= scn_in_body(c, s, made, 1);
+    if (nt_kind(nt, s) != NK_DefNode) continue;
+    x = nt_ref(nt, s, "receiver");
+    if (sclass ? x < 0 : x >= 0 && nt_kind(nt, x) == NK_SelfNode) changed |= scn_rewrite(c, nt_ref(nt, s, "body"), made);
+  }
+  return changed;
+}
+/* Does the body of class or module node def hold a Class or a Module of the program's own? */
+static int scn_own_builtin(const NodeTable *nt, int def) {
+  int body = nt_ref(nt, def, "body"), n = 0;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *b = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    int x = nt_is_class_or_mod_kind(nt_kind(nt, b[i])) ? nt_ref(nt, b[i], "constant_path") : nt_kind(nt, b[i]) == NK_ConstantWriteNode ? b[i] : -1;
+    const char *nm = x >= 0 ? nt_str(nt, x, "name") : NULL;
+    if (nm && (sp_streq(nm, "Class") || sp_streq(nm, "Module"))) return 1;
+  }
+  return 0;
+}
+/* `def self.make = self.class.new`: self is a class, and its class is Class (a module's Module), whose `new` makes one.
+   Not where the program has a method `class`, or a class or module of it a constant of either name. */
+int desugar_class_side_self_class_new(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n0 = nt->count, changed = 0;
+  if (program_defines_name(nt, n0, "class")) return 0;
+  for (int id = 0; id < n0; id++)
+    if (nt_is_class_or_mod_kind(nt_kind(nt, id)) && scn_own_builtin(nt, id)) return 0;
+  for (int id = 0; id < n0; id++)
+    if (nt_is_class_or_mod_kind(nt_kind(nt, id)))
+      changed |= scn_in_body(c, id, nt_kind(nt, id) == NK_ClassNode ? "Class" : "Module", 0);
+  return changed;
+}
 /* `k = Class.new(Base)` and, right after it, what gives k methods: `def k.m`, `k.define_singleton_method(:m) { }`,
    `class << k`, an instance_eval or class_eval of such. They are statements of the class's own body, where the class
    is told from others at compile time and a variable's is not: moved to the end of the block. */

@@ -6080,6 +6080,9 @@ static int desugar_to_enum_run_time_names(Compiler *c) {
     int conv = ast_call_args(nt, -1, "__rtm_method_name", &key, 1);
     nt_mark_builtin_call(nt, conv);
     int body[2] = { te_lvwrite(nt, ten, conv), en };
+    /* Preserve the original name for computed-send analysis. The conversion
+       normalizes that argument without introducing another source of names. */
+    nt_node_set_int(nt, body[0], "feat_ck_conv", 1);
     int lb = ast_stmts(nt, body, 2); nt_node_set_ref(nt, lblk, "body", lb);
     int lam = ast_builtin_lambda(nt, lblk);
     for (int j = base; j < nt->count; j++) if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);

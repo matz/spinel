@@ -18142,17 +18142,39 @@ static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
   *last = end;
   return at < 32 && sg_def_bits(c, end) ? at : -1;
 }
+/* The bits of _sp_sgrepl for the names statement def of link ci defines. */
+static unsigned sg_repl_mask(Compiler *c, int ci, int def) {
+  unsigned mask = 0;
+  for (int s = 1; def > 0 && s < c->nscopes; s++) {
+    const Scope *d = &c->scopes[s];
+    if (d->class_id != ci || d->sg_def != def || d->is_cmethod || d->origin_module_ci) continue;
+    int bit = sg_repl_bit(c, d->name);
+    if (bit >= 0) mask |= 1u << bit;
+  }
+  return mask;
+}
 /* The mark singleton node `at` leaves on the object recv reads: its class id, and the statement's bit. */
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
-  int last = -1, bit = sg_def_bit(c, ci, (int)nt_int(c->nt, at, "sg_def", 0), &last);
+  int def = (int)nt_int(c->nt, at, "sg_def", 0), last = -1, bit = sg_def_bit(c, ci, def, &last);
   /* (self is of its singleton class from the start: ctor_cls_id) */
+  unsigned repl = sg_self_family(c, ci) ? sg_repl_mask(c, ci, def) : 0;
   if (c->classes[ci].sg_self == 2) {
     buf_printf(b, "((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
     buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
+    if (repl) {   /* (the statement defines them again) */
+      buf_printf(b, ", ((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
+      buf_printf(b, "))->_sp_sgrepl &= ~0x%xu", repl);
+    }
     return;
   }
+  /* (an object with accessors of its own stays of their class: a def of one of those names is noted in the object,
+     and the accessor's entry hands the call on) */
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
   buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
+  if (repl) {
+    buf_printf(b, ", ((sp_%s *)(", c->classes[sg_self_variant(c, ci)].c_name); emit_sg_recv(c, at, recv, b);
+    buf_printf(b, "))->_sp_sgrepl |= 0x%xu", repl);
+  }
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
@@ -18203,6 +18225,15 @@ void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
     if (bit >= 0) mask |= 1u << bit;
   }
   if (sg_def_bit(c, s->class_id, s->sg_def, &last) < 0) mask = 0;
+  /* (an accessor a method gives its own self answers once its statement has run, whatever class the object is of by
+     now: a Method taken of it keeps calling it after a later def moves the object to the plain link, and every other
+     call picks the body by the object's class) */
+  if (mask && c->classes[s->class_id].sg_self == 2) {
+    buf_printf(b, "!(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
+    int r = c->sg_held ? -1 : sg_repl_bit(c, s->name);
+    if (r >= 0) buf_printf(b, " || (((sp_%s *)%s)->_sp_sgrepl & 0x%xu)", c->classes[last].c_name, self, 1u << r);
+    return;
+  }
   buf_printf(b, "!sp_class_le((sp_Class){%s->cls_id}, (sp_Class){%d})", self, s->class_id);
   if (mask) buf_printf(b, " || !(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
 }

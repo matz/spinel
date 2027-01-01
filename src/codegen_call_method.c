@@ -4635,6 +4635,12 @@ int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap) {
   return na;
 }
 static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
+  if (sg_held_scope(c, mi)) {
+    c->sg_held = mi + 1;
+    buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));
+    c->sg_held = 0;
+    return;
+  }
   int arms[16], preds[16];
   int na = cond_capture_arms(c, mi, arms, preds, 16);
   if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
@@ -5986,10 +5992,16 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   size_t start = b->len;
   int tr = ++g_tmp, ok = 1, th = -1;
   char obj[64];
+  /* (an accessor a def has replaced on the object is not what the name captures: the switch takes its default, the
+     method under it) */
+  int hb = -1, hk = -1;
+  for (int i = 0; i < nf && hk < 0; i++)
+    if (sg_held_scope(c, fm[i])) { hb = sg_repl_bit(c, c->scopes[fm[i]].name); hk = fc[i]; }
   buf_printf(b, "({ sp_BoundMethod *_t%d; ", tr);
   if (on_self) {
     snprintf(obj, sizeof obj, "%s", g_cg.self.self);
     buf_puts(b, "switch (");
+    if (hk >= 0) buf_printf(b, "(((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", c->classes[hk].c_name, obj, 1u << hb);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, ") { ");
   }
@@ -5999,7 +6011,9 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     snprintf(obj, sizeof obj, "_t%d", th);
     buf_printf(b, "__auto_type %s = (", obj);
     emit_expr(c, recv, b);
-    buf_printf(b, "); switch (%s ? (int)", obj);
+    buf_puts(b, "); switch (");
+    if (hk >= 0) buf_printf(b, "%s && (((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", obj, c->classes[hk].c_name, obj, 1u << hb);
+    buf_printf(b, "%s ? (int)", obj);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, " : -1) { ");
   }

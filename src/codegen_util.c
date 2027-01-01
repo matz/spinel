@@ -6475,6 +6475,11 @@ static const Scope *mc_entry_pf_source(Compiler *c, const Scope *s) {
   const Scope *src = &c->scopes[s->pf_source - 1];
   return src->entry == ENTRY_DISPATCH ? src : NULL;
 }
+/* Is scope si an accessor a method gives its own self that a def can replace? */
+int sg_held_scope(Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  return s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].sg_self == 2 && sg_repl_bit(c, s->name) >= 0;
+}
 const char *mc_method(Compiler *c, const Scope *s) {
   /* a call that names one would run the wrong version without a word */
   if (mc_version_unkept(s)) {
@@ -6491,6 +6496,7 @@ const char *mc_method(Compiler *c, const Scope *s) {
   else if (s->is_cmethod) out = mc_ring_setf(c, "sp_%s_s_%s", c->classes[s->class_id].c_name, mc(name));
   else out = mc_ring_setf(c, "sp_%s_%s", mc_reopen_cls(c, s->class_id, name), mc(name));
   free(name);
+  if (c->sg_held && s == &c->scopes[c->sg_held - 1]) out = mc_ring_setf(c, "%s__held", out);
   return out;
 }
 /* mc_method's answers live in eight slots, each grown to the name set in

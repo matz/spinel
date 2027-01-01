@@ -2587,6 +2587,8 @@ const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname);
 const char *mc_top(Compiler *c, const char *name);
 /* A method's C function, spelled from the method (codegen_util.c) */
 const char *mc_method(Compiler *c, const Scope *s);
+int sg_repl_bit(Compiler *c, const char *name);   /* the bit of _sp_sgrepl for the accessor name, or -1 */
+int sg_held_scope(Compiler *c, int si);           /* does scope si have a second entry for a Method taken of it? */
 int mc_version_unkept(const Scope *s);
 /* The next of the eight names mc_method's answers live in, set to the
    formatted text: valid for the next seven spellings */

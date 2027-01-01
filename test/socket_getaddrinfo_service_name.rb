@@ -1,4 +1,5 @@
 # spinel: int64
+# spinel: linux -- the socket types a service's name or a raw socket gives, and a port past 65535, are the C library's to answer
 # getaddrinfo takes a service's name as it is: the name has a port only for
 # the socket types it is listed for. The host converts ahead of the port.
 require "socket"

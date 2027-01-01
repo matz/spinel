@@ -3405,6 +3405,21 @@ static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
 /* See compiler.h. */
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 1); }
 int *comp_scopes_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 0); }
+/* See compiler.h. */
+int comp_any_scope_named(Compiler *c, const char *name, int (*answers)(const Compiler *, int)) {
+  if (!name) return 0;
+  smx_sync(c);
+  CompCaches *cc = comp_caches(c);
+  if (!cc->smx.by_name.nb) return 0;
+  unsigned h = sp_strhash(name);
+  for (int k = cc->smx.by_name.head[h & (unsigned)(cc->smx.by_name.nb - 1)]; k >= 0; k = cc->smx.by_name.e[k].next) {
+    NT_WORK();
+    int s = cc->smx.by_name.e[k].s;
+    if (cc->smx.by_name.e[k].h != h || s < 1 || !c->scopes[s].name || !sp_streq(c->scopes[s].name, name)) continue;
+    if (answers(c, s)) return 1;
+  }
+  return 0;
+}
 /* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
    code names: more than it answers, never fewer), of the class count and shape they were read at */
 /* (and each class's direct subclasses by parent link, a list from head[]
@@ -3494,6 +3509,7 @@ int comp_method_in_class(Compiler *c, int class_id, const char *name) {
 }
 
 int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
+  name = cls_side_plain(name);
   if (g_method_table_check) mtab_read(c, MT_CMETHOD_IN_CLASS, class_id, MTS_CMETH, name);
   int mi = sm_lookup(c, class_id, name, 1);
   if (mi >= 0) IMEMO_DEP_SCOPE(mi);
@@ -3820,6 +3836,7 @@ static int cab_classes_below(Compiler *c, int k, const int **out) {
 int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n) {
   *out = NULL; *n = 0;
   if (is_cm < 0 || is_cm > 2) return 0;
+  if (is_cm == 1) name = cls_side_plain(name);
   int j = cmc_slot_idx(c, name);
   if (j == -1) return 0;
   CompCaches *cc = comp_caches(c);
@@ -3975,6 +3992,11 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
   return mi;
 }
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
+  const char *side = cls_side_name(name);
+  if (side) {
+    if (is_cm != 1) return -1;
+    name = side;
+  }
   int j = class_id >= 0 && class_id < c->nclasses ? cmc_slot_idx(c, name) : -1;
   return chain_lookup_at(c, class_id, name, def_class, is_cm, j);
 }
@@ -4158,6 +4180,7 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
    insertion grows and rehashes the table, so the slot is found again before
    the list is stored, or the list would land under another name. */
 const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, int *n) {
+  if (is_cm == 1) name = cls_side_plain(name);
   int sid = cmc_slot(c, name, is_cm);
   if (sid == -2) {
     *n = 0;
@@ -4201,6 +4224,7 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
 }
 
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
+  if (is_cm == 1) name = cls_side_plain(name);
   const int *resp = comp_name_responders_nodep(c, name, is_cm, n);
   /* (the responders are read over every class, and each method found is
      what the asker reads next. The list is the memo's, kept while the class
@@ -4877,6 +4901,7 @@ void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
    (elab_only_inherited_words): a later change of the parent's reaches it. */
 int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *at) {
   if (!name) return SP_VIS_PUBLIC;
+  name = cls_side_plain(name);
   int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, 6) : -1;
   if (sid == -2) return SP_VIS_PUBLIC;
   if (sid >= 0) {
@@ -10387,6 +10412,9 @@ static int cls_display_mi_ok(Compiler *c, int mi, const char *nm) {
 }
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
   if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) return -1;
+  /* (an error's text asks a class's name from no site: not a method an undef has taken away by the end of the
+     program. to_s and inspect have sites of their own, which may come before the undef) */
+  if (site < 0 && sp_streq(nm, "name") && cplan_sg_cm_absent_at(c, -1, k, nm, 0) == 2) return -1;
   return cls_display_mi_ok(c, cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL), nm);
 }
 /* ...the method a builtin class or module value displays by (sp_class_user_to_s and the like): the reopened Class's
@@ -10876,4 +10904,11 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
     if (subtree_writes_var(c, ch, nm, kind)) return 1;
   return 0;
+}
+
+int comp_class_root(Compiler *c, int cid) {
+  int hop = 0;
+  while (cid >= 0 && cid < c->nclasses && c->classes[cid].parent >= 0 && hop++ < 64)
+    cid = c->classes[cid].parent;
+  return cid;
 }

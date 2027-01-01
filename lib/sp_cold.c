@@ -3422,7 +3422,9 @@ static int sp_bt_is_runtime(const char *n) {
     "poly_div_operand_", "poly_typed_hash_store_miss",
     "ivar_name_check", "cvar_name_check", "syserr_", "poly_exc_", "rbs_",
     "obj_clamp", "poly_clamp", "kernel_fork_", "poly_cmp_eq_",
-    "poly_case_eq", "obj_conv", "poly_kernel_rational1", 0
+    "poly_case_eq", "obj_conv", "poly_kernel_rational1",
+    /* the helpers a call in a copied block goes through (desugar_cls_side_helpers) */
+    "__cls_side_", 0
   };
   static const char *exact[] = {
     "cext_backtrace", "cext_invoke",
@@ -4682,20 +4684,23 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
   sp_File_put_byte(f, (int)(n & 0xff));
   return v;
 }
+static const char *sp_mode_ftype(mode_t mode) {
+  if (S_ISREG(mode)) return (&("\xff" "file")[1]);
+  if (S_ISDIR(mode)) return (&("\xff" "directory")[1]);
+  if (S_ISLNK(mode)) return (&("\xff" "link")[1]);
+  if (S_ISFIFO(mode)) return (&("\xff" "fifo")[1]);
+  if (S_ISCHR(mode)) return (&("\xff" "characterSpecial")[1]);
+  if (S_ISBLK(mode)) return (&("\xff" "blockSpecial")[1]);
+#ifdef S_ISSOCK
+  if (S_ISSOCK(mode)) return (&("\xff" "socket")[1]);
+#endif
+  return (&("\xff" "unknown")[1]);
+}
 const char *sp_file_ftype(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   struct stat st;
   if (lstat(path ? path : "", &st) != 0)
     sp_file_raise_errno("rb_file_s_ftype", path ? path : "");
-  if (S_ISREG(st.st_mode)) return (&("\xff" "file")[1]);
-  if (S_ISDIR(st.st_mode)) return (&("\xff" "directory")[1]);
-  if (S_ISLNK(st.st_mode)) return (&("\xff" "link")[1]);
-  if (S_ISFIFO(st.st_mode)) return (&("\xff" "fifo")[1]);
-  if (S_ISCHR(st.st_mode)) return (&("\xff" "characterSpecial")[1]);
-  if (S_ISBLK(st.st_mode)) return (&("\xff" "blockSpecial")[1]);
-#ifdef S_ISSOCK
-  if (S_ISSOCK(st.st_mode)) return (&("\xff" "socket")[1]);
-#endif
-  return (&("\xff" "unknown")[1]);
+  return sp_mode_ftype(st.st_mode);
 }
 /* The `_real?` predicates test the real uid/gid, which is exactly what
    access(2) does; their plain counterparts test the effective ids, which needs
@@ -5201,39 +5206,10 @@ void sp_file_stat_scan(void *p) {
   if (f->path) sp_mark_string(f->path);
   if (f->mode) sp_mark_string(f->mode);
 }
-sp_File *sp_file_stat_handle(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  struct stat st;
-  /* the errno's own class and message, as File.atime and File.mtime raise */
-  if (stat(path ? path : "", &st) != 0) sp_file_raise_errno("rb_file_s_stat", path ? path : "");
-  sp_File *f = (sp_File *)sp_gc_alloc(sizeof(sp_File), NULL, sp_file_stat_scan);
-  SP_GC_ROOT(f);   /* the sprintf below allocates, and nothing else holds the fresh handle */
-  f->fp = NULL;
-  f->path = sp_str_retained(sp_sprintf("%s", path ? path : ""));
-  sp_gc_wb((void *)f);   /* the sprintf can promote the rooted handle */
-  f->mode = (&("\xff" "stat")[1]);
-  f->lineno = 0;
-  return f;
-}
-/* File.lstat / File#lstat: like stat, but describing the link itself when the
-   final component is a symlink. The handle records mode "lstat" so the
-   accessors below read it with lstat(2). (#2986) */
-sp_File *sp_file_lstat_handle(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  struct stat st;
-  if (lstat(path ? path : "", &st) != 0) sp_file_raise_errno("rb_file_s_lstat", path ? path : "");
-  sp_File *f = (sp_File *)sp_gc_alloc(sizeof(sp_File), NULL, sp_file_stat_scan);
-  SP_GC_ROOT(f);
-  f->fp = NULL;
-  f->path = sp_str_retained(sp_sprintf("%s", path ? path : ""));
-  sp_gc_wb((void *)f);   /* the sprintf can promote the rooted handle */
-  f->mode = (&("\xff" "lstat")[1]);
-  f->lineno = 0;
-  return f;
-}
 /* File::Stat#== is Comparable's, over <=>, which File::Stat defines on the
    modification time: two stats of one unchanged file are equal, and a stat
    handle is never equal to an open stream. Any other pair of handles compares
-   by identity (Object#==). A pathless stat (IO#stat on a descriptor handle)
-   carries its stream and is fstat(2)ed like its accessors. */
+   by identity (Object#==). */
 static int sp_stat_handle_p(sp_File *f) {
   return f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0);
 }
@@ -5282,12 +5258,8 @@ const char *sp_io_to_s(sp_File *f) {
   return sp_sprintf("#<%s:0x%016llx>", sp_stat_handle_p(f) ? "File::Stat" : sp_io_kind_name(f),
                     (unsigned long long)(uintptr_t)f);
 }
-/* True when the handle came from lstat, so a final symlink is not followed. */
-sp_bool sp_stat_nofollow(sp_File *f) {
-  return f && f->mode && strcmp(f->mode, "lstat") == 0;
-}
-/* What IO#stat keeps after its handle: the descriptor's struct stat and,
-   read at the same time, its birth time. */
+/* What a File::Stat keeps after its handle: the struct stat and, read at the
+   same time, the birth time. */
 typedef struct {
   struct stat st;
   sp_Time btime;   /* the birth time, when has_btime */
@@ -5317,61 +5289,94 @@ static int sp_fd_btime(int fd, const struct stat *st, sp_Time *out) {
   return 0;
 #endif
 }
-/* Which struct stat an accessor below reads. A File::Stat that IO#stat
-   made answers the one it kept, fstat(2) of the descriptor when it was made;
-   an open File or IO itself (File#size, File#mtime, ...) is fstat(2)ed now,
-   as CRuby reads them from the descriptor -- its path may have been renamed
-   or unlinked since the open; a stat handle of a path (File.stat,
-   File.lstat, File#lstat) stats that path. */
-static int sp_stat_pathless(sp_File *f) {
-  return f && (f->stat_snap || !sp_stat_handle_p(f));
+/* stat(2) of path, or lstat(2) when nofollow, with the birth time. On Linux
+   one statx(2) gives both: a second call could read the birth time of a file
+   renamed over the path in between. Like stat(2), it mounts nothing. */
+static int sp_path_stat(const char *path, int nofollow, sp_stat_snap *snap) {
+  struct stat *st = &snap->st;
+#if defined(__linux__) && defined(STATX_BTIME) && !(defined(__ANDROID__) && __ANDROID_API__ < 30)
+  struct statx stx;
+  if (statx(AT_FDCWD, path, AT_STATX_SYNC_AS_STAT | AT_NO_AUTOMOUNT | (nofollow ? AT_SYMLINK_NOFOLLOW : 0),
+            STATX_BASIC_STATS | STATX_BTIME, &stx) != 0) return -1;
+  st->st_dev = makedev(stx.stx_dev_major, stx.stx_dev_minor);
+  st->st_ino = stx.stx_ino;
+  st->st_mode = stx.stx_mode;
+  st->st_nlink = stx.stx_nlink;
+  st->st_uid = stx.stx_uid;
+  st->st_gid = stx.stx_gid;
+  st->st_rdev = makedev(stx.stx_rdev_major, stx.stx_rdev_minor);
+  st->st_size = (off_t)stx.stx_size;
+  st->st_blksize = stx.stx_blksize;
+  st->st_blocks = (blkcnt_t)stx.stx_blocks;
+  st->st_atim = (struct timespec){ .tv_sec = stx.stx_atime.tv_sec, .tv_nsec = stx.stx_atime.tv_nsec };
+  st->st_mtim = (struct timespec){ .tv_sec = stx.stx_mtime.tv_sec, .tv_nsec = stx.stx_mtime.tv_nsec };
+  st->st_ctim = (struct timespec){ .tv_sec = stx.stx_ctime.tv_sec, .tv_nsec = stx.stx_ctime.tv_nsec };
+  snap->has_btime = (stx.stx_mask & STATX_BTIME) != 0;
+  if (snap->has_btime)
+    snap->btime = (sp_Time){(int64_t)stx.stx_btime.tv_sec, (int32_t)stx.stx_btime.tv_nsec, 0};
+#else
+  if ((nofollow ? lstat(path, st) : stat(path, st)) != 0) return -1;
+  snap->has_btime = sp_fd_btime(-1, st, &snap->btime) > 0;
+#endif
+  return 0;
 }
+/* Which struct stat an accessor below reads. A File::Stat answers the one it
+   kept when it was made; an open File or IO itself (File#size, File#mtime,
+   ...) is fstat(2)ed now, as CRuby reads them from the descriptor -- its path
+   may have been renamed or unlinked since the open. */
 static int sp_stat_read(sp_File *f, struct stat *st) {
-  if (f && f->stat_snap) { *st = sp_stat_snap_of(f)->st; return 0; }
-  if (f && !sp_stat_handle_p(f)) {
-    int fd = sp_io_fd_use(f);
-    int r = fstat(fd, st);
-    sp_io_fd_unuse(f);
-    return r;
-  }
-  const char *p = (f && f->path) ? f->path : "";
-  return sp_stat_nofollow(f) ? lstat(p, st) : stat(p, st);
+  if (!f) { errno = ENOENT; return -1; }
+  if (f->stat_snap) { *st = sp_stat_snap_of(f)->st; return 0; }
+  int fd = sp_io_fd_use(f);
+  int r = fstat(fd, st);
+  sp_io_fd_unuse(f);
+  return r;
+}
+static sp_File *sp_stat_handle_new(const char *mode, const sp_stat_snap *snap) {
+  sp_File *h = (sp_File *)sp_gc_alloc(sizeof(sp_File) + sizeof(sp_stat_snap), NULL, sp_file_stat_scan);
+  h->fp = NULL;
+  h->path = sp_str_empty;
+  h->mode = mode;
+  h->lineno = 0;
+  *sp_stat_snap_of(h) = *snap;
+  h->stat_snap = 1;
+  return h;
+}
+sp_File *sp_file_stat_handle(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  sp_stat_snap snap = {0};
+  /* the errno's own class and message, as File.atime and File.mtime raise */
+  if (sp_path_stat(path ? path : "", 0, &snap) != 0) sp_file_raise_errno("rb_file_s_stat", path ? path : "");
+  return sp_stat_handle_new((&("\xff" "stat")[1]), &snap);
+}
+/* File.lstat / File#lstat: like stat, but describing the link itself when the
+   final component is a symlink. (#2986) */
+sp_File *sp_file_lstat_handle(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  sp_stat_snap snap = {0};
+  if (sp_path_stat(path ? path : "", 1, &snap) != 0) sp_file_raise_errno("rb_file_s_lstat", path ? path : "");
+  return sp_stat_handle_new((&("\xff" "lstat")[1]), &snap);
 }
 /* IO#stat: fstat(2) of the descriptor, kept in the handle it answers, as
    CRuby's File::Stat is a copy of the struct. Stating the path instead
    described whatever file the path names now, not the open one. */
 sp_File *sp_io_stat_handle(sp_File *f) {SP_GC_ROOT(f);
-  struct stat st;
-  sp_Time bt = {0, 0, 0};
+  sp_stat_snap snap = {0};
   int fd = sp_io_fd_use(f);
-  int r = fstat(fd, &st);
-  int has_bt = r == 0 && sp_fd_btime(fd, &st, &bt) > 0;
+  int r = fstat(fd, &snap.st);
+  snap.has_btime = r == 0 && sp_fd_btime(fd, &snap.st, &snap.btime) > 0;
   sp_io_fd_unuse(f);
   if (r != 0)
     sp_file_raise_errno("rb_io_stat", (f->path && f->path[0] != '<') ? f->path : "");
-  sp_File *h = (sp_File *)sp_gc_alloc(sizeof(sp_File) + sizeof(sp_stat_snap), NULL, sp_file_stat_scan);
-  h->fp = NULL;
-  h->path = sp_str_empty;
-  h->mode = (&("\xff" "stat")[1]);
-  h->lineno = 0;
-  sp_stat_snap *snap = sp_stat_snap_of(h);
-  snap->st = st;
-  snap->btime = bt;
-  snap->has_btime = has_bt;
-  h->stat_snap = 1;
-  return h;
+  return sp_stat_handle_new((&("\xff" "stat")[1]), &snap);
 }
 /* File#birthtime and File::Stat#birthtime. An open File asks its
-   descriptor, as CRuby does, and IO#stat's handle answers the birth time it
-   kept; a stat handle of a path asks that path. */
+   descriptor, as CRuby does, and a File::Stat answers the birth time it
+   kept. */
 sp_Time sp_io_birthtimev(sp_File *f) {SP_GC_ROOT(f);
   sp_Time bt = {0, 0, 0};
   int r;
   if (f && f->stat_snap) {
     sp_stat_snap *snap = sp_stat_snap_of(f);
     bt = snap->btime; r = snap->has_btime;
-  } else if (sp_stat_handle_p(f)) {
-    return sp_filev_birthtime(f->path);
   } else {
     struct stat st;
     int fd = sp_io_fd_use(f);
@@ -5445,13 +5450,12 @@ static sp_int sp_stat_field_n(sp_File *f, sp_int which, int *ok) {SP_GC_ROOT(f);
     default: return (sp_int)st.st_rdev;
   }
 }
-/* The TIME accessors of File::Stat, reading the struct the handle's own mode
-   selects. Like the type predicates below, these went through the path
+/* The TIME accessors of File::Stat, reading the struct the handle kept.
+   Like the type predicates below, these went through the path
    helpers -- sp_filev_mtime(path) always stat(2)s -- so an lstat handle
    reported the TARGET's times and File.lutime was invisible through it
-   (#4616). birthtime keeps the path helper: it needs statx/st_birthtimespec,
-   which the plain struct here does not carry portably. Kinds: 0=mtime
-   1=atime 2=ctime. */
+   (#4616). birthtime is sp_io_birthtimev: the plain struct here does not
+   carry it portably. Kinds: 0=mtime 1=atime 2=ctime. */
 sp_Time sp_statv_handle_time(sp_File *f, sp_int kind) {SP_GC_ROOT(f);
   struct stat st;
   int r = sp_stat_read(f, &st);
@@ -5609,7 +5613,7 @@ sp_int sp_File_truncate(sp_File *f, sp_int n) {SP_GC_ROOT(f);
 sp_oint sp_stat_size(sp_File *f) {SP_GC_ROOT(f);
   struct stat st;
   /* File#size counts the bytes written and still buffered */
-  if (f && !f->stat_snap && !sp_stat_handle_p(f)) sp_io_flush_for_size(f);
+  if (f && !f->stat_snap) sp_io_flush_for_size(f);
   int r = sp_stat_read(f, &st);
   return r == 0 ? sp_oint_of((sp_int)st.st_size) : sp_oint_nil();
 }
@@ -5619,21 +5623,8 @@ sp_int sp_stat_mode(sp_File *f) {SP_GC_ROOT(f);
   return r == 0 ? (sp_int)st.st_mode : 0;
 }
 const char *sp_stat_ftype(sp_File *f) {SP_GC_ROOT(f);
-  if (sp_stat_pathless(f)) {
-    struct stat st;
-    if (sp_stat_read(f, &st) != 0) return sp_str_empty;
-    if (S_ISDIR(st.st_mode))  return (&("\xff" "directory")[1]);
-    if (S_ISCHR(st.st_mode))  return (&("\xff" "characterSpecial")[1]);
-    if (S_ISBLK(st.st_mode))  return (&("\xff" "blockSpecial")[1]);
-    if (S_ISFIFO(st.st_mode)) return (&("\xff" "fifo")[1]);
-    if (S_ISSOCK(st.st_mode)) return (&("\xff" "socket")[1]);
-    return (&("\xff" "file")[1]);
-  }
-  /* sp_file_ftype already lstat()s, so it is exactly the lstat answer; a
-     following handle resolves the link first. */
-  const char *p = (f && f->path) ? f->path : "";
-  if (sp_stat_nofollow(f)) return sp_file_ftype(p);
-  { const char *rp = sp_file_realpath(p); return sp_file_ftype(rp ? rp : p); }
+  struct stat st;
+  return sp_stat_read(f, &st) == 0 ? sp_mode_ftype(st.st_mode) : sp_str_empty;
 }
 sp_int sp_file_stat_mode(const char *path) {
   struct stat st;
@@ -6342,6 +6333,13 @@ void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber) {
   sp_unwind_restore(&uw);
 }
 
+sp_RbVal sp_enum_walk_result(sp_Enumerator *e);   /* sp_poly_cold.c */
+/* Is e an Enumerator over an Array or a Hash that a with_index over it reads as it is walked? Not a with_index itself,
+   whose steps' #feed goes to the walk it is over, nor bsearch_index's, whose answers turn the search */
+static sp_bool sp_enum_ary_read_live(sp_Enumerator *e) {
+  if (!e || !e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_str(e)->ary_kind == SP_ENUM_ARY_BSEARCH) return FALSE;
+  return !(sp_enum_str(e)->ary_kind == SP_ENUM_ARY_PAIRS && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR);
+}
 static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
   SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
@@ -6351,6 +6349,7 @@ static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal fe
     /* (an arithmetic sequence's each answers the sequence, its with_index
        the step's receiver) */
     if (step == SP_ENUM_RUN_RETURN) *out = run->walk && run->walk->is_aseq ? sp_aseq_receiver(run->walk) : value;
+    else if (sp_enum_ary_read_live(run->source)) { *out = sp_enum_walk_result(run->source); return SP_ENUM_RUN_RETURN; }
     return step;
   }
   SP_GC_ROOT_RBVAL(value);
@@ -6968,7 +6967,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return sp_enum_inherit_size(r, e);
   }
-  if (e && (e->gen || e->endless)) {
+  /* (any other over an Array or a Hash is read as this one is walked, as a generator is) */
+  if (e && (e->gen || e->endless || sp_enum_ary_read_live(e))) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
     sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
@@ -10035,7 +10035,11 @@ sp_StrArray *sp_srange_first_n(sp_RbVal box, sp_int n, int take) {
     sp_str_upto_each(cur, last, r.excl, sp_srange_take_push, &st);
     return a;
   }
-  for (; a->len < n; cur = sp_str_succ(cur)) sp_StrArray_push_e(a, sp_String_new_shared(sp_str_from_bytes(cur, sp_str_byte_len(cur))));
+  for (; a->len < n; cur = sp_str_succ(cur)) {
+    size_t len = sp_str_byte_len(cur);
+    sp_StrArray_push_e(a, sp_String_new_shared(sp_str_from_bytes(cur, len)));
+    if (len == 0) break;   /* (the empty String has no successor) */
+  }
   return a;
 }
 sp_bool sp_srange_eq(sp_StrRange a, sp_StrRange b) {
@@ -10185,8 +10189,10 @@ static void sp_endless_srange_gen(sp_Fiber *f) {
   SP_GC_ROOT_STR(cur);
   for (;;) {
     /* a Range of Symbols yields the Symbol of the name */
-    if (cap->sym) sp_Fiber_yield(sp_box_sym(sp_json_sym_intern_fn(cur)));   /* the program's interner */
+    size_t len = sp_str_byte_len(cur);
+    if (cap->sym) sp_Fiber_yield(sp_box_sym(sp_sym_intern_n_fn(cur, len)));   /* the program's interner */
     else sp_Fiber_yield(sp_box_obj(sp_String_new_unfrozen(cur), SP_BUILTIN_STRBUF));
+    if (len == 0) return;   /* (the empty String has no successor: it is the only member) */
     cur = sp_str_succ_n(cur, cap->step);
   }
 }
@@ -11223,16 +11229,23 @@ sp_PolyArray *sp_io_pipe(void) {
    does its own: a close would stop the scheduler or the trap thread, and
    their bytes would go to the file that takes the number. */
 int (*sp_fd_owned_fn)(int);   /* Fluxpinel's own, or NULL */
-static int sp_fd_owned(int fd) {
-  if (fd < 0) return 0;
+static int sp_fd_owned(int fd) {   /* -1: not open */
+  if (fd < 0) return -1;
+  int own = 0;
 #ifdef SP_THREADS
   extern int sp_sched_owns_fd(int fd);
-  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1] || sp_sched_owns_fd(fd)) return 1;
+  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1]) return 1;
+  own = sp_sched_owns_fd(fd);
+#else
+  if (fcntl(fd, F_GETFD) < 0) own = -1;
 #endif
-  return sp_fd_owned_fn && sp_fd_owned_fn(fd);
+  return own ? own : sp_fd_owned_fn && sp_fd_owned_fn(fd);
 }
 void sp_io_check_fd(int fd) {
-  if (sp_fd_owned(fd)) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+  int own = sp_fd_owned(fd);
+  if (own > 0) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+  /* (one of the runtime's on its way up, sp_fd_up, has left the number since) */
+  if (own < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
 }
 /* IO.for_fd(fd, mode): wrap a descriptor the program already owns. autoclose
    false leaves the fd open when the handle is collected, which is the point of
@@ -11266,7 +11279,13 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
   int d = (int)fd;
   if (!autoclose) {
     d = dup(d);
-    if (d < 0) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
+    if (d < 0 && errno != EBADF) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
+    /* (asked again: the runtime may have opened one on the number since) */
+    if (d < 0 || sp_fd_owned((int)fd)) {
+      if (d >= 0) close(d);
+      sp_io_check_fd((int)fd);
+      sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+    }
   }
   sp_File *f = sp_io_fdopen_ex(d, *mode ? mode : SPL("r"), !autoclose);
   if (f) {

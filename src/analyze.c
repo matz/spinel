@@ -38300,6 +38300,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_INF(widen_shared_cmp_params, ANPF_NONE),  /* multi-class <=> takes its operand boxed */
   FP_INF(widen_dig_walk_params, ANPF_NONE),  /* a dig a walk may reach takes its keys boxed */
   FP_INF(widen_default_cmp_eq_params, ANPF_NONE),  /* a default <=> calls == with its operand */
+  FP_INF(widen_pattern_eq_params, ANPF_NONE),  /* nil as a pattern hands its == any value */
   FP_MUT(desugar_reduce_splat_args, ANPF_NONE),  /* inject(*a) -> by a.length */
   FP_MUT(desugar_splat_view_scalars, ANPF_NONE),  /* h.fetch(*k), k an Integer -> the arms read [k] */
   FP_MUT(desugar_reduce_proc_arg, ANPF_NONE),  /* reduce(&pr) -> reduce { |a,b| pr.call(a,b) } */
@@ -38828,6 +38829,7 @@ static int renarrow_run_iter_passes(Compiler *c, int *ch_other) {
   RN_PASS("widen_shared_cmp_params", widen_shared_cmp_params(c));
   RN_PASS("widen_dig_walk_params", widen_dig_walk_params(c));
   RN_PASS("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c));
+  RN_PASS("widen_pattern_eq_params", widen_pattern_eq_params(c));
   RN_PASS("widen_block_key_cmp_params", widen_block_key_cmp_params(c));
   RN_PASS("infer_cvar_types", infer_cvar_types(c, 0));
 #undef RN_PASS

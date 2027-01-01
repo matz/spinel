@@ -1,0 +1,36 @@
+true
+false
+true
+false
+true
+true
+false
+[:none, nil, 3]
+[4]
+true
+true
+[:none]
+[[1, :none], [2]]
+true
+true
+false
+true
+true
+false
+[:other, :nil, :nil, :nil, :nil]
+[:other, :nil, :nil, :nil, :nil]
+[:other, :nil, :nil, :nil, :nil]
+[:nil, :nil, :nil, :nil, :nil]
+[:other, :nil, :nil, :nil, :nil]
+[:four, :four, :other, :other, :other]
+[:nil, :nil, :nil, :nil, :nil]
+[:other, :other, :other, :pair, :other]
+[:other, :other, :other, :hash, :other]
+1
+1
+2
+1
+1
+2
+1
+1

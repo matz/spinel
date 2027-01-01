@@ -1777,6 +1777,7 @@ int desugar_masgn_class_setters(Compiler *c);
 int widen_shared_cmp_params(Compiler *c);
 int widen_dig_walk_params(Compiler *c);
 int widen_default_cmp_eq_params(Compiler *c);
+int widen_pattern_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int ie_call_unknown(Compiler *c, int n);

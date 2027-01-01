@@ -1776,7 +1776,7 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
   static const ModArm k_gc_arms[] = {
     {"start",      MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
     {"compact",    MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
-    {"stat",       MOD_LIT0,      0, 0, "sp_gc_stat()",                          0},
+    {"stat",       MOD_LIT0,      0, 0, "sp_gc_stat_syms()",                     0},
     {"total_time", MOD_LIT0,      0, 0, "((sp_int)(sp_gc_stat_seconds * 1e9))",  0},
     {"count",      MOD_LIT0,      0, 0, "((sp_int)sp_gc_cycle)",                 0},
     {"start",      GCOP_START_KW, 1, 1, NULL,                                    0},
@@ -1923,7 +1923,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
                                  int argc, const int *argv, Buf *b) {
   enum {
     PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
-    PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
+    PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_INITGROUPS, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
   };
   static const ModArm k_process_mod_arms[] = {
     {"__sp_fork_pid",     MOD_LIT0,            0,  0, "((sp_int)sp_kernel_fork_pid())", 0},
@@ -1949,6 +1949,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     {"getrlimit",         PROCOP_RLIMIT,       1,  1, NULL,                             0},
     {"setrlimit",         PROCOP_RLIMIT,       2,  3, NULL,                             0},
     {"daemon",            PROCOP_DAEMON,       0, -1, NULL,                             0},
+    {"initgroups",        PROCOP_INITGROUPS,   2,  2, NULL,                             0},
     {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
     {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
     {"__sp_system_redir_err", MOD_LIT0,        0,  0, "sp_process_system_redir_err()",  0},
@@ -1993,6 +1994,13 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
     if (argc == 1) buf_printf(b, "sp_process_getrlimit(_t%d); })", first);
     else buf_printf(b, "sp_process_setrlimit(_t%d, _t%d, _t%d); })", first, first + 1, first + argc - 1);
+    return 1;
+  }
+  case PROCOP_INITGROUPS: {
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+    buf_puts(b, "({ ");
+    int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
+    buf_printf(b, "sp_process_initgroups(_t%d, _t%d); })", first, first + 1);
     return 1;
   }
   case PROCOP_DAEMON: {

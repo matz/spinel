@@ -5857,7 +5857,7 @@ int desugar_missing_method_calls(Compiler *c) {
        the name, `size` another class answers, or whose method a public_send cannot reach, takes it to
        method_missing, as CRuby's dispatch does whatever spelled the name) */
     if (nt_kind(nt, id) != NK_CallNode || (nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && !mm_split_revisit(c, id)) ||
-        cplan_builtin_call(c, id) || nt_int(nt, id, "defined_ask", 0) ||
+        cplan_builtin_call(c, id) || nt_int(nt, id, "defined_ask", 0) || nt_is_hash_brackets(nt, id) ||
         nt_int(nt, id, "kernel_recv", 0)) continue;
     MmSite s = { .id = id, .str_mi = -1, .str_guard = -1, .hook_guard = -1,
                  .str_class = mp.str_class0, .ucore = CORE_STRING };

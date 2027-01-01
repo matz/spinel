@@ -3516,12 +3516,6 @@ spinel: test/reject/define_method_implicit_rescue_captured_values.rb:33: Module#
 spinel: test/reject/define_method_implicit_rescue_captured_values.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/define_method_implicit_rescue_captured_values.rb:50: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 3 refusals, nothing written
-== test/reject/define_method_implicit_rescue_scope_queries.rb [default] rc=1
-spinel: test/reject/define_method_implicit_rescue_scope_queries.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/define_method_implicit_rescue_scope_queries.rb [promote] rc=1
-spinel: test/reject/define_method_implicit_rescue_scope_queries.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/define_method_late_own_define_method.rb [default] rc=1
 spinel: test/reject/define_method_late_own_define_method.rb:6: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/define_method_late_own_define_method.rb [promote] rc=1
@@ -3958,10 +3952,6 @@ spinel: test/reject/forward_args_builtin_destructure.rb:5: `...` forwarded into 
 spinel: test/reject/forward_args_builtin_optional.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_builtin_optional.rb [promote] rc=1
 spinel: test/reject/forward_args_builtin_optional.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_counts_count.rb [default] rc=1
-spinel: test/reject/forward_args_counts_count.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_counts_count.rb [promote] rc=1
-spinel: test/reject/forward_args_counts_count.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_counts_delete_bang_splat_last.rb [default] rc=1
 spinel: test/reject/forward_args_counts_delete_bang_splat_last.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_counts_delete_bang_splat_last.rb [promote] rc=1
@@ -4014,10 +4004,6 @@ spinel: test/reject/forward_args_counts_squeeze_splat_last.rb:4: `...` forwarded
 spinel: test/reject/forward_args_counts_tally.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_counts_tally.rb [promote] rc=1
 spinel: test/reject/forward_args_counts_tally.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_counts_target_name.rb [default] rc=1
-spinel: test/reject/forward_args_counts_target_name.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_counts_target_name.rb [promote] rc=1
-spinel: test/reject/forward_args_counts_target_name.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forwarding_builtin_uneven_calls.rb [default] rc=1
 spinel: test/reject/forwarding_builtin_uneven_calls.rb:1: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forwarding_builtin_uneven_calls.rb [promote] rc=1
@@ -4107,6 +4093,12 @@ spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call:
 spinel: 1 refusal, nothing written
 == test/reject/hash_values_obj_array_arg_runs_code.rb [promote] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
+== test/reject/implicit_send_blank_slate.rb [default] rc=1
+spinel: test/reject/implicit_send_blank_slate.rb:5: unsupported call: node N (CallNode `send`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/implicit_send_blank_slate.rb [promote] rc=1
+spinel: test/reject/implicit_send_blank_slate.rb:5: unsupported call: node N (CallNode `send`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/implied_case_nullable_class.rb [default] rc=1
 spinel: test/reject/implied_case_nullable_class.rb:7: nil written into a non-nullable Integer slot: a non-nullable matcher parameter
@@ -5934,6 +5926,54 @@ spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/super_ne_into_basic_object_prepend.rb [default] rc=1
+spinel: test/reject/super_ne_into_basic_object_prepend.rb:10: K.!=: a `super` into the `!=` the program gives BasicObject is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_basic_object_prepend.rb [promote] rc=1
+spinel: test/reject/super_ne_into_basic_object_prepend.rb:10: K.!=: a `super` into the `!=` the program gives BasicObject is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable.rb [default] rc=1
+spinel: test/reject/super_ne_into_comparable.rb:9: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable.rb [promote] rc=1
+spinel: test/reject/super_ne_into_comparable.rb:9: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_conditional_mixin.rb [default] rc=1
+spinel: test/reject/super_ne_into_comparable_conditional_mixin.rb:13: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_conditional_mixin.rb [promote] rc=1
+spinel: test/reject/super_ne_into_comparable_conditional_mixin.rb:13: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_deep_mixin.rb [default] rc=1
+spinel: test/reject/super_ne_into_comparable_deep_mixin.rb:46: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_deep_mixin.rb [promote] rc=1
+spinel: test/reject/super_ne_into_comparable_deep_mixin.rb:46: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_enumerable_mixin.rb [default] rc=1
+spinel: test/reject/super_ne_into_enumerable_mixin.rb:14: K.!=: a `super` into the `!=` the program gives Enumerable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_enumerable_mixin.rb [promote] rc=1
+spinel: test/reject/super_ne_into_enumerable_mixin.rb:14: K.!=: a `super` into the `!=` the program gives Enumerable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_kernel_prepend.rb [default] rc=1
+spinel: test/reject/super_ne_into_kernel_prepend.rb:11: K.!=: a `super` into the `!=` the program gives Kernel is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_kernel_prepend.rb [promote] rc=1
+spinel: test/reject/super_ne_into_kernel_prepend.rb:11: K.!=: a `super` into the `!=` the program gives Kernel is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_object_singleton.rb [default] rc=1
+spinel: test/reject/super_ne_into_object_singleton.rb:10: K.!=: a `super` into the `!=` the program gives Object is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_object_singleton.rb [promote] rc=1
+spinel: test/reject/super_ne_into_object_singleton.rb:10: K.!=: a `super` into the `!=` the program gives Object is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_past_comparable_conditional_include.rb [default] rc=1
+spinel: test/reject/super_ne_past_comparable_conditional_include.rb:13: K.!=: a `super` into the `!=` the program gives M is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_past_comparable_conditional_include.rb [promote] rc=1
+spinel: test/reject/super_ne_past_comparable_conditional_include.rb:13: K.!=: a `super` into the `!=` the program gives M is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/super_value_object_yielding_method.rb [default] rc=1
 spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
 spinel: 1 refusal, nothing written

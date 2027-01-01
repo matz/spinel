@@ -66,9 +66,14 @@ void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b) {
   arysub_box_id(c, ty_object(ci), b);
   buf_puts(b, "); } break; ");
 }
+/* Array's or Hash's own `[]` of argc_txt values at argv_txt, or of the elements of the boxed Array argv_txt (argc_txt NULL) */
+static void emit_builtin_aref_value(int hash, const char *argc_txt, const char *argv_txt, Buf *b) {
+  if (argc_txt) buf_printf(b, "sp_builtin_class_aref('%c', %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt);
+  else buf_printf(b, "sp_builtin_class_aref_list('%c', %s); ", hash ? 'H' : 'A', argv_txt);
+}
 static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
-  buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', %s, %s); ", ci,
-             comp_ary_is_hash(c, ci) ? 'H' : 'A', argc_txt, argv_txt);
+  buf_printf(b, "case %d: { sp_RbVal _b = ", ci);
+  emit_builtin_aref_value(comp_ary_is_hash(c, ci), argc_txt, argv_txt, b);
   emit_cv_container_result(c, id, ci, rt2, b);
 }
 
@@ -100,15 +105,17 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
   CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
   Buf av; memset(&av, 0, sizeof av);
-  buf_puts(&av, argc ? "(sp_RbVal[]){" : "NULL");
+  int list = nt_int(c->nt, id, "cv_list", 0);   /* (the one argument is the Array of them) */
+  if (!list) buf_puts(&av, argc ? "(sp_RbVal[]){" : "NULL");
   int *atmp = sp_xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
   for (int a = 0; a < argc; a++) {
     atmp[a] = ++g_tmp;
     emit_root_boxed_node(c, argv[a], atmp[a], " ", b);
     buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
   }
-  if (argc) buf_puts(&av, "}");
-  char an[24]; snprintf(an, sizeof an, "%d", argc);
+  if (argc && !list) buf_puts(&av, "}");
+  char ans[24]; snprintf(ans, sizeof ans, "%d", argc);
+  const char *an = list ? NULL : ans;
   emit_class_value_new_switch(c, id, recv, rt2, kt, 0, NULL, b);
   CtorArityArms aerr = {0};
   for (int ci = 0; ci < c->nclasses; ci++)
@@ -120,7 +127,9 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   for (int hash = 0; hash < 2; hash++) {
     int core = hash ? CORE_HASH : CORE_ARRAY, ri = comp_core_class(c, core);
     buf_printf(b, "case %d: ", ri >= 0 ? ri : builtin_class_id(core_class_name(core)));
-    buf_printf(b, "{ _t%d = sp_builtin_class_aref('%c', %s, %s); } break; ", rt2, hash ? 'H' : 'A', an, av.p);
+    buf_printf(b, "{ _t%d = ", rt2);
+    emit_builtin_aref_value(hash, an, av.p, b);
+    buf_puts(b, "} break; ");
   }
   buf_printf(b, "default: sp_raise_nomethod(sp_sprintf(\"undefined method '[]' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); break; } _t%d; })",
              kt, rt2);
@@ -1205,24 +1214,21 @@ static void emit_cdp_test(Compiler *c, const ConstDefinedPresence *p, Buf *b) {
   }
   if (total > 1) buf_puts(b, ")");
 }
-/* Evaluate the final segment `leaf` of a qualified path inside resolved class
-   `cur` (which does not fall back to Object unless `cur` is Object). */
 static void emit_const_defined_qual_leaf(Compiler *c, int cur, const char *leaf, int own, Buf *b) {
-  int obj_ci = comp_core_class(c, CORE_OBJECT);
-  if (cur == CG_OBJECT || (obj_ci >= 0 && cur == obj_ci)) {
-    int ok = own ? const_defined_own(c, cur, leaf) : const_defined_from(c, cur, leaf);
-    if (!ok) { buf_puts(b, "0"); return; }
-    ConstDefinedPresence cdp = const_defined_presence(c, cur, leaf, own);
-    if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
-    else buf_puts(b, "1");
-    const_defined_presence_free(&cdp);
-    return;
+  ConstDefinedLeaf p = const_defined_qualified_leaf(c, cur, leaf, own);
+  int fallback = p.fallback.always || cdp_has_check(&p.fallback);
+  if (fallback) buf_puts(b, "(");
+  if (cdp_has_check(&p.match)) emit_cdp_test(c, &p.match, b);
+  else buf_puts(b, p.match.always ? "1" : "0");
+  if (fallback) {
+    buf_puts(b, " || (!");
+    emit_cdp_test(c, &p.shadow, b);
+    if (!p.fallback.always) { buf_puts(b, " && "); emit_cdp_test(c, &p.fallback, b); }
+    buf_puts(b, "))");
   }
-  if (!const_defined_in_chain(c, cur, leaf, own)) { buf_puts(b, "0"); return; }
-  ConstDefinedPresence cdp = const_defined_presence_chain(c, cur, leaf, own);
-  if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
-  else buf_puts(b, "1");
-  const_defined_presence_free(&cdp);
+  const_defined_presence_free(&p.match);
+  const_defined_presence_free(&p.shadow);
+  const_defined_presence_free(&p.fallback);
 }
 /* Select each prefix segment of a qualified `const_defined?` path (`A::B::C`)
    at runtime: the first present candidate class takes precedence (hiding
@@ -3319,25 +3325,7 @@ static void ffi_arg_hold(Buf *call, size_t at, Buf *pre, int tb, int ai) {
    (repr_of sets as_ty from comp_ntype and nothing else): the type the
    write's emitter reads for the field it stores through, so the field
    named here is that one. */
-int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  int recv = nt_ref(nt, id, "receiver");
-  const char *attr = nt_str(nt, id, "name");
-  if ((k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) || recv < 0 || !attr || nt_ref(nt, id, "value") < 0) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  const char *ivn = NULL;
-  char wn[300];
-  if (!ty_is_object(rt) || (size_t)snprintf(wn, sizeof wn, "%s=", attr) >= sizeof wn) return 0;
-  int rc = ty_object_class(rt);
-  if (!call_attr_target(c, -1, rc, attr, 0, NULL) || !call_attr_target(c, -1, rc, attr, CT_WRITER, NULL))
-    return 0;
-  if (!comp_ignore_visibility(c, id) && (method_vis_for_caller(c, id, rc, attr) != SP_VIS_PUBLIC ||
-                                        method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
-    return 0;
-  ivn = ivar_name_of(attr);
-  return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
-}
+/* attr_orw_slot is defined in repr.c. */
 
 /* Does the subtree at n change local `name` in place (a mutator called on
    its read; not freeze)? */
@@ -9457,6 +9445,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT)) &&
                             !((rt == TY_PROC || rt == TY_CURRY) && comp_proc_method_redefined(c, name) &&
                               !comp_proc_call_runs_itself(c, id, name));
+        /* (nor past an undef on the receiver's class below Object) */
+        if (!planned && ty_is_object(rt) && cplan_undef_stops_object(c, id, ty_object_class(rt), name)) builtin_first = 1;
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (!planned && oc_mi3 >= 0 && root_guard_marked(c, name)) {
           if (g_arm.root_split == id + 1) oc_mi3 = -1;
@@ -10501,14 +10491,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    run picks (`send(visibility, name)`), `alias_method(new, old)` with
    names that are values, and `singleton_class.define_method(name) {...}`
    with a name that is one. */
-/* See codegen_call_arms.h. */
-int dedit_sdef_receiver(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_SINGLETON_CLASS)) return 0;
-  const int *par = codegen_node_parents(c, id);
-  int p = par ? par[id] : -1;
-  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
-}
+/* dedit_sdef_receiver is defined in call_plan.c. */
 /* ---- the sites a run-time undef reaches ----
 
    An instance method of a program class whose self is a pointer to its

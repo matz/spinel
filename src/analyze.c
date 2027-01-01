@@ -40004,6 +40004,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_INF(propagate_prep_params, ANPF_NONE),
   FP_INF(infer_string_params, ANPF_NONE),
   FP_INF(infer_default_param_types, ANPF_NONE),
+  FP_MUT(desugar_class_value_iters, ANPF_NONE),  /* t.map { } where t may be Q with a self.map -> t.equal?(Q) ? Q.map { } : t.map { } */
   FP_MUT(expand_literal_splat_args, ANPF_NONE),  /* builtin/proc m(*[a,b]) -> m(a, b) */
   FP_TREE(desugar_tail_return),
   FP_MUT(desugar_hash_new_capacity, ANPF_NONE),  /* Hash.new(capacity: n) -> Hash.new */
@@ -43810,8 +43811,9 @@ static int pw_widen_params_and_blocks(Compiler *c) {
     }
     else for (int q = 0, nq = prci_scopes_for(c, &ix, un); nq < 0 ? q < c->nscopes - 1 : q < nq; q++) {
       int s = nq < 0 ? q + 1 : ix.sbuf[q];
-      if (!c->scopes[s].yields || !an_call_targets_scope(c, u, s, &c->scopes[s]) ||
-          an_builtin_recv_misses_scope(c, u, &c->scopes[s])) continue;
+      /* (a method made to take its block as a Proc calls it, `__yblk__.call(x, memo)`, as one with a &block does) */
+      if ((!c->scopes[s].yields && !(c->scopes[s].blk_param && c->scopes[s].blk_param[0])) ||
+          !an_call_targets_scope(c, u, s, &c->scopes[s]) || an_builtin_recv_misses_scope(c, u, &c->scopes[s])) continue;
       const int *sites = NULL;
       int ns = block_sites(c, s, &sites);
       for (int k = 0; k < ns; k++) {
@@ -47268,6 +47270,7 @@ void analyze_program(Compiler *c) {
   lower_row_once(c, LW_DEFINE_METHOD_ZSUPER);
   lower_row_once(c, LW_SYM_PROC_BLOCK);
   lower_row_once(c, LW_FWD_SUPER_TO_REST);
+  AN_STEP_V("desugar_hash_subclass_patterns", desugar_hash_subclass_patterns(c));   /* class H < Hash; def [](k); end, case h in {a:} -> def deconstruct_keys(keys) by key? and [] */
   note_program_attribute_methods(c);   /* (before any pass reads a class body's declarations) */
   refuse_end_beside_own_at_exit(c);
   double tm_an = sp_timing_now();

@@ -10875,8 +10875,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
          nil. Array / hash RHS would splat and is handled elsewhere, so skip
          those. */
       int multi_src = nt_is_multi_src_kind(vk);
+      TyKind st = value >= 0 ? infer_type(c, value) : TY_UNKNOWN;
       if (vty && value >= 0 && !multi_src) {
-        TyKind st = infer_type(c, value);
         /* an object the plan converts boxed gives its targets the boxed
            conversion's elements (cplan_typed_to_ary), as any boxed value
            gives its targets boxed ones; a value the assignment takes whole
@@ -10933,7 +10933,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
       }
       /* any expression returning a typed array: assign element types to targets */
       if (value >= 0) {
-        TyKind st = infer_type(c, value);
+        /* Keep the boxed conversion above for post-splat targets too. */
         /* poly RHS: destructure gives poly elements. So does a hash, or a
            scalar from a call (which could have answered an array): codegen
            boxes it and destructures it at run time as itself. */
@@ -39135,7 +39135,8 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       int bdflt = rt0 == TY_POLY &&
                   (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
                    is_hash_merge(name) ||
-                   ((is_scan_name(name) || sp_streq(name, "match")) && nt_ref(nt, id, "block") >= 0));
+                   ((is_scan_name(name) || sp_streq(name, "match") || sp_streq(name, "sub") || sp_streq(name, "gsub") ||
+                     sp_streq(name, "sub!") || sp_streq(name, "gsub!")) && nt_ref(nt, id, "block") >= 0));
       { TyKind byt[4];
         if (rt0 == TY_POLY && !bdflt && (ty_block_yield(TY_POLY_ARRAY, name, byt, 4) > 0 ||
                                          ty_block_yield(TY_POLY_POLY_HASH, name, byt, 4) > 0))

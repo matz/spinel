@@ -232,11 +232,28 @@ const char *cext_numeric_to_int_route(Compiler *c, const char *cn, int bit) {
   if (c->cext_to_int_undef & bit) return "SP_CEXT_TO_INT_NONE";
   return c->cext_to_int_own & 4 ? "SP_CEXT_TO_INT_SENT" : c->cext_to_int_undef & 4 ? "SP_CEXT_TO_INT_NONE" : NULL;
 }
+/* rb_funcall(a, '+', 1, b) uses the character code as the Symbol ID.
+   Fill the low slots with builtin method names before assigning IDs. */
+static void place_operator_symbols(Compiler *c) {
+  for (int i = 0; c->nsymbols <= '~' && i < bop_row_count(); i++)
+    if (!(bop_row(i)->flags & BOPF_INTERNAL)) comp_sym_intern(c, bop_row(i)->name);
+  if (c->nsymbols <= '~') unsupported_feature(c, c->nt->root_id, "too few builtin names to place C operator IDs");
+  for (const char *op = "+-*/%<>!~^&|`"; *op; op++) {
+    int at = *op, from = comp_sym_intern_n(c, op, 1);
+    char *name = c->symbols[at];
+    size_t len = c->symbol_lens[at];
+    c->symbols[at] = c->symbols[from];
+    c->symbol_lens[at] = 1;
+    c->symbols[from] = name;
+    c->symbol_lens[from] = len;
+  }
+}
+
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, ext = -1;
+  int n0 = nt->count, ext = -1, operators = 0;
   for (int site = 0; site < n0; site++) {
     if (nt_kind(nt, site) != NK_CallNode || nt_ref(nt, site, "receiver") >= 0) continue;
     const char *name0 = nt_str(nt, site, "name");
@@ -488,6 +505,11 @@ void desugar_cext_decls(Compiler *c) {
           path(c, site, key); buf_printf(&b, "r.const_get("); symbol(&b, key); buf_puts(&b, ")");
         } else buf_printf(&b, "begin\n%s\nend", key);
         buf_puts(&b, ")\nend\n");
+      } else if (sp_streq(name, "__cext_operator_ids")) {
+        need(c, site, ac, 0);
+        if (!operators) place_operator_symbols(c);
+        operators = 1;
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
       } else if (sp_streq(name, "__cext_funcall_arity")) {

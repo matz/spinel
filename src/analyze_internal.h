@@ -1358,6 +1358,7 @@ void odf_deepen(NodeTable *nt, int node, int lv);   /* node, moved into a block:
 int desugar_class_eval_mixed(Compiler *c);
 int desugar_clone_rest(Compiler *c);
 int desugar_removals_over_enumerable(Compiler *c);
+int desugar_hash_subclass_patterns(Compiler *c);
 int desugar_own_vis_word_defs(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
@@ -2041,6 +2042,7 @@ int desugar_index_value_block_pass(Compiler *c);
 int desugar_display_port(Compiler *c);
 int desugar_value_form_drop_block(Compiler *c);
 int desugar_iter_splat_args(Compiler *c);
+int desugar_class_value_iters(Compiler *c);
 int desugar_missing_splat_args(Compiler *c);
 /* Does a class of the program define method_missing, for its instances or for itself? */
 int iter_program_missing(Compiler *c);

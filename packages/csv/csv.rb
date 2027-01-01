@@ -1530,11 +1530,31 @@ class CSV
     convert_row(row, conv, nil, scanner.lineno)
   end
 
+  # An explicit file encoding leaves a leading byte order mark in the field.
+  def self.file_encoding(options) # :nodoc:
+    default = !options.key?(:encoding) && !options.key?(:external_encoding)
+    external = options.delete(:external_encoding)
+    encoding = options.delete(:encoding)
+    encoding = external || encoding
+    return ["UTF-8", true] if encoding.is_a?(String) && encoding.upcase.split(":").first == "BOM|UTF-8"
+    [encoding, default]
+  end
+
+  def self.open_file(path, mode, encoding) # :nodoc:
+    return File.open(path, mode) unless encoding
+    File.open(path, mode, encoding: encoding)
+  end
+
   def self.read(path, col_sep: ",", quote_char: "\"", headers: false,
                 skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
                  **options)
-    text = File.read(path)
-    text = text.byteslice(3, text.bytesize - 3) if text.start_with?("\uFEFF")
+    encoding, bom = file_encoding(options)
+    text = if encoding
+             File.open(path, "r", encoding: encoding) { |file| file.read }
+           else
+             File.read(path)
+           end
+    text = text.byteslice(3, text.bytesize - 3) if bom && text.start_with?("\uFEFF")
     parse(text, col_sep: col_sep, quote_char: quote_char,
           headers: headers, skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
           liberal_parsing: liberal_parsing, **options)
@@ -1558,7 +1578,8 @@ class CSV
                             liberal_parsing: liberal_parsing, **options) { |row| y << row }
       end
     end
-    file = File.open(path, mode)
+    encoding, bom = file_encoding(options)
+    file = open_file(path, mode, encoding)
     begin
       col_sep = normalize_col_sep(col_sep)
       quote_char = normalize_quote_char(quote_char)
@@ -1570,7 +1591,7 @@ class CSV
       yield header_row(hdrs, raw) if options[:return_headers] && !hdrs.nil?
       hstate = hdrs.nil? ? nil : header_index_state(hdrs)
       want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-      scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, true, options)
+      scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, bom, options)
       while (r = scanner.next_row)
         if want_hdrs
           hdrs = convert_row(r, hconv, nil, scanner.lineno)
@@ -1784,7 +1805,8 @@ class CSV
                 write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                 liberal_parsing: false, write_converters: nil,
                  write_nil_value: nil, write_empty_value: "", **options)
-    file = File.open(path, mode)
+    encoding, bom = file_encoding(options)
+    file = open_file(path, mode, encoding)
     begin
       csv = new(file, col_sep: col_sep, quote_char: quote_char,
                 row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
@@ -1792,7 +1814,7 @@ class CSV
                 skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
                 liberal_parsing: liberal_parsing, write_converters: write_converters,
                 write_nil_value: write_nil_value, write_empty_value: write_empty_value, **options)
-      csv.skip_bom
+      csv.skip_bom if bom
     rescue ::Exception
       file.close
       raise
@@ -1816,7 +1838,7 @@ class CSV
                  write_nil_value: nil, write_empty_value: "", encoding: nil, **options)
     raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
     if data.is_a?(String)
-      @string = encoding ? data.dup.force_encoding(encoding) : data
+      @string = encoding ? data.to_s.dup.force_encoding(encoding) : data
       @io = nil
     elsif data.respond_to?(:read) || data.respond_to?(:write)
       @string = ""

@@ -1051,6 +1051,8 @@ static SP_O0_INLINE SP_UNUSED const char *sp_sym_name_str(sp_sym id)
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 /* The cold extension runtime reads this unit's canonical Symbol name. */
 sp_String *sp_cext_sym_name_handle(sp_sym id) { return sp_sym_name_handle(id); }
+/* C extension strings share the program's String#-@ table. */
+sp_RbVal sp_cext_intern_string(const char *s) { return sp_box_str_new(sp_str_uminus_val(s)); }
 #endif
 /* A frozen copy of s, frozen on its own handle as .freeze and Symbol#to_s
    freeze theirs, so the collector frees it once nothing reaches it. The 0xf1
@@ -1919,6 +1921,7 @@ const char *sp_poly_to_s_builtin(sp_RbVal v);
 static inline const char *sp_poly_handle_to_s(sp_RbVal v) { return v.tag == SP_TAG_NIL ? sp_str_empty : sp_poly_inspect(v); }
 /* the no-match raise of a case/in and a rightward `=>` (lib/sp_poly_cold.c) */
 SP_NORETURN SP_COLD void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err);
+SP_NORETURN SP_COLD void sp_pm_raise_unmatched(sp_RbVal subj);
 const char *sp_pm_eqq_msg(const char *pat, sp_RbVal v);
 int sp_pm_holds_obj(sp_RbVal v);
 const char *sp_pm_inspect_msg(const char *fmt, sp_RbVal v);
@@ -6414,6 +6417,8 @@ sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o);
 /* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: raises
    where the other side's own <=> gives none either (sp_poly_cold.c). */
 sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
+/* the Float beside a Rational in <, <=, > or >=, which raises for a NaN */
+sp_float sp_rational_cmp_flt_opnd(sp_float f);
 /* the same for a typed String receiver; tried: the operand's #to_str was asked */
 sp_int sp_str_cmp_other(const char *s, sp_RbVal o, int tried);
 /* nil has no `<`, `<=`, `>`, `>=`, `between?` or `clamp`. CRuby answers
@@ -8971,8 +8976,11 @@ sp_int sp_rbval_ident_hash(sp_RbVal v);
 static inline sp_int sp_pph_hash_key(const sp_PolyPolyHash*h,sp_RbVal k){return h->ident?sp_rbval_ident_hash(k):sp_rbval_hash_key(k);}
 static inline sp_bool sp_pph_eql_key(const sp_PolyPolyHash*h,sp_RbVal a,sp_RbVal b){return h->ident?sp_poly_equal(a,b):sp_rbval_eql_key(a,b);}
 SP_NOINLINE sp_RbVal sp_PolyPolyHash_miss(sp_PolyPolyHash*h,sp_RbVal k);
+/* Whether the eql? of k runs no Ruby code, so that a probe leaves the table as it is */
+static inline sp_bool sp_pph_plain_key(const sp_PolyPolyHash*h,sp_RbVal k){return k.tag!=SP_TAG_OBJ||h->ident||(k.cls_id==SP_BUILTIN_STRBUF&&sp_poly_bsub_obj(k).cls_id<0);}
+SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_ruby(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out);
 static SP_O0_INLINE sp_int sp_PolyPolyHash_find_slot(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return -1;SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return idx;idx=(idx+1)&h->mask;}return -1;}
-static SP_O0_INLINE sp_RbVal sp_PolyPolyHash_get(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return sp_box_nil();SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}return sp_PolyPolyHash_miss(h,k);}
+static SP_O0_INLINE sp_RbVal sp_PolyPolyHash_get(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return sp_box_nil();SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);if(SP_UNLIKELY(!sp_pph_plain_key(h,k))){sp_RbVal v;return sp_PolyPolyHash_try_get_ruby(h,k,&v)?v:sp_PolyPolyHash_miss(h,k);}sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}return sp_PolyPolyHash_miss(h,k);}
 SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_mutated(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal found_k,sp_RbVal found_v,sp_int hs,sp_int idx,sp_bool ident_before,sp_bool eq,sp_RbVal*out);
 static SP_O0_INLINE sp_bool sp_PolyPolyHash_try_get(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_bool ident_before=h->ident;sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));if(SP_UNLIKELY(h->ident!=ident_before)){ident_before=h->ident;hs=sp_hash_slot(sp_pph_hash_key(h,k));}uint32_t gen=h->mod_gen;sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs){sp_RbVal found_k=h->keys[idx],found_v=h->vals[idx];SP_GC_ROOT_RBVAL(found_k);SP_GC_ROOT_RBVAL(found_v);sp_bool eq=sp_pph_eql_key(h,found_k,k);if(SP_LIKELY(h->mod_gen==gen&&h->ident==ident_before)){if(eq){*out=h->vals[idx];return TRUE;}}else{return sp_PolyPolyHash_try_get_mutated(h,k,found_k,found_v,hs,idx,ident_before,eq,out);}}idx=(idx+1)&h->mask;}return FALSE;}
 sp_bool sp_PolyPolyHash_has_value(sp_PolyPolyHash*h,sp_RbVal v);
@@ -9034,9 +9042,8 @@ static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash *dst, sp_PolyPolyH
       !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan &&
       !sp_str_is_frozen_val(sp_String_cstr((sp_String *)k.v.p)))
     k = sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String *)k.v.p)));
-  sp_int idx = sp_PolyPolyHash_find_slot(src, k);
-  if (idx < 0) return;
-  sp_RbVal v = src->vals[idx];
+  sp_RbVal v;
+  if (!sp_PolyPolyHash_try_get_ruby(src, k, &v)) return;
   SP_GC_ROOT_RBVAL(v);
   sp_PolyPolyHash_set(dst, k, v);
 }
@@ -9061,7 +9068,7 @@ static SP_O0_INLINE SP_UNUSED void sp_marv_any_push(sp_RbVal a, sp_RbVal v) { (v
 /* order[] holds slot indices (not keys), so iterate keys/vals by the stored
    index; merge inherits the LEFT receiver's default per CRuby. */
 sp_PolyPolyHash*sp_PolyPolyHash_merge(sp_PolyPolyHash*a,sp_PolyPolyHash*b);
-static SP_O0_INLINE sp_bool sp_PolyPolyHash_has_key(sp_PolyPolyHash*h,sp_RbVal k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
+static SP_O0_INLINE sp_bool sp_PolyPolyHash_has_key(sp_PolyPolyHash*h,sp_RbVal k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);if(SP_UNLIKELY(!sp_pph_plain_key(h,k))){sp_RbVal v;return sp_PolyPolyHash_try_get_ruby(h,k,&v);}sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
 /* Hash#rehash: a key changed since it was stored is under the hash it was
    stored with. Every entry is stored anew into a fresh table, in order,
    which asks each key again and folds keys that have become eql? into the

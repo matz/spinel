@@ -8400,7 +8400,7 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       return 1;
     }
     if (sp_streq(name, "__rself_bound") && argc == 0) {
-      buf_puts(b, g_cg.self.ie_rself_on ? "_sp_rself_bound" : g_cg.self.ie_nil_ivars ? "1" : "0");
+      buf_puts(b, g_cg.self.ie_rself_on ? "_sp_rself_bound" : g_cg.self.ie_nil_ivars || ie_frame_holds(c, id) ? "1" : "0");
       return 1;
     }
     if (argc == 1 && (sp_streq(name, "__enum_chain") || sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs"))) {
@@ -8732,8 +8732,10 @@ static void emit_float_rat_mixed_op(Compiler *c, int recv, TyKind crt, const cha
   const char *cop = (sp_streq(name, "quo") || is_fdiv_name(name)) ? "/" : name;
   buf_puts(b, "((");
   emit_float_or_rat_as_f(c, recv, lft_rat, b);
-  buf_printf(b, ") %s (", cop);
+  int ordered = lft_rat && is_cmp_op(name);   /* (Comparable's operator, which raises for a NaN) */
+  buf_printf(b, ") %s (%s", cop, ordered ? "sp_rational_cmp_flt_opnd(" : "");
   emit_float_or_rat_as_f(c, arg0, !lft_rat, b);
+  if (ordered) buf_puts(b, ")");
   if (lft_rat && is_fdiv_name(name)) buf_puts(b, " + SP_FLT(0.0)");
   buf_puts(b, "))");
 }
@@ -12019,6 +12021,8 @@ int brk_wrapper_light(Compiler *c, int id) {
        and lowered forms call it as a proc, whose break is a throw */
     Scope *m = &c->scopes[call_user_yield_mi(c, id)];
     if (scope_yields_by_proc(m) || !m->yields) return 0;
+    /* (nor one whose super hands the block on to a method that keeps it: the proc made of it throws) */
+    if (a_block_is_lifted(c, id)) return 0;
     return m->body >= 0 && brk_block_direct_only(c, nt, m->body, 0);
   }
   /* any other method of the program's (the entry a reopened builtin's versions share) takes the block as a proc */
@@ -28185,7 +28189,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
     int argc = 0; const int *argv = call_args(c->nt, id, &argc);
     if (cn && sp_streq(cn, "__cext_class_key")) {
       if(argc!=1 || nt_kind(c->nt,argv[0])!=NK_StringNode)unsupported_feature(c,id,"invalid C extension class key");
-      buf_puts(b,"_sp_cext_class_lookup(");emit_expr(c,argv[0],b);buf_puts(b,")");return 1;
+      buf_puts(b,"sp_cext_class_lookup(");emit_expr(c,argv[0],b);buf_puts(b,")");return 1;
     }
     if (cn && sp_streq(cn, "__cext_box")) {
       if (argc != 1) unsupported_feature(c, id, "invalid C extension boxed result");

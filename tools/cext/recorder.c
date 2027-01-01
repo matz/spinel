@@ -492,6 +492,8 @@ int rb_enc_str_asciicompat_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciicompat_p
 int rb_enc_str_asciionly_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciionly_p"); }
 int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
 VALUE rb_hash_new_capa(long n) { (void)n;DENIED("rb_hash_new_capa"); }
+VALUE rb_Array(VALUE v) { (void)v; DENIED("rb_Array"); }
+VALUE rb_Hash(VALUE v) { (void)v; DENIED("rb_Hash"); }
 VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k;(void)v;DENIED("rb_hash_aset"); }
 void rb_hash_bulk_insert(long n,const VALUE *v,VALUE h) { (void)n;(void)v;(void)h;DENIED("rb_hash_bulk_insert"); }
 int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }

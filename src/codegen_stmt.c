@@ -20776,6 +20776,29 @@ static void masgn_emit_poly_rhs(const MasgnScalarCtx *M, TyKind st) {
   }
 }
 
+/* A folded conditional takes its value from the live arm alone. Look
+   through it for the call that left the value untyped,
+   but emit the whole expression so earlier statements still run. */
+static int masgn_live_value(Compiler *c, int value) {
+  const NodeTable *nt = c->nt;
+  while (nt_is_cond_kind(nt_kind(nt, value))) {
+    int pred = nt_ref(nt, value, "predicate");
+    int known = if_expr_arm_known(c, pred, 0);
+    if (known < 0) break;
+    int is_unless = nt_kind(nt, value) == NK_UnlessNode;
+    if (known == is_unless) {
+      value = nt_ref(nt, value, is_unless ? "else_clause" : "subsequent");
+      if (nt_kind(nt, value) == NK_IfNode) continue;
+    }
+    int n = 0;
+    int body = nt_ref(nt, value, "statements");
+    const int *stmts = nt_arr(nt, body, "body", &n);
+    if (!n) break;
+    value = stmts[n - 1];
+  }
+  return value;
+}
+
 /* A MultiWriteNode whose value is not an Array literal (a, b = x) (emit_multi_write_stmt's arms, in their order) */
 static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int ln, const int *lefts, int value, const char *vty, int tuple, int rn, const int *rights, const char *rest_var, const char *rest_gvar, LocalVar *rest_glv, int rest_tgt, int *ttr, int *ttk, const MasgnTmps *mt) {
   if (tuple) return 0;
@@ -20803,7 +20826,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
      NoMethodError where it runs, before any target is stored; one the call
      layer has no raise for is refused by its own name, as a plain call of
      it, not as the assignment it feeds */
-  { int uv = nt_ref(nt, id, "value");
+  { int rhs = nt_ref(nt, id, "value"), uv = masgn_live_value(c, rhs);
     if (uv >= 0 && nt_kind(nt, uv) == NK_CallNode && repr_of(c, uv).as_ty == TY_UNKNOWN) {
       /* a method whose C function answers no value (it only raises, or
          returns nil) leaves nil to destructure once it returns, as a single
@@ -20818,7 +20841,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
          compiles the program again with the class (lazy_retry_note), as for a single assignment. */
       Buf vb = {0};
       int gap = !arg_static_nomethod(c, uv) && !reads_missing_const(c, uv), was = g_diag.n;
-      emit_expr(c, uv, &vb);
+      emit_expr(c, rhs, &vb);
       /* (a deferred one may have left its raise in the text: the call is refused below, as the statement) */
       if (gap && g_diag.n > was && !defer_refusals_at(c, uv)) { free(vb.p); return 1; }
       if (gap || !vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");

@@ -15446,6 +15446,10 @@ static int enum_call_hop_obj(Compiler *c, int id, int sized, int *win) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), an = 0;
+  if (!sized && nt_int(nt, id, "struct_own_each", 0)) {
+    *win = 0;
+    return nt_ref(nt, recv, "receiver");
+  }
   if (!nm || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "struct_own_each", 0) || sp_streq(nm, "cycle") ||
       (sized && enum_name_sizeless(nm))) return -1;
   int copy = recv < 0 && strncmp(nm, "__enum_", 7) == 0;
@@ -15550,11 +15554,26 @@ static int emit_enum_labeled(Compiler *c, int id, Buf *b) {
     emit_gc_root_var(c, TY_ENUMERATOR, tn, b);
     buf_puts(b, " ");
   }
-  buf_printf(b, "sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
+  const char *label = nt_int(c->nt, id, "struct_own_each", 0) ? nt_str(c->nt, id, "enum_label") : NULL;
+  if (label) {
+    buf_printf(b, "sp_enum_set_insp(_t%d, ", tv); emit_boxed(c, obj, b);
+    buf_printf(b, ", SPL(\"%s\"), 0, sp_box_nil()); })", label);
+  } else {
+    buf_printf(b, "sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
+  }
   view_unbind(mark);
   return 1;
 }
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
+  if (nt_int(c->nt, id, "enum_nil_fallback", 0) && repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED) {
+    int t = ++g_tmp;
+    Buf call = {0};
+    emit_call_unwrapped(c, id, &call);
+    buf_printf(b, "({ sp_Enumerator *_t%d = %s; ", t, call.p);
+    free(call.p);
+    buf_printf(b, "sp_enum_set_insp(_t%d, _t%d->source, _t%d->meth, 1, sp_box_nil()); })", t, t, t);
+    return 1;
+  }
   if (repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED && emit_enum_labeled(c, id, b)) return 1;
   if (repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED) {
     int obj = enum_own_sized_obj(c, id);

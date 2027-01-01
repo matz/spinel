@@ -8414,6 +8414,14 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
     if (sp_streq(name, "__aseq_step") && argc == 3) {
       int t0 = ++g_tmp, t1 = ++g_tmp, t2 = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], t0, " ", b);
+      if (nt_kind(nt, argv[1]) == NK_SplatNode) {
+        int op = nt_ref(nt, argv[1], "expression");
+        buf_printf(b, "sp_PolyArray *_t%d = ", t1); emit_splat_operand_array(c, op >= 0 ? op : argv[1], b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_arity_check(_t%d->len, 0, 1, NULL); "
+                      "sp_aseq_new(_t%d, _t%d->len ? _t%d->data[0] : sp_box_nil(), sp_box_nil(), %d | (int)_t%d->len); })",
+                   t1, t1, t0, t1, t1, (int)nt_int(nt, id, "aseq_form", 0) & ~0x1f, t1);
+        return 1;
+      }
       emit_root_boxed_node(c, argv[1], t1, " ", b);
       buf_printf(b, "sp_RbVal _t%d = ", t2); emit_boxed(c, argv[2], b);
       buf_printf(b, "; sp_aseq_new(_t%d, _t%d, _t%d, %d); })", t0, t1, t2, (int)nt_int(nt, id, "aseq_form", 0));
@@ -11238,6 +11246,17 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
        are reachable only through this array until they are pushed */
     buf_printf(b, "sp_%sArray *_t%d = ", k, ts); emit_expr(c, rhs_node, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); ", ts);
+    /* (its NULL is nil, `a[0, 1] = a[9..]`, which goes in as one nil element and is the value) */
+    if (rhsr.may_nil) {
+      ts = ++g_tmp;
+      emit_root_ptr_kind(b, k, "Array", ts, valtmp, " ");
+      /* (the receiver too: `mk[0, 1] = n` has it in the C local alone) */
+      buf_printf(b, "if (SP_UNLIKELY(!_t%d)) { ", ts);
+      emit_gc_root_tmp(c, rt, ta, b);
+      buf_printf(b, " _t%d = sp_%sArray_new(); ", ts, k);
+      emit_elem_entry(b, 0, rt, k, "push", onum ? "_nil" : "");
+      buf_printf(b, onum ? "(_t%d); } " : "(_t%d, NULL); } ", ts);
+    }
     /* IntArray carries a `start` offset; Str/Float data begins at index 0 */
     buf_printf(b, "_src%d = ", ta);
     if (elem == TY_INT) buf_printf(b, "_t%d->data + _t%d->start", ts, ts);

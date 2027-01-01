@@ -125,12 +125,11 @@ typedef struct {
                                   of them reads a freed FILE or a descriptor
                                   number already reused (sp_io_use, sp_io.c) */
   struct sp_io_timeout *timeout;
-  unsigned char stat_snap;     /* a File::Stat that IO#stat made: the struct
-                                  stat fstat(2) of the descriptor gave follows
-                                  the handle in its own allocation, so it
-                                  describes the open file after the path
-                                  names another and after the stream closes
-                                  (sp_io_stat_handle, sp_cold.c) */
+  unsigned char stat_snap;     /* a File::Stat: the struct stat read when it
+                                  was made follows the handle in its own
+                                  allocation, so it describes that file after
+                                  the path names another and after the stream
+                                  closes (sp_stat_handle_new, sp_cold.c) */
   int popen_pid;               /* IO.popen without a block: the child the
                                   close reaps, setting $? (0 for none) */
   char *wbuf;                  /* unsent output bytes preserved when a parked
@@ -657,6 +656,7 @@ sp_bool sp_File_eof_p(sp_File *f);
 sp_int sp_File_readbyte(sp_File *f);
 void sp_File_ungetbyte(sp_File *f, sp_int byte);
 sp_bool sp_File_binmode_p(sp_File *f);
+sp_RbVal sp_File_set_encoding_by_bom(sp_File *f);
 void sp_File_set_binmode(sp_File *f);
 /* Encoding.default_external is ASCII-8BIT (lib/sp_cold.c) */
 extern unsigned char sp_enc_default_ext_bin;

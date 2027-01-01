@@ -401,6 +401,7 @@ void rb_check_type(VALUE, int);
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
+VALUE rb_io_print(int, const VALUE *, VALUE);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
@@ -677,6 +678,10 @@ void rb_timespec_now(struct timespec *);
 VALUE rb_time_new(time_t, long);
 VALUE rb_time_nano_new(time_t, long);
 VALUE rb_time_timespec_new(const struct timespec *, int);
+int rb_cloexec_open(const char *, int, mode_t);
+int rb_cloexec_dup(int);
+int rb_cloexec_fcntl_dupfd(int, int);
+void rb_fd_fix_cloexec(int);
 void rb_sys_fail(const char *) SP_CEXT_NORETURN;
 VALUE rb_syserr_new(int, const char *);
 VALUE rb_syserr_new_str(int, VALUE);

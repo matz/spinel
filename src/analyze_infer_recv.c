@@ -67,7 +67,7 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
       static const char *const walks[] = {
         "sum", "count", "inject", "reduce", "any?", "all?", "none?", "one?", "to_h", "uniq", "min", "max", "minmax",
         "minmax_by", "sort", "take_while", "drop_while", "find_index", "chunk_while", "slice_when", "reverse_each",
-        "each_slice", "each_cons", "zip", "cycle", NULL };
+        "each_slice", "each_cons", "each_entry", "zip", "cycle", NULL };
       if (cn && in && poly_blockless_enum_name(in) && str_in(cn, walks)) return 0;
       /* an endless `cycle` is no chain emitter's: its map, select,
          take_while and the rest ask the Enumerator, which they walk a step
@@ -1150,10 +1150,14 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
             it = TY_POLY;
         }
-        /* (an Array or Hash seed compared: `inject([1]) { |a, b| a == b }`) */
-        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it)) &&
-                 block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1])) == TY_BOOL)
-          it = TY_POLY;
+        /* (an Array or Hash seed beside a value of another kind: `inject([1]) { |a, b| a == b }`; asked once the
+           accumulator is typed, as `a << x` reads as an Integer's shift before) */
+        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it))) {
+          const char *an = block_param_name(c, rblk, 0);
+          const LocalVar *av = an ? scope_local(comp_scope_of(c, rblk), an) : NULL;
+          TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
+          if (bt == TY_BOOL || ((!av || av->type != TY_UNKNOWN) && fold_value_leaves_container(it, bt))) it = TY_POLY;
+        }
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the
            seed's typed array slot, and the C compiler rejected the whole

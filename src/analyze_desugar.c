@@ -78534,6 +78534,18 @@ static int rbself_same_path(const NodeTable *nt, int a, int b) {
   return a < 0 && b < 0;
 }
 
+/* Does any of the calls mix[0..nmix) mix a module into a builtin class this
+   rewrite knows? None does in most programs, and no module has a host then. */
+static int rbself_mixes_builtin(const NodeTable *nt, const int *mix, int nmix, const int *stmt_cls, int n0) {
+  for (int q = 0; q < nmix; q++) {
+    int id = mix[q], recv = nt_ref(nt, id, "receiver");
+    const char *t = recv >= 0 ? (nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL)
+                              : id < n0 && stmt_cls[id] >= 0 ? class_def_name(nt, stmt_cls[id]) : NULL;
+    if (t && rbself_builtin(t)) return 1;
+  }
+  return 0;
+}
+
 /* The builtin class module `mod` is mixed into, from pre-collected
    include/prepend/extend calls `mix[0..nmix)` and direct body-statement owner
    map `stmt_cls[0..n0)`. NULL if mixed into multiple builtin classes, a
@@ -79502,7 +79514,8 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
       qsort(byn, (size_t)nmods, sizeof *byn, rbself_by_name_cmp);
       struct { const char *host; char *defs[512]; int nd; } *hc = NULL;
       int nhc = 0, chc = 0;
-      for (int mi = 0; mi < nmods; mi++) {
+      int hosted = rbself_mixes_builtin(nt, mix, nmix, stmt_cls, n0);
+      for (int mi = 0; hosted && mi < nmods; mi++) {
         int m = mods[mi];
         const char *mn = class_def_bare_key(c, m);
         int mpath = -1;

@@ -33,3 +33,13 @@ symbols = [:a]
 p symbols.first.respond_to?(:id2name, include_all)
 symbols.clear
 p symbols.first.respond_to?(:id2name, include_all)
+
+def check_private(present)
+  value = :a if present
+  p value.respond_to?(:initialize, include_all)
+  p value.respond_to?(:puts, !include_all)
+  items = [1] if present
+  p items.respond_to?(:initialize, include_all)
+end
+check_private(true)
+check_private(false)

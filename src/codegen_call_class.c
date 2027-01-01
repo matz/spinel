@@ -1034,7 +1034,7 @@ static void emit_nil_side_answer(int answer, int ia, Buf *b) {
    or both. Bind the receiver before the flag and read the cells after
    both. A nullable slot holding nil has its own answer. */
 static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
-                                   int argc, const int *argv, Buf *b) {
+                                   int argc, const int *argv, int split_flag, Buf *b) {
   if (recv < 0 || argc > 2) return 0;
   int cls = cplan_builtin_presence_class(c, rt, qm);
   CplanCells cs[2];
@@ -1043,10 +1043,11 @@ static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, con
   if (!cells) {
     if (argc != 2 || nt_kind(c->nt, argv[1]) == NK_TrueNode || nt_kind(c->nt, argv[1]) == NK_FalseNode ||
         ty_is_object(rt) || rt == TY_CLASS || rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_VOID ||
-        !flag_split_root_only(c, qm)) return 0;
+        (!split_flag && !flag_split_root_only(c, qm))) return 0;
     for (int ia = 0; ia < 2; ia++) {
       CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, ia);
-      if (rto.ans < 0 || rto.nil_obj || rto.by_cls >= 0 || rto.exc) return 0;
+      /* A nullable pointer has a separate nil arm below. */
+      if (rto.ans < 0 || rto.by_cls >= 0 || rto.exc) return 0;
       an[ia] = rto.ans;
     }
   }
@@ -2223,7 +2224,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, &rto, boxed, b)) return 1;
   if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
-  if (emit_respond_to_builtin(c, id, recv, rt, qm, argc, argv, b)) return 1;
+  if (emit_respond_to_builtin(c, id, recv, rt, qm, argc, argv, rto.split_flag, b)) return 1;
   /* a user object's include_all known only at run time, or one of
      Object's private methods (exit, puts) to a literal one where some
      class could answer otherwise: the run-time answer, which reads the

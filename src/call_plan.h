@@ -4469,6 +4469,7 @@ typedef struct {
   int nil_obj;
   int by_cls;
   int exc;
+  int split_flag;  /* a typed builtin needs both literal include_all plans */
 } CplanRespondTo;
 
 int respond_to_self_boxes(Compiler *c, const char *cn);

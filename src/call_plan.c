@@ -44322,10 +44322,18 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       !(ty_is_object(rt) && call_target(c, id, ty_object_class(rt), RESPOND_TO_NAME, CT_METHODS, NULL) >= 0)) {
     if (call_target(c, -1, -1, qm, CT_TOP, NULL) >= 0 && !cplan_top_def_absent(c, id, qm)) resolved = yes = 1;
   }
-  if (!resolved && foldable && include_all && recv >= 0 && !ty_is_object(rt) && rt != TY_CLASS &&
+  if (!resolved && (!foldable || include_all) && recv >= 0 && !ty_is_object(rt) && rt != TY_CLASS &&
       object_private_method_name(qm) && !root_reopen_defines(c, id, qm)) {
-    if (!private_answer_overridden(c, qm, rt)) resolved = yes = 1;
-    else if (cplan_respond_to_runtime_reaches(c, id, rt)) return rto;
+    if (foldable) {
+      if (!private_answer_overridden(c, qm, rt)) resolved = yes = 1;
+      else if (cplan_respond_to_runtime_reaches(c, id, rt)) return rto;
+    }
+    else if (argc == 2 && builtin_class_of_type(rt) && rt != TY_BOOL) {
+      /* A program respond_to? can keep the flag unsplit. The public
+         builtin probe alone cannot answer a private name then. */
+      rto.split_flag = 1;
+      return rto;
+    }
   }
   if (!resolved) {
     int b = rto_check_builtin(c, id, recv, rt, qm, include_all, foldable, &rto, &yes);

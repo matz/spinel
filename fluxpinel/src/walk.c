@@ -2029,6 +2029,11 @@ static void fx_spread(sp_PolyArray *out, sp_RbVal v) {
       return;
     }
     sp_RbVal a = fx_send(v, "to_a", 0, NULL);
+    /* nil declines conversion. The operand itself is the single element. */
+    if (a.tag == SP_TAG_NIL) {
+      sp_PolyArray_push(out, v);
+      return;
+    }
     if (!fx_is_array_value(a)) {
       const char *c = sp_poly_class_name(v);
       sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_a gives %s)", c, c,

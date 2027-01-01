@@ -29742,7 +29742,7 @@ static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, 
       t = ty_is_array(arr) && ty_array_elem(arr) != TY_NIL ? ty_array_elem(arr) : TY_POLY;
     }
     boxed = ak == NK_KeywordHashNode || t == TY_POLY;
-    if (t != TY_UNKNOWN) typed = 1;
+    if (t != TY_UNKNOWN || (val < 0 && is_empty_array_literal(nt, argv[k], c->node_cap))) typed = 1;
   }
   if (!boxed && !typed) return 0;
   if (*ncaps < 0) {
@@ -29800,6 +29800,10 @@ static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, 
           if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
         }
       }
+      /* (a `[]` has no type of its own: an Array all the same, to a parameter that holds none) */
+      if (at == TY_UNKNOWN && val < 0 && a >= 0 && p->type != TY_UNKNOWN && !ty_is_array(p->type) && !ty_is_ptr_array(p->type) &&
+          is_empty_array_literal(nt, a, c->node_cap))
+        at = TY_POLY_ARRAY;
       if (at == TY_UNKNOWN) continue;
       /* A typed argument of another kind than the parameter holds is a
          value the method takes, as from a call naming it: the parameter

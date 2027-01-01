@@ -17771,6 +17771,7 @@ static void dsn_memo_free(Compiler *c) {
   dsn_inames_free(c->dsn.bi, c->dsn.nbi);
   anh_free(&c->dsn.bi_seen); memset(&c->dsn.bi_seen, 0, sizeof c->dsn.bi_seen);
   c->dsn.bi = NULL; c->dsn.nbi = 0; c->dsn.bi_built = 0; c->dsn.nbi_held = 0;
+  free(c->dsn.mml); c->dsn.mml = NULL; c->dsn.nmml = 0; c->dsn.mml_built = 0;
   c->dsn.all = NULL; c->dsn.nall = 0; c->dsn.all_built = 0;
   c->dsn.all_any_keys = NULL; c->dsn.nall_any = 0;
   c->dsn.names = NULL; c->dsn.n = NULL; c->dsn.ncls = c->dsn.nscp = 0;
@@ -18533,10 +18534,13 @@ static void dsend_mm_add_late(Compiler *c, const char *nm, char ***names, int *n
   for (int id = blocks ? an_calls_named_first(c, nm) : -1; id >= 0; id = an_calls_named_next(id))
     if (nt_ref(c->nt, id, "block") >= 0) { dsend_mm_note_block(blocks, nm); break; }
 }
-static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
+/* The methods dsend_mm_late_names asks about, in the order it adds them */
+static struct DsnLate *dsend_mm_late_build(Compiler *c, int *n) {
   /* the methods of each class with a hook, in one walk of the scopes: head by class, next by scope, in program order */
-  int nk = c->nclasses, any = 0;
+  int nk = c->nclasses, any = 0, cap = 0;
+  struct DsnLate *l = NULL;
   int *hook = sp_xmalloc(sizeof(int) * (size_t)(nk + 1)), *head = sp_xmalloc(sizeof(int) * (size_t)(nk + 1));
+  *n = 0;
   for (int k = 0; k < nk; k++) {
     hook[k] = comp_class_is_module(c, &c->classes[k]) ? -1 : cplan_mm_owner(c, -1, k, 0).hook;
     if (hook[k] >= 0 && c->scopes[hook[k]].def_node < 0) hook[k] = -1;
@@ -18553,20 +18557,54 @@ static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, AN
   for (int k = 0; k < nk; k++)
     for (int s = head[k]; s >= 0; s = next[s]) {
       const char *nm = c->scopes[s].name;
-      if (is_method_missing_name(nm) || !dsend_method_name_shaped(nm) || an_calls_named_first(c, nm) < 0 ||
-          !dsend_mm_name_late(c, k, hook[k], nm)) continue;
-      dsend_mm_add_late(c, nm, names, n, cap, seen, blocks);
+      if (is_method_missing_name(nm) || !dsend_method_name_shaped(nm)) continue;
+      SP_VEC_ENSURE(l, cap, *n + 1, 64);
+      l[(*n)++] = (struct DsnLate){ nm, k, hook[k], -1 };
     }
   /* (one a class above has, which the class with the hook may undefine) */
   for (int s = 0; any && s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     const char *nm = sc->name;
     if (!nm || sc->is_cmethod || sc->class_id < 0 || sc->class_id >= nk || sc->def_node < 0 || is_method_missing_name(nm) ||
-        !dsend_method_name_shaped(nm) || an_calls_named_first(c, nm) < 0 || !elab_name_has_undef(c, nm)) continue;
+        !elab_name_has_undef(c, nm) || !dsend_method_name_shaped(nm)) continue;
     for (int k = 0; k < nk; k++)
-      if (hook[k] >= 0 && is_descendant(c, k, sc->class_id)) { dsend_mm_add_late(c, nm, names, n, cap, seen, blocks); break; }
+      if (hook[k] >= 0 && is_descendant(c, k, sc->class_id)) {
+        SP_VEC_ENSURE(l, cap, *n + 1, 64);
+        l[(*n)++] = (struct DsnLate){ nm, k, hook[k], 1 };
+        break;
+      }
   }
   free(hook); free(head); free(next);
+  return l;
+}
+/* ...the memo's while the pass runs, as each forwarding send asks for them; else the asker's own, which it frees */
+static struct DsnLate *dsend_mm_late(Compiler *c, int *n, int *owned) {
+  *owned = !c->dsn.on;
+  if (*owned) return dsend_mm_late_build(c, n);
+  dsn_memo_sync(c);
+  ElabStamp st = elab_stamp(c);
+  unsigned long hgen = elab_hgen(c);   /* (not the record's version, which every send lowered moves) */
+  unsigned shape = comp_class_shape_gen();
+  if (!c->dsn.mml_built || c->dsn.mml_hgen != hgen || c->dsn.mml_nhist != st.nhist || c->dsn.mml_recorded != st.recorded ||
+      c->dsn.mml_edit != c->scope_edit_gen || c->dsn.mml_name != c->scope_name_gen || c->dsn.mml_shape != shape) {
+    free(c->dsn.mml);
+    c->dsn.mml = dsend_mm_late_build(c, &c->dsn.nmml);
+    c->dsn.mml_built = 1;
+    c->dsn.mml_hgen = hgen; c->dsn.mml_nhist = st.nhist; c->dsn.mml_recorded = st.recorded;
+    c->dsn.mml_edit = c->scope_edit_gen; c->dsn.mml_name = c->scope_name_gen; c->dsn.mml_shape = shape;
+  }
+  *n = c->dsn.nmml;
+  return c->dsn.mml;
+}
+static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
+  int nl, owned;
+  struct DsnLate *l = dsend_mm_late(c, &nl, &owned);
+  for (int i = 0; i < nl; i++) {
+    if (an_calls_named_first(c, l[i].nm) < 0) continue;
+    if (l[i].late < 0) l[i].late = dsend_mm_name_late(c, l[i].cls, l[i].hook, l[i].nm);
+    if (l[i].late) dsend_mm_add_late(c, l[i].nm, names, n, cap, seen, blocks);
+  }
+  if (owned) free(l);
 }
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
    on its method_missing's own) */

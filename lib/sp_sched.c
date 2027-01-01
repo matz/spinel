@@ -3952,11 +3952,12 @@ static sp_thread *thread_spawn(sp_Fiber *f, sp_RbVal arg, int internal) {
   t->arg = arg;
   t->retval = sp_box_nil();
   t->name = sp_box_nil();
-  /* CRuby: a new thread starts in its creator's group, at its priority */
-  t->group = g_current ? sp_Thread_get_group(sp_box_obj(g_current, SP_BUILTIN_THREAD)) : sp_box_nil();
+  t->group = sp_box_nil();
+  /* CRuby: a new thread starts at its creator's priority, in its group (below) */
   t->priority = g_current ? g_current->priority : 0;
   t->report_on_exception = SP_ATOMIC_LOAD(&g_report_default, __ATOMIC_RELAXED);
   SCHED_LOCK();
+  if (g_current) t->group = g_current->group;
   t->id = g_next_id++;
   reg_add(t);
   /* A new thread goes to the worker with the fewest pinned threads
@@ -4187,7 +4188,9 @@ sp_bool sp_Thread_get_abort(sp_thread *t) { return SP_ATOMIC_LOAD(&t->abort_on_e
 sp_thread *sp_Thread_main(void) { return &g_main_thread; }
 
 extern const char *sp_convert_src_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
-/* ThreadGroup's two: any thread may set or read another's (a value is two words) */
+/* ThreadGroup's two: any thread may set or read another's, and a value is two
+   words. Under the scheduler lock, which thread_spawn holds as it copies its
+   creator's: its holder never waits, and a caller may hold a lock of its own. */
 static sp_thread *sp_thread_of_group_arg(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_THREAD || !v.v.p)
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected VM/thread)", sp_convert_src_name(v)));
@@ -4195,16 +4198,16 @@ static sp_thread *sp_thread_of_group_arg(sp_RbVal v) {
 }
 void sp_Thread_set_group(sp_RbVal th, sp_RbVal group) {
   sp_thread *t = sp_thread_of_group_arg(th);
-  sp_sched_table_lock();
   sp_gc_wb((void*)t);
+  SCHED_LOCK();
   t->group = group;
-  sp_sched_table_unlock();
+  SCHED_UNLOCK();
 }
 sp_RbVal sp_Thread_get_group(sp_RbVal th) {
   sp_thread *t = sp_thread_of_group_arg(th);
-  sp_sched_table_lock();
+  SCHED_LOCK();
   sp_RbVal group = t->group;
-  sp_sched_table_unlock();
+  SCHED_UNLOCK();
   return group;
 }
 sp_RbVal sp_Thread_get_name(sp_thread *t) { return t->name; }

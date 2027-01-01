@@ -36653,7 +36653,9 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
   if (an < 1) return 0;
   NodeKind nk = nt_kind(nt, av[0]);
   int keyed = nk == NK_LocalVariableReadNode && !in_def;
-  if (nk != NK_SymbolNode && nk != NK_StringNode && !keyed && !(in_def && nk == NK_LocalVariableReadNode)) return 0;
+  /* (a name the method builds, `define_method("on_#{name}", &blk)`, which runs after the read of a local as before it) */
+  int built = in_def && (nk == NK_InterpolatedStringNode || nk == NK_InterpolatedSymbolNode) && nt_kind(nt, src) == NK_LocalVariableReadNode;
+  if (nk != NK_SymbolNode && nk != NK_StringNode && !keyed && !built && !(in_def && nk == NK_LocalVariableReadNode)) return 0;
   /* A Method a `&` hands a define_singleton_method outside a method body
      is the lambda its to_proc makes, which runs the method on the receiver
      the Method was made on, whatever the defined method's receiver: the
@@ -37373,6 +37375,14 @@ void desugar_singleton_method_copy(Compiler *c) {
   sx_close(&x);
   comp_grow_node_arrays(c);
 }
+/* Is def d a class method as it is written: `def self.m`, or a def of a `class << self`? */
+static int dmp_def_of_class(Compiler *c, const NodeTable *nt, int d) {
+  int r = nt_ref(nt, d, "receiver");
+  if (r >= 0) return nt_kind(nt, r) == NK_SelfNode;
+  const int *par = comp_parent_map(c);
+  int up = par[d] >= 0 ? par[par[d]] : -1, ex = up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode ? nt_ref(nt, up, "expression") : -1;
+  return ex >= 0 && nt_kind(nt, ex) == NK_SelfNode;
+}
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` in a class,
    module or `class << self` body, where <proc> is a Proc literal or a body
    local assigned one once, earlier in the body -> `define_method(:m) { }`
@@ -37456,7 +37466,8 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
       int dc = dm_stmt_call(nt, s0);
       NodeKind sk0 = nt_kind(nt, s0);
       int branch = sk0 == NK_IfNode || sk0 == NK_UnlessNode || sk0 == NK_BeginNode;
-      if (!branch && (dc < 0 || !nt_str(nt, dc, "name") || !is_define_method_name(nt_str(nt, dc, "name")))) continue;
+      const char *dn = dc >= 0 ? nt_str(nt, dc, "name") : NULL;
+      if (!branch && !(dn && (is_define_method_name(dn) || (is_define_singleton_method_name(dn) && dmp_def_of_class(c, nt, stmt))))) continue;
       if (desugar_define_method_proc_arg_at(c, &in, s0)) { any = 1; nt_arr(nt, db, "body", &n); k += n - n0; }
     }
     return any;

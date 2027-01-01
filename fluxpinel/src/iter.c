@@ -717,6 +717,14 @@ static int fx_array_combination(sp_RbVal r, int argc, sp_RbVal *argv, const FxBl
   }
 }
 
+/* A block and a pattern can stop the walk at the same point. A count
+   needs every element. */
+static int fx_seq_predicate_done(const char *name, sp_int matches, sp_int total) {
+  if (FX_IS("any?") || FX_IS("none?")) return matches != 0;
+  if (FX_IS("all?")) return matches < total;
+  return FX_IS("one?") && matches > 1;
+}
+
 /* The methods of an Array or a Range that take a block. */
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
@@ -901,9 +909,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       FX_STOP();
       total++;
       if (sp_poly_truthy(y)) n++;
-      if (FX_IS("any?") && n) break;
-      if (FX_IS("all?") && n < total) break;
-      if (FX_IS("none?") && n) break;
+      if (fx_seq_predicate_done(name, n, total)) break;
     }
     if (name[0] == 'c') *out = sp_box_int(n);
     else if (FX_IS("any?")) *out = sp_box_bool(n > 0);
@@ -1581,9 +1587,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   while (fx_seq_next(&s, &v)) {
     total++;
     if (sp_poly_truthy(fx_send(pat, "===", 1, &v))) n++;
-    if ((FX_IS("any?") || FX_IS("none?")) && n) break;
-    if (FX_IS("all?") && n < total) break;
-    if (FX_IS("one?") && n > 1) break;
+    if (fx_seq_predicate_done(name, n, total)) break;
   }
   *out = sp_box_bool(FX_IS("any?") ? n > 0 : FX_IS("all?") ? n == total : FX_IS("none?") ? n == 0 : n == 1);
   return 1;

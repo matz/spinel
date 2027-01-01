@@ -9974,54 +9974,43 @@ sp_bool sp_argf_eof(void) { return !sp_argf_ensure(); }
    0 optcarrot uses; reach only sp_range.h + lib-visible sp_float_to_s/
    sp_str_inspect/sp_str_eq/sp_StrArray_from_string_range/sp_sprintf. ---- */
 
-/* Float range (1.0..3.0). Endpoints stay sp_float, so cover?/include?/begin/end
-   are exact. -HUGE_VAL / +HUGE_VAL are the beginless / endless sentinels. */
 /* A NaN bound compares with nothing, so CRuby refuses a range that has one
    and another bound to compare it with; a beginless or endless one is kept. */
 static void sp_frange_check(sp_float f, sp_float l, sp_int om) {
   if (!(om & SP_FRANGE_NO_BEGIN) && !(om & SP_FRANGE_NO_END) && (f != f || l != l))
     sp_raise_cls("ArgumentError", "bad value for range");
 }
-sp_FloatRange sp_frange_new(sp_float f, sp_float l, sp_int e) {
-  sp_frange_check(f, l, 0);
-  sp_FloatRange r; r.first = f; r.last = l; r.excl = e; r.omitted = 0; r.unfrozen = 0; return r;
-}
-/* Same, recording which bound was written as absent rather than infinite. */
 sp_FloatRange sp_frange_new_o(sp_float f, sp_float l, sp_int e, sp_int om) {
   sp_frange_check(f, l, om);
-  sp_FloatRange r; r.first = f; r.last = l; r.excl = e; r.omitted = om; r.unfrozen = 0; return r;
+  return (sp_FloatRange){ .first = f, .last = l, .excl = e, .omitted = om };
+}
+static sp_bool sp_frange_contains(sp_FloatRange r, sp_range_end_t x) {
+  if (x.flt && isnan(x.f)) return 0;
+  if (r.first != -HUGE_VAL && sp_range_end_order(x, sp_frange_lo(r)) < 0) return 0;
+  if (r.last == HUGE_VAL) return 1;
+  int c = sp_range_end_order(x, sp_frange_hi(r));
+  return r.excl ? c < 0 : c <= 0;
 }
 sp_bool sp_frange_cover(sp_FloatRange r, sp_float x) {
-  /* a NaN compares with no bound (Float#<=> answers nil), so CRuby's
-     cover? finds it in no Range, an endless or beginless one included;
-     both tests below are false for it and let it through */
-  if (isnan(x)) return 0;
-  if (r.first != -HUGE_VAL && x < r.first) return 0;
-  if (r.last != HUGE_VAL && (r.excl ? x >= r.last : x > r.last)) return 0;
-  return 1;
+  return sp_frange_contains(r, (sp_range_end_t){ .flt = 1, .f = x });
 }
-/* ...and an Integer x, compared with the bounds exactly (#7505): converted to
-   a double first, an Integer past 2^53 rounded onto a bound */
 sp_bool sp_frange_cover_i(sp_FloatRange r, sp_int x) {
-  if (r.first != -HUGE_VAL && sp_int_flt_cmp(x, r.first) < 0) return 0;
-  if (r.last != HUGE_VAL) {
-    int c = sp_int_flt_cmp(x, r.last);
-    if (r.excl ? c >= 0 : c > 0) return 0;
-  }
-  return 1;
+  return sp_frange_contains(r, (sp_range_end_t){ .i = x });
 }
 sp_bool sp_frange_eq(sp_FloatRange a, sp_FloatRange b) {
-  return a.first == b.first && a.last == b.last && a.excl == b.excl;
+  return a.excl == b.excl && !((a.omitted ^ b.omitted) & (SP_FRANGE_NO_BEGIN | SP_FRANGE_NO_END)) &&
+         sp_range_end_order(sp_frange_lo(a), sp_frange_lo(b)) == 0 &&
+         sp_range_end_order(sp_frange_hi(a), sp_frange_hi(b)) == 0;
 }
 const char *sp_frange_inspect(sp_FloatRange r) {
   /* an OMITTED bound prints as nothing; an explicit infinity prints itself */
   const char *lo = (r.omitted & SP_FRANGE_NO_BEGIN) ? ""
-                 : (r.omitted & SP_FRANGE_INT_BEGIN) ? sp_sprintf("%lld", (long long)r.first)
+                 : (r.omitted & SP_FRANGE_INT_BEGIN) ? sp_sprintf("%lld", (long long)r.int_first)
                  : sp_float_to_s(r.first);
   /* the begin's text is a new String the end's can collect */
   SP_GC_ROOT_STR(lo);
   const char *hi = (r.omitted & SP_FRANGE_NO_END) ? ""
-                 : (r.omitted & SP_FRANGE_INT_END) ? sp_sprintf("%lld", (long long)r.last)
+                 : (r.omitted & SP_FRANGE_INT_END) ? sp_sprintf("%lld", (long long)r.int_last)
                  : sp_float_to_s(r.last);
   SP_GC_ROOT_STR(hi);
   return sp_sprintf("%s%s%s", lo, r.excl ? "..." : "..", hi);

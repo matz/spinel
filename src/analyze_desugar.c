@@ -19016,7 +19016,9 @@ static int dsend_class_below(Compiler *c, int d, int k) {
 }
 static int dsend_self_answers(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   MethodLookup ml; memset(&ml, 0, sizeof ml);
-  if (call_target(c, id, cls, name, flags, &ml) >= 0 || ml.unsure) return 1;
+  int mi = call_target(c, id, cls, name, flags, &ml);
+  /* (a reader a call may run ahead of is a method of the class, which one that surely does leaves Kernel's function) */
+  if ((mi >= 0 && !cplan_accessor_unmade(c, id, cls, name, mi)) || ml.unsure) return 1;
   if (cls < 0) return 0;
   /* (a reader too, attr_reader's or a Struct or Data member's, which no scope holds; one the send may run ahead of
      leaves it Kernel's function) */

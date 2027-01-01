@@ -16482,6 +16482,14 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
   }
+  /* (a send of a name Kernel has a private function of, ahead of the attr_* call that makes the class's reader of it:
+     Kernel's, which the send reaches) */
+  else if (r >= 0 && id >= 0 && !(flags & (CT_CMETHOD | CT_TOP | CT_REACH | CT_CAPTURE)) &&
+           (is_kernel_module_function(name) || kernel_private_method(name)) && ct_calls(c, id, name) &&
+           !cplan_call_enforces_vis(c, id) && cplan_accessor_unmade(c, id, cls, name, r)) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
+    r = -1;
+  }
   /* (a superclass's method behind the Comparable the class includes: the call is Comparable's, as on a class with no
      such method above it; a super asks from its own start, and a capture names the method it holds) */
   else if ((r >= 0 || ml->kind == ML_ATTR) && !(flags & (CT_CMETHOD | CT_TOP | CT_OWN | CT_REACH | CT_CAPTURE)) &&
@@ -24399,6 +24407,32 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
 /* See call_plan.h. */
 int cplan_kernel_owned_in_tree(Compiler *c, int id) {
   return cplan_kernel_owned(c, id, ie_class_of(c, id), -1);
+}
+/* Does call id, a call of `name` or a send of it, pass name an argument written out, which no reader takes? */
+static int ct_passes_args(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  const char *own = nt_str(nt, id, "name");
+  int args = nt_ref(nt, id, "arguments"), n = 0;
+  const int *v = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  for (int i = own && sp_streq(own, name) ? 0 : 1; v && i < n; i++)
+    if (nt_kind(nt, v[i]) != NK_SplatNode) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_accessor_unmade(Compiler *c, int id, int cls, const char *name, int mi) {
+  if (id < 0 || cls < 0 || mi < 0 || c->scopes[mi].is_cmethod) return 0;
+  const Scope *s = &c->scopes[mi];
+  if (!scope_of_accessor(s) && (s->class_id < 0 || !elab_inst_attr_late(c, s->class_id, name))) return 0;
+  if (ct_struct_member(c, cls, name) >= 0 || elab_instance_settled(c, cls, name, 1)) return 0;
+  /* (an entry refuses the arguments whether the reader is made or not: where it may not be, they are the function's) */
+  if (ct_passes_args(c, id, name)) return !cplan_reader_live(c, id, cls, name, 0);
+  const LrDef *ds[2];
+  ElabMeet m;
+  int framed = elab_plan_enter(c, id);
+  elab_call_meet(c, id, cls, name, 0, ct_meet_how(c, id), &m, ds, 2);
+  if (framed) elab_plan_leave(c);
+  /* (not one that runs on both sides of the attr_* call, which cplan_reader_live answers 0 too: the entry's cells tell) */
+  return m.at == ELAB_NO || (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 0);
 }
 /* See call_plan.h. */
 int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) {

@@ -3663,6 +3663,10 @@ int cplan_cmethod_met_def(Compiler *c, int id, int cls, const char *name);
    call that runs later, or a removal ahead of the call); 1 where it cannot tell. CT_ATTR's ask reads the record only
    for a name of more than one version. */
 int cplan_reader_live(Compiler *c, int id, int cls, const char *name, int sg);
+/* Is mi, what call_target finds for call id of instance method `name` on class cls, the method made of an attr_* call
+   that has not run at any run of the call (elab_inst_attr_late, elab_call_meet), or, where the call passes arguments,
+   may not have (cplan_reader_live)? The name is then still a builtin's to answer. */
+int cplan_accessor_unmade(Compiler *c, int id, int cls, const char *name, int mi);
 int cplan_alias_holder(Compiler *c, int id, int cls, const char *name, int sg, int *own_sg);
 /* Does a method no version of the program's gives answer `name` on cls's side
    sg (LR_MAIN's, -1, is Object's): a builtin's, a Struct or Data member, a

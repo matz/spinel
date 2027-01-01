@@ -500,6 +500,8 @@ VALUE rb_str_new_frozen(VALUE);
 VALUE rb_str_inspect(VALUE str);
 VALUE rb_str_dump(VALUE str);
 VALUE rb_str_to_interned_str(VALUE);
+VALUE rb_get_path(VALUE);
+#define FilePathValue(v) ((v) = rb_get_path(v))
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
 static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
 static inline int rb_isupper(int c) { return 'A' <= c && c <= 'Z'; }

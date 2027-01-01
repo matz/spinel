@@ -1424,6 +1424,14 @@ VALUE rb_str_to_interned_str(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     return sp_cext_value(sp_cext_intern_string(RSTRING_PTR(value)));
 }
+VALUE rb_get_path(VALUE value) {
+    if(rb_type(value)!=T_STRING && rb_obj_respond_to(value,rb_intern("to_path"),1))
+        value=rb_funcall(value,rb_intern("to_path"),0);
+    if(rb_type(value)!=T_STRING)
+        value=sp_cext_to_str(value,rb_obj_respond_to(value,rb_intern("to_str"),1) ? rb_funcall(value,rb_intern("to_str"),0) : Qundef);
+    if(memchr(RSTRING_PTR(value),0,(size_t)RSTRING_LEN(value)))rb_raise(rb_eArgError,"path name contains null byte");
+    return rb_str_new_frozen(value);
+}
 VALUE rb_str_new_frozen(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     sp_RbVal r=sp_cext_rbval(value);

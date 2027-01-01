@@ -29330,6 +29330,84 @@ static void ext_thunk_arg(Compiler *c, LocalVar *lv, const char *ex, const char 
   }
 }
 
+/* The boxed id of a builtin kind held by value, whose row of ty_traits names none */
+static const char *ext_value_box_id(TyKind t) {
+  switch (t) {
+  case TY_RANGE: return "SP_BUILTIN_RANGE";
+  case TY_FLOAT_RANGE: return "SP_BUILTIN_FLOAT_RANGE";
+  case TY_STR_RANGE: return "SP_BUILTIN_STR_RANGE";
+  case TY_OBJ_RANGE: return "SP_BUILTIN_OBJ_RANGE";
+  case TY_TIME: return "SP_BUILTIN_TIME";
+  case TY_TIME_RANGE: return "SP_BUILTIN_TIME_RANGE";
+  case TY_RATIONAL: return "SP_BUILTIN_RATIONAL";
+  case TY_COMPLEX: return "SP_BUILTIN_COMPLEX";
+  case TY_TMS: return "SP_BUILTIN_TMS";
+  default: return NULL;
+  }
+}
+/* Writes the C test that the host's boxed value ex is one the slot lv of a method holds, for a method a forwarder calls
+   (desugar_ext_forwarders): the forwarder's call is a call of the program, whose unbox reads a value of another kind
+   through the slot's. 0 where the slot holds any value or its unbox checks the kind, -1 where the kind has no test. */
+static int ext_kind_test(Compiler *c, LocalVar *lv, const char *ex, Buf *b) {
+  TyKind t = repr_of_slot(c, lv).as_ty;
+  /* (the forwarder's unbox reads nil as a Symbol or as false, whatever the slot holds) */
+  const char *nil = lv && t != TY_SYMBOL && t != TY_BOOL && (repr_of_slot(c, lv).may_nil || ty_null_is_nil(t) || t == TY_CLASS) ? "SP_TAG_NIL" : NULL;
+  Buf test = {0};
+  if (ty_is_untyped(t) || ty_is_nil_or_void(t) || ty_is_object(t)) return 0;
+  if (t == TY_SYMBOL) buf_printf(&test, "%s.tag == SP_TAG_SYM", ex);
+  else if (t == TY_CLASS) buf_printf(&test, "%s.tag == SP_TAG_CLASS", ex);
+  else if (t == TY_BOOL) buf_printf(&test, "%s.tag == SP_TAG_BOOL", ex);
+  else if (t == TY_INT) buf_printf(&test, "%s.tag == SP_TAG_INT", ex);
+  else if (t == TY_FLOAT) buf_printf(&test, "%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT", ex, ex);
+  else if (t == TY_STRING) buf_printf(&test, "sp_rbval_is_string(%s)", ex);
+  else if (ty_is_hash(t)) buf_printf(&test, "%s.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(%s.cls_id)", ex, ex);
+  else if (ty_is_array(t) || ty_is_ptr_array(t)) buf_printf(&test, "%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", ex, ex);
+  else if (t == TY_EXCEPTION) buf_printf(&test, "sp_poly_as_exc_or_null(%s) != NULL", ex);   /* (one of a class of the program's too) */
+  else {
+    const char *id = ty_nullable_builtin_id(t) ? ty_nullable_builtin_id(t) : ext_value_box_id(t);
+    if (!id) return -1;
+    buf_printf(&test, "%s.tag == SP_TAG_OBJ && %s.cls_id == %s", ex, ex, id);
+  }
+  if (b) {
+    if (nil) buf_printf(b, "%s.tag == %s || ", ex, nil);
+    buf_printf(b, "(%s)", test.p);
+  }
+  free(test.p);
+  return 1;
+}
+static const char *ext_kind_name(Compiler *c, LocalVar *lv) {
+  const char *n = builtin_class_of_type(repr_of_slot(c, lv).as_ty);
+  return n ? n : "the kind of the parameter";
+}
+/* ...and the TypeError for a value that is not (`guard` is a C condition under which the value is there, or NULL) */
+static void ext_emit_kind_guard(Compiler *c, LocalVar *lv, const char *ex, const char *guard, Buf *b) {
+  Buf test = {0};
+  if (ext_kind_test(c, lv, ex, &test) > 0) {
+    buf_puts(b, "  if (");
+    if (guard) buf_printf(b, "%s && ", guard);
+    buf_printf(b, "!(%s)) sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into %s\", sp_poly_class_name(%s)));\n",
+               test.p, ext_kind_name(c, lv), ex);
+  }
+  free(test.p);
+}
+/* ...for each keyword of method scope si that the boxed Hash kw gives */
+static void ext_emit_keyword_kinds(Compiler *c, int si, const char *kw, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const Scope *sc = &c->scopes[si];
+  int ps = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode ? nt_ref(nt, sc->def_node, "parameters") : -1, n = 0;
+  const int *keys = ps >= 0 ? nt_arr(nt, ps, "keywords", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    const char *name = nt_str(nt, keys[i], "name");
+    LocalVar *lv = name ? scope_local(&c->scopes[si], name) : NULL;
+    if (!lv || ext_kind_test(c, lv, "_v", NULL) <= 0) continue;
+    buf_printf(b, "  if (%s.tag == SP_TAG_OBJ) {\n    sp_bool _f = 0;\n"
+                  "    sp_RbVal _v = sp_poly_hash_get_pair_val(%s, sp_box_sym(sp_sym_intern(\"%s\")), &_f);\n  ",
+               kw, kw, c_lit_text(name));
+    ext_emit_kind_guard(c, lv, "_v", "_f", b);
+    buf_puts(b, "  }\n");
+  }
+}
+
 /* The thunk of method scope s called on an instance of class ci: it unboxes
    self and each argument to the C type the method takes, calls the method,
    and boxes the result. The method keeps its own C signature; a host that
@@ -29377,6 +29455,7 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
                   "  sp_RbVal _restv = sp_box_poly_array(_rest);\n", rest_at);
   else fw_rest = 0;
   int fwd = ext_fwd_callee(c, ci, s, NULL);
+  if (fw_kw && fwd >= 0) ext_emit_keyword_kinds(c, fwd, "_kw", b);
   if (fw_kw && fwd >= 0) emit_ext_keyword_checks(c, ci, fwd, "_kw", b);
   unsigned long long back = 0;   /* the arguments whose copy can be the result (emit_ext_param_back) */
   char slots[64][16];
@@ -29403,6 +29482,8 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       buf_printf(b, ";\n  SP_GC_ROOT_RBVAL(%s);\n", nm);
       continue;
     }
+    LocalVar *kept = fill ? NULL : ext_fwd_param_of(c, ci, s, p);
+    if (kept) ext_emit_kind_guard(c, kept, ex, NULL, b);
     ext_thunk_arg(c, lv, ex, nm, b);
     snprintf(slots[p < 64 ? p : 63], sizeof slots[0], "%s", nm);
     if (p < 64 && (ty_is_array(lv->type) || ty_is_hash(lv->type))) kinds[p] = lv->type;

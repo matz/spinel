@@ -31320,6 +31320,43 @@ static int box_nil_method_params(Compiler *c) {
   return changed;
 }
 
+/* A parameter that the host of --ext-class gives a value of any kind, where the thunk has no conversion that keeps the
+   value (a Symbol, a class, a Range, ...) or has one that loses it (true and false, by truthiness), is boxed: the calls
+   of the program say nothing of what the host passes. So is a String or a number of a method in a class under a builtin
+   container (`any`: `def [](key) = super(key.to_s)`), which takes the keys the builtin's takes. A declared type stays,
+   and the thunk checks it. */
+static int box_ext_host_param(LocalVar *lv, int direct, int any) {
+  if (!lv || lv->rbs_seeded || lv->is_block_param || ty_is_untyped(lv->type) || ty_is_nil_or_void(lv->type)) return 0;
+  if (any && (lv->type == TY_STRING || ty_is_int_or_float(lv->type))) return lv_widen(lv, TY_POLY);
+  if (lv->type != TY_BOOL && (direct || ext_param_ty_checked(lv->type))) return 0;
+  return lv_widen(lv, TY_POLY);
+}
+static int box_ext_host_params(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  if (!g_ext_classes || !*g_ext_classes) return 0;
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *m = &c->scopes[si];
+    if (!m->is_ext_method || !m->name) continue;
+    if (!ext_fwd_orig(m->name, NULL, NULL, NULL)) {
+      for (int i = 0; i < m->nparams; i++)
+        if (i != m->rest_idx && i != m->kwrest_idx) changed |= box_ext_host_param(scope_local(m, m->pnames[i]), 1, 0);
+      continue;
+    }
+    int any = m->class_id >= 0 && c->classes[m->class_id].ary_root > 0;
+    for (int i = 0; i < m->nparams; i++) changed |= box_ext_host_param(ext_fwd_param_of(c, m->class_id, si, i), 0, any);
+    int os = ext_fwd_kw(m->name) ? ext_fwd_callee(c, m->class_id, si, NULL) : -1, n = 0;
+    int def = os >= 0 ? c->scopes[os].def_node : -1;
+    int ps = def >= 0 && nt_kind(nt, def) == NK_DefNode ? nt_ref(nt, def, "parameters") : -1;
+    const int *keys = ps >= 0 ? nt_arr(nt, ps, "keywords", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      const char *kn = nt_str(nt, keys[i], "name");
+      if (kn) changed |= box_ext_host_param(scope_local(&c->scopes[os], kn), 0, any);
+    }
+  }
+  return changed;
+}
+
 /* A store through a boxed parameter of an element its Array may not hold widens the callers' Arrays where they are
    bound. The Arrays the method itself writes to the parameter (`def f(r = nil); r = [1]; r << "s"`), and its
    default's, take the store as well. */
@@ -31383,6 +31420,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   changed |= widen_stream_writer_params(c);
   changed |= struct_with_super_types_members(c);
   changed |= box_nil_method_params(c);
+  changed |= box_ext_host_params(c);
   int nids;
   const int *ids = ipt_sites(nt, &nids);
   MtabMark mt_pass = mtab_mark(c);

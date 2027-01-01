@@ -56,3 +56,11 @@ def g.x = 22
 def g.y = super * 5
 def g.x = super + 100
 p g.x, g.y
+
+# a def written again, after another of the object's own also called super
+h = Holder.new
+h.extend(Base)
+def h.x = super + 1
+def h.y = super + 2
+def h.x = super + 200
+p h.x, h.y

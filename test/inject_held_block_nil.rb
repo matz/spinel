@@ -57,3 +57,28 @@ class Turns
 end
 t = Turns.new
 p t.started, t.stopped(:+), t.by_seed(1, proc { |a, c| a + c * 2 }), t.by_seed(:*, nil)
+
+# an argument that writes the receiver's local, or a seed's, as well as the
+# block: the call keeps the values read ahead of it
+class Order
+  def recv
+    @b = proc { |x, y| x + y }
+    a = [1, 2]
+    a.inject((a = [9]; @b = proc { |x, y| x + y }; 0), &@b)
+  end
+
+  def five
+    @b = nil
+    (r = [1, 2]; x = (@b = proc { |u, v| u * 10 + v }); y = 0; z = 0; w = 0; r).inject(&@b)
+  end
+
+  # `&.` on nil runs no argument
+  def safe(r)
+    @b = proc { |x, y| x + y }
+    v = r&.inject((puts "argument"; @b = proc { |x, y| x * y }; 5), &@b)
+    p v, @b.call(3, 4)
+  end
+end
+p Order.new.recv, Order.new.five
+Order.new.safe([1, 2])
+Order.new.safe(nil)

@@ -10206,31 +10206,44 @@ static int fold_hoist_typed(Compiler *c, int id, int k, int e, int *stm, int *ns
   if (t != TY_UNKNOWN) lv_set_type(scope_local_intern(comp_scope_of(c, id), nt_str(c->nt, r, "name")), t);
   return r;
 }
+/* May operand e of a call, ahead of arguments av[from..], run after them with the value it had: fwd_stable_operand's, and
+   no local one of them writes */
+static int fold_operand_stays(Compiler *c, int e, const int *av, int from, int an) {
+  if (!fwd_stable_operand(c, e)) return 0;
+  if (e < 0 || nt_kind(c->nt, e) != NK_LocalVariableReadNode) return 1;
+  for (int k = from; k < an; k++)
+    if (an_guard_writes_local(c->nt, av[k], nt_str(c->nt, e, "name"), 0)) return 0;
+  return 1;
+}
 /* The receiver and the arguments of call id run ahead of the test of its `&ex`, as they do ahead of the block argument:
-   what they run may write ex. Into temps the statements stm write where they may; how many, or -1 where it cannot be */
+   what they run may write ex. Into temps the at most cap statements stm write where they may; how many, or -1 where it
+   cannot be (a `&.` on nil runs no argument) */
 static int fold_operands_ahead(Compiler *c, int id, int ex, int *stm, int cap) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ns = 0, at = id, recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), an = 0, nv[4];
   const int *av = nt_call_args(nt, id, &an);
+  int safe = nt_safe_nav(nt, id);
   while (recv >= 0 && fwd_written_recv(nt, recv) != recv) {
     at = recv;
+    safe |= nt_safe_nav(nt, at);
     recv = nt_ref(nt, recv, "receiver");
   }
   if (!fwd_subtree_may_rebind(c, recv, ex) && !fwd_subtree_may_rebind(c, args, ex)) return 0;
-  if (an > 4 || an + 1 > cap || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return -1;
+  if ((safe && an) || an > 4 || an + 1 > cap || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return -1;
   for (int k = 0; k < an; k++) nv[k] = av[k];
   /* (an earlier pass held it and the block so, `(r = o; u = @b; r)`: its writes go ahead as they are) */
   int body = nt_kind(nt, recv) == NK_ParenthesesNode ? nt_ref(nt, recv, "body") : -1, bn = 0;
   const int *bv = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-  int held = bn > 1 && bn - 1 + an <= cap && nt_kind(nt, bv[bn - 1]) == NK_LocalVariableReadNode && fwd_stable_operand(c, bv[bn - 1]);
+  int held = bn > 1 && bn - 1 + an <= cap && nt_kind(nt, bv[bn - 1]) == NK_LocalVariableReadNode &&
+             fold_operand_stays(c, bv[bn - 1], av, 0, an);
   for (int k = 0; held && k < bn - 1; k++) held = nt_kind(nt, bv[k]) == NK_LocalVariableWriteNode;
   if (held) {
     for (int k = 0; k < bn - 1; k++) stm[ns++] = bv[k];
     nt_node_set_ref(nt, at, "receiver", bv[bn - 1]);
   }
-  else if (!fwd_stable_operand(c, recv)) nt_node_set_ref(nt, at, "receiver", fold_hoist_typed(c, id, 0, recv, stm, &ns));
+  else if (!fold_operand_stays(c, recv, nv, 0, an)) nt_node_set_ref(nt, at, "receiver", fold_hoist_typed(c, id, 0, recv, stm, &ns));
   for (int k = 0; k < an; k++)
-    if (!fwd_stable_operand(c, nv[k])) nv[k] = fold_hoist_typed(c, id, k + 1, nv[k], stm, &ns);
+    if (!fold_operand_stays(c, nv[k], nv, k + 1, an)) nv[k] = fold_hoist_typed(c, id, k + 1, nv[k], stm, &ns);
   if (an) nt_node_set_arr(nt, args, "arguments", nv, an);
   return ns;
 }
@@ -10362,7 +10375,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
     if (!own && !lazyp && ext == TY_PROC &&
         (exk == NK_InstanceVariableReadNode || (exk == NK_LocalVariableReadNode && fwd_local_may_nil(c, ex))))
       nil_read = nt_clone_subtree(nt, ex);
-    int ahead[5], nahead = nil_read >= 0 ? fold_operands_ahead(c, id, ex, ahead, 5) : 0;
+    int ahead[6], nahead = nil_read >= 0 ? fold_operands_ahead(c, id, ex, ahead, 5) : 0;
     if (nahead < 0) nil_read = -1;
     int multi = lazyp && lazy_source_multi(c, nt_ref(nt, id, "receiver"));
     ex = lazyp ? lazy_hold_block(c, id, ex, simple, conv) : fold_hold_block(c, id, ex);
@@ -30734,7 +30747,7 @@ static int fwd_written_recv(const NodeTable *nt, int r) {
 }
 /* fwd_nil_test_kept_forward of `&ex`, past the receiver and the arguments where they may write ex */
 static int fwd_nil_test_after_operands(Compiler *c, int id, int blk, int ex) {
-  int ahead[5], nahead = fold_operands_ahead(c, id, ex, ahead, 5);
+  int ahead[6], nahead = fold_operands_ahead(c, id, ex, ahead, 5);
   if (nahead < 0) return 0;
   int made = fwd_nil_test_kept_forward(c, id, blk);
   if (nahead > 0) fwd_wrap_call(c, id, ahead, nahead);

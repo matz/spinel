@@ -24612,14 +24612,23 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
 int cplan_kernel_owned_in_tree(Compiler *c, int id) {
   return cplan_kernel_owned(c, id, ie_class_of(c, id), -1);
 }
-/* Does call id, a call of `name` or a send of it, pass name an argument written out, which no reader takes? */
-static int ct_passes_args(Compiler *c, int id, const char *name) {
-  const NodeTable *nt = c->nt;
-  const char *own = nt_str(nt, id, "name");
-  int args = nt_ref(nt, id, "arguments"), n = 0;
-  const int *v = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
-  for (int i = own && sp_streq(own, name) ? 0 : 1; v && i < n; i++)
-    if (nt_kind(nt, v[i]) != NK_SplatNode) return 1;
+/* Does call id, a send of `name`, pass it an argument written out, which no reader takes? */
+static int ct_send_passes_args(Compiler *c, int id, const char *name) {
+  const char *own = nt_str(c->nt, id, "name");
+  int n;
+  const int *v = nt_call_args(c->nt, id, &n);
+  if (!own || sp_streq(own, name)) return 0;
+  for (int i = 1; v && i < n; i++) if (nt_kind(c->nt, v[i]) != NK_SplatNode) return 1;
+  return 0;
+}
+/* Does a class below cls answer `name` by another method than mi, the one cls does? */
+static int ct_below_has_own(Compiler *c, int cls, const char *name, int mi) {
+  for (int a = 0; a < c->nclasses; a++) {
+    if (a == cls || !is_descendant(c, a, cls)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int r = call_target(c, -1, a, name, 0, &ml);
+    if (r >= 0 ? r != mi : ml.kind == ML_ATTR) return 1;
+  }
   return 0;
 }
 /* See call_plan.h. */
@@ -24628,8 +24637,11 @@ int cplan_accessor_unmade(Compiler *c, int id, int cls, const char *name, int mi
   const Scope *s = &c->scopes[mi];
   if (!scope_of_accessor(s) && (s->class_id < 0 || !elab_inst_attr_late(c, s->class_id, name))) return 0;
   if (ct_struct_member(c, cls, name) >= 0 || elab_instance_settled(c, cls, name, 1)) return 0;
-  /* (an entry refuses the arguments whether the reader is made or not: where it may not be, they are the function's) */
-  if (ct_passes_args(c, id, name)) return !cplan_reader_live(c, id, cls, name, 0);
+  /* (a send's arguments are refused by the entry whether the reader is made or not: where it may not be, they are the
+     function's. A bare call's entry has the function for its else arm) */
+  if (ct_send_passes_args(c, id, name)) return !cplan_reader_live(c, id, cls, name, 0);
+  /* (a self of a class below that has its own is not the function's) */
+  if (ct_below_has_own(c, cls, name, mi)) return 0;
   const LrDef *ds[2];
   ElabMeet m;
   int framed = elab_plan_enter(c, id);

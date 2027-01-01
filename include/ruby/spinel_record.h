@@ -50,6 +50,28 @@ void rb_define_singleton_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_module_function(VALUE, const char *, VALUE (*)(ANYARGS), int);
 #define rb_define_global_const(name, value) rb_define_const(rb_cObject, (name), (value))
 #define rb_define_global_function(name, fn, arity) rb_define_module_function(rb_mKernel, (name), (fn), (arity))
+
+#if defined(__cplusplus) && __cplusplus >= 201103L
+/* In C++ a typed method or captureless lambda needs a cast to VALUE (*)(...). */
+extern "C++" {
+template <typename... Args>
+static inline VALUE (*sp_cext_method(VALUE (*f)(Args...)))(...) {
+    return reinterpret_cast<VALUE (*)(...)>(reinterpret_cast<void (*)(void)>(f));
+}
+#define SP_CEXT_METHOD_OVERLOAD(name)                                               \
+    template <typename F> static inline auto name(VALUE owner, const char *method,  \
+                                                  F f, int arity)                   \
+        -> decltype((void)sp_cext_method(+f)) {                                    \
+        name(owner, method, sp_cext_method(+f), arity);                             \
+    }
+SP_CEXT_METHOD_OVERLOAD(rb_define_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_private_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_singleton_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_module_function)
+#undef SP_CEXT_METHOD_OVERLOAD
+}
+#endif
+
 void rb_define_alloc_func(VALUE, VALUE (*)(VALUE));
 void rb_define_const(VALUE, const char *, VALUE);
 void rb_const_set(VALUE, ID, VALUE);
@@ -120,6 +142,7 @@ VALUE rb_ivar_defined(VALUE, ID);
 VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);
+int rb_const_defined_at(VALUE, ID);
 VALUE rb_eval_string(const char *);
 /* The recorder collects the literal global reads for the compiler. */
 #define rb_stdin rb_eval_string("$stdin")

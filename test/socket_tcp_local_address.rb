@@ -4,10 +4,13 @@
 # bind(2)'s error.
 require "socket"
 
+# (macOS says "Can't assign")
+def told(e) = e.message.sub("Can't assign", "Cannot assign")
+
 def try(label)
   puts "#{label}: #{yield.inspect}"
 rescue SocketError, SystemCallError, TypeError => e
-  puts "#{label}: #{e.class}#{": #{e.message}" unless e.is_a?(SocketError)}"
+  puts "#{label}: #{e.class}#{": #{told(e)}" unless e.is_a?(SocketError)}"
 end
 
 server = TCPServer.new("127.0.0.1", 0)
@@ -60,7 +63,7 @@ end
 begin
   TCPSocket.new("192.0.2.1", 1, "192.0.2.1", 0)
 rescue Errno::EADDRNOTAVAIL => e
-  puts e.message
+  puts told(e)
 end
 begin
   TCPSocket.new("127.0.0.1", closed)

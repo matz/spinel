@@ -5,6 +5,12 @@ threads = Array.new(4) do |index|
       data = CxlData.new
       raise 'serialized result' unless CxlSample.serialized == 1
       raise 'native result' unless CxlSample.unlocked == 2
+      value = CxlSample.reenter do |n|
+        Thread.pass
+        GC.start
+        CxlSample.unlocked + n
+      end
+      raise 'reentry result' unless value == 3
       result = CxlSample.callback do |n|
         Thread.pass
         GC.start

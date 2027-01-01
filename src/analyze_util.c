@@ -9283,7 +9283,7 @@ int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
     if (comp_class_is_module(c, di) || di->is_value_type) continue;
     /* The capture can bind a different definition of an override on
        each run. Its entry selects the version before the Method escapes. */
-    int entry = arms[i].kind == CP_CARM_ENTRY && cplan_versioned_capture(c, arms[i].mi);
+    int entry = arms[i].kind == CP_CARM_ENTRY;
     if ((!entry && arms[i].kind != CP_CARM_METHOD) || arms[i].mi < 0) continue;
     int pf = entry ? -1 : scope_proc_form_of(c, arms[i].mi), ami = pf >= 0 ? pf : arms[i].mi;
     if (ami == base || comp_scope_is_private_helper(c, ami)) continue;
@@ -9828,7 +9828,7 @@ int an_unbound_alternatives(Compiler *c, int site, int **out) {
     if (mi < 0) continue;
     /* A versioned override stores its selected function. Inference and
        bind_call must see that same set of functions after unbind. */
-    if (c->scopes[mi].entry && cplan_versioned_capture(c, mi)) {
+    if (c->scopes[mi].entry) {
       int to[2 * (VER_MAX_ARMS + 1)], count = cplan_method_held(c, mi, site, to);
       for (int j = 0; j < count; j++) mrn_push(out, &kept, &cap, to[j]);
     }

@@ -479,6 +479,7 @@ VALUE rb_range_new(VALUE a,VALUE b,int x) { (void)a;(void)b;(void)x;DENIED("rb_r
 int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;(void)x;DENIED("rb_range_values"); }
 VALUE rb_hash_new(void) { DENIED("rb_hash_new"); }
 char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
+int ruby_stack_check(void) { DENIED("ruby_stack_check"); }
 void ruby_xfree(void *p) { free(p); }
 void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }

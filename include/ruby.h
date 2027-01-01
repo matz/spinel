@@ -321,6 +321,7 @@ ID sp_cext_scanned_sym2id(VALUE);
 #define RUBY_FUNC_EXPORTED
 #define RUBY_EXTERN extern
 #define InitVM(ext) do { void InitVM_##ext(void); InitVM_##ext(); } while (0)
+int ruby_stack_check(void);
 void ruby_xfree(void *);
 #define xfree ruby_xfree
 void *ruby_xmalloc(size_t);

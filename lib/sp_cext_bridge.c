@@ -2039,12 +2039,11 @@ static void callback_scan(void *p) {
     sp_gc_mark(cap->outer);
 }
 extern SP_TLS int _sp_proc_kwpos;
-static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
-    (void)raw;
+typedef struct { VALUE (*fn)(void *); void *arg; } CextThread;
+static sp_int run_callback(void *p, sp_int argc, int thread) {
     _sp_proc_kwpos = 0;   /* C receives keywords as a Hash. */
     const int entry_roots = sp_gc_nroots;
-    CextCallback *cap = p;
-    SP_GC_ROOT(cap);
+    SP_GC_ROOT(p);
     sp_cext_lock();
     sp_cext_arena_mark mark = sp_cext_arena_enter();
     sp_Proc *saved = current_block;
@@ -2060,13 +2059,20 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     }
     sp_exc_arm(frame);
     if (argc < 0 || argc > SP_PROC_ARG_SLOTS) rb_raise(rb_eArgError, "too many callback arguments");
-    sp_cext_current_block = cap->outer;
-    VALUE argv[SP_PROC_ARG_SLOTS];
-    for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
-    VALUE yielded = argc ? argv[0] : Qnil;
     VALUE result = Qnil;
-    if (!cap->callback) ((CextEndProc *)cap)->fn(sp_cext_value(cap->data));
-    else result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
+    if (thread) {
+        CextThread *start = p;
+        sp_cext_current_block = NULL;
+        result = start->fn(start->arg);
+    } else {
+        CextCallback *cap = p;
+        sp_cext_current_block = cap->outer;
+        VALUE argv[SP_PROC_ARG_SLOTS];
+        for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
+        VALUE yielded = argc ? argv[0] : Qnil;
+        if (!cap->callback) ((CextEndProc *)cap)->fn(sp_cext_value(cap->data));
+        else result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
+    }
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
     sp_cext_current_block = saved;
@@ -2074,6 +2080,22 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
     return boxed.v.i;
+}
+static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
+    (void)raw;
+    return run_callback(p, argc, 0);
+}
+static sp_int thread_trampoline(void *p, sp_int argc, sp_int *raw) {
+    (void)raw;
+    return run_callback(p, argc, 1);
+}
+VALUE rb_thread_create(VALUE (*fn)(void *), void *arg) {
+    CextThread *start = sp_gc_alloc(sizeof(*start), NULL, NULL);
+    SP_GC_ROOT(start);
+    start->fn = fn; start->arg = arg;
+    sp_Proc *body = sp_proc_new_meta((void *)thread_trampoline, start, sp_gc_mark, 0, FALSE, 0, NULL, NULL);
+    SP_GC_ROOT(body);
+    return dispatch(4, "Thread.new(&block)", Qnil, 0, NULL, body);
 }
 void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
     CextEndProc *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);

@@ -93,6 +93,17 @@ module CextBuild
     Digest::SHA256.hexdigest(bytes)
   end
 
+  # Closed only where both builds are.
+  def merged_host(plain, threaded)
+    host = {'closed' => plain['closed'] && threaded['closed']}
+    %w[open paths].each do |field|
+      values = (plain.fetch(field, []) | threaded.fetch(field, [])).sort
+      host[field] = values unless values.empty?
+    end
+    host['errinfo'] = true if plain['errinfo'] || threaded['errinfo']
+    host
+  end
+
   def build(recipe, cache:, cc: ENV.fetch('CC', 'cc'))
     raise Refusal, 'invalid extension name' unless recipe.fetch('name').match?(/\A[A-Za-z_][A-Za-z_0-9]*\z/)
     key = fingerprint(recipe, cc)
@@ -121,11 +132,14 @@ module CextBuild
               raise Refusal, "#{recipe['name']}: threaded and plain extension declarations differ"
             end
             if plain
-              %w[literal_ids funcall_arities ivars evals].each do |field|
-                plain[field] = (plain.fetch(field) + manifest.fetch(field)).uniq.sort
+              # The loader renders from this one: lists join, flags accumulate.
+              manifest.each do |key, value|
+                if key == 'host' then plain[key] = merged_host(plain.fetch(key), value)
+                elsif value == true then plain[key] = true
+                elsif value.is_a?(Array) && key != 'definitions'
+                  plain[key] = (plain.fetch(key, []) | value).sort
+                end
               end
-              plain['constant_reads'] ||= manifest['constant_reads']
-              plain['spread_sends'] = true if manifest['spread_sends']
             else
               plain = manifest
             end

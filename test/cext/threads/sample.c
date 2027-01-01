@@ -124,6 +124,16 @@ static VALUE hold_class(VALUE self, VALUE object) {
 }
 static VALUE saved_class(VALUE self) { (void)self; return held_class; }
 static VALUE pass(VALUE self, VALUE object) { (void)self; return object; }
+static int answer = 42;
+static VALUE run(void *arg) {
+    if (!arg) rb_raise(rb_eArgError, "in the thread");
+    return INT2FIX(*(int *)arg);
+}
+
+static VALUE launch(VALUE self, VALUE fail) {
+    (void)self;
+    return rb_thread_create(run, RTEST(fail) ? NULL : &answer);
+}
 
 void Init_cxl_sample(void) {
     VALUE klass = rb_define_class("CxlData", rb_cObject);
@@ -134,6 +144,7 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "hold_class", hold_class, 1);
     rb_define_singleton_method(module, "saved_class", saved_class, 0);
     rb_define_singleton_method(module, "pass", pass, 1);
+    rb_define_singleton_method(module, "launch", launch, 1);
     rb_define_singleton_method(module, "gc_callbacks", gc_callbacks, 0);
     rb_define_singleton_method(module, "protected_callback", protected_callback, 0);
     rb_define_singleton_method(module, "wait_interrupt", wait_interrupt, 0);

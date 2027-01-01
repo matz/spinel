@@ -129,6 +129,7 @@ def cruby_oracle(name, assembly: [], cc: nil, program: name, libs: nil)
     yield tmp, archive if block_given?
   end
 end
+cruby_oracle('classid')
 cruby_oracle('display')
 cruby_oracle('proccall')
 cruby_oracle('cstreams')

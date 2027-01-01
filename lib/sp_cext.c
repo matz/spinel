@@ -90,6 +90,7 @@ void sp_cext_set_errinfo(VALUE value) {
     if (!SPECIAL_CONST_P(sp_cext_errinfo)) handle_unpin((sp_cext_handle *)(uintptr_t)sp_cext_errinfo);
     sp_cext_errinfo = value;
 }
+sp_int (*sp_cext_builtin_id_fn)(const char *);
 int (*sp_cext_data_class_fn)(int);
 int (*sp_cext_package_data_fn)(int);
 static sp_cext_handle **table;
@@ -191,6 +192,11 @@ VALUE sp_cext_value(sp_RbVal v) {
     if (v.tag == SP_TAG_INT && v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)
         return LONG2FIX(v.v.i);
     if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
+    /* A class passed by Ruby and the same class named by a C global share a handle. */
+    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && sp_cext_builtin_id_fn) {
+        sp_int id = sp_cext_builtin_id_fn(v.v.s);
+        if (id != SP_CLASS_NIL_ID) v = sp_box_class((sp_Class){id, NULL});
+    }
     ensure_hooks();
     if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id >= 0 && sp_cext_data_class_fn && sp_cext_data_class_fn(v.cls_id))
         v.cls_id = (int)((sp_cext_data *)v.v.p)->cls_id;

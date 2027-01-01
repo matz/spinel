@@ -92,6 +92,7 @@ extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 sp_RbVal sp_cext_class_lookup(const char *);
 extern void *(*sp_cext_object_alloc_fn)(int);
+extern sp_int (*sp_cext_builtin_id_fn)(const char *);
 extern int (*sp_cext_data_class_fn)(int);
 extern int (*sp_cext_package_data_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,

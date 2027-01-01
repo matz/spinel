@@ -4523,6 +4523,7 @@ int class_recv_is_dynamic(Compiler *c, int recv);
 int class_recv_may_be_dynamic(Compiler *c, int recv);
 int ie_class_eval_target(Compiler *c, int body);
 int self_class_static_ci(Compiler *c, int recv);  /* self.class naming one class */
+int self_class_of_instance_ci(Compiler *c, int recv);  /* ...but not in a class method, where it is Class */
 int self_class_base_ci(Compiler *c, int recv);    /* self.class: the instance method's own class */
 int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's own class */
 

@@ -3662,6 +3662,29 @@ int desugar_callable_index_splat(Compiler *c) {
   return changed;
 }
 
+/* The one call of statements st, of k arguments: a value of one of the classes cls that does not take them, with the
+   block the call has or without one, raises its ArgumentError ahead of it. */
+static void spl_arm_arity_raise(Compiler *c, int st, int recv, const char *nm, const char *const *cls, int ncls, int k) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0;
+  const int *v = nt_arr(nt, st, "body", &n);
+  if (!v || n != 1) return;
+  int body = v[0], before = body;
+  int blk = nt_kind(nt, body) == NK_CallNode && nt_ref(nt, body, "block") >= 0;
+  for (int q = ncls - 1; q >= 0; q--) {
+    int l = 0, h = 0; const char *le = NULL, *he = NULL;
+    if (!(blk ? builtin_class_arity_spec_blk : builtin_class_arity_spec)(cls[q], nm, &l, &h, &le, &he) || !he ||
+        (k >= l && k <= h)) continue;
+    char msg[128];
+    snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", k, k < l && le ? le : he);
+    int rargs[2] = { ast_const_read(nt, "ArgumentError"), nt_new_frozen_str_like(nt, -1, msg) };
+    int cr = ast_const_read(nt, cls[q]);
+    int test = spl_call(nt, nt_clone_subtree(nt, recv), "is_a?", &cr, 1, -1);
+    nt_mark_builtin_call(nt, test);
+    body = disp_choose(nt, test, spl_kernel_raise(nt, spl_call(nt, -1, "raise", rargs, 2, -1)), body);
+  }
+  if (body != before) nt_node_set_arr(nt, st, "body", &body, 1);
+}
 /* The raise splat_dispatch_on_length leaves for a count no arm takes (one
    ArgumentError, worded by the counts of every builtin class of the name),
    on a receiver typed boxed: the raise of the value's own class. A class
@@ -3741,33 +3764,15 @@ int desugar_boxed_splat_arity_raise(Compiler *c) {
       int st = nt_ref(nt, arm, "statements"), sn = 0;
       const int *sv = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
       if (!pv || pn != 1 || nt_kind(nt, pv[0]) != NK_IntegerNode || !sv || sn != 1) break;
-      int k = fixed + (int)nt_int(nt, pv[0], "value", 0), hold = st, body1 = sv[0];
-      /* (the counts are the blockless call's, and sub and sub! take the pattern alone beside a block: an arm
-         with the block is left as it is, and of an arm choosing on the block only the blockless side raises) */
-      if (k == 1 && (sp_streq(nm, "sub") || sp_streq(nm, "sub!"))) {
-        if (nt_kind(nt, body1) == NK_CallNode && nt_ref(nt, body1, "block") >= 0) k = 2;
-        else if (nt_kind(nt, body1) == NK_IfNode) {
-          int other_side = nt_ref(nt, body1, "subsequent"), bn = 0;
-          int bs = other_side >= 0 && nt_kind(nt, other_side) == NK_ElseNode ? nt_ref(nt, other_side, "statements") : -1;
-          const int *bv = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;
-          if (bv && bn == 1) { hold = bs; body1 = bv[0]; }
-          else k = 2;
-        }
+      int k = fixed + (int)nt_int(nt, pv[0], "value", 0);
+      /* (an arm that chooses on the block has a call with it and one without, each of its own counts) */
+      int side[2] = { st, -1 };
+      if (nt_kind(nt, sv[0]) == NK_IfNode) {
+        int no_block = nt_ref(nt, sv[0], "subsequent");
+        side[0] = nt_ref(nt, sv[0], "statements");
+        side[1] = no_block >= 0 && nt_kind(nt, no_block) == NK_ElseNode ? nt_ref(nt, no_block, "statements") : -1;
       }
-      int before = body1;
-      for (int q = ncls - 1; q >= 0; q--) {
-        int l = 0, h = 0; const char *le = NULL, *he = NULL;
-        if (!builtin_class_arity_spec(cls[q], nm, &l, &h, &le, &he) || !he || (k >= l && k <= h)) continue;
-        char msg[128];
-        snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", k, k < l && le ? le : he);
-        int ae = ast_const_read(nt, "ArgumentError");
-        int rargs[2] = { ae, nt_new_frozen_str_like(nt, -1, msg) };
-        int cr = ast_const_read(nt, cls[q]);
-        int test = spl_call(nt, nt_clone_subtree(nt, recv), "is_a?", &cr, 1, -1);
-        nt_mark_builtin_call(nt, test);
-        body1 = disp_choose(nt, test, spl_kernel_raise(nt, spl_call(nt, -1, "raise", rargs, 2, -1)), body1);
-      }
-      if (body1 != before) nt_node_set_arr(nt, hold, "body", &body1, 1);
+      for (int q = 0; q < 2; q++) if (side[q] >= 0) spl_arm_arity_raise(c, side[q], recv, nm, cls, ncls, k);
       int sub = nt_ref(nt, arm, "subsequent");
       int es = sub >= 0 && nt_kind(nt, sub) == NK_ElseNode ? nt_ref(nt, sub, "statements") : -1;
       const int *ev = es >= 0 ? nt_arr(nt, es, "body", &sn) : NULL;
@@ -4063,28 +4068,40 @@ int desugar_builtin_splat_forward(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
-    if (!nm || recv < 0 || args < 0) continue;
-    /* a `**h` into Time's keyword constructors that a send's fold made
-       after the lowering ran (`Time.public_send(:new, *a, **h)`): split
-       first, the arms taken in the next round */
-    if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
-    if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
-    /* (one it left whole for the class a value may be, whose receiver is typed no class, takes the counts it had) */
-    if (nt_int(nt, id, "spl_class_wait", 0) && !g_infer_optimistic) {
-      TyKind wt = infer_type(c, recv);
-      if (wt != TY_UNKNOWN && wt != TY_CLASS) {
-        nt_node_set_int(nt, id, "spl_class_wait", 0);
+    if (!nm || args < 0) continue;
+    if (recv >= 0) {
+      /* a `**h` into Time's keyword constructors that a send's fold made
+         after the lowering ran (`Time.public_send(:new, *a, **h)`): split
+         first, the arms taken in the next round */
+      if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
+      if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
+      /* (one it left whole for the class a value may be, whose receiver is typed no class, takes the counts it had) */
+      if (nt_int(nt, id, "spl_class_wait", 0) && !g_infer_optimistic) {
+        TyKind wt = infer_type(c, recv);
+        if (wt != TY_UNKNOWN && wt != TY_CLASS) {
+          nt_node_set_int(nt, id, "spl_class_wait", 0);
+          expand_static_splat_args(c, id, id + 1);
+          changed = 1;
+          continue;
+        }
+      }
+    }
+    /* Recheck keyword misses once the class structure is known. During
+       optimistic rounds a concrete receiver can still widen to TY_POLY. */
+    int wait = (int)nt_int(nt, id, "spl_typed_wait", 0);
+    if (wait == SPL_WAIT_KEYWORDS && c->class_structure_done) {
+      if (recv < 0 || (!g_infer_optimistic ? infer_type(c, recv) != TY_UNKNOWN
+                                           : infer_type(c, recv) == TY_POLY)) {
+        nt_node_set_int(nt, id, "spl_typed_wait", 0);
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
         continue;
       }
-    }
-    /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
-       builtin that reaches no such method takes the builtin's counts) */
-    if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {
+    } else if ((wait == SPL_WAIT_BUILTIN || wait == SPL_WAIT_REST_OWNER || wait == SPL_WAIT_CONCRETE_BUILTIN) &&
+               !g_infer_optimistic && recv >= 0) {
       TyKind wt = infer_type(c, recv);
-      /* (2: left by splat_rest_owner_dispatch, which may have run ahead of the program's aliases) */
-      if (nt_int(nt, id, "spl_typed_wait", 0) == 2 && wt == TY_POLY && splat_name_aliased(c, nm)) {
+      /* splat_rest_owner_dispatch may have run ahead of the program's aliases. */
+      if (wait == SPL_WAIT_REST_OWNER && wt == TY_POLY && splat_name_aliased(c, nm)) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
         continue;
       }
@@ -4093,7 +4110,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
       /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
          splat's had no builtin arm) */
       int plain = wt == TY_RANGE || wt == TY_STR_RANGE || wt == TY_FLOAT_RANGE || wt == TY_ENUMERATOR || wt == TY_INT || wt == TY_FLOAT;
-      int any = nt_int(nt, id, "spl_typed_wait", 0) != 3;   /* (3: only for a receiver typed a builtin, splat_wait_typed) */
+      int any = wait != SPL_WAIT_CONCRETE_BUILTIN;
       if ((wt == TY_POLY && any) ||
           ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || plain || (ty_is_string(wt) && !affix)) &&
            !recv_may_reach_program_method(c, id, wt, nm))) {
@@ -4104,6 +4121,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
         continue;
       }
     }
+    if (recv < 0) continue;
     /* (the whole list past splat_dispatch_on_length's cap, for a method of the program's: a builtin takes no such list) */
     int over = (int)nt_int(nt, id, "spl_over", 0);   /* (the cap and 1) */
     if (over && !g_infer_optimistic) {
@@ -4386,6 +4404,12 @@ int desugar_builtin_splat_forward(Compiler *c) {
   return changed;
 }
 
+/* Does block argument blk hand a value that was converted already, a Proc, a Method or nil, though its type is boxed
+   (desugar_poly_symbol_block_arg, for a send's call in the send's slot)? */
+static int block_arg_converted(const NodeTable *nt, int blk) {
+  int src = dsend_block_source(nt, blk);
+  return (int)nt_int(nt, src >= 0 ? src : blk, "psb_done", 0);
+}
 /* `recv.index(v, &expr)` (rindex, find_index, and count, any?, all?, none?,
    one?): with a value the block is
    not used, so the emitters of the value form left `expr` out, and a
@@ -4444,6 +4468,7 @@ int desugar_index_value_block_pass(Compiler *c) {
     pre[npre++] = hwi_lwrite(nt, tn, ex, -1);
     int nblk = nt_new_node(nt, "BlockArgumentNode");
     nt_node_set_ref(nt, nblk, "expression", hwi_lread(nt, tn));
+    if (block_arg_converted(nt, blk)) nt_node_set_int(nt, nblk, "psb_done", 1);
     int call = nblk >= 0 ? spl_arm_on(nt, id, recv, &arg, 1, nblk) : -1;
     if (call < 0) break;
     /* An arm of a runtime-name send is found by its dyn_name and keeps the
@@ -4903,7 +4928,7 @@ int desugar_value_form_drop_block(Compiler *c) {
       NodeKind ek = nt_kind(nt, ex);
       if (nt_is_lvar_or_ivar_read_kind(ek)) {
         TyKind et = infer_type(c, ex);
-        if (et != TY_PROC && et != TY_NIL) continue;
+        if (et != TY_PROC && et != TY_NIL && !block_arg_converted(nt, blk)) continue;
       }
     } else if (nt_kind(nt, blk) != NK_BlockNode) continue;
     /* (a keyword hash is the value where the call plan counts it as one

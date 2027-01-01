@@ -38115,27 +38115,6 @@ static int fwd_super_bits_within(FwdCtx *fx, int def, const char *name, int none
 static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) { return fwd_super_bits_within(fx, def, name, 0); }
 /* ...or, where a module is mixed into a class with no such method too, nothing there */
 static int fwd_super_builtin_or_none(FwdCtx *fx, int def, const char *name) { return fwd_super_bits_within(fx, def, name, 1 << MX_NONE); }
-/* `Struct.new(...)`? */
-static int fwd_struct_new(const NodeTable *nt, int call) {
-  int r = call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "new") ? nt_ref(nt, call, "receiver") : -1;
-  return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), "Struct");
-}
-/* (a def that stands in a `Struct.new(:a) do ... end`, in a program whose modules define no initialize) */
-static int fwd_in_struct_block(const NodeTable *nt, int def) {
-  int in = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, x) {
-    int b = nt_ref(nt, x, "block"), body = b >= 0 && nt_kind(nt, b) == NK_BlockNode && fwd_struct_new(nt, x) ? nt_ref(nt, b, "body") : -1, n = 0;
-    const int *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    for (int i = 0; i < n && !in; i++) in = ss[i] == def;
-  }
-  if (!in) return 0;
-  NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (is_initialize_name(nt_str(nt, d, "name"))) {
-      int h = fwd_lex_parent(nt, d);
-      if (h >= 0 && nt_kind(nt, h) == NK_ModuleNode) return 0;
-    }
-  return 1;
-}
 /* Is recv the constant Array, Hash or String, of no class the program nests under the name? */
 static int fwd_new_of_collection(const NodeTable *nt, int recv) {
   static const char *const names[] = { "Array", "Hash", "String", NULL };
@@ -38144,24 +38123,6 @@ static int fwd_new_of_collection(const NodeTable *nt, int recv) {
   NT_FOREACH_KIND(nt, NK_ClassNode, k)
     if (class_def_name(nt, k) && sp_streq(class_def_name(nt, k), nm)) return 0;
   return 1;
-}
-/* Does a super in `initialize` at def reach the one of a builtin class whose instances hold a value, an exception's, a
-   Struct's or an Array's, which takes more than one count of arguments? */
-static int fwd_init_of_builtin(FwdCtx *fx, int def) {
-  const NodeTable *nt = fx->nt;
-  int cls = fwd_enclosing_class(nt, def), core = -1;
-  if (nt_ref(nt, def, "receiver") >= 0) return 0;
-  if (fwd_in_struct_block(nt, def)) return 1;
-  if (cls < 0 || !fwd_super_builtin_or_none(fx, def, "initialize")) return 0;
-  int k = elab_header_class(fx->c, cls, NULL, NULL);
-  for (int hop = 0; k >= 0 && hop < 64; hop++) {
-    int dn = hop ? fx->c->classes[k].def_node : cls;
-    if (dn >= 0 && fwd_struct_new(nt, nt_kind(nt, dn) == NK_ClassNode ? nt_ref(nt, dn, "superclass") : class_def_builder(nt, dn))) return 1;
-    int up = elab_class_super_now(fx->c, k, &core);
-    if (up < 0) return up == ELAB_SUP_CORE && core != CORE_OBJECT && core != CORE_BASIC_OBJECT;
-    k = up;
-  }
-  return 0;
 }
 /* The builtin class above the class the node cls defines, past the program's: a core slot, or -1 */
 static int fwd_class_core_root(FwdCtx *fx, int cls) {
@@ -38331,8 +38292,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         to_builtin = 1;
         sh = 1 | fwd_caller_channels(fx, dname, 6, 0) | (method_may_get_block(c, dname) ? 4 : 0);
       }
-      /* (an initialize, by what the calls of new pass) */
-      if (sh == -1 && is_super && nlead >= 0 && is_initialize_name(dname) && fwd_init_of_builtin(fx, def)) {
+      /* (an initialize whose super reaches no one shape: what the calls of new pass, which each target counts) */
+      if (sh == -1 && is_super && nlead >= 0 && is_initialize_name(dname)) {
         nt_node_set_int(nt, def, "fwd_builtin", 1);
         to_builtin = 1;
         sh = 1 | fwd_caller_channels(fx, "new", 6, 0);

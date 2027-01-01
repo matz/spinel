@@ -21361,6 +21361,15 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
     emit_root_new(b, "sp_PolyArray", ct, " ");
     for (int i = 0; i < n; i++) {
       int op = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+      if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {   /* (`**k` of an empty k passes nothing) */
+        int tk = ++g_tmp;
+        Buf kb; memset(&kb, 0, sizeof kb);
+        emit_boxed(c, av[i], &kb);
+        emit_root_rbval(b, tk, kb.p ? kb.p : "sp_box_nil()", " ");
+        buf_printf(b, "if (sp_poly_length(_t%d)) sp_PolyArray_push(_t%d, _t%d); ", tk, ct, tk);
+        free(kb.p);
+        continue;
+      }
       buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
       if (op >= 0) emit_splat_operand_array(c, op, b);
       else emit_boxed(c, av[i], b);
@@ -23102,7 +23111,7 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
 
 static void emit_super_object_init(Compiler *c, int id, Scope *s, int fwd, Buf *b) {
   /* A named rest or an explicit splat needs a runtime arity check. */
-  int rest = fwd && s->rest_idx >= 0 && s->pnames[s->rest_idx];
+  int rest = fwd && s->rest_idx >= 0 && s->pnames[s->rest_idx] && !zsuper_has_keywords(c, s);
   int gather = !rest && (fwd ? s->nparams > 0 : nt_ref(c->nt, id, "arguments") >= 0);
   if (rest) (void)emit_zsuper_gather(c, s, NULL);
   if (gather) {

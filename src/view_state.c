@@ -24,6 +24,7 @@ enum {
   VK_IO_BUILTIN = -23,
   VK_BOXED_TEMPS = -22,
   VK_RETYPE_FACE = -21,
+  VK_CONST_READ_HIDDEN = -20,
   VK_BINDING = -19,
   VK_NILNARROW = -18,
   VK_NIL_TESTED = -17,
@@ -835,7 +836,7 @@ int view_push_iteration(Compiler *c, int block, TyKind kind, int pair) {
 }
 
 static void view_close(int tok) {
-  if (view_stack[tok].kind == VK_PRE_RESULT) return;
+  if (view_stack[tok].kind == VK_PRE_RESULT || view_stack[tok].kind == VK_CONST_READ_HIDDEN) return;
   if (view_stack[tok].kind == VK_CALLBACK) {
     ViewCallback *cb = (ViewCallback *)view_stack[tok].pre;
     int counted = view_stack[tok].saved;
@@ -921,7 +922,8 @@ void view_unwind(ViewMark mark) {
 
 static int view_const_read_find(Compiler *c, int id, int slot) {
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_CONST_READ && view_stack[i].c == c && view_stack[i].id == id &&
+    if (view_stack[i].kind == VK_CONST_READ_HIDDEN && view_stack[i].id == id) return -1;
+    else if (view_stack[i].kind == VK_CONST_READ && view_stack[i].c == c && view_stack[i].id == id &&
         (view_stack[i].saved != 0) == slot) return view_stack[i].saved;
   return -1;
 }
@@ -938,3 +940,9 @@ int view_push_const_slot(Compiler *c, int id, int temp) {
 }
 
 int view_push_const_read(Compiler *c, int id) { return view_push_const_slot(c, id, 0); }
+
+int view_open_count(void) { return view_sp; }
+
+int view_const_read_at(int i) { return view_stack[i].kind == VK_CONST_READ ? view_stack[i].id : -1; }
+
+void view_hide_const_read(int id) { view_open_mark(VK_CONST_READ_HIDDEN, id, 0, NULL); }

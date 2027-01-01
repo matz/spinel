@@ -25266,13 +25266,26 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a class method called through a path that starts with a call (`own(x)::Inner.hi`): the plan binds the method
      by the class the path names, and the receiver is not emitted, so the call under it runs here */
   int root = call_recv_path_root_call(c, id);
-  /* (not where it ran already: for the writer's call of an assignment (emit_setter_assign_value), or for a receiver
-     held in a temp, as the nil test of `&.` holds it) */
-  if (root >= 0 && (g_arm.effect_id == id || sn_guard_pending(c, id) ||
-                    view_value_slot(c, nt_ref(c->nt, id, "receiver")) >= 0)) root = -1;
-  if (root >= 0) { buf_puts(b, "("); emit_path_root_effect(c, root, b); buf_puts(b, ", "); }
-  emit_call_unwrapped(c, id, b);
-  if (root >= 0) buf_puts(b, ")");
+  /* (not where it ran already: for the writer's call of an assignment (emit_setter_assign_value), with the reads of a
+     longer path (const_recv_hold), or for a receiver held in a temp) */
+  int path = nt_ref(c->nt, id, "receiver");
+  if (root >= 0 && (g_arm.effect_id == id || sn_guard_pending(c, id) || view_const_read_done(c, path) ||
+                    view_value_slot(c, path) >= 0)) root = -1;
+  if (root < 0) emit_call_unwrapped(c, id, b);
+  else {
+    /* what the call hoists (arguments held in order) stays behind the root */
+    Buf pre = {0}, body = {0};
+    CgPre saved = cg_pre_enter(&pre, 0);
+    int ran = view_push_const_read(c, path);
+    emit_call_unwrapped(c, id, &body);
+    view_pop(c, ran);
+    cg_pre_leave(saved);
+    buf_puts(b, pre.len ? "({ " : "(");
+    emit_path_root_effect(c, root, b);
+    if (pre.len) buf_printf(b, "; %s%s; })", pre.p, body.p ? body.p : "");
+    else buf_printf(b, ", %s)", body.p ? body.p : "");
+    free(pre.p); free(body.p);
+  }
   if (env_args >= 0) view_unbind(env_args);
 }
 

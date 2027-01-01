@@ -4374,7 +4374,8 @@ static int emit_const_path_value(Compiler *c, int id, Buf *b, Buf *checks, const
   }
   if (nm) {
     int cpidx = const_node_class_index(c, id);
-    int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
+    int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode &&
+               !view_const_read_done(c, id);
     if (cpidx >= 0) {
       if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
       emit_const_read_open(c, id, NULL, b);

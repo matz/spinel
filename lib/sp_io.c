@@ -288,10 +288,12 @@ int sp_io_make_pipe(int fds[2]) {
 #endif
 }
 
-/* A descriptor the runtime opens for itself, moved to sp_fd_floor or above when
-   that is set, so that the program keeps the low numbers. Fluxpinel's host
-   build sets it: its trap thread starts with the program. */
-int sp_fd_floor;
+/* A descriptor the runtime opens for itself, moved to sp_fd_floor or above, so
+   that the program keeps the low numbers: a worker opens its own at its first
+   wait, and one on a number the program had just closed made IO.for_fd of that
+   number raise ArgumentError (Errno::EBADF in CRuby). It keeps its number where
+   the descriptor limit is lower. */
+int sp_fd_floor = 100;
 int sp_fd_up(int fd) {
 #ifdef F_DUPFD_CLOEXEC
   int up = sp_fd_floor && fd >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, sp_fd_floor) : -1;
@@ -9019,6 +9021,44 @@ sp_bool sp_File_binmode_p(sp_File *f) {
   SP_IO_OPEN(f);
   if (f->bin_flag || f->is_sock) return 1;
   return f->mode && strchr(f->mode, 'b') != NULL;
+}
+/* Stop at the first mismatching byte so a pipe need not supply a full mark.
+   Put back the bytes of an incomplete or unsupported mark in reverse order. */
+sp_RbVal sp_File_set_encoding_by_bom(sp_File *f) {
+  SP_GC_ROOT(f);
+  if (!sp_File_binmode_p(f)) sp_raise_cls("ArgumentError", "ASCII incompatible encoding needs binmode");
+  if (f->ext_enc && f->ext_enc != 2)
+    sp_raise_cls("ArgumentError", f->ext_enc == 3 ? "encoding is set to US-ASCII already" : "encoding is set to UTF-8 already");
+  if (!sp_io_mode_allows(f, 0)) return sp_box_nil();
+  sp_io_check_readable(f);
+  if (!sp_io_wait_readable(f)) return sp_box_nil();
+  int first = sp_io_getc(f);
+  const char *tail;
+  int len;
+  switch (first) {
+    case EOF: return sp_box_nil();
+    case 0xef: tail = "\xbb\xbf"; len = 2; break;
+    case 0xfe: tail = "\xff"; len = 1; break;
+    case 0xff: tail = "\xfe"; len = 1; break;
+    case 0: tail = "\0\xfe\xff"; len = 3; break;
+    default: sp_io_ungetc(f, first); return sp_box_nil();
+  }
+  int n = 0;
+  while (n < len && sp_io_wait_readable(f)) {
+    int b = sp_io_getc(f);
+    if (b == EOF) break;
+    if (b != (unsigned char)tail[n]) { sp_io_ungetc(f, b); break; }
+    n++;
+  }
+  if (n == len && first == 0xef) {
+    f->ext_enc = 1;
+    return sp_File_external_encoding(f);
+  }
+  int wide = n == len;
+  while (n) sp_io_ungetc(f, (unsigned char)tail[--n]);
+  sp_io_ungetc(f, first);
+  if (wide) sp_raise_cls("NotImplementedError", "IO#set_encoding_by_bom: UTF-16 and UTF-32 are unsupported");
+  return sp_box_nil();
 }
 /* binmode makes the external encoding ASCII-8BIT again, whatever an earlier
    #set_encoding chose */

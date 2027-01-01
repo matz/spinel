@@ -2646,7 +2646,7 @@ static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
 /* cls's history (LR_MAIN: main's, Object's), NULL for a class the record
    does not hold (one registration made after the walk) */
 LrClass *lr_class(LoadRecord *r, int cls) {
-  return cls >= LR_MAIN && cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
+  return cls >= LR_MAIN && cls + 1 < r->ncls && !r->cls[cls + 1].unrecorded ? &r->cls[cls + 1] : NULL;
 }
 
 /* Body node's entry among the bodies in a value (LoadRecord.nb), made when make; NULL for none */
@@ -39619,6 +39619,30 @@ int elab_name_stays(Compiler *c, const char *name) {
   }
   return 1;
 }
+/* May a builtin module run hook nm (`included`) of the program's when it is mixed in: one of Module, Object or Kernel?
+   A `def self.included` is its own module's alone. */
+static int lr_core_module_hook(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!lr_named(c, nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), nm) && nt_kind(nt, nt_ref(nt, d, "receiver")) != NK_SelfNode) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (sp_streq(nt_str(nt, y, "value"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (sp_streq(nt_str(nt, y, "content"), nm)) return 1;
+  return 0;
+}
+/* Is node a mixin of builtin modules the program leaves alone (`include Comparable`), which runs no code of the
+   program's? It is opaque for the names of its modules' methods, which a search asks for by name
+   (lr_opaque_node_defines). */
+static int lr_core_mixin_runs_nothing(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *nm = node >= 0 && nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  int ac = 0;
+  if (!nm || !is_mixin_call(nm) || nt_ref(nt, node, "block") >= 0 || lr_mixin_may_take_another(c) ||
+      lr_core_module_hook(c, sp_streq(nm, "include") ? "included" : sp_streq(nm, "extend") ? "extended" : "prepended")) return 0;
+  const int *av = nt_call_args(nt, node, &ac);
+  for (int i = 0; i < ac; i++) if (!lr_unreopened_builtin_mixin_ref(c, av[i])) return 0;
+  return ac > 0;
+}
 /* ...leaving out a class-body macro call the walk ran and left as written,
    whose run wrote the class's instance variables alone (ct_state_note marks
    it ct_state_only): the record keeps it as code it does not follow, and
@@ -39630,6 +39654,7 @@ int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, const char *
   if (writes) *writes = 0;
   for (int i = 0; h && i < h->n; i++) {
     if (h->v[i].node >= 0 && nt_int(c->nt, h->v[i].node, "ct_state_only", 0)) continue;
+    if (lr_core_mixin_runs_nothing(c, h->v[i].node)) continue;
     /* ...and, asked with `writes`, code that writes instance variables or
        class variables and no more (LR_OPAQUE_WRITES): the run then takes
        none of self's instance variables for known (*writes), so what it
@@ -39920,6 +39945,29 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {
   const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
   *n = k ? k->nmix : 0;
   return k ? k->mix : NULL;
+}
+/* A history for singleton class cls, which register_singleton_defs made after the record: empty, for a link that holds
+   only what the record is then told of. Every other class made since stays not held (lr_class answers NULL), as one
+   with a `def o.x` of its own, which the record cannot tell, must. */
+void elab_hold_singleton(Compiler *c, int cls) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return;
+  int old = r->ncls;
+  lr_fit_classes(r, c);
+  for (int i = old; i < r->ncls; i++) r->cls[i].unrecorded = 1;
+  if (cls >= 0 && cls + 1 < r->ncls) r->cls[cls + 1].unrecorded = 0;
+}
+/* `o.extend(M)`: M joins the singleton class register_singleton_defs made for o. Recorded as that class's include,
+   so M's defs there are versions of it and read the cells M's visibility words write. */
+void elab_note_singleton_extend(Compiler *c, int cls, int mod, int node, int arg) {
+  elab_hold_singleton(c, cls);
+  LoadRecord *r = c->lrec;
+  LrClass *k = r && r->recorded ? lr_class(r, cls) : NULL;
+  if (!k) return;
+  k->mix = lr_grow(k->mix, &k->cmix, k->nmix, sizeof *k->mix);
+  k->mix[k->nmix++] = (LrMixin){ node, LR_INCLUDE, mod, arg, .applied = 1, .open = -1 };
+  r->hgen++;
+  lr_chain_invalidate(r, cls, 0);
 }
 /* See analyze.h. */
 int elab_class_mixin_repeats(Compiler *c, int cls, int i) {

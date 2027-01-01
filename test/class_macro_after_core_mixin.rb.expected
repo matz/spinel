@@ -1,0 +1,14 @@
+true
+false
+true
+false
+1
+4
+[:size, ["aa", "b", "ccc"]]
+[:to_s, [1, 2, 3]]
+["one", "two"]
+[:one, :two]
+true
+true
+[:low?]
+[:x_marked]

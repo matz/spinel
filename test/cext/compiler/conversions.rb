@@ -53,6 +53,9 @@ a = [1, "two", 3, "two"]
 p CextConv.delete_from(a, "two")
 p a
 p CextConv.delete_from(a, "none")
+p CextConv.delete_from(a, "missing") { |item| "absent: #{item}" }
+p CextConv.delete_from([nil, 1], nil) { raise "removed nil" }
+p CextConv.delete_from([1, 2], 2.0) { raise "removed integer" }
 p CextConv.sym_name(:hello)
 p CextConv.plus("foo", "bar")
 p CextConv.plus("x".b, "y").encoding

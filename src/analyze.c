@@ -16717,7 +16717,12 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
     ewi_obj = ty_is_object(ot) && comp_enum_reaches(c, ty_object_class(ot)) &&
               !call_answers(c, er, ty_object_class(ot), "each_with_index", 0, NULL);
   }
-  if (!wo_poly && !wo_enum && !ewi_obj && demr_recv_ty(c, rty) != TY_ENUMERATOR) return 0;
+  /* a Range's `r.filter_map.each { }`, `r.partition.each { }`: the blockless walk has no type of its own there */
+  int rng = wrn && nt_ref(nt, er, "arguments") < 0 && poly_blockless_walk_enum_name(wrn) &&
+            infer_type(c, nt_ref(nt, er, "receiver")) == TY_RANGE && an_reopen_owner(c, er, CORE_RANGE) < 0 &&
+            !an_enum_reopen_serves(c, er, TY_RANGE, wrn) &&
+            comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, "each") < 0;   /* (an Enumerator#each of the program's) */
+  if (!wo_poly && !wo_enum && !ewi_obj && !rng && demr_recv_ty(c, rty) != TY_ENUMERATOR) return 0;
   const char *ern = wrn;
   if (!ern || sp_streq(ern, "lazy") || sp_streq(ern, "+")) return 0;   /* (nor does Enumerator#+ run a block) */
   /* (Enumerator.product answers nil with a block, and its product's each the product) */

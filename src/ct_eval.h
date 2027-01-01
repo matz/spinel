@@ -160,6 +160,8 @@ typedef struct {
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);
+  int (*self_reader)(void *host, const char *meth);   /* is meth, called on self, a reader attr_reader made? */
+  char store_iv[128];   /* the variable such a reader answers (ct_store_only) */
   /* what a super in macro `def`, a method of self's, reaches: a def of the program's, Module's own method of the
      name (CT_SUPER_CORE), or -1 where that is not known */
   int (*self_super)(void *host, int def);

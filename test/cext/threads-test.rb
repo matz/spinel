@@ -50,6 +50,15 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
   forked = [1, 2, 4].flat_map do |workers|
     [{}, {'SPINEL_GC_STRESS' => '1'}].map { |env| run(fork_exe, env: env.merge('SPINEL_WORKERS' => workers.to_s)) }
   end
+  source = File.join(tmp, 'closed.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/closed.rb'), source)
+  closed_exe = File.join(tmp, 'closed')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', closed_exe)
+  # No CRuby run: a poll on Linux does not end when its descriptor is closed.
+  [1, 2, 4].each do |workers|
+    actual = run(closed_exe, env: {'SPINEL_WORKERS' => workers.to_s})
+    raise "unexpected closed output: #{actual}" unless actual == "close true\nclose_fd true\n"
+  end
   source = File.join(tmp, 'schednames.rb')
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/schednames.rb'), source)
   names_exe = File.join(tmp, 'schednames')

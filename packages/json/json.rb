@@ -568,9 +568,8 @@ module JSON
       new
     end
 
-    attr_accessor :indent, :space, :space_before, :object_nl, :array_nl, :as_json,
-                  :max_nesting, :script_safe, :strict, :depth
-    attr_reader :buffer_initial_length
+    attr_reader :indent, :space, :space_before, :object_nl, :array_nl, :as_json,
+                :max_nesting, :script_safe, :strict, :depth, :buffer_initial_length
 
     def initialize(opts = nil)
       @indent = ""
@@ -590,8 +589,62 @@ module JSON
       configure(opts) if opts
     end
 
+    def indent=(v)
+      @indent = __layout(v)
+      nil
+    end
+
+    def space=(v)
+      @space = __layout(v)
+      nil
+    end
+
+    def space_before=(v)
+      @space_before = __layout(v)
+      nil
+    end
+
+    def object_nl=(v)
+      @object_nl = __layout(v)
+      nil
+    end
+
+    def array_nl=(v)
+      @array_nl = __layout(v)
+      nil
+    end
+
+    def as_json=(v)
+      if v.is_a?(Proc)
+        @as_json = v
+      elsif !v.nil? && !false.equal?(v) && !true.equal?(v) && v.respond_to?(:to_proc)
+        p = v.to_proc
+        raise TypeError, "can't convert #{v.class} to Proc (#{v.class}#to_proc gives #{p.class})" unless p.is_a?(Proc)
+        @as_json = p
+      else
+        what = v.nil? ? "nil" : (false.equal?(v) ? "false" : (true.equal?(v) ? "true" : v.class.to_s))
+        raise TypeError, "no implicit conversion of #{what} into Proc"
+      end
+      nil
+    end
+
+    def max_nesting=(depth)
+      @max_nesting = __long(depth)
+      nil
+    end
+
+    def depth=(depth)
+      @depth = __long(depth)
+      nil
+    end
+
     def buffer_initial_length=(length)
+      unless length.is_a?(Integer)
+        what = length.nil? ? "nil" : (true.equal?(length) ? "true" : (false.equal?(length) ? "false" : length.class.to_s))
+        raise TypeError, "wrong argument type #{what} (expected Integer)"
+      end
       @buffer_initial_length = length if length > 0
+      nil
     end
 
     def allow_nan? = @allow_nan
@@ -602,17 +655,30 @@ module JSON
     def check_circular? = @max_nesting != 0
     def allow_duplicate_key? = @allow_duplicate_key # :nodoc:
 
+    def script_safe=(v)
+      @script_safe = v ? true : false
+      nil
+    end
+
     def escape_slash = @script_safe
     def escape_slash=(v)
       @script_safe = v ? true : false
+      nil
+    end
+
+    def strict=(v)
+      @strict = v ? true : false
+      nil
     end
 
     def allow_nan=(v)
       @allow_nan = v ? true : false
+      nil
     end
 
     def ascii_only=(v)
       @ascii_only = v ? true : false
+      nil
     end
 
     def configure(opts)
@@ -761,8 +827,22 @@ module JSON
 
     def __layout(v)
       return "" if v.nil? || v == false
-      raise TypeError, "wrong argument type #{v.class} (expected String)" unless v.is_a?(String)
+      unless v.is_a?(String)
+        raise TypeError, "wrong argument type #{true.equal?(v) ? "true" : v.class} (expected String)"
+      end
       v
+    end
+
+    # A nesting count: nil and false are 0, anything else converts to an Integer.
+    def __long(v)
+      return 0 unless v
+      return v if v.is_a?(Integer)
+      unless v.respond_to?(:to_int)
+        raise TypeError, "no implicit conversion of #{true.equal?(v) ? "true" : v.class} into Integer"
+      end
+      n = v.to_int
+      raise TypeError, "can't convert #{v.class} to Integer (#{v.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      n
     end
 
     def __esc

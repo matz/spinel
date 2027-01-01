@@ -108,15 +108,7 @@ static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   return m.n;
 }
 
-/* The parameters node of method mi: its def's, or a define_method's
-   block's (inside its BlockParametersNode); -1 for none */
-int scope_params_node(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-  if (dn >= 0 && nt_kind(nt, dn) == NK_CallNode) dn = nt_ref(nt, dn, "block");
-  int pn = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
-  return pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode ? nt_ref(nt, pn, "parameters") : pn;
-}
+/* scope_params_node is defined in param_layout.c. */
 
 /* The entries of a list as sp_BoundMethod.params carries it, "kind[:name]"
    separated by spaces (builtin_method_params), onto v */
@@ -4643,6 +4635,12 @@ int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap) {
   return na;
 }
 static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
+  if (sg_held_scope(c, mi)) {
+    c->sg_held = mi + 1;
+    buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));
+    c->sg_held = 0;
+    return;
+  }
   int arms[16], preds[16];
   int na = cond_capture_arms(c, mi, arms, preds, 16);
   if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
@@ -5994,10 +5992,16 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   size_t start = b->len;
   int tr = ++g_tmp, ok = 1, th = -1;
   char obj[64];
+  /* (an accessor a def has replaced on the object is not what the name captures: the switch takes its default, the
+     method under it) */
+  int hb = -1, hk = -1;
+  for (int i = 0; i < nf && hk < 0; i++)
+    if (sg_held_scope(c, fm[i])) { hb = sg_repl_bit(c, c->scopes[fm[i]].name); hk = fc[i]; }
   buf_printf(b, "({ sp_BoundMethod *_t%d; ", tr);
   if (on_self) {
     snprintf(obj, sizeof obj, "%s", g_cg.self.self);
     buf_puts(b, "switch (");
+    if (hk >= 0) buf_printf(b, "(((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", c->classes[hk].c_name, obj, 1u << hb);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, ") { ");
   }
@@ -6007,7 +6011,9 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     snprintf(obj, sizeof obj, "_t%d", th);
     buf_printf(b, "__auto_type %s = (", obj);
     emit_expr(c, recv, b);
-    buf_printf(b, "); switch (%s ? (int)", obj);
+    buf_puts(b, "); switch (");
+    if (hk >= 0) buf_printf(b, "%s && (((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", obj, c->classes[hk].c_name, obj, 1u << hb);
+    buf_printf(b, "%s ? (int)", obj);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, " : -1) { ");
   }
@@ -6947,9 +6953,9 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 /* See codegen_internal.h. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b) {
   int nl = cplan_send_split_owners(c, recv, name, NULL, 0), n = 0;
-  const char **owners = nl ? sp_xmalloc(sizeof *owners * (size_t)nl) : NULL;
-  if (nl && !owners) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  if (nl) cplan_send_split_owners(c, recv, name, owners, nl);
+  if (!nl) return 0;
+  const char **owners = sp_xmalloc(sizeof *owners * (size_t)nl);
+  cplan_send_split_owners(c, recv, name, owners, nl);
   /* No class of the program is on the list: a program object is none of
      them and passes no test. No class whose boxed value carries a tag of its
      own (an Integer, a String) is: a value of a tag is none of them. Either
@@ -6969,7 +6975,7 @@ int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int n
   for (int i = 0; i < nl; i++) {
     int s = builtin_core_class_slot(owners[i]), bid = builtin_class_id(owners[i]);
     if (no_class_values && (s == CORE_MODULE || s == CORE_CLASS)) continue;
-    if (b && !n) {
+    if (!n) {
       ti = ++g_tmp; ts = ++g_tmp;
       if (!ntag || !nprog) buf_puts(b, "(");
       if (!ntag) buf_printf(b, "_t%d.tag == SP_TAG_OBJ && ", tv);
@@ -6977,13 +6983,13 @@ int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int n
       else if (!nprog) buf_printf(b, "!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) && ", tv, tv);
       buf_printf(b, "({ int _t%d; const char *_t%d = sp_poly_class_name_id(_t%d, &_t%d); (void)_t%d; (0", ti, ts, tv, ti, ts);
     }
-    if (b && bid) buf_printf(b, " || _t%d == %d", ti, bid);
-    else if (b) buf_printf(&names, "%s\"%s\"", names.p ? ", " : "", owners[i]);
+    if (bid) buf_printf(b, " || _t%d == %d", ti, bid);
+    else buf_printf(&names, "%s\"%s\"", names.p ? ", " : "", owners[i]);
     n++;
   }
   free(owners);
-  if (b && names.p) buf_printf(b, " || sp_str_in_list(_t%d, (const char *const[]){%s, NULL})", ts, names.p);
-  if (b && n) buf_puts(b, !ntag || !nprog ? "); }))" : "); })");
+  if (names.p) buf_printf(b, " || sp_str_in_list(_t%d, (const char *const[]){%s, NULL})", ts, names.p);
+  if (n) buf_puts(b, !ntag || !nprog ? "); }))" : "); })");
   free(names.p);
   return n;
 }

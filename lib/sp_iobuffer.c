@@ -385,7 +385,13 @@ void sp_IOBuffer_fin(void *p) {
   iob_release((sp_IOBuffer *)p);
 }
 
+/* the copy of a boxed buffer (sp_poly_copy) */
+static void *iob_copy_boxed(void *object) {
+  return ((sp_gc_hdr *)object - 1)->finalize == sp_IOBuffer_fin ? sp_IOBuffer_dup_m((sp_IOBuffer *)object) : NULL;
+}
+
 static sp_IOBuffer *iob_alloc_obj(sp_int cls_id) {
+  SP_ATOMIC_STORE(&sp_native_copy_fn, iob_copy_boxed, __ATOMIC_RELAXED);
   sp_IOBuffer *b = (sp_IOBuffer *)sp_gc_alloc(sizeof(sp_IOBuffer), sp_IOBuffer_fin, iob_scan);
   memset(b, 0, sizeof *b);
   b->cls_id = cls_id;
@@ -1314,7 +1320,7 @@ sp_int sp_IOBuffer_read_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int of
      first, or a raw read would step over it */
   if (f->own_buf) {   /* the handle reads into its own buffer: what it holds, or one fill */
     for (;;) {
-      if (!sp_io_pending(f) && !sp_io_rbuf_fill(f)) return 0;
+      if (!sp_io_pending(f) && !sp_io_rbuf_fill_upto(f, (size_t)length)) return 0;
       at = iob_io_span(b, &length, offset, 1);   /* the fill can park and raise, as below */
       size_t pend = sp_io_pending(f), want = (size_t)length < pend ? (size_t)length : pend;
       size_t got = sp_io_rbuf_take(f, at, want);

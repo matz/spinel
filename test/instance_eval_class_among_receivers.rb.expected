@@ -1,0 +1,10 @@
+1
+2
+[NameError, "undefined local variable or method 'tone"]
+[NameError, "undefined local variable or method 'tone"]
+[NameError, "undefined local variable or method 'tone"]
+1
+5
+[NameError, "undefined local variable or method 'hue'"]
+1
+[NoMethodError, "undefined method 'tone' for an instance "]

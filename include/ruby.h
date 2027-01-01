@@ -182,6 +182,8 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
 #define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
+VALUE rb_to_int(VALUE);
+VALUE rb_check_to_int(VALUE);
 int rb_num2int(VALUE);
 VALUE rb_Integer(VALUE);
 #define HAVE_LONG_LONG 1
@@ -343,8 +345,10 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define ALLOC(type) ((type *)ruby_xmalloc(sizeof(type)))
 #define ZALLOC_N(type,n) ((type *)ruby_xcalloc((size_t)(n),sizeof(type)))
 #define ZALLOC(type) ZALLOC_N(type,1)
-#define MEMCPY(to, from, type, n) memcpy((to), (from), sizeof(type) * (size_t)(n))
-#define MEMMOVE(to, from, type, n) memmove((to), (from), sizeof(type) * (size_t)(n))
+#define MEMZERO(p, type, n) memset((p), 0, sp_cext_memsize(sizeof(type), (n)))
+#define MEMCMP(a, b, type, n) memcmp((a), (b), sp_cext_memsize(sizeof(type), (n)))
+#define MEMCPY(to, from, type, n) memcpy((to), (from), sp_cext_memsize(sizeof(type), (n)))
+#define MEMMOVE(to, from, type, n) memmove((to), (from), sp_cext_memsize(sizeof(type), (n)))
 #define REALLOC_N(var,type,n) ((var)=(type *)ruby_xrealloc2((void *)(var),(size_t)(n),sizeof(type)))
 #define RB_ALLOC_N ALLOC_N
 #define RB_ALLOC ALLOC
@@ -406,12 +410,28 @@ VALUE rb_class_path(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
+VALUE rb_external_str_new(const char *, long);
+VALUE rb_external_str_new_cstr(const char *);
+VALUE rb_locale_str_new(const char *, long);
+VALUE rb_locale_str_new_cstr(const char *);
+VALUE rb_filesystem_str_new(const char *, long);
+VALUE rb_filesystem_str_new_cstr(const char *);
+VALUE rb_usascii_str_new(const char *, long);
+VALUE rb_usascii_str_new_cstr(const char *);
+#define rb_usascii_str_new2 rb_usascii_str_new_cstr
+#define rb_usascii_str_new_static rb_usascii_str_new
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);
+VALUE rb_str_format(int, const VALUE *, VALUE);
 VALUE rb_sprintf(const char *, ...);
+VALUE rb_vsprintf(const char *, va_list);
+VALUE rb_str_catf(VALUE, const char *, ...);
+VALUE rb_str_vcatf(VALUE, const char *, va_list);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
+VALUE rb_obj_dup(VALUE);
+VALUE rb_obj_clone(VALUE);
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_init_copy(VALUE, VALUE);
 #define RB_OBJ_INIT_COPY(obj, orig) ((obj) != (orig) && (rb_obj_init_copy((obj), (orig)), 1))
@@ -472,6 +492,12 @@ typedef struct rb_data_type_struct {
 #define RUBY_TYPED_NEVER_FREE RUBY_NEVER_FREE
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
+
+VALUE rb_data_object_wrap(VALUE, void *, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
+VALUE rb_data_object_zalloc(VALUE, size_t, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
+#define Data_Wrap_Struct(k,m,f,p) rb_data_object_wrap((k),(p),(RUBY_DATA_FUNC)(m),(RUBY_DATA_FUNC)(f))
+#define Data_Make_Struct(k,T,m,f,p) ({ VALUE _v=rb_data_object_zalloc((k),sizeof(T),(RUBY_DATA_FUNC)(m),(RUBY_DATA_FUNC)(f)); (p)=(T *)DATA_PTR(_v); _v; })
+#define Data_Get_Struct(v,T,p) ((p)=(T *)DATA_PTR(v))
 
 VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
 void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
@@ -574,12 +600,14 @@ VALUE rb_id2str(ID);
 VALUE rb_sym2str(VALUE);
 VALUE rb_sym_to_s(VALUE);
 int rb_proc_arity(VALUE);
+ID rb_frame_this_func(void);
 int rb_block_given_p(void);
 void rb_need_block(void);
 VALUE rb_block_proc(void);
 /* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_alloc(VALUE, VALUE);
 VALUE rb_struct_new(VALUE, ...);
 #define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
@@ -592,6 +620,10 @@ VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc(void);
+struct timeval;
+int rb_wait_for_single_fd(int, int, struct timeval *);
+int rb_thread_wait_fd(int);
+int rb_thread_fd_writable(int);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);
@@ -601,6 +633,8 @@ VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
 void rb_hash_bulk_insert(long, const VALUE *, VALUE);
+typedef VALUE rb_hash_update_func(VALUE, VALUE, VALUE);
+VALUE rb_hash_update_by(VALUE, VALUE, rb_hash_update_func *);
 VALUE rb_ary_new_capa(long);
 #define rb_ary_new2 rb_ary_new_capa
 VALUE rb_ary_new_from_args(long, ...);
@@ -640,6 +674,9 @@ VALUE rb_ary_pop(VALUE);
 VALUE rb_ary_shift(VALUE ary);
 VALUE rb_ary_unshift(VALUE ary, VALUE item);
 VALUE rb_ary_clear(VALUE ary);
+VALUE rb_ary_reverse(VALUE);
+VALUE rb_ary_sort(VALUE);
+VALUE rb_ary_sort_bang(VALUE);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);
@@ -662,6 +699,21 @@ extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 extern VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_STANDARD_ERRORS(X) \
+    X(rb_eIndexError, "IndexError") \
+    X(rb_eKeyError, "KeyError") \
+    X(rb_eIOError, "IOError") \
+    X(rb_eNoMethodError, "NoMethodError") \
+    X(rb_eZeroDivError, "ZeroDivisionError") \
+    X(rb_eFloatDomainError, "FloatDomainError") \
+    X(rb_eThreadError, "ThreadError") \
+    X(rb_eEncodingError, "EncodingError") \
+    X(rb_eStopIteration, "StopIteration") \
+    X(rb_eRegexpError, "RegexpError") \
+    X(rb_eLocalJumpError, "LocalJumpError")
+#define SP_CEXT_DECLARE_ERROR(var, name) extern VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DECLARE_ERROR)
+#undef SP_CEXT_DECLARE_ERROR
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
 VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);
@@ -715,6 +767,11 @@ static inline int rb_long2int(long number) {
     if (number < INT_MIN) rb_raise(rb_eRangeError, "integer %ld too small to convert to 'int'", number);
     return (int)number;
 }
+static inline size_t sp_cext_memsize(size_t size, size_t count) {
+    if (size && count > SIZE_MAX / size)
+        rb_raise(rb_eArgError, "malloc: possible integer overflow (%zu*%zu)", size, count);
+    return size * count;
+}
 
 /* APIs requiring CRuby's layout or VM are deliberately diagnosed at the
  * call site. No dummy layout or unresolved linker symbol is supplied. */
@@ -730,6 +787,7 @@ void *sp_cext_no_layout(VALUE) SP_CEXT_REFUSED("CRuby object layout is not provi
 #if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
 #include "ruby/spinel_record.h"
 #else
+VALUE rb_eval_string_protect(const char *, int *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
 VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
 #endif
 /* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */

@@ -11,6 +11,8 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <inttypes.h>
+#include <math.h>
 
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
@@ -18,6 +20,9 @@ const char *sp_exc_cur_cls(void);
 const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *, const char *, void *);
+#ifndef SP_TLS_GROUP
+extern SP_TLS void *sp_inflight_cause;
+#endif
 int sp_cext_handled_push(void *);
 void sp_cext_handled_restore(int);
 void sp_cext_resume_unwind(void);
@@ -29,6 +34,9 @@ VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_DEFINE_ERROR(var, name) VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DEFINE_ERROR)
+#undef SP_CEXT_DEFINE_ERROR
 #define errinfo sp_cext_errinfo
 static int initialized;
 void (*sp_cext_warn_fn)(const char *) = NULL;
@@ -41,6 +49,9 @@ static VALUE named_class(const char *name) {
 void sp_cext_exceptions_init(void) {
     if (initialized) return;
     initialized = 1;
+#define SP_CEXT_INIT_ERROR(var, name) var = named_class(&("\xff" name)[1]);
+    SP_CEXT_STANDARD_ERRORS(SP_CEXT_INIT_ERROR)
+#undef SP_CEXT_INIT_ERROR
     rb_eException = named_class(&("\xff" "Exception")[1]);
     rb_eStandardError = named_class(&("\xff" "StandardError")[1]);
     rb_eRuntimeError = named_class(&("\xff" "RuntimeError")[1]);
@@ -55,6 +66,7 @@ void sp_cext_exceptions_init(void) {
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
     rb_eFrozenError = named_class(&("\xff" "FrozenError")[1]);
 }
+VALUE sp_cext_no_method_error(void) { return named_class(&("\xff" "NoMethodError")[1]); }
 static const char *class_name(VALUE klass) {
     sp_RbVal v = sp_cext_rbval(klass);
     if (v.tag == SP_TAG_CLASS) {
@@ -126,19 +138,104 @@ static void append(char **out, size_t *length, size_t *capacity, const char *tex
     }
     memcpy(*out + *length, text, n); *length += n; (*out)[*length] = 0;
 }
-static const char *format(const char *fmt, va_list args, size_t *bytes) {
+/* The encoding of a formatted String so far, the length it had before, whether
+ * its text is ASCII up to `seen`, and CRuby's 7-bit mark: set where two encodings
+ * are compared and the text is ASCII, and not taken back by what is added later. */
+typedef struct { int mode, ascii, marked; size_t before, seen; } FormatEncoding;
+static int ascii_bytes(const char *text, size_t n) {
+    for (size_t i = 0; i < n; i++) if ((unsigned char)text[i] > 127) return 0;
+    return 1;
+}
+extern const char *sp_str_encode(const char *, int, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal);
+/* As CRuby adds a VALUE: text that is not ASCII sets the encoding of ASCII text
+ * before it; after text that is not, it is converted with replacement characters */
+static const char *encoded_value(FormatEncoding *enc, const char *out, size_t length, const char *text, int mode) {
+    if (mode == enc->mode || !sp_str_byte_len(text)) return text;
+    int plain = sp_str_ascii_only(text);
+    if (enc->before + length) {
+        if (enc->ascii) enc->ascii = ascii_bytes(out + enc->seen, length - enc->seen);
+        enc->seen = length;
+        if (enc->ascii) enc->marked = 1;
+        if (plain) return text;
+        if (enc->marked) { enc->mode = mode; return text; }
+    }
+    else {
+        if (!plain) enc->mode = mode;
+        return text;
+    }
+    if (enc->mode == SP_STR_BINARY) return text;
+    sp_RbVal to = {SP_TAG_ENCODING, 0, {.s = enc->mode == SP_STR_UTF8 ? "UTF-8" : "US-ASCII"}};
+    sp_RbVal replace = sp_cext_rbval(ID2SYM(rb_intern("replace"))), none = sp_cext_rbval(Qnil);
+    return sp_str_encode(text, 1, to, none, replace, replace, none);
+}
+extern int sp_snprintf_ruby_float(char *, size_t, const char *, sp_float);
+extern const char *sp_str_quote_unprintable(const char *, size_t, int);
+/* One directive's flags, width and precision (-1 for none). */
+typedef struct { int left, zero, plus, space, alt; long width, prec; } FormatField;
+static void append_fill(char **out, size_t *length, size_t *capacity, char ch, size_t n) {
+    char fill[128];
+    memset(fill, ch, sizeof fill);
+    for (size_t part; n; n -= part) {
+        part = n < sizeof fill ? n : sizeof fill;
+        append(out, length, capacity, fill, part);
+    }
+}
+static void append_field(char **out, size_t *length, size_t *capacity, const FormatField *f, const char *sign, const char *text, size_t n) {
+    size_t lead = strlen(sign), total = lead + n, pad = (size_t)f->width > total ? (size_t)f->width - total : 0;
+    if (pad && !f->left && !f->zero) append_fill(out, length, capacity, ' ', pad);
+    append(out, length, capacity, sign, lead);
+    if (pad && !f->left && f->zero) append_fill(out, length, capacity, '0', pad);
+    append(out, length, capacity, text, n);
+    if (pad && f->left) append_fill(out, length, capacity, ' ', pad);
+}
+/* A number: an integer by the C library, a finite Float as Kernel#format has it. */
+static void append_number(char **out, size_t *length, size_t *capacity, const FormatField *f, char conversion, unsigned long long whole, double real) {
+    char spec[64], piece[512], *text = piece, width[24] = "", prec[24] = "";
+    int is_real = strchr("eEfgGaA", conversion) != NULL, is_signed = conversion == 'd';
+    if (f->width) snprintf(width, sizeof width, "%ld", f->width);
+    if (f->prec >= 0) snprintf(prec, sizeof prec, ".%ld", f->prec);
+    snprintf(spec, sizeof spec, "%%%s%s%s%s%s%s%s%s%c", f->left ? "-" : "", f->zero && !f->left ? "0" : "", f->plus ? "+" : "", f->space && !f->plus ? " " : "",
+             f->alt ? "#" : "", width, prec, is_real ? "" : "ll", conversion);
+#define NUMBER(at, size) (is_real ? sp_snprintf_ruby_float(at, size, spec, real) : is_signed ? snprintf(at, size, spec, (long long)whole) : snprintf(at, size, spec, whole))
+    int n = NUMBER(piece, sizeof piece);
+    if (n >= (int)sizeof piece) {
+        text = malloc((size_t)n + 1);
+        if (!text) { free(*out); rb_memerror(); }
+        NUMBER(text, (size_t)n + 1);
+    }
+#undef NUMBER
+    if (n < 0) { free(*out); sp_raise_cls("ArgumentError", "invalid exception format"); }
+    append(out, length, capacity, text, (size_t)n);
+    if (text != piece) free(text);
+}
+static const char *format_encoded(const char *fmt, va_list args, size_t *bytes, FormatEncoding *enc) {
     char *out = NULL; size_t length = 0, capacity = 0;
     append(&out, &length, &capacity, "", 0);
     for (const char *p = fmt; *p;) {
         if (*p != '%') { const char *q = strchr(p, '%'); size_t n = q ? (size_t)(q - p) : strlen(p); append(&out, &length, &capacity, p, n); p += n; continue; }
         if (p[1] == '%') { append(&out, &length, &capacity, "%", 1); p += 2; continue; }
         const char *start = p++;
-        int plus = 0;
-        while (*p && strchr("-+ #0", *p)) { if (*p == '+') plus = 1; p++; }
-        const char *width = p;
-        int star = 0;
-        if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++;
-        if (*p == '.') { p++; if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++; }
+        FormatField field = {0, 0, 0, 0, 0, 0, -1};
+        for (;; p++) {
+            if (*p == '-') field.left = 1;
+            else if (*p == '0') field.zero = 1;
+            else if (*p == '+') field.plus = 1;
+            else if (*p == ' ') field.space = 1;
+            else if (*p == '#') field.alt = 1;
+            else break;
+        }
+        if (*p == '*') { field.width = va_arg(args, int); p++; }
+        else field.width = strtol(p, (char **)&p, 10);
+        if (field.width < 0) { field.left = 1; field.width = -field.width; }
+        if (*p == '.') {
+            p++;
+            if (*p == '*') { field.prec = va_arg(args, int); p++; if (field.prec < 0) field.prec = -1; }
+            else field.prec = *p >= '0' && *p <= '9' ? strtol(p, (char **)&p, 10) : 0;
+        }
+        if (field.width > INT_MAX || field.prec > INT_MAX) {
+            free(out);
+            sp_raise_cls("ArgumentError", "format field too long");
+        }
         const char *modifier = p;
         int longs = 0, size_t_arg = 0, short_arg = 0;
         for (;; p++) {
@@ -156,91 +253,125 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
             int real = conversion && strchr("eEfFgGaA", conversion);
             if (!(integer && ((m == 1 && strchr("lhzt", *modifier)) ||
                               (m == 2 && (*modifier == 'l' || *modifier == 'h') && modifier[1] == *modifier))) &&
+                !(conversion == 'c' && m == 1 && *modifier == 'l') &&
                 !(real && m == 1 && (*modifier == 'L' || *modifier == 'l')))
                 sp_raise_cls("ArgumentError", "unsupported rb_sprintf length");
         }
         if (!conversion) sp_raise_cls("ArgumentError", "invalid exception format");
         p++;
-        char spec[64]; size_t spec_length = (size_t)(p - start);
-        if (spec_length >= sizeof spec) sp_raise_cls("ArgumentError", "invalid exception format");
-        memcpy(spec, start, spec_length); spec[spec_length] = 0;
-        int widths[2] = {0, 0};
-        for (int i = 0; i < star; i++) widths[i] = va_arg(args, int);
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
-            if (bytes && strcmp(spec + (modifier - start), PRIiPTR))
+            if (bytes && ((size_t)(p - 1 - modifier) != sizeof PRIiPTR - 1 || memcmp(modifier, PRIiPTR, sizeof PRIiPTR - 1)))
                 sp_raise_cls("ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
-            const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
-            const char *dot = memchr(width, '.', (size_t)(modifier - width));
-            long field = *width == '*' ? widths[0] : strtol(width, NULL, 10);
-            long limit = !dot ? -1 : dot[1] == '*' ? widths[star - 1] : strtol(dot + 1, NULL, 10);
-            if (field > INT_MAX || field < -INT_MAX || limit > INT_MAX) {
-                free(out);
-                sp_raise_cls("ArgumentError", "VALUE field too long");
+            const char *text = field.plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
+            if (bytes && field.space && !field.plus) { /* (escaped where it has an unprintable character) */
+                int mode = sp_str_encoding_mode_of(text);
+                SP_GC_ROOT_STR(text);
+                text = sp_str_apply_encoding(sp_str_quote_unprintable(text, sp_str_byte_len(text), mode != SP_STR_UTF8), mode);
+            }
+            if (enc) {
+                /* (the to_s of a number, true, false or a Symbol is US-ASCII) */
+                sp_RbVal from = sp_cext_rbval(value);
+                int mode = from.tag != SP_TAG_OBJ && !sp_rbval_is_string(from) && sp_str_ascii_only(text) ? SP_STR_US_ASCII : sp_str_encoding_mode_of(text);
+                text = encoded_value(enc, out, length, text, mode);
             }
             size_t n = sp_str_byte_len(text);
-            if (limit >= 0 && (size_t)limit < n) n = (size_t)limit;
-            size_t pad = (size_t)labs(field) > n ? (size_t)labs(field) - n : 0;
-            int left = field < 0 || memchr(start, '-', (size_t)(width - start));
-            if (left) append(&out, &length, &capacity, text, n);
-            if (pad) {
-                char fill[128];
-                memset(fill, !left && memchr(start, '0', (size_t)(width - start)) ? '0' : ' ', sizeof fill);
-                while (pad) {
-                    size_t chunk = pad < sizeof fill ? pad : sizeof fill;
-                    append(&out, &length, &capacity, fill, chunk);
-                    pad -= chunk;
-                }
+            if (bytes && memchr(text, 0, n)) {
+                free(out);
+                sp_raise_cls("ArgumentError", "string contains null byte");
             }
-            if (!left) append(&out, &length, &capacity, text, n);
+            if (field.prec >= 0 && (size_t)field.prec < n) n = (size_t)field.prec;
+            append_field(&out, &length, &capacity, &field, "", text, n);
             continue;
         }
-        char piece[512]; int n;
-#define PIECE(arg) (star == 2 ? snprintf(piece, sizeof piece, spec, widths[0], widths[1], arg) : \
-                    star == 1 ? snprintf(piece, sizeof piece, spec, widths[0], arg) : snprintf(piece, sizeof piece, spec, arg))
         switch (conversion) {
-        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
-            if (*modifier == 't' && (conversion == 'd' || conversion == 'i'))
-                n = PIECE(va_arg(args, ptrdiff_t));
-            else if (*modifier == 'z' && (conversion == 'd' || conversion == 'i'))
-                n = PIECE(va_arg(args, ssize_t));
-            else if (size_t_arg) n = PIECE(va_arg(args, size_t));
-            else if (longs >= 2) n = PIECE(va_arg(args, long long));
-            else if (longs == 1) n = PIECE(va_arg(args, long));
-            else { (void)short_arg; n = PIECE(va_arg(args, int)); }
+        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': {
+            int is_signed = conversion == 'd' || conversion == 'i';
+            unsigned long long whole;
+            if (is_signed) {
+                long long v = *modifier == 't' ? va_arg(args, ptrdiff_t) : *modifier == 'z' ? va_arg(args, ssize_t) : size_t_arg ? va_arg(args, intmax_t) :
+                              longs >= 2 ? va_arg(args, long long) : longs ? va_arg(args, long) : va_arg(args, int);
+                whole = (unsigned long long)(short_arg ? (short)v : v);
+            }
+            else {
+                whole = size_t_arg ? va_arg(args, size_t) : longs >= 2 ? va_arg(args, unsigned long long) : longs ? va_arg(args, unsigned long) : va_arg(args, unsigned int);
+                if (short_arg) whole = (unsigned short)whole;
+            }
+            if (conversion == 'o' && !whole && !field.prec) append_field(&out, &length, &capacity, &field, "", "", 0);
+            else append_number(&out, &length, &capacity, &field, is_signed ? 'd' : conversion, whole, 0);
             break;
-        case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
-            n = longs >= 2 ? PIECE(va_arg(args, long double)) : PIECE(va_arg(args, double)); break;
+        }
+        case 'c': {
+            char ch = (char)va_arg(args, int);
+            append_field(&out, &length, &capacity, &field, "", &ch, 1);
+            break;
+        }
+        case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A': {
+            double v = longs >= 2 ? (double)va_arg(args, long double) : va_arg(args, double);
+            if (isfinite(v)) append_number(&out, &length, &capacity, &field, conversion == 'F' ? 'f' : conversion, 0, v);
+            else append_field(&out, &length, &capacity, &field, v < 0 ? "-" : field.plus ? "+" : field.space ? " " : "", isnan(v) ? "NaN" : "Inf", 3);
+            break;
+        }
         case 's': {
             const char *text = va_arg(args, const char *);
-            n = PIECE(text ? text : "(null)");
-            if (text && n >= (int)sizeof piece && !star && spec_length == 2) { append(&out, &length, &capacity, text, strlen(text)); continue; }
+            if (!text) text = "(null)";
+            append_field(&out, &length, &capacity, &field, field.prec >= 0 ? "" : field.plus ? "+" : field.space ? " " : "", text,
+                         field.prec >= 0 ? strnlen(text, (size_t)field.prec) : strlen(text));
             break;
         }
-        case 'p': n = PIECE(va_arg(args, void *)); break;
-        default: sp_raise_cls("ArgumentError", "invalid exception format");
+        case 'p': {
+            char digits[2 * sizeof(void *) + 1];
+            snprintf(digits, sizeof digits, "%0*" PRIxPTR, (int)(2 * sizeof(void *)), (uintptr_t)va_arg(args, void *));
+            field.zero = 0;
+            append_field(&out, &length, &capacity, &field, "0x", digits, sizeof digits - 1);
+            break;
         }
-#undef PIECE
-        if (n < 0) sp_raise_cls("ArgumentError", "invalid exception format");
-        if (bytes && n >= (int)sizeof piece)
-            sp_raise_cls("ArgumentError", "rb_sprintf field too long");
-        if (n >= (int)sizeof piece) n = (int)sizeof piece - 1;
-        append(&out, &length, &capacity, piece, (size_t)n);
+        default: free(out); sp_raise_cls("ArgumentError", "invalid exception format");
+        }
     }
     if (bytes) *bytes = length;
     char *s = sp_str_alloc(length);
     memcpy(s, out, length + 1); free(out);
     return s;
 }
-VALUE rb_sprintf(const char *fmt, ...) {
+static const char *format(const char *fmt, va_list args, size_t *bytes) {
+    return format_encoded(fmt, args, bytes, NULL);
+}
+VALUE rb_vsprintf(const char *fmt, va_list args) {
     size_t bytes;
+    FormatEncoding enc = {SP_STR_BINARY, 1, 0, 0, 0};
+    const char *s = format_encoded(fmt, args, &bytes, &enc);
+    SP_GC_ROOT_STR(s);
+    VALUE result = rb_str_new(s, (long)bytes);
+    if (enc.mode != SP_STR_BINARY) sp_String_force_encoding(sp_cext_rbval(result).v.p, enc.mode);
+    return result;
+}
+VALUE rb_sprintf(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    const char *s = format(fmt, args, &bytes);
+    VALUE result = rb_vsprintf(fmt, args);
     va_end(args);
+    return result;
+}
+VALUE rb_str_vcatf(VALUE dst, const char *fmt, va_list args) {
+    size_t bytes;
+    const char *text = RSTRING_PTR(dst);
+    rb_check_frozen(dst);
+    int mode = sp_str_encoding_mode_of(text);
+    FormatEncoding enc = {mode, sp_str_ascii_only(text), 0, sp_str_byte_len(text), 0};
+    const char *s = format_encoded(fmt, args, &bytes, &enc);
     SP_GC_ROOT_STR(s);
-    return rb_str_new(s, (long)bytes);
+    rb_str_cat(dst, s, (long)bytes);
+    if (enc.mode != mode) sp_String_force_encoding(sp_cext_rbval(dst).v.p, enc.mode);
+    return dst;
+}
+VALUE rb_str_catf(VALUE dst, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    VALUE result = rb_str_vcatf(dst, fmt, args);
+    va_end(args);
+    return result;
 }
 static VALUE encoded_format(rb_encoding *encoding, const char *fmt, va_list args) {
     size_t bytes;
@@ -353,6 +484,8 @@ static int unwind_tag(int kind) {
 /* rb_protect; a throw, a break or a return that left the body is in *left */
 static VALUE protect(VALUE (*body)(VALUE), VALUE argument, int *state, sp_unwind_state *left) {
     sp_cext_exceptions_init();
+    void *cause = sp_inflight_cause;
+    SP_GC_ROOT(cause);
     const int roots = sp_gc_nroots, handled = sp_rescue_sp;
     left->kind = SP_UNWIND_NONE;
     /* The body may store handles in the caller's struct for cleanup. The
@@ -377,6 +510,7 @@ static VALUE protect(VALUE (*body)(VALUE), VALUE argument, int *state, sp_unwind
     sp_cext_arena_restore(checkpoint);
     sp_gc_nroots = roots;
     sp_rescue_sp = handled;
+    sp_inflight_cause = cause;
     if (left->kind != SP_UNWIND_NONE) {
         sp_cext_jumped = (sp_cext_jump){left->kind, left->target, left->exc_top, left->home};
         *state = unwind_tag(left->kind);

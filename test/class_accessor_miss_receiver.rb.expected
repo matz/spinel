@@ -1,0 +1,34 @@
+1
+nil
+NameError
+"undefined local variable or method 'tone' for class B"
+B
+:tone
+NameError
+"undefined local variable or method 'tone' for class String"
+String
+:tone
+1
+NoMethodError
+"undefined method 'tone' for class B"
+B
+:tone
+NoMethodError
+"undefined method 'tone' for module M"
+M
+:tone
+NameError
+"undefined local variable or method 'tone' for module M"
+M
+:tone
+NoMethodError
+"private method 'tone' called for class D"
+D
+:tone
+"undefined method 'tone=' for class B"
+B
+:tone=
+"undefined method 'tone=' for module M"
+M
+:tone=
+3

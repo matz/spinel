@@ -161,12 +161,14 @@ TyKind user_cmp_invalid_ret(Compiler *c, int id, int op, int cid);
 int user_cmp_needs_check(Compiler *c, int id, int op, int cid);
 void emit_ie_param_default(Compiler *c, TyKind t, Buf *b);
 int emit_ie_poly(Compiler *c, int id, Buf *b);
+int ie_split_builtin_side(int id);
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b);
 int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b);
 const char *ie_bind_fn(const NodeTable *nt, int id);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
+TyKind ie_splice_value_ty_flags(Compiler *c, int node, unsigned flags);
 /* basicobject_own_method is declared in builtin_names.h. */
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b);
 void emit_poly_cmp_ordered(Compiler *c, const char *fn, int recv, int arg, Buf *b);
@@ -194,6 +196,7 @@ void guard_io_builtin_recv(Compiler *c, int id, const char *name, int boxed, Buf
 void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
 void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b);
 void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
+void emit_poly_dispatch_key_now(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
 /* The key the switch of call id's named dispatch of `name` reads off the
    boxed value in _t<tv>, in the plan's key form (PolyPlan.flags, PPF_KEY_*):
    the value takes the arm whose key it equals. A dispatch's switch and the test
@@ -421,6 +424,8 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
 int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid, Buf *b);
 void emit_exc_msg_arg(Compiler *c, int arg, Buf *b);
 void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b);
+int cv_container_fits(Compiler *c, int ci);
+void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b);
 int emit_inherited_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b);
 /* A program's reopening of a builtin exception above SystemCallError (StandardError#initialize
    and up): CRuby's syserr_initialize builds the errno message and then calls super with it, so

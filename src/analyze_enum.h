@@ -22,6 +22,7 @@ int struct_walks_own_each(Compiler *c, int k);
 
 /* Defined in analyze_enum.c */
 const char *enum_walk_helper(int takes);
+int desugar_boxed_lazy_search(Compiler *c);
 int desugar_curry_block_arg(Compiler *c);
 int desugar_enum_method_recv(Compiler *c);
 int desugar_ewi_pack_values(Compiler *c);

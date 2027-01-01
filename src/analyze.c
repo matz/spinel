@@ -31675,6 +31675,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_rangesub_splat, ANPF_NONE),  /* *r of a Range subclass instance -> *r.to_a */
   FP_MUT(desugar_for_enumerable, ANPF_NONE),  /* for x in obj -> for x in obj.__enum_to_a */
   FP_MUT(desugar_lazy_nilable_local, ANPF_NONE),  /* e = a.lazy.map{}; e = nil if c; e.first -> a flag for the nil */
+  FP_MUT(desugar_boxed_lazy_search, ANPF_NONE),  /* lz.find { } -> lz.select { }.first, over a boxed value */
   FP_TREE(desugar_lazy_terminal),  /* lz.sum -> lz.to_a.sum */
   FP_MUT(desugar_string_upto, ANPF_NONE),  /* "a".upto("c") -> ("a".."c").each */
   FP_TREE(desugar_file_stat_new),  /* File::Stat.new(p) -> File.stat(p) */

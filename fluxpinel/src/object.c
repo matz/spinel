@@ -86,7 +86,6 @@ static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, const pm_def_node
   *m = (FxMethod){ .name = name, .kind = kind, .def = def, .at = def ? &def->base : fx_const_here(), .ivar = ivar, .owner = owner,
                    .builtin = FX_NO_SYM, .orig = FX_NO_SYM };
   fx_method_defn(m);
-  if (kind == FX_M_DEF || kind == FX_M_PROC) m->r2k = calloc(1, 1);
   return m;
 }
 
@@ -5395,21 +5394,6 @@ static int fx_r2k_params(const pm_parameters_node_t *ps) {
   return ps && ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) && !ps->keywords.size &&
          !ps->keyword_rest && !ps->posts.size;
 }
-static const pm_node_t **fx_r2k_blocks;
-static int fx_nr2k_blocks;
-/* Whether Proc#ruby2_keywords flagged the block of node: the flag is for each Proc of the block. (An eval whose
-   text has a block that can take the flag is parsed at each run: fx_eval_keeps_state.) */
-static int fx_r2k_noted(const pm_node_t *node) {
-  for (int i = 0; i < fx_nr2k_blocks; i++)
-    if (fx_r2k_blocks[i] == node) return 1;
-  return 0;
-}
-static void fx_r2k_note(const pm_node_t *node) {
-  if (fx_r2k_noted(node)) return;
-  fx_r2k_blocks = realloc(fx_r2k_blocks, sizeof *fx_r2k_blocks * (size_t)(fx_nr2k_blocks + 1));
-  if (!fx_r2k_blocks) sp_oom_die();
-  fx_r2k_blocks[fx_nr2k_blocks++] = node;
-}
 static int fx_r2k_block(const pm_node_t *node) {
   const pm_node_t *bp = NULL, *body;
   const pm_constant_id_list_t *locals;
@@ -6626,8 +6610,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         why = "can only set in method defining module";
       } else if (!fx_r2k_eligible(m)) {
         why = "method accepts keywords or post arguments or method does not accept argument splat";
-      } else if (m->r2k) {
-        *m->r2k = 1;
+      } else {
+        const pm_node_t *node = m->kind == FX_M_DEF ? (const pm_node_t *)m->def : ((FxProc *)m->proc)->b.node;
+        fx_side(node)->r2k = 1;
         fx_r2k_used = 1;
       }
       if (why && fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {

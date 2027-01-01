@@ -602,13 +602,15 @@ static void refl_extended_vis_unsure(Compiler *c, int cid, ReflNames *out) {
   refl_own_instance_methods(c, cid, 1, 1, 1, 1, &all);
   int *mods = NULL, cap = 0, n = class_mixin_set(c, cid, &mods, &cap);
   for (int i = 0; i < all.n; i++) {
-    if (elab_method_vis_words_sure(c, all.v[i])) continue;
     mtab_enter(c);   /* (a question about the name, not an answer the list gives) */
     int si = comp_method_in_class(c, cid, all.v[i]);
     mtab_leave(c);
     if (si >= 0 && c->scopes[si].origin_module_ci == 0) continue;   /* (the object's own def) */
     for (int j = 0; j < n; j++)
-      if (elab_history_vis_word(c, mods[j], 0, all.v[i])) { refl_note(out, all.v[i], 1); break; }
+      if (elab_history_vis_word(c, mods[j], 0, all.v[i]) && !elab_history_words_sure(c, mods[j], all.v[i])) {
+        refl_note(out, all.v[i], 1);
+        break;
+      }
   }
   free(mods);
   refl_free(&all);
@@ -629,6 +631,7 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
     /* (by_vis: the modules the object is extended with are its own too, and hide the class's method of a name) */
     ReflNames unsure = {0};
     if (by_vis) refl_extended_vis_unsure(c, cid, &unsure);
+    if (by_vis) refl_at(r, id, cid, CT_OWN);   /* (a module's later word hides its method from this call on) */
     g_refl_skip = &unsure;
     refl_own_instance_methods(c, cid, pub, prot, priv, by_vis, r);
     g_refl_skip = NULL;

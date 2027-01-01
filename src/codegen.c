@@ -27149,10 +27149,12 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
     if (program_has_exc_mod_match(c))
       buf_puts(b, "  sp_user_exc_mod_match_fn = sp_user_exc_mod_match;\n");
   }
-  /* an unoptimised build runs its fibers on 1 MB stacks (see g_opt_level);
+  /* an unoptimised build runs its fibers on 8 MB stacks (see g_opt_level),
+     the usual limit of a main thread's: one frame of a large program's
+     dispatch can pass 1 MB there. 1 MB where addresses are 32 bits.
      SPINEL_FIBER_STACK in the environment still wins */
   if (g_opt_level < 2)
-    buf_puts(b, "  sp_fiber_stack_hint((size_t)1 << 20);\n");
+    buf_puts(b, "  sp_fiber_stack_hint((size_t)(sizeof(void *) >= 8 ? 8 : 1) << 20);\n");
   /* Replace the runtime's hook with the superset that also marks this
      program's heap-typed globals/constants/class-ivars (it chains to
      sp_re_mark_globals itself). Skipped when there are none or under

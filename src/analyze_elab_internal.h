@@ -120,6 +120,11 @@ struct LoadRecord {
   unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
   int cdefiner;
   signed char const_set_any;   /* an_const_set_any, asked once: 1 yes, -1 no */
+  unsigned ast_rec_ver, ast_rec_elab_ver;
+  int ast_rec_count;
+  unsigned long ast_rec_hgen;
+  unsigned char ast_rec_glob;  /* bit 0: built; bit 1: global invariants ok; bit 2: mixins ok */
+  SpStrIntMap ast_rec_names;   /* unrecorded instance method names -> 1 (owned keys) */
   unsigned *own_seen; int own_cap; unsigned own_mark;   /* [own_cap] the defs lr_attr_runs_own's walk has followed: those at own_mark */
   ANameHash own_defs; char own_defs_made;               /* the names of the program's defs with no receiver */
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */

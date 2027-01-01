@@ -9101,7 +9101,7 @@ static int ct_struct_member(Compiler *c, int cls, const char *name) {
   int wr = (base = setter_base(name)) != NULL;
   for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
     const ClassInfo *ci = &c->classes[k];
-    if (!ci->is_struct && (wr || !ci->is_data)) continue;
+    if ((!ci->is_struct && !ci->is_data) || (wr && ci->is_data)) continue;
     for (int j = 0; j < ci->nmembers; j++)
       if (ci->ivars[j] && sp_streq(ci->ivars[j] + 1, wr ? base : name)) {
         /* a subclass lists its parent's members too: the member is the topmost class's that has it */
@@ -10226,6 +10226,12 @@ int cplan_new_arm_class(Compiler *c, int recv, int ci) {
   return !is_builtin_reopen(k->name) && !k->is_native_class && !cls_fact_excludes_class_value(c, recv, ci) &&
          !new_recv_excludes_class(c, recv, ci);
 }
+/* Is scope mi a Struct synthesized method (excluding Hash#[] synth)? */
+static int ct_is_struct_synth(const Compiler *c, int mi) {
+  int dn = mi >= 0 && mi < c->nscopes ? c->scopes[mi].def_node : -1;
+  const char *syn = dn >= 0 ? nt_str(c->nt, dn, "synth") : NULL;
+  return syn && sp_streq(syn, "struct");
+}
 /* ct_implied_at's answer where the record has none (n: its span): on a
    singleton class of an object, whose window the record cannot place
    (ELAB_SPAN_ANY), and for a Struct's synthesized method, of which the
@@ -10234,9 +10240,7 @@ static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char 
   if ((n != 0 && n != ELAB_SPAN_ANY) || cls < 0 || cls >= c->nclasses) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, cls, name, CT_IMPLIED, &ml);
-  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-  const char *syn = dn >= 0 ? nt_str(c->nt, dn, "synth") : NULL;
-  int synth = syn && sp_streq(syn, "struct");
+  int synth = ct_is_struct_synth(c, mi);
   /* (a Struct's member method has no history the versions of the name hold, which another class's def of the name
      makes the table's answer: the table's method is the member's, there wherever the class is) */
   if (synth && ml.kind == ML_TABLE) ml = (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = -1 };
@@ -11512,9 +11516,12 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
       }
     }
   }
-  /* one def on rcls's whole chain, which no call runs ahead of: the
-     table's (a name with versions on other chains only) */
-  if (nc == 1 && first_def && !late && !elab_method_vis_gated(c, name)) {
+  /* one def on rcls's whole chain, which no call runs ahead of, or a
+     Struct synthesized method on a closed chain with no user history:
+     the table's (a name with versions on other chains only) */
+  if (((nc == 1 && first_def) ||
+       (nc == 0 && !sg && mi >= 0 && ct_is_struct_synth(c, mi) && elab_chain_closed(c, rcls, name))) &&
+      !late && !elab_method_vis_gated(c, name)) {
     ml->n = 0;
     return mi;
   }
@@ -16160,7 +16167,8 @@ static int ct_lookup_object_top(Compiler *c, int id, int cls, const char *name, 
    as versions (ct_attr_version), so where none has run by id's point and the class has no Struct or Data member of the
    name, the ask answers none (MLW_RECORD). Where the name has versions otherwise, the answer is the table's, reported
    as an `accessor` table answer (id -1 asks it of every class: a candidate scan). */
-typedef struct AttrFact { int cls, first, versioned; char *name; } AttrFact;
+typedef enum { ATTR_UNVERSIONED, ATTR_NEEDS_POINT, ATTR_FIRST, ATTR_MEMBER } AttrProof;
+typedef struct AttrFact { int cls; AttrProof proof; char *name; } AttrFact;
 struct AttrFacts { AttrFact *slot; int cap, used; ElabStamp stamp; unsigned long hgen; };
 void attr_facts_free(Compiler *c) {
   if (!c->attr_facts) return;
@@ -16199,22 +16207,29 @@ static const AttrFact *attr_fact(Compiler *c, int cls, const char *name) {
   int j = (int)(ver_mix(sp_strhash(name) + (unsigned)cls * 0x9E3779B1u) & (unsigned)(m->cap - 1));
   for (; m->slot[j].name; j = (j + 1) & (m->cap - 1))
     if (m->slot[j].cls == cls && sp_streq(m->slot[j].name, name)) return &m->slot[j];
-  ElabVersion vs[2];
-  int versioned = ct_version_named(c, name), first = 0;
-  if (versioned) {
+  AttrProof proof = ATTR_UNVERSIONED;
+  if (ct_version_named(c, name)) {
+    ElabVersion vs[2];
     int n = elab_chain_versions(c, cls, 0, name, vs, 2);
-    first = n == 1 && ct_attr_version(vs[0].v) && vs[0].v->node >= 0 && elab_accessor_first(c, vs[0].v->node, name, cls);
+    proof = ATTR_NEEDS_POINT;
+    if (n == 1 && ct_attr_version(vs[0].v) && vs[0].v->node >= 0 && elab_accessor_first(c, vs[0].v->node, name, cls))
+      proof = ATTR_FIRST;
+    else if (n == 0 && ct_struct_member(c, cls, name) >= 0)
+      proof = ATTR_MEMBER;
   }
-  m->slot[j] = (AttrFact){ cls, first, versioned, name_dup(name) };
+  m->slot[j] = (AttrFact){ cls, proof, name_dup(name) };
   m->used++;
   return &m->slot[j];
 }
 static void ct_attr_point(Compiler *c, int id, int cls, unsigned flags, const char *name, MethodLookup *ml) {
-  const AttrFact *af = attr_fact(c, cls, name);
-  if (!af->versioned) return;
+  AttrProof proof = attr_fact(c, cls, name)->proof;
+  /* A single, unconditional attr_* that precedes every possible call
+     needs no per-site window, even with an open builtin superclass.
+     A siteless scan or a synthesized member still needs the live
+     closed-chain proof, which can change after an AST edit. */
+  if (proof == ATTR_UNVERSIONED || (proof == ATTR_FIRST && id >= 0)) return;
+  if ((proof == ATTR_FIRST || proof == ATTR_MEMBER) && elab_chain_closed(c, cls, name)) return;
   if (id >= 0) {
-    /* (made before any code of the program's can run: live at every call, none asks a window) */
-    if (af->first) return;
     int none, framed = elab_plan_enter(c, id);
     const LrDef *d = ct_met_version(c, id, cls, name, 0, &none);
     if (framed) elab_plan_leave(c);
@@ -19528,6 +19543,12 @@ int cplan_level_answers(Compiler *c, int id, int k, const char *name) {
   }
   if (own == ELAB_YES) return 1;
   ClassInfo *ci = &c->classes[k];
+  /* (a non-builtin, non-record, non-singleton level whose own history in
+     Layer 0 is completely empty in a complete load record never defines `name`
+     itself, so Layer 0 proves own == ELAB_NO; static tables below still run
+     only for mixin copies and compiler-synthesized methods) */
+  if (own == ELAB_UNKNOWN && elab_own_history_absent(c, k, name))
+    own = ELAB_NO;
   mtab_enter(c);   /* (the tables' entries of the level: their answer where the record cannot tell, and their origin) */
   int mi = comp_method_in_class(c, k, name);
   int def = mi >= 0 && (!c->scopes[mi].is_include_copy || c->scopes[mi].is_prepend_copy);
@@ -19543,6 +19564,13 @@ int cplan_level_answers(Compiler *c, int id, int k, const char *name) {
       al = 1;
       al_copy = al_copy || ci->alias_node[a] < 0;
     }
+  /* A Struct synthesized method on a closed chain with no user versions
+     (including CORE_STRUCT) exists from class creation. */
+  if (own != ELAB_YES && !ci->is_singleton_of && ci->is_struct && !ci->is_data &&
+      mi >= 0 && ct_is_struct_synth(c, mi) && elab_chain_closed(c, k, name)) {
+    ElabVersion hv;
+    if (elab_chain_versions(c, k, 0, name, &hv, 1) == 0) return 1;
+  }
   /* The record's none answers where the record places every entry the
      tables hold for the name at this level: a def, reader or alias of the
      level's own body. An entry a mixin copied into the level (a prepend's

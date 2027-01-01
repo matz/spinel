@@ -614,6 +614,17 @@ int elab_name_has_multi(const Compiler *c, const char *name);
 /* Is a version of `name`, on any class, an alias (yes where nothing is recorded)? */
 int elab_name_aliased(Compiler *c, const char *name);
 int elab_chain_has_unplaced(Compiler *c, int cls, const char *name);
+/* Is non-singleton cls's instance chain for `name` completely closed in the
+   load record (recorded, no unseen runs, every AST definer/removal/mixin for
+   `name` recorded as placed, no open superclass, no unplaced entry or opaque
+   definer on any reachable chain class, and for Struct no history on reopened
+   Enumerable)? */
+int elab_chain_closed(Compiler *c, int cls, const char *name);
+/* Does non-builtin, non-native, non-record, non-singleton class/module `cls`'s
+   own instance history for `name` have zero entries of any kind in a complete
+   load record (no unseen runs, no open superclass, no unrecorded AST
+   definer/removal for `name`, and no opaque definer on `cls`)? */
+int elab_own_history_absent(Compiler *c, int cls, const char *name);
 typedef struct { char **v; int n, cap; char **cb; int ncb, ccb; } ElabMade;   /* the names class-body macros made, sorted */
 void elab_made_add(ElabMade *m, const char *name);
 int elab_made_has(const ElabMade *m, const char *name);

@@ -177,6 +177,11 @@ if "$SPINEL" test/rbs-seed/boxed_row_then_conflict.rb --rbs test/rbs-seed/sig -o
 elif ! grep -q 'seed contradicted' "$tmp/brc.err"; then
   echo "rbs-seed-test: FAIL (the rows after a boxed row refused for another reason)"; sed -n 1,2p "$tmp/brc.err"; ok=0; fi;
 ;;
+seeded_param_behind_version_entry)
+"$SPINEL" test/rbs-seed/seeded_param_behind_version_entry.rb --rbs test/rbs-seed/sig -o "$tmp/spve" >"$tmp/spve.err" 2>&1 &&
+  "$tmp/spve" > "$tmp/spve.out" 2>/dev/null && cmp -s "$tmp/spve.out" test/rbs-seed/seeded_param_behind_version_entry.expected ||
+  { echo "rbs-seed-test: FAIL (a declared Array parameter behind a version entry was widened for a C extension, and its caller's Array refused)"; sed -n 1,5p "$tmp/spve.err"; ok=0; };
+;;
 nested_array_literal_rows_conflict)
 if "$SPINEL" test/rbs-seed/nested_array_literal_rows_conflict.rb --rbs test/rbs-seed/sig -o "$tmp/nlrc" >"$tmp/nlrc.err" 2>&1; then
   echo "rbs-seed-test: FAIL (the literal rows of a nested seed took a String and were not refused)"; ok=0;

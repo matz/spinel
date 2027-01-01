@@ -19967,6 +19967,23 @@ static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind
 static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth);
 static int g_wcause_scope = -1;
 static const char *g_wcause_name = NULL;
+/* Is `name` a parameter of a version entry whose every version declares it (a seed)? The entry hands on what its calls
+   pass, so the signature is the entry's too, as it is each version's own (rbs_seeded, widen_arg_array). */
+static int entry_param_declared(Compiler *c, const Scope *e, const char *name) {
+  if (e->entry != ENTRY_DISPATCH || e->rest_idx >= 0) return 0;
+  int pi = 0;
+  while (pi < e->nparams && !(e->pnames[pi] && sp_streq(e->pnames[pi], name))) pi++;
+  if (pi == e->nparams) return 0;
+  int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, (int)(e - c->scopes), to, NULL), any = 0;
+  for (int k = 0; k < n; k++) {
+    if (to[k] < 0) continue;   /* (an arm that raises, or calls the super's) */
+    Scope *t = &c->scopes[to[k]];
+    LocalVar *lv = pi < t->nparams && t->pnames[pi] ? scope_local(t, t->pnames[pi]) : NULL;
+    if (!lv || !lv->rbs_seeded || !ty_is_array(lv->type) || lv->type == TY_POLY_ARRAY) return 0;
+    any = 1;
+  }
+  return any;
+}
 int widen_arg_array(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   arg = value_node_or_self(nt, arg);   /* `(a; [1])` is the literal */
@@ -19996,7 +20013,7 @@ int widen_arg_array(Compiler *c, int arg) {
       return ch;
     }
     if (al->is_param) {
-      if (al->rbs_seeded) return 0;
+      if (al->rbs_seeded || entry_param_declared(c, asc, an)) return 0;
       if (g_wcause_name && al->widen_blocked) return 0;
       lv_set_type(al, TY_POLY_ARRAY);
       if (!al->push_widened && g_wcause_name) { al->widen_from_scope = g_wcause_scope; al->widen_from_name = g_wcause_name; }

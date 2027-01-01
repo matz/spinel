@@ -352,6 +352,9 @@ static const char *sp_path_label(const char *r, int bytes) {
   return r;
 }
 
+/* A part of a path has the encoding of the path, an ASCII part's too. */
+static const char *sp_path_part(const char *r, int enc) { return enc == SP_STR_UTF8 ? r : sp_str_apply_encoding(r, enc); }
+
 /* File.expand_path(path[, base]): absolute, `.`/`..`/`//`-normalized path.
    Depends only on sp_alloc.h + libc; no program-generated symbols.
    File.absolute_path (tilde 0) keeps a leading "~" as a name. */
@@ -3021,8 +3024,8 @@ const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
 }
 
 static const char *sp_file_basename_raw(const char *path);
-const char *sp_file_basename(const char *path) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_basename_raw(path), bytes); }
-static const char *sp_file_basename_raw(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+const char *sp_file_basename(const char *path) { sp_file_path_check(path); int enc = sp_str_encoding_mode_of(path); return sp_path_part(sp_file_basename_raw(path), enc); }
+static const char *sp_file_basename_raw(const char *path) {SP_GC_ROOT_STR(path);
   /* CRuby: trailing separators are ignored ("/a/b/" -> "b"); an all-separator
      path is "/" (#2784). */
   size_t end = strlen(path);
@@ -3053,9 +3056,14 @@ static size_t sp_file_ext_at(const char *base, size_t n) {
 /* File.basename(path, suffix): ".*" strips the (non-leading) last extension,
    any other suffix strips a literal tail match (#2774). */
 static const char *sp_file_basename2_raw(const char *path, const char *suffix);
-const char *sp_file_basename2(const char *path, const char *suffix) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_basename2_raw(path, suffix), bytes); }
+const char *sp_file_basename2(const char *path, const char *suffix) {
+  sp_file_path_check(path);
+  if (suffix && memchr(suffix, '\0', sp_str_byte_len(suffix))) sp_raise_cls("ArgumentError", "string contains null byte");
+  int enc = sp_str_encoding_mode_of(path);
+  return sp_path_part(sp_file_basename2_raw(path, suffix), enc);
+}
 static const char *sp_file_basename2_raw(const char *path, const char *suffix) {
-  SP_GC_ROOT_STR(path); SP_GC_ROOT_STR(suffix); sp_file_path_nil(path);
+  SP_GC_ROOT_STR(path); SP_GC_ROOT_STR(suffix);
   size_t end = strlen(path);
   while (end > 0 && path[end - 1] == '/') end--;
   if (end == 0) {
@@ -3078,8 +3086,8 @@ static const char *sp_file_basename2_raw(const char *path, const char *suffix) {
 }
 
 static const char *sp_file_extname_raw(const char *path);
-const char *sp_file_extname(const char *path) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_extname_raw(path), bytes); }
-static const char *sp_file_extname_raw(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+const char *sp_file_extname(const char *path) { sp_file_path_check(path); int enc = sp_str_encoding_mode_of(path); const char *r = sp_file_extname_raw(path); return *r ? sp_path_part(r, enc) : r; }
+static const char *sp_file_extname_raw(const char *path) {SP_GC_ROOT_STR(path);
   /* (the extension is copied out of the path after the copy allocates)
      CRuby: leading-dot files (".bashrc") return "". Trailing-dot
      paths ("foo.") keep the dot since Ruby 2.7. Trailing slashes are
@@ -5683,8 +5691,8 @@ sp_bool sp_file_zero(const char *path) { sp_file_path_nil(path);
 #define SP_DIRNAME_SEP(c) ((c) == '/')
 #endif
 static const char *sp_file_dirname_raw(const char *path);
-const char *sp_file_dirname(const char *path) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_dirname_raw(path), bytes); }
-static const char *sp_file_dirname_raw(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+const char *sp_file_dirname(const char *path) { sp_file_path_check(path); int enc = sp_str_encoding_mode_of(path); return sp_path_part(sp_file_dirname_raw(path), enc); }
+static const char *sp_file_dirname_raw(const char *path) {SP_GC_ROOT_STR(path);
   size_t len = strlen(path);
   while (len > 1 && SP_DIRNAME_SEP(path[len - 1])) len--;
 #if defined(_WIN32)
@@ -5710,9 +5718,13 @@ static const char *sp_file_dirname_raw(const char *path) {SP_GC_ROOT_STR(path); 
 #undef SP_DIRNAME_ROOT
 #endif
   if (s == path) { char *r = sp_str_alloc(1); r[0] = '/'; r[1] = 0; return r; }
-  size_t n = (size_t)(s - path);
+  size_t at = 0;
+#if !defined(_WIN32)
+  while (path[at] == '/' && path[at + 1] == '/') at++;   /* the separators a path starts with are one */
+#endif
+  size_t n = (size_t)(s - path) - at;
   char *buf = sp_str_alloc(n);
-  memcpy(buf, path, n); buf[n] = 0;
+  memcpy(buf, path + at, n); buf[n] = 0;
   return buf;
 }
 /* File.dirname(path, level): the parent `level` times. The parent of "/" and
@@ -5727,9 +5739,7 @@ const char *sp_file_dirname_level(const char *path, sp_int level) {
     while (path[start] == '/' && path[start + 1] == '/') start++;
 #endif
     const char *r = !*path ? sp_str_dup(".") : start ? sp_str_from_bytes(path + start, strlen(path + start)) : sp_str_dup(path);
-    /* (the answer keeps a binary argument's encoding, an ASCII one's too) */
-    if (sp_str_is_binary(path)) sp_str_mark_binary((char *)r);
-    return r;
+    return sp_path_part(r, sp_str_encoding_mode_of(path));
   }
   for (sp_int i = 0; i < level; i++) {
     const char *up = sp_file_dirname(path);

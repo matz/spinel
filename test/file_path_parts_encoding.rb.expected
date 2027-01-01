@@ -1,0 +1,61 @@
+["/", "a", ["/", "a"], "/"]
+["/a", "b", ["/a", "b"], "/"]
+["/a", "b", ["/a", "b"], "/"]
+["/a/b", "c", ["/a/b", "c"], "/a"]
+["/", "a", ["/", "a"], "/"]
+["/", "/", ["/", "/"], "/"]
+["a", "b", ["a", "b"], "."]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:UTF-8>]
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>]
+"d\xFF"
+"e\xFE.rb"
+".rb"
+#<Encoding:BINARY (ASCII-8BIT)>
+"é"
+"ü"
+#<Encoding:UTF-8>
+"a/é"
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+path name contains null byte
+string contains null byte

@@ -1971,6 +1971,17 @@ VALUE rb_ary_clear(VALUE ary) {
     a->len=0;
     return ary;
 }
+VALUE rb_ary_reverse(VALUE v) {
+    sp_cext_ary_reverse(sp_cext_rbval(v));
+    return v;
+}
+VALUE rb_ary_sort(VALUE v) {
+    return sp_cext_value(sp_cext_ary_sort(sp_cext_rbval(v),rb_block_given_p(),0));
+}
+VALUE rb_ary_sort_bang(VALUE v) {
+    sp_cext_ary_sort(sp_cext_rbval(v),rb_block_given_p(),1);
+    return v;
+}
 void rb_ary_store(VALUE v,long index,VALUE item) {
     sp_cext_ary_store(sp_cext_rbval(v),index,sp_cext_rbval(item));
 }

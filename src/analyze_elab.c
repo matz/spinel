@@ -24394,8 +24394,9 @@ void elab_window_open(Compiler *c, ElabWindow *w) {
 }
 
 /* The owners whose histories can be in cls's ancestry: its superclass chain
-   and the modules mixed into any of those, a module's own mixins too (at any
-   time, so a superset of lr_in_ancestry's). -1 when that is not known: a
+   (the program's reopening of Object with it) and the modules mixed into any
+   of those, a module's own mixins too (at any time, so a superset of
+   lr_in_ancestry's). -1 when that is not known: a
    superclass or a mixin the record cannot resolve, code it cannot follow
    that may define (not one that only writes) run on one of them, or more
    owners than fit. A module's (mod) is itself and
@@ -24424,6 +24425,15 @@ static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod) 
   for (int d = 0; a >= LR_MAIN; a = lr_super(c, a), d++) {
     if (d >= 64 || n >= cap) return -1;
     out[n++] = a;
+  }
+  /* (a class with no superclass written steps to main, not to the program's reopening of Object, which ends its chain
+     all the same, lr_in_ancestry_fixed: it goes where `< Object` has it, ahead of main) */
+  int ob = lr_core(r, CORE_OBJECT);
+  if (ob >= 0 && n && out[n - 1] == LR_MAIN && !(n > 1 && out[n - 2] == ob) &&
+      (cls == LR_MAIN || (!comp_class_is_module(c, &c->classes[cls]) && lr_object_chain(c, cls)))) {
+    if (n >= cap) return -1;
+    out[n - 1] = ob;
+    out[n++] = LR_MAIN;
   }
   if (mod && n == 1 && a == LR_UNKNOWN_CLASS && n < cap) out[n++] = LR_MAIN;
   if (a != LR_UNKNOWN_CLASS || out[n - 1] != LR_MAIN) return -1;

@@ -13935,6 +13935,10 @@ static CplanMroHit cplan_resolve_core_mro(Compiler *c, int id, int cid, const ch
     PresenceKind pk = query == CMRO_TABLE ? PR_TABLE : presence_at(c, id, k, CT_REACH, name, &pr);
     if (pr.undef || (query == CMRO_VISIBILITY && id >= 0 && cplan_undef_at(c, id, k, name) == 1))
       return (CplanMroHit){ CMRO_UNDEF, k, -1 };
+    /* (where an entry holds its versions, the table's answer is the last one's: none where the record proves that none
+       is live at the call, a remove_method ahead of it and a def after) */
+    const LrDef *d;
+    if (pk == PR_CELLS && method_at_call(c, id, k, name, &d, NULL) == ELAB_NO && !(d && d->body)) continue;
     if (pk != PR_ABSENT && pr.table) return (CplanMroHit){ CMRO_METHOD, k, pr.vis };
   }
   return (CplanMroHit){ CMRO_NONE, -1, -1 };

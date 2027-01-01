@@ -73,6 +73,7 @@ typedef struct {
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
     const char *const *function_names, *const *constant_names;   /* as recorded; NULL for an allocator, or for the whole list where none was recorded */
+    const int *supers;  /* per slot, the slot and arity rb_call_super reaches (-1: none); NULL when no method has one */
 } sp_cext_extension;
 void sp_cext_init(sp_cext_extension *);
 void sp_cext_lock(void);

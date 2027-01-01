@@ -242,6 +242,15 @@ VALUE rb_sprintf(const char *fmt, ...) {
     SP_GC_ROOT_STR(s);
     return rb_str_new(s, (long)bytes);
 }
+VALUE rb_vsprintf(const char *fmt, va_list args) {
+    size_t bytes;
+    va_list copy;
+    va_copy(copy, args);
+    const char *s = format(fmt, copy, &bytes);
+    va_end(copy);
+    SP_GC_ROOT_STR(s);
+    return rb_str_new(s, (long)bytes);
+}
 static VALUE encoded_format(rb_encoding *encoding, const char *fmt, va_list args) {
     size_t bytes;
     const char *s = format(fmt, args, &bytes);

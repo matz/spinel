@@ -249,6 +249,34 @@ static void place_operator_symbols(Compiler *c) {
   }
 }
 
+/* The C methods declared so far, for the super method rb_call_super reaches:
+   the method of the same name and scope on the nearest ancestor class the
+   same extension declared, which is also a C method. */
+typedef struct { int ext, singleton, slot, arity; char *owner, *name; } CextMethodSeen;
+static CextMethodSeen *cext_methods_seen;
+static int n_cext_methods_seen;
+static const char *cext_class_parent(const Compiler *c, int ext, const char *cn) {
+  for (int q = c->n_cext_classes - 1; q >= 0; q--)
+    if (c->cext_classes[q].extension == ext && sp_streq(c->cext_classes[q].path, cn)) return c->cext_classes[q].parent;
+  return NULL;
+}
+static void record_cext_super(Compiler *c, int ext, const char *cn, const char *mn, int singleton, int slot, int arity) {
+  CextExtension *e = &c->cext_extensions[ext];
+  int depth = 0;
+  for (const char *p = cext_class_parent(c, ext, cn); p && depth < 64; p = cext_class_parent(c, ext, p), depth++) {
+    for (int k = n_cext_methods_seen - 1; k >= 0; k--) {
+      CextMethodSeen *m = &cext_methods_seen[k];
+      if (m->ext != ext || m->singleton != singleton || !sp_streq(m->owner, p) || !sp_streq(m->name, mn)) continue;
+      e->supers = sp_xrealloc(e->supers, sizeof(int) * 2 * (size_t)(slot + 1));
+      for (int s = e->nsupers; s <= slot; s++) e->supers[2 * s] = e->supers[2 * s + 1] = -1;
+      if (e->nsupers < slot + 1) e->nsupers = slot + 1;
+      e->supers[2 * slot] = m->slot; e->supers[2 * slot + 1] = m->arity;
+      depth = 64; break;
+    }
+  }
+  cext_methods_seen = sp_xrealloc(cext_methods_seen, sizeof(CextMethodSeen) * (size_t)(n_cext_methods_seen + 1));
+  cext_methods_seen[n_cext_methods_seen++] = (CextMethodSeen){ext, singleton, slot, arity, sp_xstrdup(cn), sp_xstrdup(mn)};
+}
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
@@ -307,7 +335,7 @@ void desugar_cext_decls(Compiler *c) {
         const char *parent = mod ? NULL : text(c, site, av[1]); if (parent) path(c, site, parent);
         int q = c->n_cext_classes++;
         c->cext_classes = sp_xrealloc(c->cext_classes, sizeof(CextClass) * (size_t)c->n_cext_classes);
-        c->cext_classes[q] = (CextClass){sp_xstrdup(cn), mod, ext, -1, site};
+        c->cext_classes[q] = (CextClass){sp_xstrdup(cn), mod, ext, -1, site, NULL, parent ? sp_xstrdup(parent) : NULL};
         buf_printf(&b, "%s %s", mod ? "module" : "class", cn);
         if (parent) buf_printf(&b, " < %s", parent);
         buf_puts(&b, "\nend\n");
@@ -343,6 +371,7 @@ void desugar_cext_decls(Compiler *c) {
           unsupported_feature(c, site, "invalid C extension visibility");
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton"))
           unsupported_feature(c, site, "private C extension singleton methods are unsupported");
+        record_cext_super(c, ext, cn, text(c, site, av[1]), sp_streq(scope, "singleton"), slot, arity);
         owner_open(c, site, &b, cn);
         if (!sp_streq(vis, "public")) buf_printf(&b, "%s ", vis);
         buf_printf(&b, "def %s__cext_method(", sp_streq(scope, "singleton") ? "self." : "");
@@ -507,6 +536,10 @@ void desugar_cext_decls(Compiler *c) {
         } else if (kind == 0) {
           /* Forwarding &nil hides a private Kernel fallback on a boxed receiver. */
           int kernel = kernel_private_method(key);
+          /* initialize answers nothing a caller reads (rb_obj_call_init
+             drops it): the stub answers nil after it */
+          int init = sp_streq(key, "initialize");
+          if (init) buf_puts(&b, "(");
           if (kernel) buf_puts(&b, "block ? ");
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
@@ -516,10 +549,12 @@ void desugar_cext_decls(Compiler *c) {
             for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
             buf_puts(&b, ")");
           }
+          if (init) buf_puts(&b, "; nil)");
         } else if (kind == 6 || kind == 11) {
           /* a spread send: the arguments as one Array (rb_apply, and a
            * rb_funcallv whose count the extension computes) */
-          buf_puts(&b, "r.__cext_target(*a0, &block)");
+          if (sp_streq(key, "initialize")) buf_puts(&b, "(r.__cext_target(*a0, &block); nil)");
+          else buf_puts(&b, "r.__cext_target(*a0, &block)");
         } else if (kind == 7) {
           /* ...of a name the extension computed as well */
           buf_puts(&b, "r.__send__(name, *a0, &block)");

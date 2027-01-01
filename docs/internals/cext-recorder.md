@@ -156,3 +156,34 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   class `rb_path2class` found) count as instantiated, so their ivars have
   their slots; `rb_errinfo()` answers nil where Ruby calls a C method, as
   CRuby's does once a rescue is done.
+
+Added for nokogiri (its C extension over libxml2, libxslt and libexslt):
+
+- **More of the C API**: `rb_range_beg_len`, `rb_vsprintf`,
+  `rb_obj_call_init` (a send of `initialize` whose value is dropped),
+  `rb_thread_current` / `rb_thread_local_aref` / `aset`
+  (`Thread.current[]`), `rb_to_encoding`, `rb_enc_str_new_cstr`,
+  `rb_cEncoding`, `ALLOCV` / `ALLOCV_N` / `ALLOCV_END` (the `RB_` forms'
+  names), and `st_foreach` and `st_strcasecmp` / `st_strncasecmp` in
+  `ruby/st.h`.
+- **`rb_call_super`** from a C method reaches the method of its name the
+  same extension defined on the nearest ancestor class: the compiler records
+  that slot beside the method's (`sp_cext_extension.supers`), and the bridge
+  invokes it. A super method written in Ruby is not reached.
+- **Init** may call `getenv` when the recipe lists it in `init_imports`; it
+  may make an empty Hash for an ivar (`rb_iv_set(mod, "@modules", rb_hash_new())`), a UTF-8
+  String through `rb_external_str_new_with_enc`, and an Integer a Fixnum
+  holds.
+- **A computed `rb_intern`** as the method of a spread send alone (the
+  XPath function a handler answers) needs the one computed spread stub
+  (`computed_spread`), and as a Symbol value (`ID2SYM`) no stub.
+- **Stubs by name and arity.** A send names its method by a literal
+  `rb_intern`, or by a variable every assignment of which is one
+  (`id_x = rb_intern("x")`, `CONST_ID`): the manifest pairs the names with
+  the arities they are sent with (`funcall_pairs`), and only an arity whose
+  ID the scan cannot follow (`open_arities`) takes a stub for every literal
+  name, as every arity did. A spread send of a literal name
+  (`rb_obj_call_init`'s `initialize`) takes that name's spread stub alone
+  (`spread_names`). nokogiri's stubs went from 535 to under 180.
+- nokogiri is built where pkg-config finds libxml2 2.13 or later, libxslt
+  and libexslt (`LIBXML2_AVAILABLE`).

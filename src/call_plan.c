@@ -10731,6 +10731,15 @@ int cplan_made_to_ary(const Compiler *c, int mi) {
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   return d >= 0 && nt_int(c->nt, d, "missing_to_ary", 0);
 }
+int cplan_to_ary_hook_class(Compiler *c, int cid) {
+  const ClassInfo *ci = &c->classes[cid];
+  return !ci->is_native_class && ci->instantiated && !comp_class_is_module(c, ci);
+}
+int cplan_concat_boxed_conversion(Compiler *c, TyKind t) {
+  /* Native objects have no row. A method_missing adapter needs its
+     own result check to distinguish nil from an absent conversion. */
+  return !ty_is_object(t) || (cplan_to_ary_hook_class(c, ty_object_class(t)) && !cplan_type_made_to_ary(c, t));
+}
 int cplan_type_made_to_ary(Compiler *c, TyKind at) {
   return ty_is_object(at) && cplan_made_to_ary(c, call_target(c, -1, ty_object_class(at), "to_ary", 0, NULL));
 }
@@ -46239,11 +46248,15 @@ CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err
   CplanCells live;
   /* (an undef somewhere: its row asks the cells whether the def still stands, emit_conv_row_mm; none where they cannot tell) */
   if (raw.mi < 0 || (cplan_undefined(c, cid, 0, "to_ary") && !cplan_conv_live_cells(c, cid, "to_ary", &live))) return none;
+  /* The zero-argument entry checks arity on the version it selects. A
+     later definition may require an argument the live one does not. */
+  CplanClassHook entry = cplan_live_hook(c, cid, "to_ary", none);
+  if (entry.mi >= 0) return entry;
   /* (a yielding one, or the alias of one, by its clone that takes the block as a proc: none here) */
   int mi = raw.mi;
   { int pfi = scope_proc_form_of(c, mi); if (pfi >= 0) mi = pfi; }
   if (raw.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
-    return cplan_live_hook(c, cid, "to_ary", (CplanClassHook){ mi, raw.def_class });
+    return (CplanClassHook){ mi, raw.def_class };
   if (err_msg && err_cap && !c->scopes[mi].is_cmethod)
     call_static_arity_error(c, &c->scopes[mi], 0, NULL, err_msg, err_cap);
   return none;

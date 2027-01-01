@@ -20713,11 +20713,14 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
       }
       /* (a call the tables prove no method answers, arg_static_nomethod, or
          one on a constant defined nowhere, reads_missing_const: another of
-         no type is a gap) */
+         no type is a gap). It is emitted all the same: a `lazy` chain that no loop takes in is met there, which
+         compiles the program again with the class (lazy_retry_note), as for a single assignment. */
       Buf vb = {0};
-      if (arg_static_nomethod(c, uv) || reads_missing_const(c, uv))
-        emit_expr(c, uv, &vb);
-      if (!vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
+      int gap = !arg_static_nomethod(c, uv) && !reads_missing_const(c, uv), was = g_diag.n;
+      emit_expr(c, uv, &vb);
+      /* (a deferred one may have left its raise in the text: the call is refused below, as the statement) */
+      if (gap && g_diag.n > was && !defer_refusals_at(c, uv)) { free(vb.p); return 1; }
+      if (gap || !vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
       emit_indent(b, indent);
       buf_printf(b, "(void)(%s);\n", vb.p);
       free(vb.p);
@@ -22288,7 +22291,8 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       if (ty_is_object(yrt)) {
         int ycid = ty_object_class(yrt);
         int ymi = ycid >= 0 ? call_target(c, id, ycid, ycn, 0, NULL) : -1;
-        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id) && !sn_guard_pending(c, id))
+        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id) && !sn_guard_pending(c, id) &&
+            !call_yield_target_has_pf(c, id))
           unsupported_feature(c, id,
             "a block-driving call to a method that yields could not be inlined "
             "(a yielding method has no standalone function to call)");

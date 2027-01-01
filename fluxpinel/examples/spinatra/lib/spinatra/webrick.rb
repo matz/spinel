@@ -24,9 +24,8 @@ module Spinatra
     def get_instance(server, *options) = self
 
     def service(request, response)
-      parts = [request.query_string.to_s, request.body.to_s]
-      query = parts.reject { |part| part.empty? }.join("&")
-      status, headers, body = @app.call(request.request_method, request.path, query)
+      status, headers, body = @app.call(request.request_method, request.path, request.query_string.to_s,
+                                        request.body.to_s, request.content_type.to_s)
       response.status = status
       headers.each { |key, value| response[key] = value }
       response.body = body

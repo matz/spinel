@@ -1380,11 +1380,11 @@ int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name)
 }
 
 /* 1 if local `name` in scope `sc` has at least one write and every write
-   assigns an empty `[]` array literal -- the array analogue of
-   local_all_writes_empty_hash. Such a local carries no element evidence of
+   assigns an empty `[]` array literal or a bare `Array.new` -- the array
+   analogue of local_all_writes_empty_hash. Such a local carries no element evidence of
    its own, so it can adopt the poly element type a callee's push forced. */
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name) {
-  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 0);
+  return local_all_writes_empty(c, sc, name, NK_ArrayNode, 1);
 }
 
 /* 1 iff every write of local `name` in `sc` builds a new array (and there is
@@ -8390,6 +8390,7 @@ static void wbas_touch(void);
 static void wbas_share_begin(int *changed, int *any);
 static void wbas_share_step(int *changed, int *any);
 static int wbas_share_end(void);
+static int wbas_lift_take(void);
 /* A Hash subclass instance's merge, compact, dup ... answers a copy that
    is an instance of its class (BOPF_COPY_CLASS): the Hash the call builds
    goes into the class's Hash, so a Hash of another variant (a merge with a
@@ -10588,6 +10589,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     changed |= iwcu_fold_slot(c, nt, &ivw_ix, id, recv, &st, slot, slot_lv, slot_reset, watch_nm, watch_cls);
   }
   changed |= wbas_share_end();
+  changed |= wbas_lift_take();
   if (!g_infer_optimistic) changed |= widen_general_ivar_params(c) | widen_general_pattern_subjects(c) | widen_general_slot_rows(c);
   return changed | any;
 }
@@ -11546,7 +11548,7 @@ static int class_value_fill_evidence(Compiler *c) {
       if (c->classes[root].ary_hash) now = TY_POLY_POLY_HASH;
       /* A spread can supply the fill value or the array to copy. Its
          argument nodes alone cannot establish a typed element layout. */
-      else if (f == CVC_NEW_VECTOR) now = TY_POLY_ARRAY;
+      else if (f == CVC_NEW_VECTOR || nt_int(nt, id, "cv_list", 0)) now = TY_POLY_ARRAY;
       else {
         /* `[]` holds its arguments; `new(n, v)` n copies of v, `new(a)` a's
            elements, and any other form (a size, a block) nils or block values */
@@ -20776,6 +20778,7 @@ static int widen_hash_elems_of(Compiler *c, int r, const char *rk, TyKind hk, Ty
 }
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
+static int upc_ask_block_param(Compiler *c, int si, const char *nm, int hash, TyKind k, TyKind v, int depth);
 static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   TyKind vt = infer_type(c, v);
@@ -20866,8 +20869,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
   int pushed = wb_active_push(WBA_H_LOCAL, si, lv, hk, hv, depth);
   int ch = 0;
   if (lv->is_block_param) {
-    ch = widen_block_param_hash_args(c, sc, nm, hk, hv, depth + 1) |
-         widen_iter_param_hashes(c, sc, nm, hk, hv, depth);
+    ch = upc_ask_block_param(c, si, nm, 1, hk, hv, depth);
   } else {
     for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
       NodeKind wk = nt_kind(nt, w);
@@ -21224,6 +21226,11 @@ static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
    and a walk from outside them (wbas_walks), whose writes end its generation as theirs do */
 static int wbas_walks;
+/* a shared walk marked a boxed call's new Array as the general one (box_lift_arr). No walk asks a boxed call for the mark
+   but the one that sets it, so what the walks found unchanged stands: the pass that shares them reports the change as it
+   ends (wbas_lift_take), where a change reported at once would end the generation, and every walk after it start over */
+static int wbas_lifted;
+static int wbas_lift_take(void) { int l = wbas_lifted; wbas_lifted = 0; return l; }
 static unsigned wbas_shared_gen(void) { return wbas_shared || wbas_walks ? wbas_gen : 0; }
 static void wbas_touch(void) {
   if (++wbas_gen_next == 0) {
@@ -21667,16 +21674,29 @@ static int upc_runs_proc(Compiler *c, int i) {
 }
 /* One such ask: the Arrays (or with `hash` the Hashes) handed at position pos (UPC_REST: a rest's, at any) take k (and v) */
 enum { UPC_REST = -1 };
-typedef struct { int hash, pos; TyKind k, v; int depth, by_name; } UpcAsk;
+typedef struct { int hash, pos; TyKind k, v; int depth; const char *nm; int si, next, by_name, wcause_scope; const char *wcause_name; } UpcAsk;
+/* (with nm: what binds block parameter nm of scope si, rather than any call's argument at pos; the parameter a reverse
+   binding asks for, g_wcause_name, goes with the ask, as a widening it makes is taken back by it) */
+static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth, int level);
+static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
+static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth);
 /* The asks of the open share (wbas_share_begin), made once where it ends: which parameter asked is nothing they read,
    and made at each parameter a walk meets they went over every such call again after each change of a type. */
-static struct { int n, cap, running; UpcAsk *v; Compiler *c; } upc_asks;
+static struct { int n, cap, running; UpcAsk *v; Compiler *c; int head[1024]; } upc_asks;   /* (head: 1 + the first of a bucket) */
+static int upc_ask_bucket(const UpcAsk *a) { return a->nm ? (int)((sp_strhash(a->nm) * 31u + (unsigned)a->si) % 1023u) + 1 : 0; }
 static int upc_ask_covers(const UpcAsk *a, const UpcAsk *b) {
-  if (a->hash != b->hash || (a->pos != b->pos && a->pos != UPC_REST) || a->depth > b->depth || a->by_name > b->by_name) return 0;
+  if (a->hash != b->hash || a->depth > b->depth || a->by_name > b->by_name || !a->nm != !b->nm) return 0;
+  if (a->wcause_name != b->wcause_name || a->wcause_scope != b->wcause_scope) return 0;
+  if (a->nm ? a->si != b->si || !sp_streq(a->nm, b->nm) : a->pos != b->pos && a->pos != UPC_REST) return 0;
   return a->hash ? wbhs_kind_subsumes(a->k, b->k) && wbhs_kind_subsumes(a->v, b->v) : a->k == b->k || a->k == TY_POLY;
 }
 static int upc_ask_make(Compiler *c, const UpcAsk *a) {
   const NodeTable *nt = c->nt;
+  if (a->nm) {
+    Scope *sc = &c->scopes[a->si];
+    if (a->hash) return widen_block_param_hash_args(c, sc, a->nm, a->k, a->v, a->depth + 1) | widen_iter_param_hashes(c, sc, a->nm, a->k, a->v, a->depth);
+    return widen_iter_param_elems(c, sc, a->nm, a->k, a->depth, 0) | widen_block_param_arrays(c, sc, a->nm, a->k, a->depth + 1);
+  }
   WbpCtx ax = { a->k, a->depth };
   WbhCtx hx = { a->k, a->v, a->depth };
   BlockValueVisit visit = a->hash ? wbp_hash : wbp_array;
@@ -21712,27 +21732,35 @@ static int upc_asks_run(Compiler *c) {
     for (int i = 0; i < upc_asks.n; i++) {
       UpcAsk a = upc_asks.v[i];
       int covered = 0;
-      for (int q = 0; q < upc_asks.n && !covered; q++) covered = q != i && upc_ask_covers(&upc_asks.v[q], &a);
+      for (int q = upc_asks.head[upc_ask_bucket(&a)] - 1; q >= 0 && !covered; q = upc_asks.v[q].next) covered = q != i && upc_ask_covers(&upc_asks.v[q], &a);
       if (covered) continue;
-      wbhs_by_name = a.by_name;
+      wbhs_by_name = a.by_name; g_wcause_scope = a.wcause_scope; g_wcause_name = a.wcause_name;
       if (upc_ask_make(c, &a)) { ch = 1; wbas_touch(); }
+      g_wcause_scope = -1; g_wcause_name = NULL;
       wbhs_by_name = 0;
     }
     any |= ch;
   } while (ch);
   upc_asks.n = upc_asks.running = 0;
+  memset(upc_asks.head, 0, sizeof upc_asks.head);
   return any;
 }
 static int upc_ask(Compiler *c, UpcAsk a) {
   if (!wbas_shared) return upc_ask_make(c, &a);
   /* (made later as it would be now: a walk by the name alone still stops at a parameter, and is not remembered) */
-  a.by_name = wbhs_by_name > 0;
+  a.by_name = wbhs_by_name > 0; a.wcause_scope = g_wcause_scope; a.wcause_name = g_wcause_name;
   wbhs_by_name_stops += a.by_name;
-  for (int i = 0; i < upc_asks.n; i++) if (upc_ask_covers(&upc_asks.v[i], &a)) return 0;
+  int b = upc_ask_bucket(&a);
+  for (int i = upc_asks.head[b] - 1; i >= 0; i = upc_asks.v[i].next) if (upc_ask_covers(&upc_asks.v[i], &a)) return 0;
   SP_VEC_ENSURE(upc_asks.v, upc_asks.cap, upc_asks.n + 1, 16);
   upc_asks.c = c;
+  a.next = upc_asks.head[b] - 1;
   upc_asks.v[upc_asks.n++] = a;
+  upc_asks.head[b] = upc_asks.n;
   return 0;
+}
+static int upc_ask_block_param(Compiler *c, int si, const char *nm, int hash, TyKind k, TyKind v, int depth) {
+  return upc_ask(c, (UpcAsk){ .hash = hash, .k = k, .v = v, .depth = depth, .nm = nm, .si = si });
 }
 /* #10058's rule where a block's or a literal's runs are out of sight (bp_holder_out_of_sight): the arrays a call
    running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
@@ -21919,10 +21947,10 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes), ch = 0;
   if (lv->is_block_param) {
-    ch |= widen_iter_param_elems(c, sc, nm, elem, depth, 0);
-    /* what the sites that bind it pass there: a yield or a block's call
-       in a method the block is handed to, a proc or lambda literal's call */
-    ch |= widen_block_param_arrays(c, sc, nm, elem, depth + 1);
+    /* what an iterator hands it, and what the sites that bind it pass
+       there: a yield or a block's call in a method the block is handed to,
+       a proc or lambda literal's call */
+    ch |= upc_ask_block_param(c, si, nm, 0, elem, TY_UNKNOWN, depth);
   }
   /* a `for` variable, bound as a block parameter is */
   int nfor = 0;
@@ -22758,8 +22786,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   int lifted = 0;
   if (vt == TY_POLY && r >= 0 && fresh_array_builtin_name(nm) && v < c->node_cap && !c->box_lift_arr[v]) {
     c->box_lift_arr[v] = 1;
-    wbas_touch();
-    lifted = 1;
+    if (wbas_shared) wbas_lifted = 1;
+    else { wbas_touch(); lifted = 1; }
   }
   /* A builtin copy, slice, or receiver-returning mutator preserves the
      receiver's typed-array storage kind. */
@@ -22780,7 +22808,9 @@ int widen_boxed_arrays_of(Compiler *c, int v) {
   int step = 0, any = 0;
   wbas_share_begin(&step, &any);
   int ch = widen_boxed_array_sources(c, v, TY_POLY, 0);
-  return ch | wbas_share_end();
+  /* (the share's end may run the Proc-argument walks, which set the lift flag: taken after it) */
+  ch |= wbas_share_end();
+  return ch | wbas_lift_take();
 }
 
 /* The nodes whose values the call `r` to a method of the program answers, appended to out at n: each value the method
@@ -26458,11 +26488,11 @@ static void resolve_untyped_pos_arg(Compiler *c, const LocalVar *p, int anode,
   /* (so is a call on such a local, whose answer the local's type gives:
      `id(a << e)` with `a` the memo of `each_with_object(m)`, `m = []`) */
   int unk_read = anode;
-  while (at == TY_UNKNOWN && c->an.final_bind_pass && unk_read >= 0 &&
+  while (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && unk_read >= 0 &&
          nt_kind(nt, unk_read) == NK_CallNode &&
          !nt_safe_nav(nt, unk_read) && infer_type(c, unk_read) == TY_UNKNOWN)
     unk_read = nt_ref(nt, unk_read, "receiver");
-  if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
+  if (at == TY_UNKNOWN && c->an.final_bind_pass == 2 && p->type != TY_UNKNOWN && p->type != TY_POLY &&
       unk_read >= 0 && nt_kind(nt, unk_read) == NK_LocalVariableReadNode) {
     Scope *as = comp_scope_of(c, unk_read);
     LocalVar *al = scope_local_node(nt, as, unk_read);
@@ -28618,6 +28648,8 @@ int struct_super_spreads(Compiler *c, const ClassInfo *cls, int args) {
   /* (a Data's positional may be the Hash of its keywords) */
   if (cls->is_data && an > 0 && nt_kind(nt, av[0]) != NK_KeywordHashNode && nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode)
     return 1;
+  /* (more than a Struct has members: the spread raises, `struct size differs`) */
+  if (!cls->is_data && cls->nmembers > 0 && an > cls->nmembers) return 1;
   return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 
@@ -31512,7 +31544,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     changed |= widen_param_own_arrays(c, m);
   }
   changed |= wbas_share_end();
-  return changed | any;
+  return changed | any | wbas_lift_take();
 }
 
 /* The type a `for` loop binds to its index variable: position `pos` of a
@@ -39250,6 +39282,8 @@ static void infer_bp_bind_behind(Compiler *c, int id, int block, int mi, int *ou
 }
 
 static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
+  /* The Bignum copy can yield a wider value to the same block. */
+  if (nt_int(nt, id, "bx_big_call", -1) >= 0) return block_params_box(c, block) | 2;
   int changed = 0;
   if (infer_bp_env_arm(c, block, name, recv, &changed)) return changed | 2;
   if (infer_bp_method_arg_arm(c, nt, id, block, name, recv, &changed)) return changed | 2;

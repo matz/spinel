@@ -61,6 +61,7 @@ typedef struct AnUtilCaches {
   } bpcc;
   struct { int *ids, n, nclasses; unsigned shape; } iofc;
   SiFacts si;
+  struct { const NodeTable *nt; char *keep; int count, nclasses, busy; unsigned version; unsigned long edits; } nkr;
 } AnUtilCaches;
 
 static AnUtilCaches *an_util_caches(Compiler *c) {
@@ -5946,7 +5947,9 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
     else if (is_new_name(cn) && nt_type(nt, crecv) &&
              (nt_is_const_ref_kind(nt_kind(nt, crecv)))) {
       int nci = const_node_class_index(c, crecv);
-      if (nci >= 0) rmi = cplan_hook_target(c, cid, nci, "initialize", NULL);
+      /* (a yielding `self.new` of the program's own takes the block first) */
+      if (nci >= 0) rmi = call_target(c, cid, nci, cn, CT_CMETHOD, NULL);
+      if (nci >= 0 && (rmi < 0 || !c->scopes[rmi].yields || an_new_keeps_return(c, nci, rmi))) rmi = cplan_hook_target(c, cid, nci, "initialize", NULL);
     }
     /* `Klass.m { block }` / `Mod.m { block }` / `NS::Klass.m { block }`: a
        class/module self-method (singleton). Resolve the constant and look
@@ -8117,6 +8120,51 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
 int an_encl_always_given_block(Compiler *c, int call_id) {
   Scope *encl = call_id >= 0 ? comp_scope_of(c, call_id) : NULL;
   return encl && bp_method(c, (int)(encl - c->scopes), NULL) == BP_WITH;
+}
+/* Which classes' own yielding `self.new` keeps the single return its calls are typed by: one with a `new` call
+   handing it a block of the method around it that reaches that method only on some of its calls (`new(&b)` called
+   both ways), and one whose super hands a block argument on to `initialize`. Read in one walk over the calls and
+   the supers, and again when the nodes change. */
+static void an_new_keeps_walk(Compiler *c, char *keep) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || !is_new_name(nt_str(nt, id, "name"))) continue;
+    int fwd = blk < 0 ? yvt_call_forwards_block(nt, id) : nt_kind(nt, blk) != NK_BlockNode && call_forwards_own_block(c, id);
+    if (!fwd) continue;
+    int ci = const_node_class_index(c, r);
+    Scope *encl = comp_scope_of(c, id);
+    if (ci >= 0 && encl && bp_method(c, (int)(encl - c->scopes), NULL) == BP_ANY) keep[ci] = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    Scope *s = comp_scope_of(c, id);
+    if (!s || !s->is_cmethod || s->class_id < 0 || !s->name || !is_new_name(s->name)) continue;
+    /* (but a `super(...)`, whose block the calls' own typing already follows) */
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+    int rs = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kr = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
+    const char *rn = rs >= 0 ? nt_str(nt, rs, "name") : NULL, *kn = kr >= 0 ? nt_str(nt, kr, "name") : NULL;
+    if (!rn || !kn || !sp_streq(rn, "__anon_rest") || !sp_streq(kn, "__anon_kwrest")) keep[s->class_id] = 1;
+  }
+}
+int an_new_keeps_return(Compiler *c, int ci, int smi) {
+  const NodeTable *nt = c->nt;
+  AnUtilCaches *au = an_util_caches(c);
+  if (au->nkr.busy) return 0;
+  if (!au->nkr.keep || au->nkr.nt != nt || au->nkr.count != nt->count || au->nkr.nclasses != c->nclasses ||
+      au->nkr.version != nt->version || au->nkr.edits != nt->edits) {
+    char *keep = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    au->nkr.busy = 1;
+    an_new_keeps_walk(c, keep);
+    au->nkr.busy = 0;
+    free(au->nkr.keep);
+    au->nkr.keep = keep;
+    au->nkr.nt = nt; au->nkr.count = nt->count; au->nkr.nclasses = c->nclasses;
+    au->nkr.version = nt->version; au->nkr.edits = nt->edits;
+  }
+  int own = c->scopes[smi].class_id;
+  return (ci >= 0 && au->nkr.keep[ci]) || (own >= 0 && au->nkr.keep[own]);
 }
 int is_proc_constant(const NodeTable *nt, int n) {
   if (n < 0) return 0;
@@ -13085,6 +13133,7 @@ void analyze_util_caches_free(Compiler *c) {
     anh_free(&au->cvt.memo);
     free(au->cvt.ans);
     free(au->yci.ans); free(au->yci.recv); free(au->yci.stamp);
+    free(au->nkr.keep);
     for (int i = 0; i < au->udm.n; i++) free(au->udm.names[i]);
     free(au->udm.names); free(au->udm.ans); free(au->udm.next); free(au->udm.head);
     sp_strset_free_owned(&au->udm.defined_set);
@@ -16296,4 +16345,81 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
     }
   if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
   return 1;
+}
+
+struct CgMemoEnt { char *key; int tag; int val; CgMemoEnt *next; };
+#define CG_MEMO_BUCKETS 1024
+static unsigned cg_memo_hash(const char *s, int tag) {
+  return sp_strhash(s) ^ ((unsigned)tag * 2654435761u);
+}
+int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
+  if (m->tab && m->touches && m->nt == c->nt && m->nscopes == c->nscopes && c->nt->count > m->count) {
+    int hit = 0;
+    for (int id = m->count; id < c->nt->count && !hit; id++) hit = m->touches(c, id);
+    if (!hit) m->count = c->nt->count;
+  }
+  if (m->tab && (m->nt != c->nt || m->count != c->nt->count || m->nscopes != c->nscopes)) {
+    for (int b = 0; b < CG_MEMO_BUCKETS; b++)
+      for (CgMemoEnt *e = m->tab[b]; e; ) { CgMemoEnt *nx = e->next; free(e->key); free(e); e = nx; }
+    free(m->tab); m->tab = NULL;
+  }
+  if (!m->tab) {
+    m->tab = sp_xcalloc(CG_MEMO_BUCKETS, sizeof *m->tab);
+    m->nt = c->nt; m->count = c->nt->count; m->nscopes = c->nscopes;
+  }
+  for (CgMemoEnt *e = m->tab[cg_memo_hash(key, tag) % CG_MEMO_BUCKETS]; e; e = e->next)
+    if (e->tag == tag && sp_streq(e->key, key)) { *val = e->val; return 1; }
+  return 0;
+}
+void cg_memo_put(CgMemo *m, const char *key, int tag, int val) {
+  if (!m->tab) return;
+  CgMemoEnt *e = sp_xmalloc(sizeof *e);
+  e->key = sp_xstrdup(key); e->tag = tag; e->val = val;
+  unsigned b = cg_memo_hash(key, tag) % CG_MEMO_BUCKETS;
+  e->next = m->tab[b]; m->tab[b] = e;
+}
+
+static int re_lit_write_node(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  return k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_LocalVariableWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode;
+}
+int re_lit_node(Compiler *c, int nid) {
+  if (nid < 0) return -1;
+  const NodeTable *nt = c->nt;
+  NodeKind ty_k = nt_kind(nt, nid);
+  if (ty_k == NK_NONE) return -1;
+  if (ty_k == NK_RegularExpressionNode) return nid;
+  int want_const = nt_kind_is_constant(ty_k);
+  int want_local = ty_k == NK_LocalVariableReadNode && repr_as_ty(c, nid) == TY_REGEX;
+  if (!want_const && !want_local) return -1;
+  const char *nm = want_const ? const_key_at(c, nid) : nt_str(nt, nid, "name");
+  if (!nm) return -1;
+  static CgMemo memo = { .touches = re_lit_write_node };
+  Scope *sc = want_local ? comp_scope_of(c, nid) : NULL;
+  int tag = want_const ? 1 : sc ? 2 + (int)(sc - c->scopes) : 0;
+  int got;
+  if (cg_memo_get(c, &memo, nm, tag, &got)) return got;
+  int found = -1;
+  if (want_local) found = an_regex_local_lit(c, nid);
+  for (int w = 0, at = -1, nk = 0; want_const && w < 2; w++) {
+    const int *ks = nt_nodes_of_kind(nt, w ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, &nk);
+    for (int i = 0; i < nk; i++) {
+      int k = ks[i];
+      if (at >= 0 && k > at) break;
+      const char *kn = const_key_at(c, k);
+      if (!kn || !sp_streq(kn, nm)) continue;
+      int v = nt_ref(nt, k, "value");
+      const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+      if (vn && is_freeze_name(vn)) v = nt_ref(nt, v, "receiver");
+      if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) { found = v; at = k; break; }
+    }
+  }
+  cg_memo_put(&memo, nm, tag, found);
+  return found;
+}
+const char *re_lit_src(Compiler *c, int nid) {
+  nid = re_lit_node(c, nid);
+  return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
 }

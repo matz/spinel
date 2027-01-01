@@ -1,7 +1,7 @@
 # coding: utf-8
 # frozen_string_literal: true
 
-require "pathname"
+# spinel: Pathname only where the program requires it (the gem requires it here)
 
 module Nokogiri
   module HTML4
@@ -203,7 +203,7 @@ module Nokogiri
           end
 
           if input.respond_to?(:read)
-            if input.is_a?(Pathname)
+            if defined?(::Pathname) && input.is_a?(::Pathname)
               # resolve the Pathname to the file and open it as an IO object, see #2110
               input = input.expand_path.open
               url ||= input.path

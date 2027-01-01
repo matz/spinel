@@ -14,19 +14,37 @@ module Nokogiri
           end
 
           attributes = inspect_attributes.reject do |x|
-            attribute = send(x)
+            attribute = inspect_attribute_value(x)
             !attribute || (attribute.respond_to?(:empty?) && attribute.empty?)
           rescue NoMethodError
             true
           end
           attributes = if inspect_attributes.length == 1
-            send(attributes.first).inspect
+            inspect_attribute_value(attributes.first).inspect
           else
             attributes.map do |attribute|
-              "#{attribute}=#{send(attribute).inspect}"
+              "#{attribute}=#{inspect_attribute_value(attribute).inspect}"
             end.join(" ")
           end
           "#<#{self.class}:#{format("0x%x", object_id)} #{attributes}>"
+        end
+
+        # spinel: each of the names inspect_attributes lists, by name (the gem
+        # sends the Symbol, which reaches every method of the program)
+        def inspect_attribute_value(attribute) # :nodoc:
+          case attribute
+          when :name then self.name
+          when :namespace then namespace
+          when :value then value
+          when :attribute_nodes then attribute_nodes
+          when :children then children
+          when :prefix then prefix
+          when :href then href
+          when :type then type
+          when :occur then occur
+          when :to_s then to_s
+          else raise NoMethodError.new("undefined method '#{attribute}' for an instance of #{self.class}", attribute)
+          end
         end
 
         def pretty_print(pp)
@@ -35,7 +53,7 @@ module Nokogiri
             pp.breakable
 
             attrs = inspect_attributes.filter_map do |t|
-              [t, send(t)] if respond_to?(t)
+              [t, inspect_attribute_value(t)] if respond_to?(t)
             end.find_all do |x|
               if x.last
                 if COLLECTIONS.include?(x.first)

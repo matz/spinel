@@ -16,7 +16,8 @@ module Nokogiri
   #
   module ClassResolver
     # #related_class restricts matching namespaces to those matching this set.
-    VALID_NAMESPACES = Set.new(["HTML", "HTML4", "HTML5", "XML", "SAX"])
+    # spinel: an Array (the gem's is a Set, whose class a program then carries whole)
+    VALID_NAMESPACES = ["HTML", "HTML4", "HTML5", "XML", "SAX"].freeze
 
     # :call-seq:
     #   related_class(class_name) → Class

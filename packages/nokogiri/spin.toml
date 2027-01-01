@@ -11,6 +11,10 @@ name = "nokogiri"
 [cext.nokogiri]
 init = "Init_nokogiri"
 require = "nokogiri/nokogiri"
+# The send of an XPath function to a custom handler, by the function's name:
+# its stub reaches every method of the program, so it is declared apart, for
+# a program that passes such a handler to require
+computed_sends = "nokogiri/xml/xpath_handlers"
 sources = ["ext/nokogiri/*.c", "ext/gumbo/*.c"]
 cflags = ["-Iext/nokogiri", "-Iext/gumbo", "-DHAVE_XMLCTXTSETOPTIONS", "-DHAVE_XMLCTXTGETOPTIONS", "-DHAVE_XMLSWITCHENCODINGNAME", "-DHAVE_XMLADDIDSAFE", "-DHAVE_RB_CATEGORY_WARNING"]
 libs = ["libxml-2.0", "libxslt", "libexslt"]

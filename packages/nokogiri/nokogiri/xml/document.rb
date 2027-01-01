@@ -1,7 +1,7 @@
 # coding: utf-8
 # frozen_string_literal: true
 
-require "pathname"
+# spinel: Pathname only where the program requires it (the gem requires it here)
 
 module Nokogiri
   module XML
@@ -73,7 +73,7 @@ module Nokogiri
 
           doc = if string_or_io.respond_to?(:read)
             # TODO: should we instead check for respond_to?(:to_path) ?
-            if string_or_io.is_a?(Pathname)
+            if defined?(::Pathname) && string_or_io.is_a?(::Pathname)
               # resolve the Pathname to the file and open it as an IO object, see #2110
               string_or_io = string_or_io.expand_path.open
               url ||= string_or_io.path

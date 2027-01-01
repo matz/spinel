@@ -126,6 +126,9 @@ end
 #   require "nokogiri/decorators/slop" Nokogiri::Slop and Document#slop!
 #   require "nokogiri/encoding_handler" EncodingHandler
 #   require "nokogiri/version"       VersionInfo and VERSION_INFO
+#   require "nokogiri/xml/xpath_handlers"  custom XPath functions (a handler
+#                                    passed to xpath or css); the gem has no such
+#                                    file: `... if RUBY_ENGINE == "spinel"`
 require_relative "nokogiri/version/constant"
 require_relative "nokogiri/version/core"
 require_relative "nokogiri/class_resolver"

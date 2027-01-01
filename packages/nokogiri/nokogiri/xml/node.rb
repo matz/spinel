@@ -1654,21 +1654,26 @@ module Nokogiri
       def add_sibling(next_or_previous, node_or_tags)
         raise("Cannot add sibling to a node with no parent") unless parent
 
-        impl = next_or_previous == :next ? :add_next_sibling_node : :add_previous_sibling_node
-        iter = next_or_previous == :next ? :reverse_each : :each
+        # spinel: each native call by name (the gem sends :add_next_sibling_node or
+        # :add_previous_sibling_node, and :reverse_each or :each, as held in locals)
+        after = next_or_previous == :next
 
         node_or_tags = parent.coerce(node_or_tags)
         if node_or_tags.is_a?(XML::NodeSet)
           if text?
             pivot = Nokogiri::XML::Node.new("dummy", document)
-            send(impl, pivot)
+            after ? add_next_sibling_node(pivot) : add_previous_sibling_node(pivot)
           else
             pivot = self
           end
-          node_or_tags.send(iter) { |n| pivot.send(impl, n) }
+          if after
+            node_or_tags.reverse_each { |n| pivot.send(:add_next_sibling_node, n) }
+          else
+            node_or_tags.each { |n| pivot.send(:add_previous_sibling_node, n) }
+          end
           pivot.unlink if text?
         else
-          send(impl, node_or_tags)
+          after ? add_next_sibling_node(node_or_tags) : add_previous_sibling_node(node_or_tags)
         end
         node_or_tags
       end

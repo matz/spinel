@@ -300,7 +300,7 @@ ifeq ($(LIBXML2_AVAILABLE),yes)
 BUNDLED_CEXT_PKGS += nokogiri
 endif
 BUNDLED_CEXT_STAMPS := $(foreach p,$(BUNDLED_CEXT_PKGS),packages/$(p)/build/cext/complete)
-BUNDLED_CEXT_LOADERS := packages/racc/racc/cparse.rb packages/sqlite3/sqlite3/sqlite3_native.rb packages/nokogiri/nokogiri/nokogiri.rb
+BUNDLED_CEXT_LOADERS := packages/racc/racc/cparse.rb packages/sqlite3/sqlite3/sqlite3_native.rb packages/nokogiri/nokogiri/nokogiri.rb packages/nokogiri/nokogiri/xml/xpath_handlers.rb
 define BUNDLED_CEXT_RULE
 packages/$(1)/build/cext/complete: packages/$(1)/spin.toml $$(wildcard packages/$(1)/ext/*.c packages/$(1)/ext/*/*.c packages/$(1)/ext/*/*.h) bin/spinel-cext-build lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a tools/cext-build.rb tools/cext-record.rb tools/cext/recorder.c include/ruby.h include/ruby/spinel_record.h include/ruby/encoding.h
 	bin/spinel-cext-build --bundle packages/$(1) packages/$(1)/build/cext "$$(CC)"

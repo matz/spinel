@@ -539,9 +539,33 @@ module Nokogiri
 
       def inspect
         options = []
-        self.class.constants.each do |k|
-          options << k.downcase if send(:"#{k.downcase}?")
-        end
+        # spinel: each predicate by name (the gem sends :"#{k.downcase}?" for each constant)
+        options << :strict if strict?
+        options << :recover if recover?
+        options << :noent if noent?
+        options << :dtdload if dtdload?
+        options << :dtdattr if dtdattr?
+        options << :dtdvalid if dtdvalid?
+        options << :noerror if noerror?
+        options << :nowarning if nowarning?
+        options << :pedantic if pedantic?
+        options << :noblanks if noblanks?
+        options << :sax1 if sax1?
+        options << :xinclude if xinclude?
+        options << :nonet if nonet?
+        options << :nodict if nodict?
+        options << :nsclean if nsclean?
+        options << :nocdata if nocdata?
+        options << :noxincnode if noxincnode?
+        options << :compact if compact?
+        options << :old10 if old10?
+        options << :nobasefix if nobasefix?
+        options << :huge if huge?
+        options << :big_lines if big_lines?
+        options << :default_xml if default_xml?
+        options << :default_xslt if default_xslt?
+        options << :default_html if default_html?
+        options << :default_schema if default_schema?
         super.sub(/>$/, " " + options.join(", ") + ">")
       end
     end

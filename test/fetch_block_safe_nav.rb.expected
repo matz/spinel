@@ -1,0 +1,12 @@
+[nil, 2]
+[nil, 2]
+[nil, 2]
+[nil, 2]
+RuntimeError: y
+[1, nil]
+[nil, 2]
+[nil, 2]
+2
+1
+nil
+2

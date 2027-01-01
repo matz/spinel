@@ -24638,9 +24638,9 @@ int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  /* (written on self, or put there where a top-level method is copied into a class) */
+  /* (written on self, or put there where a top-level method is copied into a class; a `self&.x` is nil where self is) */
   if (recv >= 0)
-    return nt_kind(nt, recv) == NK_SelfNode && nt_ref(nt, id, "block") < 0 && bare_name_unmade(c, nt_str(nt, id, "name")) &&
+    return nt_kind(nt, recv) == NK_SelfNode && !comp_safe_nav(c, id) && nt_ref(nt, id, "block") < 0 && bare_name_unmade(c, nt_str(nt, id, "name")) &&
            cplan_bare_raises(c, id);
   /* (in an instance_eval block: self's class has lost the name to an included module's undef, and no top-level method
      stands for it) */

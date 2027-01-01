@@ -1131,6 +1131,12 @@ VALUE rb_Integer(VALUE v) {
     return sp_cext_value(sp_kernel_Integer_val(integer_part(v),0,1));
 }
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
+VALUE rb_time_utc_offset(VALUE value) {
+    sp_RbVal v = sp_cext_rbval(value);
+    if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_TIME)
+        rb_raise(rb_eTypeError, "expected Time");
+    return LL2NUM(sp_time_utc_offset(v.v.p));
+}
 VALUE rb_float_new(double number) { return sp_cext_value(sp_box_float(number)); }
 /* the extension is about to write the bytes: what was cached of them is dropped now */
 static inline void cext_mark_str_ext_writable(sp_String *s) {

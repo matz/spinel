@@ -41,7 +41,8 @@
      ct_const_given_elsewhere  a constant the loop sets is given a value
                                anywhere else in the program
      ct_core_method_changed    the program changes a core method the loop ran
-     ct_loop_inherited_at      an inherited hook answers at the point (the
+     ct_loop_inherited_at      an inherited hook of a superclass's chain
+                               answers at the point (the
                                record's, or a definer it cannot read that
                                may run before); const_set, const_added and
                                instance_variable_set are the frame's own
@@ -1214,32 +1215,91 @@ static void ct_effects_write(NodeTable *nt, const CtEnv *e, int **out, int *n, i
    is answered. *parent is the table's parent map, made here when a loop
    first gets past its shape (and again after an expansion grew the table). */
 static int ct_loop_core_changed_at(const CtLoopAt *at, const CtRan *ran, int n);
+/* The classes a superclass of a class the loop makes stands for, itself and those above it: the program's, each by its
+   index, and the first builtin above them (a CORE_*) */
+typedef struct { int *cls, n, cap; int core[16], ncore; } CtSupers;
+/* Put in the chain of the class the constant node `ref` of the loop names at its point; 0 where the record cannot say
+   which class that is, or what is above it */
+static int ct_supers_add(const NodeTable *nt, const CtLoopAt *at, int ref, CtSupers *s) {
+  Compiler *c = at->c;
+  const char *nm = ref >= 0 && nt_kind(nt, ref) == NK_ConstantReadNode ? nt_str(nt, ref, "qc_orig_name") : NULL;
+  if (!nm && ref >= 0 && nt_kind(nt, ref) == NK_ConstantReadNode) nm = nt_str(nt, ref, "name");
+  const LrDef *d = NULL;
+  if (!nm || elab_const_at(c, at->p.node, nm, at->p, &d) != ELAB_YES || !d || d->node < 0 || nt_kind(nt, d->node) != NK_ClassNode) return 0;
+  int k = elab_header_class(c, d->node, NULL, NULL);
+  for (int up = k, core = -1; ; up = elab_class_super_now(c, up, &core)) {
+    if (up == ELAB_SUP_NONE) return k >= 0;   /* (Object's, whose methods are no class's own) */
+    if (up == ELAB_SUP_CORE) {
+      if (s->ncore == (int)(sizeof s->core / sizeof s->core[0])) return 0;
+      s->core[s->ncore++] = core;
+      return 1;
+    }
+    if (up < 0 || comp_class_anonymous(c, up)) return 0;
+    for (int i = 0; i < s->n; i++) if (s->cls[i] == up) return 1;   /* (and those above it) */
+    if (s->n == s->cap) s->cls = sp_xrealloc(s->cls, (size_t)(s->cap = s->cap ? s->cap * 2 : 8) * sizeof *s->cls);
+    s->cls[s->n++] = up;
+  }
+}
+/* Is def node id one on the class side of a class or module that no class in sup is, by the names of both: `def
+   self.m` or a def in `class << self` that stands in its body, or `def Other.m`? A name that a constant write gives
+   too may name any class. */
+static int ct_def_on_other_class(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id, const CtSupers *sup) {
+  if (nt_kind(nt, id) != NK_DefNode) return 0;
+  int on = nt_ref(nt, id, "receiver"), a = id;
+  if (on < 0 || nt_kind(nt, on) == NK_SelfNode) {
+    int meta = on < 0;
+    do a = parent[a]; while (a >= 0 && (nt_kind(nt, a) == NK_StatementsNode || nt_is_cond_kind(nt_kind(nt, a)) || nt_kind(nt, a) == NK_ElseNode));
+    if (a >= 0 && meta && nt_kind(nt, a) == NK_SingletonClassNode) {
+      on = nt_ref(nt, a, "expression");
+      if (on >= 0 && nt_kind(nt, on) == NK_SelfNode) {
+        do a = parent[a]; while (a >= 0 && nt_kind(nt, a) == NK_StatementsNode);
+        meta = 0;
+      }
+    }
+    if (on < 0 || nt_kind(nt, on) == NK_SelfNode) {
+      if (a < 0 || meta || !nt_is_class_or_mod_kind(nt_kind(nt, a))) return 0;
+      on = nt_ref(nt, a, "constant_path");
+    }
+  }
+  const char *leaf = on >= 0 && nt_is_const_ref_kind(nt_kind(nt, on)) ? nt_str(nt, on, "name") : NULL;
+  if (!leaf || !at->idx) return 0;
+  int n = 0;
+  const int *w = ct_const_idx_ids(at->idx, leaf, &n);
+  for (int i = 0; i < n; i++) if (!nt_is_class_or_mod_kind(nt_kind(nt, w[i])) && !nt_is_const_ref_kind(nt_kind(nt, w[i]))) return 0;
+  for (int i = 0; i < sup->n; i++) { const char *q = class_ruby_name(at->c, sup->cls[i]); if (!q || ct_eq(ct_leaf(q), leaf)) return 0; }
+  for (int i = 0; i < sup->ncore; i++) if (builtin_class_below(core_class_name(sup->core[i]), leaf)) return 0;
+  return 1;
+}
 /* Is a method `meth` defined by one of the definers that may run before
    the loop: a def,
    alias or definer call (its name read as ct_call_names reads it, an
    unreadable name counting as any) that does not run only after it */
-static int ct_method_defined_before(const NodeTable *nt, const int *parent, int count, const CtLoopAt *at, const char *meth) {
+static int ct_method_defined_before(const NodeTable *nt, const int *parent, int count, const CtLoopAt *at, const char *meth,
+                                    const CtSupers *sup) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     int hit = (k == NK_DefNode && ct_eq(nt_str(nt, id, "name"), meth)) ||
               (k == NK_AliasMethodNode && ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth)) ||
               (k == NK_CallNode && ct_call_names(nt, id, meth));
-    if (hit && (id >= count || !ct_runs_after(nt, parent, at, id))) return 1;   /* (a node the map has not: may run before) */
+    if (hit && (id >= count || !(ct_runs_after(nt, parent, at, id) || (sup && ct_def_on_other_class(nt, parent, at, id, sup))))) return 1;   /* (a node the map has not: may run before) */
   }
   return 0;
 }
-/* Does an inherited hook answer at the loop's point? The record's methods
-   there (a singleton one of any class, or Class's), and the definers it
-   cannot read (`define_singleton_method(name)`, a send of one) that may
-   run before the loop */
-static int ct_loop_inherited_at(const NodeTable *nt, const int *parent, int count, const CtLoopAt *at) {
-  if (ct_method_defined_before(nt, parent, count, at, "inherited")) return 1;
+/* Does an inherited hook answer at the loop's point for a class the run e made? Class's, one of the superclass or of a
+   class above it, and the definers the record cannot read (`define_singleton_method(name)`, a send of one, a def a module
+   may bring) that may run before the loop. Where a superclass is not known, one of any class. */
+static int ct_loop_inherited_at(const NodeTable *nt, const int *parent, int count, const CtLoopAt *at, const CtEnv *e) {
   Compiler *c = at->c;
+  CtSupers sup; memset(&sup, 0, sizeof sup);
+  int known = 1, hit;
+  for (int i = 0; i < e->ncls && known; i++) known = ct_supers_add(nt, at, e->cls[i].parent, &sup);
+  hit = ct_method_defined_before(nt, parent, count, at, "inherited", known ? &sup : NULL);
   int cls = comp_core_class(c, CORE_CLASS_REOPEN);
-  if (cls >= 0 && elab_method_at(c, cls, "inherited", 0, at->p, NULL) != ELAB_NO) return 1;
-  for (int k = 0; k < c->nclasses; k++)
-    if (elab_method_at(c, k, "inherited", 1, at->p, NULL) != ELAB_NO) return 1;
-  return 0;
+  if (!hit && cls >= 0) hit = elab_method_at(c, cls, "inherited", 0, at->p, NULL) != ELAB_NO;
+  for (int k = 0; k < (known ? sup.n : c->nclasses) && !hit; k++)
+    hit = elab_method_at(c, known ? sup.cls[k] : k, "inherited", 1, at->p, NULL) != ELAB_NO;
+  free(sup.cls);
+  return hit;
 }
 static int ct_try_loop(NodeTable *nt, int **parent, int *pcount, const int *before, int i,
                        int **out, int *n, int *cap, const CtLoopAt *at) {
@@ -1296,8 +1356,8 @@ static int ct_try_loop(NodeTable *nt, int **parent, int *pcount, const int *befo
   int sets = 0, ivs = 0;
   for (int f = 0; f < e.nfx; f++) { sets |= e.fx[f].k == CT_FX_CONST_SET; ivs |= e.fx[f].k == CT_FX_IVAR_SET; }
   /* CRuby calls inherited while the class has no name: none may answer
-     it at the loop's point (a singleton one of any class, or Class's) */
-  if (ok && e.ncls) ok = !ct_loop_inherited_at(nt, *parent, *pcount, at);
+     it at the loop's point (one of a superclass, or Class's) */
+  if (ok && e.ncls) ok = !ct_loop_inherited_at(nt, *parent, *pcount, at, &e);
   /* (the frame's own const_set and const_added at the point: a call on
      self reaches them, whatever another class defines) */
   if (ok && sets)

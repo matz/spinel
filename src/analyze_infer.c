@@ -5512,6 +5512,18 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* A module's method that answers self is typed as the module's object,
+     which no object is. A call on an object typed so where the receiver
+     holds none of the module's includers, the module's own method being the
+     only candidate left, sent the next call of the chain to the module's
+     method, which has no C of its own. Boxed, that call dispatches at run
+     time. (inside the module, self's own type is the module's: that one is
+     typed again in each includer's copy) */
+  if (ty_is_object(t) && comp_class_is_module(c, &c->classes[ty_object_class(t)])) {
+    int mr = nt_ref(c->nt, id, "receiver");
+    TyKind mrt = mr >= 0 ? infer_type(c, mr) : TY_UNKNOWN;
+    if (mr >= 0 && mrt != t) t = TY_POLY;
+  }
   /* a method of NilClass's on an object whose class has none of the name:
      nil's answer where the object is nil, which goes boxed beside the raise
      for the rest (cplan_nil_program_served) */

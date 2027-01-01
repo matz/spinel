@@ -15724,8 +15724,12 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   int smi = call_target(c, id, pcid, nm, 0, &sml);
   int own = (smi >= 0 && !scope_is_struct_synth(c, smi)) || sml.kind == ML_ATTR ||
             struct_has_member(&c->classes[pcid], nm);
-  int hop = own ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
+  /* (`private :each_pair` refuses the call as it was written) */
+  CplanVisRefusal vr;
+  if (!own) cplan_call_vis(c, id, 0, &vr);
+  int hop = own || vr.kind != CVR_NONE ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
   if (hop >= 0) {
+    nt_set_ignore_visibility(nt, hop, 1);   /* (...and a private to_h or to_a is not what the program calls) */
     nt_mark_builtin_call(nt, hop);   /* (the members, whatever a to_h or to_a of the program's answers) */
     if (!wix) nt_node_set_str(nt, id, "name", "each");
     *changed = 1;

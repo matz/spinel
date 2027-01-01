@@ -19270,6 +19270,9 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
                         "_be->meth = SPL(\"%s\"); sp_box_nullable_obj((void *)_be, SP_BUILTIN_ENUMERATOR); })",
                  proc, value, op, proc, value, name, name);
   }
+  /* (...and sum, which has no Enumerator, adds the elements themselves) */
+  else if (!literal && is_sum_name(name) && !argc && an_fwd_block_may_be_nil(c, id))
+    buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : sp_poly_sum(%s)", proc, value, op, proc, value);
   else buf_printf(&expr, "sp_poly_enum_proc(%s, %s, _t%d)", value, op, proc);
   buf_puts(&expr, "; })");
   free(rb.p);

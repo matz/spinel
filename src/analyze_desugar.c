@@ -9965,6 +9965,11 @@ int desugar_hash_iter_with_index(Compiler *c) {
 static int fwd_method_called_blockless(Compiler *c, Scope *ms);
 static int fwd_local_may_nil(Compiler *c, int cx);
 static void fwd_branch_on_block_given(Compiler *c, int id);
+static void fwd_branch_on_callable(Compiler *c, int id, int cx);
+static int fwd_written_recv(const NodeTable *nt, int r);
+static int fwd_subtree_may_rebind(Compiler *c, int e, int cx);
+static int fwd_stable_operand(Compiler *c, int e);
+static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns);
 
 /* `inject(seed, :op) { }` folds by the operator, and its block, written or
    handed on, goes unused (Enumerable#inject's own rule). The fold emitters
@@ -10194,6 +10199,41 @@ static int lazy_source_multi(Compiler *c, int node) {
   TyKind t = infer_type(c, nt_ref(nt, node, "receiver"));
   return !(ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE || t == TY_STR_RANGE || t == TY_FLOAT_RANGE);
 }
+/* fwd_hoist_temp, the temp typed as e is: a late round's rewrite is not inferred again */
+static int fold_hoist_typed(Compiler *c, int id, int k, int e, int *stm, int *ns) {
+  TyKind t = infer_type(c, e);
+  int r = fwd_hoist_temp(c, id, k, e, stm, ns);
+  if (t != TY_UNKNOWN) lv_set_type(scope_local_intern(comp_scope_of(c, id), nt_str(c->nt, r, "name")), t);
+  return r;
+}
+/* The receiver and the arguments of call id run ahead of the test of its `&ex`, as they do ahead of the block argument:
+   what they run may write ex. Into temps the statements stm write where they may; how many, or -1 where it cannot be */
+static int fold_operands_ahead(Compiler *c, int id, int ex, int *stm, int cap) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ns = 0, at = id, recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), an = 0, nv[4];
+  const int *av = nt_call_args(nt, id, &an);
+  while (recv >= 0 && fwd_written_recv(nt, recv) != recv) {
+    at = recv;
+    recv = nt_ref(nt, recv, "receiver");
+  }
+  if (!fwd_subtree_may_rebind(c, recv, ex) && !fwd_subtree_may_rebind(c, args, ex)) return 0;
+  if (an > 4 || an + 1 > cap || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return -1;
+  for (int k = 0; k < an; k++) nv[k] = av[k];
+  /* (an earlier pass held it and the block so, `(r = o; u = @b; r)`: its writes go ahead as they are) */
+  int body = nt_kind(nt, recv) == NK_ParenthesesNode ? nt_ref(nt, recv, "body") : -1, bn = 0;
+  const int *bv = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  int held = bn > 1 && bn - 1 + an <= cap && nt_kind(nt, bv[bn - 1]) == NK_LocalVariableReadNode && fwd_stable_operand(c, bv[bn - 1]);
+  for (int k = 0; held && k < bn - 1; k++) held = nt_kind(nt, bv[k]) == NK_LocalVariableWriteNode;
+  if (held) {
+    for (int k = 0; k < bn - 1; k++) stm[ns++] = bv[k];
+    nt_node_set_ref(nt, at, "receiver", bv[bn - 1]);
+  }
+  else if (!fwd_stable_operand(c, recv)) nt_node_set_ref(nt, at, "receiver", fold_hoist_typed(c, id, 0, recv, stm, &ns));
+  for (int k = 0; k < an; k++)
+    if (!fwd_stable_operand(c, nv[k])) nv[k] = fold_hoist_typed(c, id, k + 1, nv[k], stm, &ns);
+  if (an) nt_node_set_arr(nt, args, "arguments", nv, an);
+  return ns;
+}
 int desugar_reduce_proc_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -10316,7 +10356,14 @@ int desugar_reduce_proc_arg(Compiler *c) {
     if ((exk == NK_InstanceVariableReadNode || exk == NK_GlobalVariableReadNode) && (is_sort_family(nm) || is_extrema_family(nm))) continue;
 
     if (lazyp && lazy_stage_below_waits(nt, id)) continue;
-    int base = nt->count;
+    /* (the `&t` of a local or an instance variable that holds nil is no block: `inject(x, &t)` folds by x then,
+       `str.scan(re, &t)` answers its Array) */
+    int base = nt->count, nil_read = -1;
+    if (!own && !lazyp && ext == TY_PROC &&
+        (exk == NK_InstanceVariableReadNode || (exk == NK_LocalVariableReadNode && fwd_local_may_nil(c, ex))))
+      nil_read = nt_clone_subtree(nt, ex);
+    int ahead[5], nahead = nil_read >= 0 ? fold_operands_ahead(c, id, ex, ahead, 5) : 0;
+    if (nahead < 0) nil_read = -1;
     int multi = lazyp && lazy_source_multi(c, nt_ref(nt, id, "receiver"));
     ex = lazyp ? lazy_hold_block(c, id, ex, simple, conv) : fold_hold_block(c, id, ex);
     if (ex < 0) continue;
@@ -10378,6 +10425,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
       if (lv) lv->is_block_param = 1;
     }
     if (own && fwd_method_called_blockless(c, comp_scope_of(c, id))) fwd_branch_on_block_given(c, id);
+    else if (nil_read >= 0) fwd_branch_on_callable(c, id, nil_read);
+    if (nahead > 0) fwd_wrap_call(c, id, ahead, nahead);
     changed = 1;
   }
   free(calls);
@@ -30675,6 +30724,40 @@ static int fwd_classify_callable(Compiler *c, NodeTable *nt, int id, int blk, in
 
 /* Is call id an Enumerator's find or detect handed the method's own block? It yields one value, a step of several
    packed as an Array. Run in place of the call's, the caller's block had no target for its break. */
+/* The receiver as written, without the walk the compiler put on it (`o.to_a` of an Enumerator, `o.__enum_to_a`), which
+   runs after the block argument is read */
+static int fwd_written_recv(const NodeTable *nt, int r) {
+  while (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") >= 0 &&
+         (nt_str(nt, r, "enum_hop") || nt_str(nt, r, "enum_recv") || nt_int(nt, r, "recv_hop", 0)))
+    r = nt_ref(nt, r, "receiver");
+  return r;
+}
+/* fwd_nil_test_kept_forward of `&ex`, past the receiver and the arguments where they may write ex */
+static int fwd_nil_test_after_operands(Compiler *c, int id, int blk, int ex) {
+  int ahead[5], nahead = fold_operands_ahead(c, id, ex, ahead, 5);
+  if (nahead < 0) return 0;
+  int made = fwd_nil_test_kept_forward(c, id, blk);
+  if (nahead > 0) fwd_wrap_call(c, id, ahead, nahead);
+  return made || nahead > 0;
+}
+/* An Enumerator's, a Struct's or Enumerable's call that keeps its `&t` (`enum.with_index(&@b)`) is parted from its blockless form
+   where the variable may hold nil: the kept form would call it. 1 when it was. */
+static int fwd_kept_nil_split(Compiler *c, int id, int blk, int ex, int recv, TyKind rt, const char *name,
+                              const FwdCallInfo *fi) {
+  const NodeTable *nt = c->nt;
+  if (fi->anon || !(fi->local_nilable || fi->read_nilable) || recv < 0 || nt_safe_nav(nt, id) ||
+      nt_int(nt, blk, "fwd_non_nil", 0) || !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex))) return 0;
+  /* (an arm of a send by a run-time name is the dispatch's) */
+  if ((rt != TY_ENUMERATOR && !ty_is_object(rt)) || nt_int(nt, id, "dyn_arm", 0) || nt_str(nt, id, "dyn_name")) return 0;
+  const char *xn = nt_str(nt, ex, "name");
+  if (!xn || !strncmp(xn, "__tproc_", 8) || (!fi->read_nilable && !fwd_local_may_nil(c, ex))) return 0;
+  /* (a Struct's each is written by the compiler, and yields) */
+  int mi = ty_is_object(rt) ? call_target(c, id, ty_object_class(rt), name, CT_METHODS, NULL) : -1;
+  int synth = mi >= 0 && scope_is_struct_synth(c, mi);
+  if ((ty_is_object(rt) && !synth && builtin_enum_name_index(name) < 0) ||
+      (recv_may_reach_program_method(c, id, rt, name) && !synth)) return 0;
+  return fwd_nil_test_after_operands(c, id, blk, ex);
+}
 static int fwd_enum_find(Compiler *c, int id, const FwdCallInfo *fi, TyKind rt, const char *name) {
   return rt == TY_ENUMERATOR && fi->anon && (sp_streq(name, "find") || sp_streq(name, "detect")) &&
          !fwd_call_has_splat(c->nt, id) && !recv_may_reach_program_method(c, id, rt, name);
@@ -31210,7 +31293,9 @@ int desugar_value_callable_forwards(Compiler *c) {
                          (rt == TY_RANGE && is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0) ||
                          cm_arity > 0 || kloop || kcatch || fwd_enum_find(c, id, &fi, rt, name);
     if (!blockless_form && (fi.local_nilable || fi.read_nilable) && !fi.anon &&
-        (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)
+        (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE ||
+         /* (the boxed driver has no cycle: its block form calls the nil) */
+         (rt == TY_POLY && sp_streq(name, "cycle"))) && builtin_enum_name_index(name) >= 0)
       blockless_form = 1;
     if (fi.blk_nilable && !blockless_form) continue;
 
@@ -31219,6 +31304,10 @@ int desugar_value_callable_forwards(Compiler *c) {
     int arity = kcatch ? fwd_catch_tag_type(c, id, pty) : fwd_yield_arity_and_types(c, nt, id, blk, ex, recv, name, rt, kloop,
                                           &fi, blockless_form, cm_arity, cm_pty,
                                           pty, &two_pairs, &changed);
+    if ((arity < 0 || !blockless_form) && fwd_kept_nil_split(c, id, blk, ex, recv, rt, name, &fi)) {
+      changed = 1;
+      continue;
+    }
     if (arity < 0) continue;
 
     int wrap_pair = 0, spread = 0, find_proc_test = 0;
@@ -49500,6 +49589,17 @@ static int enum_reopen_unsure(Compiler *c, int id, TyKind rt, const char *name) 
            call_target(c, id, ty_object_class(rt), "__enum_to_a", CT_METHODS, NULL) >= 0;
   return rt == TY_POLY || !enum_recv_class_owns(c, id, rt, bec_orig_name(nt, id, name));
 }
+/* The definition's cycle has no Enumerator of its own (the emitter builds it), so a `cycle(n, &b)` whose b may be nil
+   is parted from its blockless form ahead of the rewrite. 1 when it was. */
+static int enum_cycle_nil_split(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || nt_safe_nav(nt, id) ||
+      nt_int(nt, blk, "fwd_non_nil", 0) || nt_pass_flag(nt, blk, NT_PF_FWD_NIL_TESTED)) return 0;
+  int ex = nt_ref(nt, blk, "expression");
+  if (ex < 0 || (nt_kind(nt, ex) != NK_InstanceVariableReadNode && !an_fwd_block_may_be_nil(c, id)) ||
+      !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex))) return 0;
+  return fwd_nil_test_after_operands(c, id, blk, ex);
+}
 /* Check early waits, unrenames, specialized typed-emitter carve-outs, and core-class reopens.
    Returns 1 if the call should be skipped (`continue`), 0 to proceed. */
 static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
@@ -49590,6 +49690,10 @@ static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
   if (nt_int(nt, id, "enum_range_own", 0) || nt_int(nt, id, "enum_os_own", 0) ||
       nt_int(nt, id, "enum_cls_own", 0))
     return 1;
+  if (!s->reopened && !s->prog_takes && sp_streq(name, "cycle") && enum_cycle_nil_split(c, id, blk)) {
+    *changed = 1;
+    return 1;
+  }
   /* Dedicated typed-emitter carve-outs for blockless forms when not served by a reopen. */
   if (blk < 0 && !s->prog_takes && !s->reopened) {
     if ((sp_streq(name, "minmax") && (ty_is_array(rt) || ty_is_hash(rt))) ||

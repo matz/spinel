@@ -30,3 +30,12 @@ class Including
   include Own
 end
 p Including.new.extend(Extra)
+
+module Hooked
+  def self.extended(obj) = puts("hook")
+end
+class Parent
+  def extend(mod) = :inherited
+end
+class Child < Parent; end
+p Child.new.extend(Hooked)

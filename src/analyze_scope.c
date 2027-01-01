@@ -8420,7 +8420,11 @@ int desugar_object_extends(Compiler *c) {
       int bk = SG_LOCAL; const char *rn = NULL; Scope *owner = NULL;
       if (!hook || sg_binding(c, id, rv, &bk, &rn, &owner) < 0 || sg_single_new_write(c, rn, bk, owner, id, &ci) < 0) continue;
     }
-    if (ci < 0 || comp_method_in_chain(c, ci, "extend", NULL) >= 0) continue;
+    /* (the parents are not linked yet: an_class_parent) */
+    int given = ci < 0;
+    for (int k = ci, h = 0; k >= 0 && !given && h <= c->nclasses; k = an_class_parent(c, k), h++)
+      given = comp_method_in_chain(c, k, "extend", NULL) >= 0;
+    if (given) continue;
     if (own < 0) own = ox_extend_given(c);
     if (own) break;
     const int *up = nt_parents(nt);

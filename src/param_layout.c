@@ -56,6 +56,8 @@ static int unwrap_params_node(const NodeTable *nt, int params) {
   return params;
 }
 
+/* A define_method keeps its parameters on its block, inside the
+   BlockParametersNode. Return -1 if neither form has parameters. */
 int scope_params_node(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
@@ -129,6 +131,7 @@ int kw_key_computed(const NodeTable *nt, int key) {
   return nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode;
 }
 
+/* A quoted key can contain NUL. Compare all the bytes the symbol table interns. */
 int kw_same_literal(const NodeTable *nt, int a, int b, const char *field) {
   if (!field || nt_kind(nt, a) != nt_kind(nt, b)) return 0;
   const char *x = nt_str(nt, a, field), *y = nt_str(nt, b, field);
@@ -136,6 +139,8 @@ int kw_same_literal(const NodeTable *nt, int a, int b, const char *field) {
   return x && y && nt_str_len(nt, b, field) == len && !memcmp(x, y, len);
 }
 
+/* A computed key can overwrite any earlier key. Even literal keys may
+   repeat, and a later ** spread can replace them at run time. */
 int kwh_sources_overlap(const NodeTable *nt, int kwh) {
   if (kwh < 0) return 0;
   int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
@@ -202,6 +207,9 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
   scope_param_shape(c, m);
   int pn = m->ps_pn;
   int declares = callee_declares_kwargs(c, m);
+  /* CRuby evaluates the arguments in source order before converting a
+     spread or reporting a keyword error. Keep those evaluations ahead of
+     any checks that need the run-time hash. */
   if (P->spread && declares) P->args_first = 1;
   if (kwh < 0) P->role = KWH_NONE;
   else if (scope_refuses_keywords(c, m)) P->role = KWH_REFUSED;
@@ -212,6 +220,7 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
   }
   if (!declares) return;
   int kn = 0; const int *kws = nt_arr(nt, pn, "keywords", &kn);
+  /* A spread or computed key could still supply a required keyword. */
   for (int i = 0; i < kn && !P->spread && !P->computed; i++) {
     NodeKind kk = nt_kind(nt, kws[i]);
     const char *kpn = nt_str(nt, kws[i], "name");
@@ -244,6 +253,8 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P) {
   }
 }
 
+/* Report missing keywords first. With a spread the unknown keys must
+   come from the merged hash, including any keys the spread adds. */
 int kw_plan_error(const KwPlan *P, char *msg, size_t n) {
   if (P->nmissing) {
     kw_error_message(msg, n, "missing", P->nmissing, P->missing);
@@ -263,6 +274,9 @@ static int kwh_consumed_by_kwparam(Compiler *c, Scope *m, int kwh) {
   return P.role == KWH_KEYWORDS || P.role == KWH_REFUSED;
 }
 
+/* When a braceless hash binds positionally, find its slot as the last
+   argument. Inference uses this layout to determine the slot type, so
+   skip the hash type check while computing the untyped layout. */
 int kwh_positional_slot(Compiler *c, Scope *m, int kwh, int pos_argc) {
   if (kwh < 0 || !m || m->kwrest_idx >= 0) return -1;
   if (kwh_consumed_by_kwparam(c, m, kwh)) return -1;
@@ -276,6 +290,9 @@ int kwh_positional_slot(Compiler *c, Scope *m, int kwh, int pos_argc) {
   return slot;
 }
 
+/* Required parameters take priority over optional ones (#4877).
+   For `def f(a = {}, b)`, `f(k: 9)` binds the hash to b and leaves a at
+   its default. With posts after *rest the last post takes the hash. */
 int kwh_arg_param(Compiler *c, Scope *m, int pos_argc) {
   if (m && m->rest_idx >= 0 && m->npost_rest > 0 && pos_argc >= 0)
     return m->rest_idx + m->npost_rest;
@@ -285,6 +302,8 @@ int kwh_arg_param(Compiler *c, Scope *m, int pos_argc) {
   return -1;
 }
 
+/* Only an unclaimed hash enters *rest. For `def f(x = nil, *args)`,
+   `f(k: 1)` gives the hash to x once and leaves args empty (#4030). */
 int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
   if (kwh < 0 || !m || kwh_consumed_by_kwparam(c, m, kwh)) return -1;
   for (int i = 0; i < m->nparams; i++)
@@ -340,11 +359,16 @@ int params_synthesized(Compiler *c, const Scope *m) {
   return 0;
 }
 
+/* Posts count backwards from the end of the argument list. Include
+   the trailing hash in that count when it fills a post. */
 int rest_bind_argc(Compiler *c, Scope *m, int kwh, int pos_argc) {
   int slot = kwh_positional_slot(c, m, kwh, pos_argc);
   return pos_argc + (m && m->rest_idx >= 0 && slot > m->rest_idx);
 }
 
+/* A positional hash made only of ** spreads adds one argument if
+   nonempty and none otherwise. In f(1, **h) an empty h can leave
+   an optional parameter at its default or move 1 into a post. */
 int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
   if (!m || !kwh_only_spreads(c->nt, kwh) || m->cs_synth) return 0;
   if (kwh_positional_slot(c, m, kwh, pos_argc) < 0) {
@@ -372,6 +396,8 @@ int default_refs_earlier_param(Compiler *c, Scope *m) {
   return 0;
 }
 
+/* Collect defaults that can still run at the call site. The caller
+   owns the array and may append one block operand. */
 int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
   int *d = sp_xmalloc(sizeof(int) * (size_t)((m ? m->nparams : 0) + 1)), nd = 0;
   for (int i = 0; m && m->pdefault && i < m->nparams; i++) {
@@ -384,6 +410,9 @@ int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
   return d;
 }
 
+/* Can evaluating `after` change the value read by `x`? A read already
+   saved in a temporary keeps its value. Ask the caller which reads
+   it saved so this walk can also run during analysis. */
 int read_rebound_by_core(Compiler *c, int x, int after, int self_is_own, int (*is_ran_first)(int)) {
   const NodeTable *nt = c->nt;
   if (after < 0 || (is_ran_first && is_ran_first(x))) return 0;
@@ -393,6 +422,7 @@ int read_rebound_by_core(Compiler *c, int x, int after, int self_is_own, int (*i
       if (!nm) return 0;
       if (subtree_writes_var(c, after, nm, VW_LOCAL)) return 1;
       LocalVar *lv = scope_local(comp_scope_of(c, x), nm);
+      /* A proc can reassign a captured local through its shared cell. */
       return lv && lv->is_cell && lv->proc_rebinds && subtree_may_run_proc(c, after);
     }
     case NK_InstanceVariableReadNode: {
@@ -409,6 +439,7 @@ int read_rebound_by_core(Compiler *c, int x, int after, int self_is_own, int (*i
       const char *nm = nt_str(nt, x, "name");
       return nm && subtree_writes_var(c, after, nm, VW_CONST);
     }
+    /* Creating a closure defers its body reads until invocation. */
     case NK_BlockNode: case NK_LambdaNode: return 0;
     default: {
       if (x < 0) return 0;
@@ -458,10 +489,14 @@ static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
   return m && m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_LONE_DISP);
 }
 
+/* Some synthesized methods forward real arguments one for one.
+   Their generated parameter names alone cannot rule out an arity check. */
 int params_are_call_args(Compiler *c, const Scope *m) {
   return m->entry || m->super_behind || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m);
 }
 
+/* A Kernel wrapper such as method(:puts) gets its parameter count
+   from the observed calls. That count cannot bound a variadic builtin. */
 int bam_variadic_kernel(const Compiler *c, const Scope *m) {
   const NodeTable *nt = c->nt;
   if (!bam_kernel_wrapper(c, m->idx) || m->body < 0) return 0;
@@ -537,6 +572,8 @@ int fwd_slot_base(Compiler *c, Scope *encl) {
   return 0;
 }
 
+/* An excess count is conclusive only if all ordinary callers pass
+   the same count. A wider sibling call can inflate the forwarding slots. */
 static int fwd_all_calls_exact(Compiler *c, const Scope *encl, int fwd_base, int nfwd) {
   const char *enm = encl ? comp_scope_user_name(encl) : NULL;
   if (!enm || !enm[0]) return 0;
@@ -602,6 +639,8 @@ int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, ch
 
 /* ---- Argument layout ---- */
 
+/* A splat can shift the trailing positional hash. Every fixed slot it
+   can reach must be able to hold it once types have settled. */
 static int kwh_rides_gather(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
   const NodeTable *nt = c->nt;
   if (kwh < 0 || kwh_only_spreads(nt, kwh) || kwh_consumed_by_kwparam(c, m, kwh)) return 0;
@@ -618,6 +657,9 @@ static int kwh_rides_gather(Compiler *c, Scope *m, int kwh, const int *argv, int
   return 1;
 }
 
+/* In `f(*a, 3)` the length of a decides where 3 binds. For `def f(x, *r)`,
+   `f(*[], 3)` gives 3 to x and leaves r empty. Gather the arguments when
+   a static slot would assume a particular splat length. */
 static int arg_layout_gathers(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, int inlined) {
   const NodeTable *nt = c->nt;
   if (!m || !argv || m->cs_synth) return 0;
@@ -659,6 +701,8 @@ static const ClassInfo *layout_data_members(Compiler *c, Scope *m, const int *ar
   return dk >= 0 ? &c->classes[dk] : NULL;
 }
 
+/* For a bare super the forwarded arguments can have positions but
+   no AST nodes. With a null argv, ARG_NODE still indexes those positions. */
 void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, int inlined, ArgLayout *L) {
   const NodeTable *nt = c->nt;
   memset(L, 0, offsetof(ArgLayout, kw));
@@ -958,6 +1002,9 @@ static int positional_offset_from_end(Compiler *c, Scope *m, int j) {
   return fixed || j >= end - m->npost_rest ? end - j : 0;
 }
 
+/* Map a parent parameter back to the slot bare super forwards.
+   Keywords match by name. A rest can change the number of positionals,
+   so match guaranteed trailing arguments by their distance from the end. */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j) {
   if (!s || !pm || j < 0 || j >= pm->nparams || !pm->pnames[j] || j == pm->kwrest_idx) return -1;
   if (callee_param_is_declared_kwarg(c, pm, pm->pnames[j])) {

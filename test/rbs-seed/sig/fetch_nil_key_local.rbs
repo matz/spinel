@@ -1,0 +1,3 @@
+class Object
+  def optional_names_for_fetch: (Hash[String, String]?) -> Hash[String, String]?
+end

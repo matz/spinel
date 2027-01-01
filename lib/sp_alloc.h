@@ -247,7 +247,7 @@ static SP_ALWAYS_INLINE inline char *sp_str_alloc_born(size_t len, int nogc) {
   body[0] = (char)SP_STR_MARKER_HEAP;
   body[1 + len] = 0;
   r->data = body + 1; r->len = (int64_t)len; r->cap = (int64_t)len; r->binary = 0;
-  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0;
+  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0; r->coderange_unknown = 0;
   if (sp_alloc_report_on) sp_alloc_report_str(len);
   return body + 1;
 }
@@ -525,17 +525,31 @@ static inline struct sp_String_s*sp_str_born_owner(const char*s){
 }
 /* A copy can be interned before a slot adopts its bytes. Read the
    name encoding from either form, independently of the ASCII7 cache. */
-static inline int sp_str_ascii_name(const char *s) {
-  if (!s) return 0;
+static inline struct sp_String_s *sp_str_encoding_owner(const char *s) {
+  if (!s) return NULL;
   unsigned char mk = sp_str_marker_load(s);
-  struct sp_String_s *owner = sp_str_fd_owner(s);
-  if (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) {
-    /* Retained bytes keep the tag, though a slot cannot adopt their handle. */
-    const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
-    owner = (struct sp_String_s *)SP_STR_BORN_LINK(h);
-    if (!owner || (const char *)(owner + 1) != (const char *)h) return 0;
-  }
+  if (mk == SP_STR_MARKER_PAYLOAD) return sp_str_fd_owner(s);
+  if (mk != SP_STR_MARKER_HEAP && mk != SP_STR_MARKER_HEAP_FROZEN && mk != SP_STR_MARKER_FROZEN) return NULL;
+  /* Retained bytes keep the tag, though a slot cannot adopt their handle. */
+  const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
+  struct sp_String_s *owner = (struct sp_String_s *)SP_STR_BORN_LINK(h);
+  return owner && (const char *)(owner + 1) == (const char *)h ? owner : NULL;
+}
+static inline int sp_str_ascii_name(const char *s) {
+  struct sp_String_s *owner = sp_str_encoding_owner(s);
   return owner && owner->ascii_name;
+}
+/* A change of encoding can leave the coderange unknown. This affects
+   scrub even if the bytes happen to be valid. Unlike the length cache,
+   the distinction must survive eviction and follow a copy. */
+static inline int sp_str_coderange_unknown(const char *s) {
+  struct sp_String_s *owner = sp_str_encoding_owner(s);
+  return owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED);
+}
+static inline void sp_str_coderange_checked(const char *s) {
+  struct sp_String_s *owner = sp_str_encoding_owner(s);
+  if (owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED))
+    SP_ATOMIC_STORE(&owner->coderange_unknown, 0, __ATOMIC_RELAXED);
 }
 static inline int sp_str_high_bytes(const char *s) {
   for (size_t i = 0, n = sp_str_byte_len(s); i < n; i++)

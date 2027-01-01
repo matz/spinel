@@ -3362,6 +3362,18 @@ static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_chk_slow(v);
 }
+/* A scrub block may edit bytes in place. It must not move the buffer or
+   change its length, even if the result needs a Ruby to_str call. */
+static inline void sp_scrub_check_modified(sp_String *owner, const char *start, sp_int len) {
+  if (owner && (owner->data != start || owner->len != len)) sp_raise_cls("RuntimeError", "string modified");
+}
+static inline const char *sp_scrub_yielded(sp_String *owner, const char *start, sp_int len, sp_RbVal value) {
+  sp_scrub_check_modified(owner, start, len);
+  SP_GC_ROOT_RBVAL(value);
+  const char *rep = sp_poly_arg_str_chk(value);
+  sp_scrub_check_modified(owner, start, len);
+  return sp_str_scrub_repl(rep);
+}
 /* the strict form at a slot CRuby takes nil in with a meaning of its own
    (chomp's separator): a boxed nil stays nil (NULL) */
 static SP_INLINE const char *sp_poly_arg_str_chk_nil(sp_RbVal v) {
@@ -9924,6 +9936,7 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen);
    frozen state: clone(freeze: false) keeps none and is a clone all the same
    (sp_poly_dup's keep_frozen is clone's) */
 sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone);
+sp_RbVal sp_poly_copy_as(sp_RbVal v, int keep_frozen, int clone, int as_cls);
 sp_queue *sp_Queue_copy_error(sp_queue *q); /* Queue copy hooks are undefined */
 /* clone(freeze: ...) on a boxed value. An immutable immediate (nil/bool/int/
    float/sym/bigint) can't be unfrozen, so `freeze: false` raises ArgumentError
@@ -13719,7 +13732,6 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w);
    answered unlabeled */
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m);
 sp_RbVal sp_enum_with_index_copy(int mode, sp_RbVal v);
-sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside);
 
 /* Like sp_Enumerator_new_from but over a reversed snapshot, for a blockless
    Array#reverse_each. sp_enum_items_from always returns a fresh, owned poly
@@ -14733,6 +14745,7 @@ static SP_O0_INLINE sp_mutex *sp_poly_mutex_recv(sp_RbVal v) {
 #ifdef SPINEL_EXT_HOST
 int sp_Kernel_require(const char *feature, int *loaded, void (*top)(void));
 int sp_Kernel_require_relative(const char *feature, int *loaded, void (*top)(void));
+int sp_Kernel_load(const char *feature, int *loaded, void (*top)(void));
 #else
 int sp_load_file(const char *feature, int *loaded, void (*top)(void));
 /* The two methods by their Ruby names, so a backtrace (lib/sp_cold.c,
@@ -14744,6 +14757,9 @@ int sp_Kernel_require(const char *feature, int *loaded, void (*top)(void)) {
   return sp_load_file(feature, loaded, top);
 }
 int sp_Kernel_require_relative(const char *feature, int *loaded, void (*top)(void)) {
+  return sp_load_file(feature, loaded, top);
+}
+int sp_Kernel_load(const char *feature, int *loaded, void (*top)(void)) {
   return sp_load_file(feature, loaded, top);
 }
 #endif

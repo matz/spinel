@@ -17969,8 +17969,7 @@ int class_puts_to_ary(Compiler *c, int site, int op, int cls) {
 static int obj_to_ary_any(Compiler *c) {
   char msg[512];
   for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (!cplan_to_ary_hook_class(c, i)) continue;
     CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
     if (h.mi >= 0 || msg[0] || root_conv_arm_method(c, i, "to_ary") >= 0) return 1;
   }
@@ -18028,8 +18027,7 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (!cplan_to_ary_hook_class(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
     int mi = h.mi, defc = h.def_class;
@@ -22027,7 +22025,9 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
   int kwh = nt_argv_kwh(nt, argv, argc);
   int npos = kwh >= 0 ? argc - 1 : argc;
   int ta = ++g_tmp, tl = ++g_tmp, th = ++g_tmp, tk = ++g_tmp;
-  buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
+  buf_puts(b, "({ ");
+  emit_frozen_obj_guard(c, (int)(cls - c->classes), g_cg.self.self, b);
+  emit_root_new(b, "sp_PolyArray", ta, "");
   for (int a = 0; a < npos; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) {
       int op = nt_ref(nt, argv[a], "expression");
@@ -22372,6 +22372,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
      run after the preceding store and its barrier, even if the first
      member was a static literal. */
   buf_puts(b, "({ ");
+  emit_frozen_obj_guard(c, (int)(cls - c->classes), g_cg.self.self, b);
   if (kwh >= 0) emit_struct_super_keyword_check(c, cls, kwh, b);
   if (is_fwd && cls->is_data) emit_data_zsuper_keyword_check(c, cls, s, b);
   for (int a = 0; a < cls->nmembers; a++) {
@@ -23853,6 +23854,13 @@ static void emit_super_class_text(Compiler *c, int id, Scope *s, const char *una
    parameters to super, which the builtin answers. */
 static int emit_super_class_reflection_gap(Compiler *c, int id, const Scope *st, const char *uname, Buf *b) {
   const char *own = NULL;
+  /* (Module's constant calls: no arm looks a constant up or sets one from a super) */
+  if (sp_streq(uname, "const_set") || sp_streq(uname, "const_get") || sp_streq(uname, "const_defined?")) {
+    char mod[80];
+    snprintf(mod, sizeof mod, "super from class method `%s` into the builtin Module#%s", uname, uname);
+    emit_super_unsupported(c, id, mod, "call the method on the class instead", b);
+    return 1;
+  }
   if (!cplan_class_reflection_name(uname) || send_def_just_supers(c, (int)(st - c->scopes)) ||
       core_method_vis("Module", uname, 1, &own) <= 0)
     return 0;
@@ -29330,6 +29338,84 @@ static void ext_thunk_arg(Compiler *c, LocalVar *lv, const char *ex, const char 
   }
 }
 
+/* The boxed id of a builtin kind held by value, whose row of ty_traits names none */
+static const char *ext_value_box_id(TyKind t) {
+  switch (t) {
+  case TY_RANGE: return "SP_BUILTIN_RANGE";
+  case TY_FLOAT_RANGE: return "SP_BUILTIN_FLOAT_RANGE";
+  case TY_STR_RANGE: return "SP_BUILTIN_STR_RANGE";
+  case TY_OBJ_RANGE: return "SP_BUILTIN_OBJ_RANGE";
+  case TY_TIME: return "SP_BUILTIN_TIME";
+  case TY_TIME_RANGE: return "SP_BUILTIN_TIME_RANGE";
+  case TY_RATIONAL: return "SP_BUILTIN_RATIONAL";
+  case TY_COMPLEX: return "SP_BUILTIN_COMPLEX";
+  case TY_TMS: return "SP_BUILTIN_TMS";
+  default: return NULL;
+  }
+}
+/* Writes the C test that the host's boxed value ex is one the slot lv of a method holds, for a method a forwarder calls
+   (desugar_ext_forwarders): the forwarder's call is a call of the program, whose unbox reads a value of another kind
+   through the slot's. 0 where the slot holds any value or its unbox checks the kind, -1 where the kind has no test. */
+static int ext_kind_test(Compiler *c, LocalVar *lv, const char *ex, Buf *b) {
+  TyKind t = repr_of_slot(c, lv).as_ty;
+  /* (the forwarder's unbox reads nil as a Symbol or as false, whatever the slot holds) */
+  const char *nil = lv && t != TY_SYMBOL && t != TY_BOOL && (repr_of_slot(c, lv).may_nil || ty_null_is_nil(t) || t == TY_CLASS) ? "SP_TAG_NIL" : NULL;
+  Buf test = {0};
+  if (ty_is_untyped(t) || ty_is_nil_or_void(t) || ty_is_object(t)) return 0;
+  if (t == TY_SYMBOL) buf_printf(&test, "%s.tag == SP_TAG_SYM", ex);
+  else if (t == TY_CLASS) buf_printf(&test, "%s.tag == SP_TAG_CLASS", ex);
+  else if (t == TY_BOOL) buf_printf(&test, "%s.tag == SP_TAG_BOOL", ex);
+  else if (t == TY_INT) buf_printf(&test, "%s.tag == SP_TAG_INT", ex);
+  else if (t == TY_FLOAT) buf_printf(&test, "%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT", ex, ex);
+  else if (t == TY_STRING) buf_printf(&test, "sp_rbval_is_string(%s)", ex);
+  else if (ty_is_hash(t)) buf_printf(&test, "%s.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(%s.cls_id)", ex, ex);
+  else if (ty_is_array(t) || ty_is_ptr_array(t)) buf_printf(&test, "%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", ex, ex);
+  else if (t == TY_EXCEPTION) buf_printf(&test, "sp_poly_as_exc_or_null(%s) != NULL", ex);   /* (one of a class of the program's too) */
+  else {
+    const char *id = ty_nullable_builtin_id(t) ? ty_nullable_builtin_id(t) : ext_value_box_id(t);
+    if (!id) return -1;
+    buf_printf(&test, "%s.tag == SP_TAG_OBJ && %s.cls_id == %s", ex, ex, id);
+  }
+  if (b) {
+    if (nil) buf_printf(b, "%s.tag == %s || ", ex, nil);
+    buf_printf(b, "(%s)", test.p);
+  }
+  free(test.p);
+  return 1;
+}
+static const char *ext_kind_name(Compiler *c, LocalVar *lv) {
+  const char *n = builtin_class_of_type(repr_of_slot(c, lv).as_ty);
+  return n ? n : "the kind of the parameter";
+}
+/* ...and the TypeError for a value that is not (`guard` is a C condition under which the value is there, or NULL) */
+static void ext_emit_kind_guard(Compiler *c, LocalVar *lv, const char *ex, const char *guard, Buf *b) {
+  Buf test = {0};
+  if (ext_kind_test(c, lv, ex, &test) > 0) {
+    buf_puts(b, "  if (");
+    if (guard) buf_printf(b, "%s && ", guard);
+    buf_printf(b, "!(%s)) sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into %s\", sp_poly_class_name(%s)));\n",
+               test.p, ext_kind_name(c, lv), ex);
+  }
+  free(test.p);
+}
+/* ...for each keyword of method scope si that the boxed Hash kw gives */
+static void ext_emit_keyword_kinds(Compiler *c, int si, const char *kw, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const Scope *sc = &c->scopes[si];
+  int ps = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode ? nt_ref(nt, sc->def_node, "parameters") : -1, n = 0;
+  const int *keys = ps >= 0 ? nt_arr(nt, ps, "keywords", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    const char *name = nt_str(nt, keys[i], "name");
+    LocalVar *lv = name ? scope_local(&c->scopes[si], name) : NULL;
+    if (!lv || ext_kind_test(c, lv, "_v", NULL) <= 0) continue;
+    buf_printf(b, "  if (%s.tag == SP_TAG_OBJ) {\n    sp_bool _f = 0;\n"
+                  "    sp_RbVal _v = sp_poly_hash_get_pair_val(%s, sp_box_sym(sp_sym_intern(\"%s\")), &_f);\n  ",
+               kw, kw, c_lit_text(name));
+    ext_emit_kind_guard(c, lv, "_v", "_f", b);
+    buf_puts(b, "  }\n");
+  }
+}
+
 /* The thunk of method scope s called on an instance of class ci: it unboxes
    self and each argument to the C type the method takes, calls the method,
    and boxes the result. The method keeps its own C signature; a host that
@@ -29377,6 +29463,7 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
                   "  sp_RbVal _restv = sp_box_poly_array(_rest);\n", rest_at);
   else fw_rest = 0;
   int fwd = ext_fwd_callee(c, ci, s, NULL);
+  if (fw_kw && fwd >= 0) ext_emit_keyword_kinds(c, fwd, "_kw", b);
   if (fw_kw && fwd >= 0) emit_ext_keyword_checks(c, ci, fwd, "_kw", b);
   unsigned long long back = 0;   /* the arguments whose copy can be the result (emit_ext_param_back) */
   char slots[64][16];
@@ -29403,6 +29490,8 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       buf_printf(b, ";\n  SP_GC_ROOT_RBVAL(%s);\n", nm);
       continue;
     }
+    LocalVar *kept = fill ? NULL : ext_fwd_param_of(c, ci, s, p);
+    if (kept) ext_emit_kind_guard(c, kept, ex, NULL, b);
     ext_thunk_arg(c, lv, ex, nm, b);
     snprintf(slots[p < 64 ? p : 63], sizeof slots[0], "%s", nm);
     if (p < 64 && (ty_is_array(lv->type) || ty_is_hash(lv->type))) kinds[p] = lv->type;
@@ -32969,7 +33058,10 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     if (package_data) buf_puts(b, "sp_cext_package_data_fn = _sp_cext_package_data;\n");
     if (cext_warn_redirect(c))
       buf_puts(b, "sp_cext_warn_fn = _sp_cext_warn;\n");
-    emit_cext_to_int_routes(c, b);
+    { const char *r = cext_numeric_to_int_route(c, "Rational", 1);
+      const char *x = cext_numeric_to_int_route(c, "Complex", 2);
+      if (r) buf_printf(b, "sp_cext_rational_to_int = %s;\n", r);
+      if (x) buf_printf(b, "sp_cext_complex_to_int = %s;\n", x); }
     buf_puts(b, "}\n");
 }
 
@@ -34158,6 +34250,128 @@ static void emit_object_prototypes(Compiler *c, Buf *b) {
   }
   if (c->nclasses > 0) buf_puts(b, "static const char *sp_obj_cls_name_rt(int cls_id) SP_COLD SP_NOINLINE;\n");
   if (program_has_blank_slate(c)) buf_puts(b, "static int sp_blank_slate_rt(int cls_id, const char *m) SP_COLD SP_NOINLINE;\n");
+}
+
+static void cext_known_name(char ***names, int *count, const char *name) {
+  if (!name) return;
+  for (int i = 0; i < *count; i++) if (sp_streq((*names)[i], name)) return;
+  *names = sp_xrealloc(*names, sizeof(char *) * (size_t)(*count + 1));
+  (*names)[(*count)++] = sp_xstrdup(name);
+}
+static void emit_missing_cext_send(Compiler *c, Buf *b) {
+  char **names = NULL; int count = 0;
+  for (int i = 0; i < c->nscopes; i++) if (c->scopes[i].class_id >= 0)
+    cext_known_name(&names, &count, c->scopes[i].name);
+  for (int i = 0; i < bop_row_count(); i++)   /* an internal row is the compiler's, not a method */
+    if (!(bop_row(i)->flags & BOPF_INTERNAL)) cext_known_name(&names, &count, bop_row(i)->name);
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    for (int j = 0; j < ci->naliases; j++) cext_known_name(&names, &count, ci->alias_new[j]);
+    for (int j = 0; j < ci->nreaders; j++) cext_known_name(&names, &count, ci->readers[j]);
+    for (int j = 0; j < ci->nwriters; j++) {
+      Buf name = {0}; buf_printf(&name, "%s=", ci->writers[j]);
+      cext_known_name(&names, &count, name.p); free(name.p);
+    }
+  }
+  buf_puts(b, "if (kind == 0) { static const char *const known[] = {\n");
+  for (int i = 0; i < count; i++) { emit_str_literal(b, names[i]); buf_puts(b, ",\n"); free(names[i]); }
+  free(names);
+  buf_puts(b, "NULL}; for (int i = 0; known[i]; i++) if (!strcmp(key, known[i]))\n"
+              "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"C extension called %s with %d argument%s, \"\n"
+              "\"a call missing from the compiled send table\", key, argc, argc == 1 ? \"\" : \"s\")); }\n");
+}
+/* Keep the generated switch in emit_literal_stubs in sync. */
+static unsigned dispatch_name_hash(const char *s) {
+  size_t n = strlen(s);
+  return n ? ((unsigned char)s[0] * 7u + (unsigned char)s[n / 2] * 5u + (unsigned char)s[n - 1] * 3u + (unsigned)n) & 255 : 0;
+}
+/* the method index and hash of each literal name's stub, for the two switches */
+typedef struct { int mi; unsigned hash; } DispatchCase;
+static int dispatch_case_order(const void *a, const void *b) {
+  const DispatchCase *x = a, *y = b;
+  if (x->hash != y->hash) return x->hash < y->hash ? -1 : 1;
+  return (x->mi > y->mi) - (x->mi < y->mi);
+}
+static CextStub *scope_stub(Compiler *c, int mi) {
+  Scope *sc = &c->scopes[mi];
+  int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
+  return idx < 0 ? NULL : &c->cext_stubs[idx];
+}
+/* spread: the sends of a literal name with a count no stub has, through the
+ * stub that takes an Array; otherwise each stub for its own kind and count */
+static void emit_literal_stubs(Compiler *c, Buf *b, int spread) {
+  DispatchCase *cases = sp_xmalloc(sizeof *cases * (size_t)(c->nscopes + 1));
+  int n = 0;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    CextStub *stub = scope_stub(c, mi);
+    if (!stub || (spread ? stub->kind != 6 : stub->kind == 9 || stub->kind == 7 || stub->kind == 5)) continue;
+    cases[n++] = (DispatchCase){mi, dispatch_name_hash(stub->key)};
+  }
+  /* Keep the short comparison chains in small extensions. */
+  int indexed = n >= 8;
+  if (indexed) {
+    qsort(cases, (size_t)n, sizeof *cases, dispatch_case_order);
+    buf_puts(b, "{ const size_t len = key ? strlen(key) : 0; const unsigned char *const name = (const unsigned char *)key;\n"
+                "const unsigned hash = len ? (name[0] * 7u + name[len / 2] * 5u + name[len - 1] * 3u + (unsigned)len) & 255 : 0;\n");
+    buf_puts(b, spread ? "if (kind == 0) switch (hash) {\n" : "switch (hash) {\n");
+  }
+  for (int i = 0; i < n; i++) {
+    CextStub *stub = scope_stub(c, cases[i].mi);
+    if (indexed && (!i || cases[i].hash != cases[i - 1].hash))
+      buf_printf(b, "%scase %u:\n", i ? "break;\n" : "", cases[i].hash);
+    if (spread) buf_puts(b, indexed ? "if (!strcmp(key, " : "if (kind == 0 && !strcmp(key, ");
+    else buf_printf(b, "if (kind == %d && argc == %d && !strcmp(key, ", stub->kind, stub->argc);
+    emit_str_literal(b, stub->key);
+    if (spread)
+      buf_puts(b, ")) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
+                  "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
+    else buf_puts(b, ")) return ");
+    buf_puts(b, mc_method(c, &c->scopes[cases[i].mi]));
+    if (spread) buf_puts(b, "(r, sp_box_poly_array(spread), block); }\n");
+    else {
+      buf_puts(b, "(r");
+      for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
+      buf_puts(b, ", block);\n");
+    }
+  }
+  if (indexed) buf_puts(b, "break;\ndefault: break; } }\n");
+  free(cases);
+}
+/* Stubs have ordinary call plans and representations; this table only adapts
+ * the boxed external ABI to their permanently boxed parameters. */
+static void emit_cext_dispatch(Compiler *c, Buf *b) {
+  if (!c->n_cext_extensions) return;
+  /* rb_obj_alloc uses the Class allocation primitive even when the class
+     overrides .allocate. The stub above keeps the possible layouts live. */
+  int alloc = 0;
+  for (int i = 0; i < c->n_cext_stubs; i++)
+    if (c->cext_stubs[i].kind == 9) { alloc = 1; break; }
+  if (alloc) buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal);\n");
+  buf_puts(b, "static sp_RbVal _sp_cext_dispatch(int kind, const char *key, sp_RbVal r, int argc, const sp_RbVal *argv, sp_Proc *block) {\n");
+  if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
+  /* Literal names first; a computed name the literal table does not hold
+   * then goes to the send of its arity. */
+  emit_literal_stubs(c, b, 0);
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    CextStub *stub = scope_stub(c, mi);
+    if (!stub || stub->kind != 5) continue;
+    buf_printf(b, "if (kind == 0 && argc == %d) return %s(r, sp_box_sym(sp_sym_intern(key))", stub->argc, mc_method(c, &c->scopes[mi]));
+    for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
+    buf_puts(b, ", block);\n");
+  }
+  /* then the sends with a count no stub has: of a literal name, and of a
+   * computed one, sent or applied, through the computed spread stub */
+  emit_literal_stubs(c, b, 1);
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    CextStub *stub = scope_stub(c, mi);
+    if (!stub || stub->kind != 7) continue;
+    buf_printf(b, "if (kind == 6 && argc == 1) return %s(r, sp_box_sym(sp_sym_intern(key)), argv[0], block);\n", mc_method(c, &c->scopes[mi]));
+    buf_puts(b, "if (kind == 0) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
+                "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
+    buf_printf(b, "%s(r, sp_box_sym(sp_sym_intern(key)), sp_box_poly_array(spread), block); }\n", mc_method(c, &c->scopes[mi]));
+  }
+  emit_missing_cext_send(c, b);
+  buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"C extension dispatch has no compiled stub\");\n}\n");
 }
 
 static void emit_program_declarations(Compiler *c, Buf *b) {

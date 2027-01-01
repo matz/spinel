@@ -98,6 +98,7 @@ typedef struct {
   int blank_slate_id;
   int native_handle_node;
   int at_checked;
+  int effect_id;
   int root_split;
   int ext_recv;
   const char *ext_name;
@@ -175,6 +176,9 @@ int view_push_rt_switch(struct SwitchRtId *s);
 int view_push_masgn_back(const MasgnBack *mb);
 int view_push_root_arm(int cid);
 int view_push_at_checked(int id);
+/* The setter call id emitted for its effect: nothing reads what its writer returns, which may not fit the call's
+   type (emit_setter_call_for_effect). */
+int view_push_effect(int id);
 int view_push_ext_recv(int recv, const char *name);
 int view_push_native_handle(int node);
 

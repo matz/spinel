@@ -15,6 +15,7 @@ static inline const char *cr_name_mark(SpName *buf, const char *name) {
 /* Defined in analyze_reach.c */
 int an_fwd_any_name(void);
 void analyze_reach_caches_free(void);
+int cr_module_extended(Compiler *c, int mod, int depth);   /* does a class or module extend module mod? */
 int cr_class_is_ancestor(Compiler *c, int sup, int cls);
 int cr_has_super(const NodeTable *nt, int id);
 void an_reach_ask(Compiler *c, const ANameHash *also, const unsigned char *roots, unsigned char *live);

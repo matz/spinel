@@ -18,3 +18,11 @@ NoMethodError
 "wrong argument type Integer (expected Symbol)"
 "wrong argument type String (expected Symbol)"
 "wrong argument type SymbolShape (expected Symbol)"
+[:area, :scale, :"not a method"]
+6
+NoMethodError
+6
+[1, 2, 3]
+"TEXT"
+NoMethodError
+NoMethodError

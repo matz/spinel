@@ -1265,6 +1265,39 @@ static int sce_local_elems(const NodeTable *nt, int body, int before, const char
   if (v < 0 || lsp_names_local(nt, v, name)) return -1;
   return sce_array_elems(nt, v, out);
 }
+static int attr_splat_elems(const NodeTable *nt, SceConsts *x, const SpBitset *done, int body, int i,
+                            int splat, const char ***out) {
+  int e = nt_ref(nt, splat, "expression");
+  NodeKind k = nt_kind(nt, e);
+  if (k == NK_ConstantReadNode) {
+    const char *cn = nt_str(nt, e, "name");
+    return sce_const_elems(nt, x, body, i, cn, attr_splat_reads(nt, done, cn), out);
+  }
+  if (k == NK_LocalVariableReadNode) return sce_local_elems(nt, body, i, nt_str(nt, e, "name"), out);
+  return k == NK_ArrayNode ? sce_array_elems(nt, e, out) : -1;
+}
+/* Conditional aliases need the names before attr_splat_expand runs.
+   Ask the same question without rewriting the class body. */
+int attr_splat_may_name(Compiler *c, int call, int splat, const char *name) {
+  const NodeTable *nt = c->nt;
+  int body = nt_parents((NodeTable *)nt)[call];
+  if (nt_kind(nt, body) != NK_StatementsNode) return 1;
+  int n = 0, i = 0;
+  const int *bb = nt_arr(nt, body, "body", &n);
+  while (i < n && bb[i] != call) i++;
+  if (i == n) return 1;
+  Compiler *was = sce_enter(c);
+  SceConsts x = {0};
+  SpBitset done = {0};
+  const char **els = NULL;
+  int count = attr_splat_elems(nt, &x, &done, body, i, splat, &els);
+  int hit = count < 0;
+  for (int j = 0; j < count && !hit; j++) hit = sp_streq(els[j], name);
+  free(els);
+  sce_consts_free(&x);
+  g_sce_c = was;
+  return hit;
+}
 /* the call's arguments with each `*CONST` / `*local` spelled out, or -1
    (marked); body and i: the class body and the statement the names are
    looked up before */
@@ -1278,14 +1311,8 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, SpBitset *splat_done, 
   for (int a = 0; a < an && ok; a++) {
     if (nt_kind(nt, av[a]) != NK_SplatNode) { xc_push(&out, &no, av[a]); continue; }
     any = 1;
-    int e = nt_ref(nt, av[a], "expression");
-    NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
-    const char *cn = ek == NK_ConstantReadNode ? nt_str(nt, e, "name") : NULL;
-    const char *ln = ek == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
     const char **els = NULL;
-    /* (or the literal itself, `*%w[a b]`: a fresh Array no one else holds) */
-    int en = cn ? sce_const_elems(nt, x, body, i, cn, attr_splat_reads(nt, splat_done, cn), &els) :
-             ln ? sce_local_elems(nt, body, i, ln, &els) : ek == NK_ArrayNode ? sce_array_elems(nt, e, &els) : -1;
+    int en = attr_splat_elems(nt, x, splat_done, body, i, av[a], &els);
     if (en < 0) { ok = 0; break; }
     for (int j = 0; j < en && ok; j++) {
       int sym = nt_new_node(nt, "SymbolNode");

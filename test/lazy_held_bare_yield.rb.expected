@@ -1,0 +1,100 @@
+[[1], [3]]
+none
+[]
+[1]
+[2, 3]
+[nil]
+each_entry
+[]
+[1]
+[[2, 3]]
+[nil]
+cycle
+[]
+[1]
+[[2, 3]]
+[nil]
+[]
+[1]
+[[2, 3]]
+[nil]
++
+[]
+[1]
+[2, 3]
+[nil]
+[4]
++ right
+[4]
+[]
+[1]
+[2, 3]
+[nil]
+select
+[nil]
+[1]
+[[2, 3]]
+[nil]
+compact
+[1]
+[[2, 3]]
+take
+[nil]
+[1]
+map
+[[nil]]
+[[1]]
+[[2, 3]]
+[[nil]]
+with_index
+[[nil, 0]]
+[[1, 1]]
+[[[2, 3], 2]]
+[[nil, 3]]
+each_with_object
+[nil, 0]
+[1, 0]
+[[2, 3], 0]
+[nil, 0]
+zip
+[[nil, 1]]
+[[1, nil]]
+[[[2, 3], nil]]
+[[nil, nil]]
+flat_map
+[[nil]]
+[[1]]
+[[2, 3]]
+[[nil]]
+reverse_each
+[nil]
+[[2, 3]]
+[1]
+[nil]
+each_slice
+[[nil, 1]]
+[[[2, 3], nil]]
+block each_entry
+[]
+[1]
+[[2, 3]]
+[nil]
+[nil, 1, [2, 3], nil]
+[]
+[]
+[1]
+[[2, 3]]
+[nil]
+3
+nil
+nil
+nil
+nil
+Infinity
+-Infinity
+1180591620717411303425
+[[1, 2], :m]
+[[:m, [1, 2]]]
+[[[1, 2], :m]]
+each_with_object, select
+[[[1, 2], :m]]

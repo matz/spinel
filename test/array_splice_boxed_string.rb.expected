@@ -1,0 +1,4 @@
+"wrong number of arguments (given 0, expected 1)"
+2
+[1, 2, :end]
+[3, 4, 2, :end]

@@ -894,6 +894,7 @@ static int enum_own_copy(NodeTable *nt, int bdef, int bi, int id, int in_copy, i
   nt_node_set_int(nt, oc, "enum_bi", bi);
   nt_node_set_int(nt, oc, "enum_in_copy", in_copy);
   nt_node_set_int(nt, id, "enum_copy_own", oc);
+  nt_node_set_int(nt, oc, "enum_copy_end", nt->count);
   const char *elab = nt_str(nt, id, "orig_name");   /* (as the reopening's copy is labeled) */
   if (!elab || !lower_row_named(LR_ENUM_NAME, elab)) elab = sp_builtin_enum_names[bi];
   for (int j = obase; j < nt->count; j++) {
@@ -4724,119 +4725,6 @@ int desugar_display_port(Compiler *c) {
    plain read was bound to a local by desugar_index_value_block_pass, so
    what is dropped is a literal block, a Symbol, nil, a lambda literal,
    or a read of a local or an instance variable that holds a Proc or nil. */
-static int value_block_lit_is(const NodeTable *nt, int n, const char *name) {
-  NodeKind k = nt_kind(nt, n);
-  const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-  return v ? sp_streq(v, name) : 1;  /* a name only the run time knows may be it */
-}
-/* ...or the writer `name` is, as attr_accessor, attr_writer and a Struct
-   member make one (`attr_accessor :v` makes v=) */
-static int value_block_lit_is_writer(const NodeTable *nt, int n, const char *name) {
-  size_t len = strlen(name);
-  if (len < 2 || name[len - 1] != '=') return 0;
-  NodeKind k = nt_kind(nt, n);
-  const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-  return v ? strlen(v) == len - 1 && strncmp(v, name, len - 1) == 0 : 1;
-}
-/* Can an attr_* make a method `name`? Its names are a local's or a constant's: it raises NameError for `m?`, `m!`
-   and an operator. */
-static int attr_can_make(const char *name) {
-  size_t len = strlen(name);
-  unsigned char f = (unsigned char)name[0];
-  return len > 0 && name[len - 1] != '?' && name[len - 1] != '!' && (f == '_' || f >= 0x80 || isalpha(f));
-}
-/* (skip: by node, 1 for a call that is not asked, of the first nskip nodes; a later node is a copy of such a call. Or
-   NULL) */
-int value_block_name_free_scan(Compiler *c, const char *name, unsigned how, const unsigned char *skip, int nskip) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const binders[] = { "define_method", "define_singleton_method", "alias_method", "attr",
-                                         "attr_reader", "attr_accessor", "attr_writer", "new", "define", NULL };
-  int attrs = attr_can_make(name);
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    const char *dn = nt_str(nt, d, "name");
-    if (dn && !nt_int(nt, d, "node_bi", 0) && ((!(how & NB_NO_DEFS) && sp_streq(dn, name)) || ((how & NB_MM) && is_method_missing_method(dn)))) return 0;
-  }
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
-    if (!nt_int(nt, a, "node_bi", 0) && value_block_lit_is(nt, nt_ref(nt, a, "new_name"), name)) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    const char *cn = nt_str(nt, k, "name");
-    if (!cn || nt_int(nt, k, "node_bi", 0) || (skip && (k >= nskip || skip[k]))) continue;
-    int w = 0;
-    while (binders[w] && !sp_streq(binders[w], cn)) w++;
-    if (!binders[w] || (w >= 3 && w <= 6 && !attrs)) continue;
-    int an = 0; const int *av = call_args(nt, k, &an);
-    /* Struct.new / Data.define name members; another `new` takes values */
-    if (w >= 7) {
-      int rc = nt_ref(nt, k, "receiver");
-      const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode ? key_name(c, rc) : NULL;
-      if (!rn || !sp_streq(rn, w == 7 ? "Struct" : "Data")) continue;
-    }
-    /* define_method and alias_method name the method first; the others name one in each argument */
-    int last = w <= 2 ? (an > 0 ? 1 : 0) : an;
-    for (int i = 0; i < last; i++) {
-      NodeKind ak = nt_kind(nt, av[i]);
-      if (ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) continue;
-      if (value_block_lit_is(nt, av[i], name)) return 0;
-      if ((w == 5 || w == 6 || w == 7) && value_block_lit_is_writer(nt, av[i], name)) return 0;
-    }
-  }
-  return 1;
-}
-/* value_block_name_free's answers, by name and how, while the table is the
-   one they were found in (its count, version and edits; the reader names
-   comp_name_reader_any adds are asked each time): a round's captures ask
-   the same few names again and again, each time a walk of every def and
-   every binder call of the program. */
-static void vbn_memo_reset(AnDesugarCaches *ad, const NodeTable *nt) {
-  for (int i = 0; i < ad->vbn.cap; i++) { free(ad->vbn.key[i]); ad->vbn.key[i] = NULL; }
-  ad->vbn.n = 0;
-  ad_nt_set(&ad->vbn.stamp, nt);
-  ad->vbn.settled = g_scopes_settled != 0;
-}
-static signed char *vbn_memo_slot(AnDesugarCaches *ad, const char *name) {
-  if (ad->vbn.n * 2 >= ad->vbn.cap) {
-    int ocap = ad->vbn.cap, ncap = ocap ? ocap * 2 : 64;
-    char **ok = ad->vbn.key;
-    signed char (*oa)[4] = ad->vbn.ans;
-    ad->vbn.key = sp_xcalloc((size_t)ncap, sizeof *ad->vbn.key);
-    ad->vbn.ans = sp_xmalloc((size_t)ncap * sizeof *ad->vbn.ans);
-    ad->vbn.cap = ncap;
-    for (int i = 0; i < ocap; i++) {
-      if (!ok[i]) continue;
-      unsigned j = sp_strhash(ok[i]) & (unsigned)(ncap - 1);
-      while (ad->vbn.key[j]) j = (j + 1) & (unsigned)(ncap - 1);
-      ad->vbn.key[j] = ok[i];
-      memcpy(ad->vbn.ans[j], oa[i], sizeof oa[i]);
-    }
-    free(ok); free(oa);
-  }
-  unsigned mask = (unsigned)(ad->vbn.cap - 1), j = sp_strhash(name) & mask;
-  while (ad->vbn.key[j]) {
-    if (sp_streq(ad->vbn.key[j], name)) return ad->vbn.ans[j];
-    j = (j + 1) & mask;
-  }
-  ad->vbn.key[j] = sp_xstrdup(name);
-  memset(ad->vbn.ans[j], -1, sizeof ad->vbn.ans[j]);
-  ad->vbn.n++;
-  return ad->vbn.ans[j];
-}
-static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
-  const NodeTable *nt = c->nt;
-  AnDesugarCaches *ad = ad_caches(c);
-  if (g_scopes_settled && ad->vbn.settled && ad->vbn.stamp.nt == nt && ad->vbn.stamp.count == nt->count) {
-    /* Settled codegen AST: temporary call renames and int tags (e.g.
-       emit_boxed_class_aref) never add defs, aliases, or binder calls. */
-  } else if (!ad_nt_fresh(&ad->vbn.stamp, nt) || (!g_scopes_settled && ad->vbn.settled)) {
-    vbn_memo_reset(ad, nt);
-  } else if (g_scopes_settled) {
-    ad->vbn.settled = 1;
-  }
-  signed char *a = &vbn_memo_slot(ad, name)[how & 3];
-  if (*a < 0) *a = (signed char)value_block_name_free_scan(c, name, how, NULL, 0);
-  return *a && !comp_name_reader_any(c, name);
-}
-int an_name_binder_free(Compiler *c, const char *name) { return value_block_name_free(c, name, NB_MM); }
-int an_name_maker_free(Compiler *c, const char *name, unsigned how) { return value_block_name_free(c, name, how); }
 int desugar_value_form_drop_block(Compiler *c) {
   static const char *const names[] = { "count", "any?", "all?", "none?", "one?", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
@@ -4869,12 +4757,12 @@ int desugar_value_form_drop_block(Compiler *c) {
     int w = 0;
     while (names[w] && !sp_streq(names[w], nm)) w++;
     if (!names[w]) continue;
-    if (nok[w] < 0) nok[w] = value_block_name_free(c, nm, NB_MM);
+    if (nok[w] < 0) nok[w] = an_name_maker_free(c, nm, NB_MM);
     /* (a method_missing of the program's takes the block only from a class the receiver may be that misses
        the name: where none is one, a delegator's `target.__send__(m, *args, &block)` reaching count(v), the
        value form is the builtin's all the same, which counted by the nil block and answered 0) */
     if (!nok[w]) {
-      if (nodef[w] < 0) nodef[w] = value_block_name_free(c, nm, 0);
+      if (nodef[w] < 0) nodef[w] = an_name_maker_free(c, nm, 0);
       if (!nodef[w] || !call_block_reaches_no_method_missing(c, id)) continue;
     }
     /* an Enumerator's any?(v) and its siblings have no value-form emitter:
@@ -5071,7 +4959,8 @@ static int enum_recv_class_owns(Compiler *c, int id, TyKind rt, const char *nm) 
   if (rt == TY_ENUMERATOR && sp_streq(nm, "size")) return !enum_source_may_be_object(c, recv);
   const char *cls = NULL;
   if (ty_is_array(rt) || ty_is_obj_array(rt)) cls = "Array";
-  else if (ty_is_object(rt) && comp_ary_root(c, ty_object_class(rt)) >= 0) cls = "Array";
+  else if (ty_is_object(rt) && comp_ary_root(c, ty_object_class(rt)) >= 0)
+    cls = comp_ary_is_hash(c, ty_object_class(rt)) ? "Hash" : "Array";
   /* a Struct's own select or to_a */
   else if (ty_is_object(rt) && ty_object_class(rt) >= 0 && ty_object_class(rt) < c->nclasses &&
            c->classes[ty_object_class(rt)].is_struct)
@@ -5079,6 +4968,12 @@ static int enum_recv_class_owns(Compiler *c, int id, TyKind rt, const char *nm) 
   else if (ty_is_hash(rt)) cls = "Hash";
   else if (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) cls = "Range";
   else if (rt == TY_ENUMERATOR) cls = "Enumerator";
+  /* (Range's to_a takes no argument, and passes a call with none on to Enumerable's) */
+  if (cls && sp_streq(cls, "Range") && (sp_streq(nm, "to_a") || sp_streq(nm, "entries"))) {
+    int ac = 0;
+    (void)nt_call_args(nt, id, &ac);
+    if (ac > 0) return 1;
+  }
   /* (Range's count passes one with an argument, or over a bounded Range of
      other values than Integers, on to Enumerable's) */
   if (cls && sp_streq(cls, "Range") && sp_streq(nm, "count")) {
@@ -5088,6 +4983,16 @@ static int enum_recv_class_owns(Compiler *c, int id, TyKind rt, const char *nm) 
                    nt_ref(nt, lit, "right") >= 0)) return 0;
   }
   return enum_class_owns(cls, nm, nt_ref(nt, id, "block") >= 0);
+}
+
+/* Is call id on an object, of type rt, of a Hash or Array subclass (its #each its own or not), and served by the copy of
+   a reopened Enumerable's method: does neither the class nor the builtin have the name itself? */
+int an_enum_reopen_takes_sub(Compiler *c, int id, TyKind rt, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int copy = (int)nt_int(nt, id, "enum_copy", -1), ci = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  const char *on = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
+  return ci >= 0 && copy >= 0 && copy < nt->count && nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) && !cplan_builtin_call(c, id) &&
+         comp_ary_root(c, ci) >= 0 && comp_enum_answers_first(c, id, ci, on) && !enum_recv_class_owns(c, id, rt, on);
 }
 
 /* Object, Kernel or BasicObject, which stand behind Enumerable */
@@ -5881,6 +5786,7 @@ static int enum_reopen_unsure(Compiler *c, int id, TyKind rt, const char *name) 
   if (rt == TY_UNKNOWN || copy < 0 || copy >= nt->count || !nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) ||
       nt_int(nt, id, "enum_reopen_ran", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0 || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
       cplan_builtin_call(c, id)) return 0;
+  if (ty_is_object(rt) && comp_ary_root(c, ty_object_class(rt)) >= 0) return an_enum_reopen_takes_sub(c, id, rt, name);
   if (ty_is_object(rt))
     return comp_enum_reaches(c, ty_object_class(rt)) &&
            call_target(c, id, ty_object_class(rt), "__enum_to_a", CT_METHODS, NULL) >= 0;
@@ -6031,7 +5937,9 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
   int recv = s->recv;
   int ok = 0;
   s->cls_arm = 0;
-  int lazy_driven = rt == TY_ENUMERATOR && is_find_or_take_while(name) && !find_calls_value(c, id, name);
+  int lazy_driven = rt == TY_ENUMERATOR && is_find_or_take_while(name) && !find_calls_value(c, id, name) &&
+                    /* (a reopening's own find takes the block itself; detect is still the builtin's) */
+                    !(s->reopened && sp_streq(bec_orig_name(nt, id, name), name));
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
       rt == TY_STR_RANGE || (rt == TY_ENUMERATOR && !lazy_driven)) {
     ok = 1;
@@ -6050,8 +5958,10 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
           ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0 ||
             (sp_streq(name, "each_with_index") && nca == 0)) && (comp_enum_reaches(c, ci) || struct_walks_own_each(c, ci)))) &&
          comp_enum_answers_first(c, id, ci, qn);
-    if (ok && an_builtin_sub_own_call(c, id, ci, qn) && !(sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0))
+    if (ok && an_builtin_sub_own_call(c, id, ci, qn) && !(sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0)) {
       enum_copy_walks_elements(c, (int)nt_int(nt, id, "enum_copy", -1), id);
+      enum_copy_walks_elements(c, (int)nt_int(nt, id, "enum_copy_own", -1), id);   /* (the one a reopening left behind) */
+    }
     if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&
         cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
         cplan_enum_missing_each(c, id, ci))
@@ -6273,6 +6183,10 @@ static int bec_build_scal_pred(Compiler *c, NodeTable *nt, const BecSite *s, con
 /* The call `own` is call id as written, on the same receiver: where id is an arm of a split by the receiver's class
    (enum_split_build) so is own, and it is not split again, which wrote every class's arm within every class's arm */
 static void bec_keep_split_marks(NodeTable *nt, int id, int own) {
+  /* (and the arm runs where the call does, so on the same side of a reopening of Enumerable) */
+  int ran = (int)nt_int(nt, id, "enum_reopen_ran", 0);
+  if (ran) nt_node_set_int(nt, own, "enum_reopen_ran", ran);
+  if (nt_int(nt, id, "enum_ahead", 0)) nt_node_set_int(nt, own, "enum_ahead", 1);
   if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT)) nt_pass_flag_set(nt, own, NT_PF_ENUM_STREAM_SPLIT);
   int arm = (int)nt_int(nt, id, "enum_ver_arm", 0);
   if (arm) nt_node_set_int(nt, own, "enum_ver_arm", arm);

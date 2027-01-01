@@ -1641,7 +1641,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     return 1;
   }
   if (blk) {
-    if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) return 0;
+    if (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send")) return 0;
     /* a method that does not read its block, by the table of CRuby's */
     if (fx_block_ignored(recv, name)) {
       if (recv.tag != SP_TAG_CLASS) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
@@ -2126,7 +2126,8 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (fx_builtin_call(recv, name, argc, argv, blk, &out)) {
     return out;
   }
-  if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
+  if ((!argc || blk) && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
+    if (!argc) sp_raise_cls("ArgumentError", "no method name given");
     if (name[0] == 'p') fx_flagged_kw = L.kwnone = NULL;   /* (fx_passes_kept) */
     return fx_send_v(recv, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
   }

@@ -61,6 +61,5 @@ int program_defines_name_off_class(const NodeTable *nt, int n0, const char *name
 int program_evals_class(const NodeTable *nt, int n0, const char *nm, EvalDefs *own);
 int spl_arity_raise(NodeTable *nt, const char *rest, int lo, const char *lo_exp, const char *hi_exp);
 int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm);
-int value_block_name_free_scan(Compiler *c, const char *name, unsigned how, const unsigned char *skip, int nskip);
 
 #endif

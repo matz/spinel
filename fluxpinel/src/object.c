@@ -383,6 +383,37 @@ static int fx_record_smethod_has(const FxClass *mod, sp_sym name) {
   return att && fx_record_smethod_name(att->record, sp_sym_to_s(name));
 }
 
+/* Follow class method tables until an existing singleton class supplies
+   the rest of the chain, including extended modules. */
+typedef struct {
+  const FxClass *next;          /* the class that comes next, while no singleton class was met */
+  const FxEntry *e;             /* then the entry of this place */
+  const FxMethodTable *table;   /* the methods of this place */
+  const FxClass *own;           /* the class whose class methods they are, or NULL */
+  const FxClass *mod;           /* else the module (or the Module subclass) that has them */
+} FxClassWalk;
+
+static int fx_class_walk(FxClassWalk *w) {
+  const FxClass *c = w->next;
+  if (c && !c->meta && !c->mod_class) {
+    w->next = c->super;
+    w->table = &c->smethods;
+    w->own = c;
+    w->mod = NULL;
+    return 1;
+  }
+  if (c) {
+    w->next = NULL;
+    w->e = fx_meta_of((FxClass *)c)->chain;
+  } else if (w->e) w->e = fx_entry_up(w->e);
+  while (w->e && w->e->bare) w->e = fx_entry_up(w->e);
+  if (!w->e || !fx_entry_meta(w->e)) return 0;
+  w->table = fx_entry_table(w->e);
+  w->own = w->e->mod->attached;
+  w->mod = w->own ? NULL : w->e->mod;
+  return 1;
+}
+
 /* Whether k's singleton chain resolves name to a generated record singleton
    method before a user definition, undef, or builtin module method.
    When inherit is 0, checks k's own singleton class alone. */
@@ -392,11 +423,10 @@ static int fx_record_smethod_defined(const FxClass *k, sp_sym name, int inherit)
     return fx_record_smethod_name(k->record, sp_sym_to_s(name)) && !fx_table_get(&k->smethods, name);
   const FxClass *rk = fx_record_of(k);
   if (!rk || !fx_record_smethod_name(rk->record, sp_sym_to_s(name))) return 0;
-  for (const FxEntry *e = fx_meta_of((FxClass *)k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
-    if (e->bare) continue;
-    if (fx_table_get(fx_entry_table(e), name)) return 0;
-    if (fx_record_smethod_has(e->mod, name)) return 1;
-    if (fx_builtin_module_has(e->mod, name)) return 0;
+  for (FxClassWalk w = { .next = k }; fx_class_walk(&w);) {
+    if (fx_table_get(w.table, name)) return 0;
+    if (w.own ? fx_record_smethod_name(w.own->record, sp_sym_to_s(name)) : fx_builtin_module_has(w.mod, name))
+      return w.own != NULL;
   }
   return 0;
 }
@@ -405,14 +435,12 @@ static int fx_builtin_entry_has(const FxClass *mod, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   if (!L.nundefs) return 0;
   if (singleton) {
-    /* the entries of the singleton class, as fx_find_smethod walks them: an
-       undef in a module that a class extends is one of them */
-    for (const FxEntry *e = fx_meta_of((FxClass *)k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
-      if (e->bare) continue;
-      const FxMethod *m = fx_table_get(fx_entry_table(e), name);
+    /* as fx_find_smethod: an undef in a module that a class extends is one of the places */
+    for (FxClassWalk w = { .next = k }; fx_class_walk(&w);) {
+      const FxMethod *m = fx_table_get(w.table, name);
       if (m) return m->kind == FX_M_UNDEF;
-      if (fx_record_smethod_has(e->mod, name)) return 0;
-      if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 0;
+      if (w.own ? fx_record_smethod_name(w.own->record, sp_sym_to_s(name))
+                : w.mod->is_module && fx_builtin_entry_has(w.mod, name)) return 0;
     }
     return 0;
   }
@@ -463,6 +491,16 @@ static void fx_push_class(FxClass ***arr, int *n, int *cap, FxClass *c) {
 }
 
 static const char *fx_name_dup(const char *s);
+/* A super call can be the first use of the singleton class. Keep the
+   name allocation outside the GC while the caller holds arguments. */
+static const char *fx_meta_name(const char *s) {
+  size_t n = strlen(s) + sizeof "#<Class:>";
+  char *m = malloc(n + 1);
+  if (!m) sp_oom_die();
+  m[0] = (char)SP_STR_MARKER_STATIC;
+  snprintf(m + 1, n, "#<Class:%s>", s);
+  return m + 1;
+}
 static void fx_class_set_name(FxClass *c, const char *name) {
   const char *old = c->name;
   if (old && old != name) fx_ancestry_room();
@@ -473,7 +511,7 @@ static void fx_class_set_name(FxClass *c, const char *name) {
     size_t n = strlen(old);
     const char *mn = c->meta->name + 8;
     if (strncmp(mn, old, n) == 0 && mn[n] == '>' && mn[n + 1] == 0)
-      fx_class_set_name(c->meta, fx_name_dup(sp_sprintf("#<Class:%s>", name)));
+      fx_class_set_name(c->meta, fx_meta_name(name));
   }
   FX_ANCESTRY_LOCK();
   if (c->name && c->name != name) {
@@ -1314,9 +1352,10 @@ static FxClass *fx_meta_of(FxClass *k) {
   if (k->meta) return k->meta;
   FxClass *sup = k->super ? fx_meta_of(k->super)
                           : k->mod_class ? k->mod_class : fx_builtin(k->is_module ? "Module" : "Class");
-  FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("#<Class:%s>", k->name)), 0, sup, L.object);
+  FxClass *m = fx_class_new(fx_meta_name(k->name), 0, sup, L.object);
   m->singleton = 1;
   m->attached = k;
+  m->chain->born = 0;  /* A class method already running can call super. */
   k->meta = m;
   return m;
 }
@@ -1928,19 +1967,17 @@ static FxMethod *fx_find_method(const FxClass *c, sp_sym name) {
 }
 
 /* A class method: the singleton methods of c and its superclasses, and the
-   methods of the modules that they extend. These are the entries of the
-   singleton class of c, up to the last singleton class: the methods of
+   methods of the modules that they extend (fx_class_walk). The methods of
    Class and Module are not class methods here, since the builtin ones
    come before those that the program gives to Class, Module or Object. */
 static FxMethod *fx_find_smethod_slow(const FxClass *c, sp_sym name) {
-  for (const FxEntry *e = fx_meta_of((FxClass *)c)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
-    if (e->bare) continue;
-    FxMethod *m = fx_table_get(fx_entry_table(e), name);
+  for (FxClassWalk w = { .next = c }; fx_class_walk(&w);) {
+    FxMethod *m = fx_table_get(w.table, name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
-    /* a generated record class's own singleton APIs shadow parent overrides */
-    if (fx_record_smethod_has(e->mod, name)) return NULL;
-    /* a builtin module has the method: it answers, not a later entry */
-    if (fx_builtin_module_has(e->mod, name)) return NULL;
+    /* a generated record class's own singleton APIs shadow parent overrides; a
+       builtin module has the method: it answers, not a later place */
+    if (w.own ? fx_record_smethod_name(w.own->record, sp_sym_to_s(name)) : fx_builtin_module_has(w.mod, name))
+      return NULL;
   }
   return NULL;
 }

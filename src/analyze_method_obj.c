@@ -3710,6 +3710,9 @@ static int bam_bound_to_other(Compiler *c, int id, TyKind rt, int any) {
 
 /* A string the wrapper keys below are put together in */
 typedef struct { char *p; size_t n, cap; } BamKey;
+/* What the pass asked of a capture before its first wrapper (bam_found_ahead): what a capture of sym finds, and, for
+   one that shares a wrapper already, whether a call may run ahead of a version of the name (elab_method_late) */
+typedef struct { char *sym; BamKey key; int late; } BamFound;
 static void bam_key_add(BamKey *k, const char *s) {
   size_t l = strlen(s);
   if (k->n + l + 2 > k->cap) {
@@ -3750,8 +3753,9 @@ static void bam_key_targets(Compiler *c, BamKey *key, int site, const char *sym)
    method is the run's name are captures of each name the program has, and each such call made a wrapper of each.
    NULL where a wrapper is its capture's own: one the program wrote, one of a receiver of a known type, or whose reader
    asks what is around the capture (an unbound one, main's, a super_method's), and one of a name whose visibility the
-   run tells, or whose answer is asked at the capture (respond_to?). The caller frees it. */
-static char *bam_share_key(Compiler *c, int id, const char *bsm, int reader_id, const BamPlan *p) {
+   run tells, or whose answer is asked at the capture (respond_to?). found: what the capture finds, where it was asked
+   ahead (bam_found_ahead). The caller frees it. */
+static char *bam_share_key(Compiler *c, int id, const char *bsm, int reader_id, const BamPlan *p, const BamFound *found) {
   int dyn = nt_int(c->nt, id, "dyn_of", -1) >= 0;
   if (p->rt != TY_POLY || !p->poly_self || p->imcap || p->main_sg || p->int_nil || bsm || reader_id ||
       (!dyn && nt_int(c->nt, id, "node_line", 0) > 0) || nt_int(c->nt, id, "bam_own_wrapper", 0) ||
@@ -3764,24 +3768,75 @@ static char *bam_share_key(Compiler *c, int id, const char *bsm, int reader_id, 
                        p->reopen_def, p->reopen_scope, p->priv_wrap, p->slice_recv, dyn };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) bam_key_add(&key, names[i] ? names[i] : "-");
   for (size_t i = 0; i < sizeof nums / sizeof *nums; i++) bam_key_num(&key, nums[i]);
-  bam_key_targets(c, &key, id, p->sym);
+  if (found->sym && sp_streq(found->sym, p->sym)) bam_key_add(&key, found->key.p);
+  else {
+    BamKey t = {0};
+    bam_key_targets(c, &t, id, p->sym);
+    bam_key_add(&key, t.p);
+    free(t.p);
+  }
   return key.p;
+}
+/* What each of the n captures whose wrapper may be shared finds (bam_key_targets), asked before the pass makes its
+   first wrapper. A wrapper is a def, so each one made ages the load record, and a capture that asked after it made the
+   record's run points and late versions again from the whole program. No wrapper is a method a capture can find: its
+   name is the compiler's own. */
+static BamFound *bam_found_ahead(Compiler *c, const int *calls, const TyKind *rt, int n) {
+  BamFound *found = sp_xcalloc((size_t)(n ? n : 1), sizeof *found);
+  for (int q = 0; q < n; q++) {
+    int id = calls[q];
+    if (id >= 0 && nt_int(c->nt, id, "bam_shares", 0)) {
+      int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+      const char *was = an == 1 ? nt_str(c->nt, av[0], "bam_sym") : NULL;
+      found[q].late = was && elab_method_late(c, was);
+      continue;
+    }
+    if (id < 0 || rt[q] != TY_POLY || nt_kind(c->nt, id) != NK_CallNode || !sp_streq(nt_str(c->nt, id, "name"), "method") ||
+        nt_int(c->nt, id, "bam_own_wrapper", 0) || nt_int(c->nt, id, "bam_typed_arm", 0) ||
+        nt_int(c->nt, id, "mm_target", 0) ||
+        (nt_int(c->nt, id, "dyn_of", -1) < 0 && nt_int(c->nt, id, "node_line", 0) > 0)) continue;
+    const char *sym = method_sym_arg(c, id);
+    if (!sym || !sym[0] || sym[0] == '_') continue;
+    bam_key_targets(c, &found[q].key, id, sym);
+    found[q].sym = sp_xstrdup(sym);
+  }
+  return found;
+}
+/* What the capture each shared wrapper was made for finds, by the wrapper's scope: many captures share one, and each
+   compares its own answer with that one's. site, sym: the capture the answer is of */
+typedef struct { int site; char *sym; BamKey key; } BamSiteKey;
+typedef struct { BamSiteKey *v; int n; } BamSiteKeys;
+static const char *bam_site_targets(Compiler *c, BamSiteKeys *s, int ws, int site, const char *sym) {
+  if (ws >= s->n) {
+    s->v = sp_xrealloc(s->v, sizeof *s->v * (size_t)c->nscopes);
+    memset(s->v + s->n, 0, sizeof *s->v * (size_t)(c->nscopes - s->n));
+    s->n = c->nscopes;
+  }
+  BamSiteKey *k = &s->v[ws];
+  if (!k->sym || k->site != site || !sp_streq(k->sym, sym)) {
+    free(k->sym); free(k->key.p);
+    *k = (BamSiteKey){ .site = site, .sym = sp_xstrdup(sym) };
+    bam_key_targets(c, &k->key, site, sym);
+  }
+  return k->key.p;
+}
+static void bam_site_keys_free(BamSiteKeys *s) {
+  for (int i = 0; i < s->n; i++) { free(s->v[i].sym); free(s->v[i].key.p); }
+  free(s->v);
 }
 /* Has capture id, which shares the wrapper another capture made (bam_shares), come to find another body than that one
    does? The load record can place a call anew as the rounds find what runs it. */
-static int bam_share_parted(Compiler *c, int id, const char *sym) {
+static int bam_share_parted(Compiler *c, int id, const char *sym, int late, BamSiteKeys *sites) {
   int ws = (int)nt_int(c->nt, id, "bam_shares", 0) - 1;
   if (ws < 0 || ws >= c->nscopes || c->scopes[ws].def_node < 0) return 0;
   if (!elab_name_has_multi(c, sym) && !elab_name_has_undef(c, sym) && !elab_name_may_be_gone(c, sym) &&
-      !elab_method_late(c, sym)) return 0;
+      !late) return 0;
   int site = (int)nt_int(c->nt, c->scopes[ws].def_node, "bam_site", 0) - 1;
   if (site < 0 || site == id) return 0;
-  BamKey a = {0}, b = {0};
+  BamKey a = {0};
   bam_key_targets(c, &a, id, sym);
-  bam_key_targets(c, &b, site, sym);
-  int parted = strcmp(a.p, b.p) != 0;
+  int parted = strcmp(a.p, bam_site_targets(c, sites, ws, site, sym)) != 0;
   free(a.p);
-  free(b.p);
   return parted;
 }
 
@@ -3958,6 +4013,9 @@ int desugar_builtin_method_obj(Compiler *c) {
                  (sp_streq(msym, "push") && bam_push_given_other(c, id, rt_of[q]) && widen_arg_array(c, r)))) {
       mcalls[q] = -1; changed = 1; }
   }
+  an_name_makers_hold(c, 1);
+  BamSiteKeys sites = {0};
+  BamFound *found = bam_found_ahead(c, mcalls, rt_of, nmcalls);
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
     if (id < 0) continue;   /* (waits for its receiver's new type) */
@@ -3979,7 +4037,7 @@ int desugar_builtin_method_obj(Compiler *c) {
       const char *was = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;
       /* (what it stores into its own receiver, as the first pass above asks at the one site a wrapper records) */
       if (was && !imcap && !g_infer_optimistic && bam_widen_stored_array(c, was, recv, rt_of[q])) changed = 1;
-      if (!was || !bam_share_parted(c, id, was)) continue;
+      if (!was || !bam_share_parted(c, id, was, found[q].late, &sites)) continue;
       nt_node_set_int(nt, id, "bam_shares", 0);
       nt_node_set_int(nt, id, "bam_own_wrapper", 1);
       nt_node_set_str(nt, av[0], "value", was);
@@ -4041,7 +4099,7 @@ int desugar_builtin_method_obj(Compiler *c) {
     if (!bam_compute_arity(c, id, reader_of[q], &p)) continue;
     const char **shared = reader_of[q] ? &reader_wrapper[reader_of[q] - 1][p.passed != 0] : NULL;
     if (shared && *shared) { bam_retarget(c, id, p.sym, *shared); changed = 1; continue; }
-    char *key = bam_share_key(c, id, bsm, reader_of[q], &p);
+    char *key = bam_share_key(c, id, bsm, reader_of[q], &p, &found[q]);
     int had = key ? sp_strint_get(&share, key, -1) : -1;
     if (had >= 0) {
       int hdef = c->scopes[had].def_node, by = (int)nt_int(nt, hdef, "bam_site", 0) - 1;
@@ -4067,7 +4125,11 @@ int desugar_builtin_method_obj(Compiler *c) {
     if (shared) *shared = nt_str(nt, def, "name");
     changed = 1;
   }
+  an_name_makers_hold(c, 0);
   elab_hold(c, 0);
+  for (int q = 0; q < nmcalls; q++) { free(found[q].key.p); free(found[q].sym); }
+  free(found);
+  bam_site_keys_free(&sites);
   free(kst_of);
   free(rt_of);
   free(reader_of);
@@ -4254,19 +4316,29 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
 /* A capture on a value known only at run time of a name a class of the program answers through method_missing (a
    delegator beside the object it hands calls to): an instance of the class takes the class's wrapper, anything else
    the capture as written, `recv.instance_of?(K) ? recv.method(:m) [the wrapper] : recv.method(:m)`. The receiver is
-   read again, so one without a side effect only. The class whose wrapper it is, -1 where id stays as it is. */
-static int missing_poly_method_class(Compiler *c, int id, int recv, const char *sym) {
+   read again, so one without a side effect only. The class whose wrapper it is, -1 where id stays as it is.
+   hooked: the nh classes that may be one (missing_hooked_classes). */
+static int missing_poly_method_class(Compiler *c, int id, int recv, const char *sym, const int *hooked, int nh) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv))
     return -1;
+  for (int i = 0; i < nh; i++)
+    if (!cls_fact_excludes(c, recv, hooked[i]) && cplan_capture_misses(c, id, hooked[i], sym)) return hooked[i];
+  return -1;
+}
+/* The classes of the program whose instances answer a name they have no method of (cplan_class_hooked), into *out (the
+   caller frees it), their count. Read once for all the captures: each asked every class. */
+static int missing_hooked_classes(Compiler *c, int **out) {
+  int n = 0;
+  *out = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   for (int i = 0; i < c->nclasses; i++) {
     const ClassInfo *ci = &c->classes[i];
     if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || ci->is_singleton_of || comp_class_is_module(c, ci) ||
-        is_builtin_reopen(ci->name) || cls_fact_excludes(c, recv, i))
+        is_builtin_reopen(ci->name) || !cplan_class_hooked(c, i))
       continue;
-    if (cplan_capture_misses(c, id, i, sym)) return i;
+    (*out)[n++] = i;
   }
-  return -1;
+  return n;
 }
 /* The rewrite, for the class k missing_poly_method_class gave */
 static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const char *sym, int sc) {
@@ -4313,6 +4385,7 @@ int desugar_missing_method_obj(Compiler *c) {
         nt_int(nt, id, "mm_target", 0) || cplan_builtin_call(c, id)) continue;
     if (missing_cmethod_obj(c, id)) changed = 1;   /* (id is no CallNode now) */
   }
+  int *hooked, nh = ncalls ? missing_hooked_classes(c, &hooked) : (hooked = NULL, 0);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
@@ -4327,7 +4400,7 @@ int desugar_missing_method_obj(Compiler *c) {
     const int *av = call_args(nt, id, &an);
     const char *captured = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;   /* (a Method wrapper's symbol names the builtin) */
     /* (a boxed receiver's: the builtin's wrapper, or the class's of the program that answers through method_missing) */
-    int pk = rt == TY_POLY ? missing_poly_method_class(c, id, recv, captured ? captured : sym) : -1;
+    int pk = rt == TY_POLY ? missing_poly_method_class(c, id, recv, captured ? captured : sym, hooked, nh) : -1;
     if (pk >= 0) {
       hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = pk; hits[nhits].sc = sc; hits[nhits].poly = 1;
       hits[nhits++].sym = sp_xstrdup(captured ? captured : sym);
@@ -4352,6 +4425,7 @@ int desugar_missing_method_obj(Compiler *c) {
     changed = 1;
   }
   free(hits);
+  free(hooked);
   free(calls);
   return changed;
 }

@@ -20050,6 +20050,7 @@ static struct {
   int *head, *next, *call, *idx, *pos, *scope;
   const char **name;
   unsigned char *elem_iter_scope;
+  int in_probe;
   const NodeTable *nt; int ntc; unsigned gen, ver, rewrites; unsigned long edits;
 } bp_ix;
 static void bp_ix_add(int holder, int idx, int pos, int sc, const char *name) {
@@ -20090,9 +20091,11 @@ static unsigned bp_ix_hash(const char *name, int scope) {
 static void bp_ix_ensure(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned gen = comp_scope_index_gen();
-  unsigned long edits = nt->edits - nt->int_edits;
+  unsigned long edits = an_nt_shape_edits(nt);
+  int in_probe = an_nt_in_probe();
   if (!comp_scope_index_is_frozen() || bp_ix.nt != nt || bp_ix.ntc != nt->count || bp_ix.gen != gen ||
-      bp_ix.nscopes != c->nscopes || bp_ix.ver != nt->version || bp_ix.rewrites != c->nscope_rewrites || bp_ix.edits != edits) {
+      bp_ix.nscopes != c->nscopes || bp_ix.ver != nt->version || bp_ix.rewrites != c->nscope_rewrites || bp_ix.edits != edits ||
+      bp_ix.in_probe != in_probe) {
     free(bp_ix.head);
     free(bp_ix.elem_iter_scope);
     bp_ix.n = 0;
@@ -20126,7 +20129,7 @@ static void bp_ix_ensure(Compiler *c) {
       unsigned h = bp_ix_hash(bp_ix.name[k], bp_ix.scope[k]) & (unsigned)(cap - 1);
       bp_ix.next[k] = bp_ix.head[h]; bp_ix.head[h] = k;
     }
-    bp_ix.nt = nt; bp_ix.ntc = nt->count; bp_ix.gen = gen; bp_ix.ver = nt->version; bp_ix.rewrites = c->nscope_rewrites; bp_ix.edits = edits;
+    bp_ix.nt = nt; bp_ix.ntc = nt->count; bp_ix.gen = gen; bp_ix.ver = nt->version; bp_ix.rewrites = c->nscope_rewrites; bp_ix.edits = edits; bp_ix.in_probe = in_probe;
   }
 }
 static int bp_ix_scope_has_elem_iter(Compiler *c, int si) {

@@ -156,6 +156,42 @@ def check_dtls
   end
 end
 
+# Inspect the server flight at the receiving UDP socket. The two
+# connections share a context but have different per-socket limits.
+def check_mtu
+  ctx = OpenSSL::SSL::SSLContext.dtls
+  ctx.max_version = :DTLS1_2
+  ctx.options |= OpenSSL::SSL::OP_NO_QUERY_MTU
+  ctx.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
+  [300, 1200].each do |size|
+    socket_pair do |a, b|
+      cctx = OpenSSL::SSL::SSLContext.dtls
+      cctx.max_version = :DTLS1_2
+      client = OpenSSL::SSL::DTLSSocket.new(a, cctx)
+      server = OpenSSL::SSL::DTLSSocket.new(b, ctx)
+      server.mtu = size
+      begin
+        server.mtu = 0
+        raise "zero MTU accepted"
+      rescue OpenSSL::SSL::SSLError
+      end
+      raise "client" unless client.connect_nonblock(exception: false) == :wait_readable
+      raise "no ClientHello" unless IO.select([b], nil, nil, 2)
+      raise "server" unless server.accept_nonblock(exception: false) == :wait_readable
+      raise "no flight" unless IO.select([a], nil, nil, 2)
+      largest = 0
+      while IO.select([a], nil, nil, 0.02)
+        n = a.recvfrom(65536)[0].bytesize
+        largest = n if n > largest
+      end
+      raise "MTU ignored" if largest == 0 || largest > size
+      raise "MTU leaked" if size == 1200 && largest <= 300
+      client.close
+      server.close
+    end
+  end
+end
+
 def check_srtp
   profile = "SRTP_AES128_CM_SHA1_80"
   cctx = OpenSSL::SSL::SSLContext.dtls
@@ -200,10 +236,14 @@ def check_srtp
 end
 
 if defined?(OpenSSL::NativeTLS)
-  check_dtls if OpenSSL::NativeTLS.dtls_version != 0
+  if OpenSSL::NativeTLS.dtls_version != 0
+    check_dtls
+    check_mtu
+  end
   check_srtp if OpenSSL::NativeTLS.srtp_supported != 0
 elsif defined?(OpenSSL::SSL::DTLSSocket)
   check_dtls
+  check_mtu
   check_srtp if OpenSSL::SSL::SSLContext.method_defined?(:srtp_profiles=)
 end
 puts "ok"

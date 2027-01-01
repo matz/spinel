@@ -230,6 +230,8 @@ class and version constants statically. On builds without DTLS,
 headers defining `DTLS1_3_VERSION`. With SRTP enabled in OpenSSL,
 `SSLContext#srtp_profiles=` sets the profile list. `DTLSSocket#srtp_profile`
 returns the negotiated name or `nil` if the peers chose none.
+To bound handshake datagrams with `DTLSSocket#mtu=`, also set
+`OpenSSL::SSL::OP_NO_QUERY_MTU` in the context's `options`.
 
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
 with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")` or of another Digest,

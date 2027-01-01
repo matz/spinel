@@ -312,9 +312,36 @@ sp_int sp_ssl_ctx_default(sp_int what) {
   return r;
 }
 
+static int sp_ssl_apply_mtu(SSL *ssl, sp_int mtu) {
+#ifdef SP_SSL_DTLS
+  if (SSL_set_mtu(ssl, (long)mtu)) return 1;
+#endif
+  sp_ssl_note("SSL_set_mtu");
+  return 0;
+}
+
+/* Before connect or accept the socket has no SSL yet. Ask the linked
+   library to validate the value now, then apply it to the real SSL before
+   the first handshake step. A later assignment updates that SSL directly. */
+sp_int sp_ssl_set_mtu(sp_int h, sp_int mtu) {
+  ERR_clear_error();
+  if (h >= 0) {
+    sp_ssl_conn *c = sp_ssl_at(h);
+    return c && !c->in_handshake && sp_ssl_apply_mtu(c->ssl, mtu);
+  }
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_method(), 1);
+  if (!ctx) { sp_ssl_note("SSL_CTX_new"); return 0; }
+  SSL *ssl = SSL_new(ctx);
+  SSL_CTX_free(ctx);
+  if (!ssl) { sp_ssl_note("SSL_new"); return 0; }
+  int ok = sp_ssl_apply_mtu(ssl, mtu);
+  SSL_free(ssl);
+  return ok;
+}
+
 static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                         sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                        sp_int min, sp_int max, const char *alpn_protos, const char *tuning) {
+                        sp_int min, sp_int max, const char *alpn_protos, sp_int mtu, const char *tuning) {
   sp_ssl_errbuf[0] = 0;
 
   int dtls = sp_ssl_dtls(tuning);
@@ -417,6 +444,10 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
     SSL_free(ssl); SSL_CTX_free(ctx);
     return -1;
   }
+  if (mtu && !sp_ssl_apply_mtu(ssl, mtu)) {
+    SSL_free(ssl); SSL_CTX_free(ctx);
+    return -1;
+  }
   /* The slot is claimed last, once there is a connection to put in it, so
      no failure above has one to give back. */
   int i = sp_ssl_slot();
@@ -504,8 +535,8 @@ static void sp_ssl_io_want(sp_ssl_conn *c, int ret, const char *what) {
 
 sp_int sp_ssl_connect_nb(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                          sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                         sp_int min, sp_int max, const char *alpn_protos, const char *tuning) {
-  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max, alpn_protos, tuning);
+                         sp_int min, sp_int max, const char *alpn_protos, sp_int mtu, const char *tuning) {
+  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max, alpn_protos, mtu, tuning);
   if (i < 0) { sp_ssl_want_state = 4; return -1; }
   sp_ssl_conn *c = &sp_ssl_tab[i];
   sp_ssl_arm_nonblock(c);
@@ -923,7 +954,7 @@ sp_int sp_ssl_sni_switch(sp_int h, const char *chain, const char *curve, const c
 
 sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const char *priv,
                         sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max,
-                        sp_int alpn_token, sp_int sni_token, const char *tuning) {
+                        sp_int alpn_token, sp_int sni_token, sp_int mtu, const char *tuning) {
   SSL_CTX *ctx;
   SSL *ssl;
   int i;
@@ -935,6 +966,10 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   SSL_set_accept_state(ssl);
   if (!SSL_set_fd(ssl, (int)fd)) {
     sp_ssl_note("SSL_set_fd");
+    SSL_free(ssl); SSL_CTX_free(ctx);
+    return -1;
+  }
+  if (mtu && !sp_ssl_apply_mtu(ssl, mtu)) {
     SSL_free(ssl); SSL_CTX_free(ctx);
     return -1;
   }

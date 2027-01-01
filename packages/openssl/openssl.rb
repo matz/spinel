@@ -238,9 +238,10 @@ module OpenSSL
     native_func :srtp_supported, [], :int, "sp_ssl_srtp_supported"
     native_func :srtp_check, [:string], :int, "sp_ssl_srtp_check"
     native_func :srtp_profile, [:int], :string, "sp_ssl_srtp_profile"
+    native_func :set_mtu, [:int, :int], :int, "sp_ssl_set_mtu"
     native_func :event_timeout, [:int], :float, "sp_ssl_event_timeout"
     native_func :handle_events, [:int], :int, "sp_ssl_handle_events"
-    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :string], :int,
+    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :int, :string], :int,
                 "sp_ssl_connect_nb"
     native_func :handshake_cont, [:int],              :int,    "sp_ssl_handshake_cont"
     native_func :read_nb,      [:int, :int],          :string, "sp_ssl_read_nb"
@@ -248,7 +249,7 @@ module OpenSSL
     # A context's own certificates as x509_load lays them out, the leaf
     # first, and its key as its curve and scalar: a server's, and a client's
     # for a server that asks. See SSLContext below.
-    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int, :int, :string], :int, "sp_ssl_accept_nb"
+    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int, :int, :int, :string], :int, "sp_ssl_accept_nb"
     native_func :alpn_protocol, [:int],               :cbinstr, "sp_ssl_alpn_protocol"
     native_func :sni_switch,   [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_sni_switch"
     native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
@@ -306,6 +307,9 @@ module OpenSSL
     OP_NO_TLSv1_3 = Native.ctx_value(10)
     OP_CIPHER_SERVER_PREFERENCE = Native.ctx_value(11)
     OP_NO_RENEGOTIATION = Native.ctx_value(12)
+    OP_NO_QUERY_MTU = Native.ctx_value(13)
+    OP_COOKIE_EXCHANGE = Native.ctx_value(14)
+    OP_CISCO_ANYCONNECT = Native.ctx_value(15)
     VERIFY_FAIL_IF_NO_PEER_CERT = 2
     VERIFY_CLIENT_ONCE = 4
 
@@ -959,6 +963,7 @@ module OpenSSL
         @hostname = nil
         @hostname_bytes = ""
         @sync_close = false
+        @mtu = 0
         @alpn_token = 0
         @alpn_error = nil
         @alpn_slot = -1
@@ -1469,7 +1474,7 @@ module OpenSSL
                                 @context.cert_store, @context.own_chain,
                                 key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
                                 @context.proto_min, @context.proto_max,
-                                @context.alpn_protos_bytes, tuning)
+                                @context.alpn_protos_bytes, @mtu, tuning)
         rescue Exception
           clear_alpn_token
           raise
@@ -1505,7 +1510,7 @@ module OpenSSL
             h = NativeTLS.accept_nb(fd, chain, curve, key_bytes,
                                  @context.accept_verify_mode, @context.cert_store,
                                  @context.proto_min, @context.proto_max, alpn_tok, sni_tok,
-                                 tuning)
+                                 @mtu, tuning)
           ensure
             clear_alpn_token if h < 0
           end
@@ -1639,6 +1644,15 @@ module OpenSSL
       def initialize(io, context = SSLContext.dtls, sync_close: false)
         super(io, context)
         self.sync_close = sync_close
+      end
+
+      # SSL_set_mtu belongs to the connection. The application controls
+      # OP_NO_QUERY_MTU independently through SSLContext#options.
+      def mtu=(value)
+        size = Native.long_arg(value)
+        raise SSLError, "SSL_set_mtu" unless NativeTLS.set_mtu(@handle, size) == 1
+        @mtu = size
+        value
       end
 
       def srtp_profile

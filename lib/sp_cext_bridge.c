@@ -1393,6 +1393,10 @@ static int new_str_binary(const char *bytes,long length,rb_encoding *encoding) {
 VALUE rb_enc_str_new(const char *bytes,long length,rb_encoding *encoding) {
     return cext_str_new(bytes,length,new_str_binary(bytes,length,encoding));
 }
+VALUE rb_enc_str_new_cstr(const char *bytes,rb_encoding *encoding) {
+    if(!bytes)rb_raise(rb_eArgError,"NULL pointer given");
+    return rb_enc_str_new(bytes,(long)strlen(bytes),encoding);
+}
 const char *rb_enc_name(rb_encoding *encoding) { return encoding->name; }
 int rb_enc_mbminlen(rb_encoding *encoding) { return encoding==&utf16le || encoding==&utf16be ? 2 : 1; }
 int rb_enc_mbmaxlen(rb_encoding *encoding) { return encoding==&utf8 || encoding==&utf16le || encoding==&utf16be ? 4 : 1; }

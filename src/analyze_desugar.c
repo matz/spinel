@@ -99474,6 +99474,15 @@ static int lzv_def_supers(const NodeTable *nt, int *out, int cap) {
   }
   return got;
 }
+/* Does the program make a Lazy itself: `Enumerator::Lazy.new(src) { |y, v| ... }`? */
+int lazy_program_makes(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_str_is(nt, id, "name", "new") && !nt_int(nt, id, "node_bi", 0) ? nt_ref(nt, id, "receiver") : -1;
+    if (r >= 0 && nt_kind(nt, r) == NK_ConstantPathNode && nt_str_is(nt, r, "name", "Lazy") &&
+        nt_ref(nt, r, "parent") >= 0 && nt_str_is(nt, nt_ref(nt, r, "parent"), "name", "Enumerator")) return 1;
+  }
+  return 0;
+}
 int lazy_program_calls(const NodeTable *nt) {
   int own = lzv_own(nt), one;
   if (own == 2) return 0;
@@ -99570,6 +99579,26 @@ static int lzv_class(NodeTable *nt, int id) {
 static int lzv_enumerator(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_ConstantReadNode && nt_str_is(nt, id, "name", "Enumerator") && !nt_int(nt, id, "node_bi", 0);
 }
+/* `Lazy` written alone in `class Enumerator::Lazy`, which CRuby finds by the superclass, Enumerator: the class here
+   stands under none -> `Enumerator::Lazy` */
+static int lzv_bare_names(NodeTable *nt, int base) {
+  int made = 0;
+  for (int id = 0; id < base; id++) {
+    if (nt_kind(nt, id) != NK_ConstantReadNode || !nt_str_is(nt, id, "name", "Lazy") || nt_int(nt, id, "node_bi", 0)) continue;
+    const int *par = nt_parents(nt);
+    int at = id, up = par[id];
+    while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode) at = up, up = par[up];
+    int cp = up >= 0 && nt_ref(nt, up, "body") == at ? nt_ref(nt, up, "constant_path") : -1;
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantPathNode || !nt_str_is(nt, cp, "name", "Lazy") || !lzv_enumerator(nt, nt_ref(nt, cp, "parent"))) continue;
+    int en = fwd_new_node_like(nt, id, "ConstantReadNode");
+    nt_node_set_str(nt, en, "name", "Enumerator");
+    nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
+    nt_node_set_str(nt, id, "name", "Lazy");
+    nt_node_set_ref(nt, id, "parent", en);
+    made = 1;
+  }
+  return made;
+}
 /* Does the method (or top level) around call id read what a match left: `$~`, `$1`, `Regexp.last_match`? */
 static NtWalkAction lzv_reads_match_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)ud;
@@ -99629,6 +99658,7 @@ int desugar_lazy_values(Compiler *c) {
   }
   free(hold);
   lazy_retry_placed(NULL, 0);
+  changed |= lzv_bare_names(nt, base);
   /* a held Lazy's grep does not set the caller's $~, which its block or a later stage's may read: one that answers a Lazy
      raises there. (The answer is asked, not the receiver: any other grep stays as written) */
   int *grep = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), ng = 0;

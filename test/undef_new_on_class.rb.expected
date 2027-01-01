@@ -32,3 +32,6 @@ Sub
 "Class"
 undefined method 'name' for class Leaf
 undefined local variable or method 'name' for class Extended
+shown
+shown
+inspected

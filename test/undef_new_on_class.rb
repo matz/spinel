@@ -142,3 +142,17 @@ class Extended
   extend Named
 end
 report { Extended.label }
+
+# a class's own to_s and inspect are asked until an undef takes them away
+class Shown
+  def self.to_s = "shown"
+  def self.inspect = "inspected"
+end
+puts Shown, "#{Shown}"
+p Shown
+class Shown
+  class << self
+    undef_method :to_s
+    undef_method :inspect
+  end
+end

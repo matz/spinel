@@ -19070,9 +19070,11 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   int cr = nt_is_const_ref_kind(rk);
-  /* (`self.class.new` in a class nothing inherits: the class is that one, but in a class method, where it is Class) */
+  /* (`self.class.new` in a class nothing inherits: the class is that one, but in a class method, where it is Class
+     outside a block an object runs, `new.instance_eval { self.class.new }`) */
   const Scope *rs = rk == NK_CallNode && elab_name_has_undef(c, name) ? comp_scope_of(c, recv) : NULL;
-  int sk = rs && !rs->is_cmethod ? self_class_static_ci(c, recv) : -1;
+  int rself = rs && rs->is_cmethod ? nt_ref(nt, recv, "receiver") : -1;
+  int sk = rs && (!rs->is_cmethod || (rself >= 0 && ie_class_of(c, rself) >= 0)) ? self_class_static_ci(c, recv) : -1;
   if (sk >= 0 && !cplan_builtin_call(c, id) && cmethod_undef_stops(c, id, sk, name, 0) &&
       cmethod_hookless(c, id, sk)) {
     if (anon) *anon = cm_self_name(c, sk, self_text, cap) ? -1 : sk;

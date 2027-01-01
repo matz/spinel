@@ -5981,10 +5981,22 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
     d->frozen = e->frozen;
     return d;
   }
-  if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
-  if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
+  /* Array walks use an index, Hash walks can store their generator in
+     the tail. A successful last next is still suspended until the
+     caller observes StopIteration. Copies always start without a feed. */
+  if (e && e->str_tail && sp_enum_str(e)->has_ary) {
+    sp_EnumStr *t = sp_enum_str(e);
+    sp_Enumerator *run = t->ary_hash && t->ext ? t->ext : e;
+    if (!run->gen_finished && (run->fib || run->cursor || run->peeked))
+      sp_raise_cls("TypeError", "can't copy execution context");
+    return sp_enum_ary_rewound(e);
+  }
+  if (!e) return e;
+  if (e->gen && e->fib && !e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
-  d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
+  if (e->gen && e->fib) {
+    d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
+  }
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;
 }
@@ -6124,6 +6136,7 @@ static int sp_enum_while_kind(const char *m) {
 static sp_Enumerator *sp_enum_named_src(sp_Enumerator *e);
 static int sp_enum_gsub_pairs(sp_Enumerator *e);
 int sp_enum_with_index_streams(sp_Enumerator *e) {
+  if (sp_enum_hash_each(e)) return 1;
   if (!e || !e->gen || e->items || !e->meth) return 0;
   /* (a bsearch is steered by the block's answers too, an Array's through sp_enum_ary_bsearch) */
   if (strcmp(e->meth, "bsearch") == 0) return 1;
@@ -6336,7 +6349,7 @@ void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber) {
 sp_RbVal sp_enum_walk_result(sp_Enumerator *e);   /* sp_poly_cold.c */
 /* Is e an Enumerator over an Array or a Hash that a with_index over it reads as it is walked? Not a with_index itself,
    whose steps' #feed goes to the walk it is over, nor bsearch_index's, whose answers turn the search */
-static sp_bool sp_enum_ary_read_live(sp_Enumerator *e) {
+sp_bool sp_enum_ary_read_live(sp_Enumerator *e) {
   if (!e || !e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_str(e)->ary_kind == SP_ENUM_ARY_BSEARCH) return FALSE;
   return !(sp_enum_str(e)->ary_kind == SP_ENUM_ARY_PAIRS && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR);
 }
@@ -6959,8 +6972,10 @@ sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool 
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   /* one over a String handle pairs its items again at each walk */
   if (sp_enum_live(e)) return sp_enum_derive(e, SP_ENUM_DER_PAIRS, off);
+  /* A Hash cursor can skip deleted keys. Count the yielded entries. */
+  sp_bool hash_walk = sp_enum_hash_each(e);
   /* ...and one over an Array pairs the Array's elements as it is walked */
-  if (SP_UNLIKELY(e && e->str_tail) && sp_enum_str(e)->has_ary && sp_enum_str(e)->ary_kind == SP_ENUM_ARY_EACH) {
+  if (SP_UNLIKELY(e && e->str_tail) && !hash_walk && sp_enum_str(e)->has_ary && sp_enum_str(e)->ary_kind == SP_ENUM_ARY_EACH) {
     SP_GC_ROOT(e);
     const char *m = off ? sp_sprintf("with_index(%lld)", (long long)off) : SPL("with_index");
     sp_Enumerator *r = sp_enum_ary_new(sp_enum_str(e)->ary, SP_ENUM_ARY_PAIRS, off, m);
@@ -7767,13 +7782,17 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
     e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE;
     sp_enum_run_clear(e);
     if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e);
+    else if (e->str_tail && sp_enum_str(e)->ary_hash) sp_enum_str(e)->ext = NULL;
   }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src ? e->bsearch_src->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   return e;
 }
-sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);SP_GC_ROOT(e); sp_gc_wb((void*)e);
+sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
+  if (sp_enum_hash_each(e)) e = sp_enum_hash_cursor(e);
+  sp_gc_wb(e);
   if (e->has_feed) sp_raise_cls("TypeError", (&("\xff" "feed value already set")[1]));
   e->feed = v; e->has_feed = TRUE;
   return sp_box_nil();
@@ -8866,7 +8885,7 @@ static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
   }
   return FALSE;
 }
-void sp_enum_raise_size_ck(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+sp_bool sp_enum_raise_size(const sp_Enumerator *e, sp_int *n);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
@@ -8883,7 +8902,8 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
     extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     sp_aseq_size_nobeg_chk(e);
   }
-  sp_enum_raise_size_ck(e);
+  sp_int length;
+  if (sp_enum_raise_size(e, &length)) return sp_box_int(length);
   if (e->is_chain && e->gen) {
     extern sp_RbVal sp_chain_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     return sp_chain_size_of(e);
@@ -10982,13 +11002,14 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
 }
 /* sub looks up a slice of the subject, keeping its seven-bit coderange.
    gsub constructs each key from the matched bytes. A literal pattern
-   normally serves as the key, except when a byte-table tr left high bytes
-   under a seven-bit coderange. */
+   can serve as the key unless a byte translation left it with a
+   coderange different from the one the matched bytes would have. */
 static const char *sp_sub_hash_key(const char *str, const char *pat, size_t start, size_t len, int global) {
   int keep = !global && sp_str_is_ascii7(str);
   int tagged = pat && sp_str_is_ascii7(pat);
-  if ((keep == tagged && (!pat || sp_str_is_binary(str) == sp_str_is_binary(pat))) ||
-      sp_bytes_all_ascii(str + start, len)) return pat;
+  if (!sp_str_valid_nonascii(pat) &&
+      ((keep == tagged && (!pat || sp_str_is_binary(str) == sp_str_is_binary(pat))) ||
+       sp_bytes_all_ascii(str + start, len))) return pat;
   if (keep) return sp_str_substr(str, (sp_int)start, (sp_int)len);
   return sp_str_bin_like(str, (char *)sp_str_from_bytes(str + start, len));
 }

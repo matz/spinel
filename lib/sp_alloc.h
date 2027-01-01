@@ -247,7 +247,7 @@ static SP_ALWAYS_INLINE inline char *sp_str_alloc_born(size_t len, int nogc) {
   body[0] = (char)SP_STR_MARKER_HEAP;
   body[1 + len] = 0;
   r->data = body + 1; r->len = (int64_t)len; r->cap = (int64_t)len; r->binary = 0;
-  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0; r->valid_nonascii = 0;
+  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0; r->coderange_unknown = 0; r->valid_nonascii = 0;
   if (sp_alloc_report_on) sp_alloc_report_str(len);
   return body + 1;
 }
@@ -549,6 +549,18 @@ static inline int sp_str_valid_nonascii(const char *s) {
 static inline int sp_str_ascii_name(const char *s) {
   struct sp_String_s *owner = sp_str_encoding_owner(s);
   return owner && owner->ascii_name;
+}
+/* A change of encoding can leave the coderange unknown. This affects
+   scrub even if the bytes happen to be valid. Unlike the length cache,
+   the distinction must survive eviction and follow a copy. */
+static inline int sp_str_coderange_unknown(const char *s) {
+  struct sp_String_s *owner = sp_str_encoding_owner(s);
+  return owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED);
+}
+static inline void sp_str_coderange_checked(const char *s) {
+  struct sp_String_s *owner = sp_str_encoding_owner(s);
+  if (owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED))
+    SP_ATOMIC_STORE(&owner->coderange_unknown, 0, __ATOMIC_RELAXED);
 }
 static inline int sp_str_high_bytes(const char *s) {
   for (size_t i = 0, n = sp_str_byte_len(s); i < n; i++)

@@ -7225,6 +7225,17 @@ int an_user_defines_method(Compiler *c, const char *name) {
   return ans;
 }
 
+/* an_user_defines_method, and the class side too: a singleton def
+   (`def self.lambda`, one in `class << self`, a define_singleton_method or an
+   alias there) answers a receiverless call whose self is that class, where
+   the instance-only question above answers no. The kinds read the tree, so
+   they answer before the scopes are registered; the answered question reads
+   the method tables, which is where a define_singleton_method lands. */
+int an_user_defines_method_any_side(Compiler *c, const char *name) {
+  if (!name || an_builtin_only_p()) return 0;
+  return an_user_method_kinds(c, name) || comp_name_answered_any_side(c, name);
+}
+
 TyKind yield_aware_elem_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   /* the value parentheses answer: `(x; yield)` is the yield's */
@@ -8277,13 +8288,13 @@ static int proc_ctor_version_sure(Compiler *c, int v) {
 /* Does receiverless `proc { }` or `lambda { }` id bind Kernel's own method, not a def of the program's
    (`def lambda = nil`)? For each self the call runs with (every object, where the tree lists none), the bare-call
    owner names the method (BA_TOP, BA_CLASS) or holds its answer (BA_HELD); the call binds the program's def only
-   where the window proves one live at every run of the call (cplan_window_version: a def that ran there for sure,
+   where the window proves one live at every run of the call (cplan_window_version: a def, or an alias of one, that ran there for sure,
    not one under a condition, nor one that comes after a run) and made for sure (proc_ctor_version_sure). Elsewhere
    Kernel's answers, or the record cannot tell, which keeps the builtin literal. A call the compiler wrote binds it
    (cplan_builtin_call). */
 static int proc_ctor_binds_builtin(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  if (cplan_builtin_call(c, id) || !an_user_defines_method(c, nm)) return 1;
+  if (cplan_builtin_call(c, id) || !an_user_defines_method_any_side(c, nm)) return 1;
   int sel[64], ns = cplan_bare_selves(c, id, sel, 64);
   if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = 1; }
   for (int j = 0; j < ns; j++) {
@@ -8291,9 +8302,9 @@ static int proc_ctor_binds_builtin(Compiler *c, int id) {
     int cs = bare_self_class_side(sel[j]);
     /* (self's chain: an instance's class, or a class's own side; then the top level's defs, Object's) */
     if ((k == BA_CLASS || k == BA_HELD) && (sel[j] >= 0 || cs >= 0) &&
-        proc_ctor_version_sure(c, cplan_window_version(c, id, sel[j] >= 0 ? sel[j] : cs, nm, cs >= 0, 0)))
+        proc_ctor_version_sure(c, cplan_window_version(c, id, sel[j] >= 0 ? sel[j] : cs, nm, cs >= 0, CWV_ALIASED)))
       return 0;
-    if ((k == BA_TOP || k == BA_HELD) && proc_ctor_version_sure(c, cplan_window_version(c, id, -1, nm, 0, 0))) return 0;
+    if ((k == BA_TOP || k == BA_HELD) && proc_ctor_version_sure(c, cplan_window_version(c, id, -1, nm, 0, CWV_ALIASED))) return 0;
   }
   return 1;
 }
@@ -12729,7 +12740,7 @@ static int ext_ty_crosses(TyKind t) {
    an object whose unbox checks the class, or a boxed value. The other
    kinds (Range, Time, Symbol, Regexp, IO, ...) unbox by a plain cast, so
    a method with such a parameter stays out of the table. */
-static int ext_param_ty_checked(TyKind t) {
+int ext_param_ty_checked(TyKind t) {
   switch (t) {
   case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_POLY:
   case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
@@ -12882,7 +12893,8 @@ int ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new) {
   return comp_method_in_chain(c, class_id, "initialize", NULL);
 }
 
-LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
+/* The parameter, of the method that forwarder scope si calls, that takes the forwarder's fixed argument p; NULL for none */
+LocalVar *ext_fwd_param_of(Compiler *c, int class_id, int si, int p) {
   int nfixed = 0;
   if (!ext_fwd_orig(c->scopes[si].name, &nfixed, NULL, NULL) || p >= nfixed) return NULL;
   int osi = ext_fwd_callee(c, class_id, si, NULL);
@@ -12897,7 +12909,11 @@ LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
     nt_arr(c->nt, ps, "posts", &np);
   }
   if (np > 0 || p >= nr + no || p >= os->nparams) return NULL;
-  LocalVar *lv = scope_local(os, os->pnames[p]);
+  return scope_local(os, os->pnames[p]);
+}
+/* ...where the thunk converts the host's argument to it */
+LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
+  LocalVar *lv = ext_fwd_param_of(c, class_id, si, p);
   return lv && ext_param_ty_checked(lv->type) && !comp_ty_value_obj(c, lv->type) ? lv : NULL;
 }
 

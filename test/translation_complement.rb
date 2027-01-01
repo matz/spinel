@@ -170,3 +170,31 @@ begin
 rescue ArgumentError => e
   p e.message
 end
+
+# A literal pattern can have a different coderange from its matched bytes.
+pattern = "b".tr("^a", "é").tr("^a", "A")
+choices = {pattern => "flagged", "A" => "plain"}
+p "A".sub(pattern, choices), "A".gsub(pattern, choices)
+p pattern.sub(pattern, choices), pattern.gsub(pattern, choices)
+
+# A set marked seven-bit is decoded in the receiver's encoding.
+set = "b".tr("^a", "é")
+["UTF-8", "US-ASCII"].each do |encoding|
+  begin
+    p "x".dup.force_encoding(encoding).squeeze(set)
+  rescue ArgumentError => e
+    p e.message
+  end
+end
+
+ascii = "x".dup.force_encoding("US-ASCII")
+begin
+  p ascii.count(pair)
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p "x".delete(set.b)
+rescue ArgumentError => e
+  p e.message
+end

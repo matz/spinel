@@ -547,6 +547,7 @@ int an_name_maker_free(Compiler *c, const char *name, unsigned how);
 void an_name_makers_hold(Compiler *c, int on);
 /* Does no object have a method `name`: no core class has it, and the program can make it nowhere? (analyze_method_obj.c) */
 int an_name_never_made(Compiler *c, const char *name);
+int an_name_unmade(Compiler *c, const char *name);
 int an_native_defines_method(Compiler *c, const char *name);
 int an_user_recv_defines_method(Compiler *c, const char *name);
 int an_any_class_cmethod_at(Compiler *c, int id, const char *name);

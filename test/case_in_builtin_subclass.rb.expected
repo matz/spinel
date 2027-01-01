@@ -1,0 +1,23 @@
+x ["y"] Array
+"xy"
+["x", "y"]
+[]
+["x", "y"]
+List
+false
+"y"
+20
+6
+"own"
+2
+"n"
+[:size]
+2
+["n", 2]
+false
+false
+false
+"x"
+nil
+"x"
+NoMatchingPatternError: [0, 10]: [0, 10] length mismatch (given 2, expected 1)

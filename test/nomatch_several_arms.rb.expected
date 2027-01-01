@@ -1,0 +1,19 @@
+:small
+[NoMatchingPatternError, "zz", "#<NoMatchingPatternError: zz>"]
+[NoMatchingPatternError, "sym", "#<NoMatchingPatternError: sym>"]
+[NoMatchingPatternError, "3", "#<NoMatchingPatternError: 3>"]
+[NoMatchingPatternError, "2.5", "#<NoMatchingPatternError: 2.5>"]
+[NoMatchingPatternError, "NoMatchingPatternError", "#<NoMatchingPatternError: NoMatchingPatternError>"]
+[NoMatchingPatternError, "true", "#<NoMatchingPatternError: true>"]
+[NoMatchingPatternError, "[1, \"b\", nil]", "#<NoMatchingPatternError: [1, \"b\", nil]>"]
+[NoMatchingPatternError, "{a: \"b\"}", "#<NoMatchingPatternError: {a: \"b\"}>"]
+[NoMatchingPatternError, "1..3", "#<NoMatchingPatternError: 1..3>"]
+[NoMatchingPatternError, "tag 4", "#<NoMatchingPatternError: tag 4>"]
+[NoMatchingPatternError, "Tag", "#<NoMatchingPatternError: Tag>"]
+"text"
+true
+true
+c
+c (NoMatchingPatternError)
+"zz": "a" === "zz" does not return true
+"told"

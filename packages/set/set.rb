@@ -57,7 +57,7 @@ class Set
       # Enumerable), whose #each is not reachable through a poly slot (#3625)
       # (an Array as it is, as CRuby's each walks it: a program's own
       # Array#to_a is no step of a Set's there)
-      src = Set.elements(enum)
+      src = Set.entries_of(enum)
       if block_given?
         src.each { |x| add(yield(x)) }
       else
@@ -705,7 +705,7 @@ class Set
       Set.check_enum(enum)
       # materialize first: a Range (or any other Enumerable) reaching this poly
       # slot does not dispatch #each through it (#3619)
-      Set.elements(enum).each { |x| add(x) }
+      Set.entries_of(enum).each { |x| add(x) }
     end
     self
   end
@@ -873,6 +873,13 @@ class Set
     r
   end
 
+  # The members an operand that goes into a Set gives: CRuby reads an Array's
+  # own there, and does not ask a subclass's #each.
+  def self.entries_of(enum)
+    return [*enum] if Array === enum && !enum.instance_of?(Array)
+    elements(enum)
+  end
+
   # Set operators build fresh sets; the operand only needs #include? /#each.
   # The intersection ENUMERATES the operand and keeps what the receiver holds
   # -- so a Hash operand contributes its [key, value] pairs, and the result
@@ -897,7 +904,7 @@ class Set
   def |(other)
     Set.check_enum(other)
     r = same_kind_copy
-    Set.elements(other).each { |x| r.add(x) }
+    Set.entries_of(other).each { |x| r.add(x) }
     r
   end
   alias union |
@@ -915,7 +922,7 @@ class Set
   # An identity Set's copy takes each member of the operand out if it holds
   # it and in if not, as CRuby's does.
   def ^(other)
-    return (self | other) - (self & other) unless @ident
+    return (self | other) - (self & other) unless @ident || (Array === other && !other.instance_of?(Array))
     Set.check_enum(other)
     r = same_kind_copy
     src = other.is_a?(Set) ? other.to_a : Set.new(other).to_a
@@ -1026,6 +1033,7 @@ class Set
       raise ArgumentError, "value must be enumerable" unless other.is_a?(Enumerable) || other.is_a?(Range)
     end
     if Array === other || Range === other || Hash === other
+      other = Set.entries_of(other) if Array === other
       other.each { |x| return false if include?(x) }
       return true
     end

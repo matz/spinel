@@ -1,0 +1,185 @@
+each: :d
+map: :d
+select: :d
+slice: [:c, :d]
+cons: [:c, :d]
+inject: :c
+with_index: [:d, 3]
+object: [:a, :b, :c]
+find: :c
+take_while: [:a, :b]
+sort_by: :d
+group_by: :d
+zip: [:d, nil]
+sum: :d
+first: [:a, :b]
+lazy: [:a, :b]
+each: :a..:c
+map: [:a, :b, :c]
+select: [:b, :c]
+slice: [:c]
+cons: :a..:c
+inject: :c
+with_index: :a..:c
+object: [:a, :b, :c]
+find: :c
+take_while: [:a, :b]
+sort_by: [:a, :b, :c]
+group_by: {true => [:a], false => [:b, :c]}
+zip: nil
+sum: 3
+first: [:a, :b]
+lazy: [:a, :b]
+0 slice: [:c, :d]
+0 cons: [:b, :c]
+0 map: :d
+0 select: :d
+0 sort_by: :d
+0 zip: [:d, nil]
+0 sum: :d
+0 uniq: :d
+0 first: [:a, :b]
+0 first0: []
+0 first-1: ArgumentError negative array size (or size too big)
+0 take: [:a, :b]
+1 slice: ["c", "d"]
+1 cons: ["b", "c"]
+1 map: "d"
+1 select: "d"
+1 sort_by: "d"
+1 zip: ["d", nil]
+1 sum: "d"
+1 uniq: "d"
+1 first: ["a", "b"]
+1 first0: []
+1 first-1: ArgumentError negative array size (or size too big)
+1 take: ["a", "b"]
+2 slice: [:c, :d]
+2 cons: [:b, :c]
+2 map: :d
+2 select: :d
+2 sort_by: :d
+2 zip: [:d, nil]
+2 sum: :d
+2 uniq: :d
+2 first: [:a, :b]
+2 first0: []
+2 first-1: ArgumentError negative array size (or size too big)
+2 take: [:a, :b]
+3 slice: "a"..."d"
+3 cons: ["b", "c"]
+3 map: ["a", "b", "c"]
+3 select: ["a", "b", "c"]
+3 sort_by: ["a", "b", "c"]
+3 zip: nil
+3 sum: 0.30000000000000004
+3 uniq: ["a"]
+3 first: ["a", "b"]
+3 first0: []
+3 first-1: ArgumentError negative array size (or size too big)
+3 take: ["a", "b"]
+4 slice: [3, 4]
+4 cons: [2, 3]
+4 map: 4
+4 select: 4
+4 sort_by: 4
+4 zip: [4, nil]
+4 sum: 4
+4 uniq: 4
+4 first: [1, 2]
+4 first0: []
+4 first-1: ArgumentError negative array size (or size too big)
+4 take: [1, 2]
+5 slice: [3, 4]
+5 cons: [2, 3]
+5 map: 4
+5 select: 4
+5 sort_by: 4
+5 zip: [4, nil]
+5 sum: 4
+5 uniq: 4
+5 first: [1, 2]
+5 first0: []
+5 first-1: ArgumentError negative array size (or size too big)
+5 take: [1, 2]
+6 slice: TypeError can't iterate from Float
+6 cons: TypeError can't iterate from Float
+6 map: TypeError can't iterate from Float
+6 select: 0
+6 sort_by: TypeError can't iterate from Float
+6 zip: TypeError can't iterate from Float
+6 sum: TypeError can't iterate from Float
+6 uniq: TypeError can't iterate from Float
+6 first: TypeError can't iterate from Float
+6 first0: TypeError can't iterate from Float
+6 first-1: ArgumentError negative array size (or size too big)
+6 take: TypeError can't iterate from Float
+7 slice: TypeError can't iterate from NilClass
+7 cons: TypeError can't iterate from NilClass
+7 map: TypeError can't iterate from NilClass
+7 select: 0
+7 sort_by: TypeError can't iterate from NilClass
+7 zip: TypeError can't iterate from NilClass
+7 sum: TypeError can't iterate from NilClass
+7 uniq: TypeError can't iterate from NilClass
+7 first: RangeError cannot get the first element of beginless range
+7 first0: RangeError cannot get the first element of beginless range
+7 first-1: RangeError cannot get the first element of beginless range
+7 take: TypeError can't iterate from NilClass
+8 slice: TypeError can't iterate from Float
+8 cons: TypeError can't iterate from Float
+8 map: TypeError can't iterate from Float
+8 select: 0
+8 sort_by: TypeError can't iterate from Float
+8 zip: TypeError can't iterate from Float
+8 sum: TypeError can't iterate from Float
+8 uniq: TypeError can't iterate from Float
+8 first: TypeError can't iterate from Float
+8 first0: TypeError can't iterate from Float
+8 first-1: ArgumentError negative array size (or size too big)
+8 take: TypeError can't iterate from Float
+9 slice: 4..1
+9 cons: 4..1
+9 map: []
+9 select: []
+9 sort_by: []
+9 zip: nil
+9 sum: 0
+9 uniq: []
+9 first: []
+9 first0: []
+9 first-1: ArgumentError negative array size (or size too big)
+9 take: []
+10 slice: [1, 2]
+10 cons: [1, 2]
+10 map: [1, 2]
+10 select: [1, 2]
+10 sort_by: [1, 2]
+10 zip: nil
+10 sum: 0.2
+10 uniq: [1]
+10 first: [1, 2]
+10 first0: []
+10 first-1: ArgumentError negative array size
+10 take: [1, 2]
+own: "own 2"
+own: [:a, :b]
+named: 1
+named: -3
+named: "sum"
+["a", "b"]
+["a", "b"]
+[2, "a"]
+[:"a\x00b", :"a\x00c"]
+[:"a\x00b", 3]
+["a\u0000b", "a\u0000c"]
+["a\u0000b", 3]
+[""]
+["!"]
+[:""]
+["!"]
+["b"]
+["b!"]
+[""]
+[:""]
+[1]

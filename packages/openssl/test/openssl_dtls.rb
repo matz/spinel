@@ -108,7 +108,45 @@ ensure
 end
 check_tls_timeout if defined?(OpenSSL::NativeTLS)
 
+# A servername callback can supply a certificate from a TLS context.
+# Lose the first server flight and leave the client silent. Only the
+# DTLS timer can cause a second flight before the accept timeout.
+def check_sni_timer
+  socket_pair do |a, b|
+    ctx = OpenSSL::SSL::SSLContext.dtls
+    ctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+    ctx.max_version = :DTLS1_2
+    alt = OpenSSL::SSL::SSLContext.new
+    alt.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
+    ctx.servername_cb = lambda { |pair| alt }
+    cctx = OpenSSL::SSL::SSLContext.dtls
+    cctx.max_version = :DTLS1_2
+    cctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+    client = OpenSSL::SSL::DTLSSocket.new(a, cctx)
+    client.hostname = "turn.jayang-dong.example"
+    server = OpenSSL::SSL::DTLSSocket.new(b, ctx)
+    raise "ClientHello" unless client.connect_nonblock(exception: false) == :wait_readable
+    t = Thread.new do
+      begin
+        server.accept(timeout: 2.5)
+      rescue IO::TimeoutError
+        nil
+      end
+    end
+    raise "first flight" unless IO.select([a], nil, nil, 2)
+    while IO.select([a], nil, nil, 0.03)
+      a.recvfrom(65536)
+    end
+    t.value
+    raise "SNI context" unless server.context.equal?(alt)
+    raise "no retransmission" unless IO.select([a], nil, nil, 0.05)
+    client.close
+    server.close
+  end
+end
+
 def check_dtls
+  check_sni_timer
   ctx = OpenSSL::SSL::SSLContext.dtls
   ctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
   [:DTLS, :DTLS1_, :DTLS1_4].each do |name|

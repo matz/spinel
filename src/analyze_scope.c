@@ -2347,6 +2347,7 @@ static int singleton_const_class(Compiler *c, int recv, int class_id) {
   if (ci < 0 && (is_builtin_class_name(name) || is_builtin_module_const_name(name))) {
     comp_class_new(c, name, -1);
     ci = c->nclasses - 1;
+    elab_core_class_made(c, ci);
   }
   return ci;
 }

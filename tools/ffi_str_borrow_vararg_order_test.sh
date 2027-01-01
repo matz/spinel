@@ -27,8 +27,9 @@ RB
   { tail -n 5 "$tmp/c.log" >&2; echo "ffi-str-borrow-vararg-test: FAIL (did not compile)" >&2; exit 1; }
 line=$(grep 'printf(sp_strbuf_read(lv_fm)' "$tmp/v.c" || true)
 [ -n "$line" ] || { echo "ffi-str-borrow-vararg-test: FAIL (fm is not borrowed in the call)" >&2; exit 1; }
+# (the temp may hold the call bare or in the variadic cast, ((sp_int)(...)))
 case "$line" in
-  *'= sp_grow(lv_fm);'*'printf(sp_strbuf_read(lv_fm)'*) ;;
+  *'sp_grow(lv_fm)'*'printf(sp_strbuf_read(lv_fm)'*) ;;
   *) echo "ffi-str-borrow-vararg-test: FAIL (grow(fm) is not in a temp ahead of the borrowed read)" >&2; echo "$line" >&2; exit 1 ;;
 esac
 case "$line" in

@@ -22,9 +22,14 @@ class Integer
     self + o
   end
 end
-t { [1, 2].zip([3, 4]).sum { |x, y| x * y } }
-t { [1, 2].zip([3, 4]).map { |x, y| x * y } }
-t { [1, 2].zip([3, 4]).count { |x, y| x < y } }
-t { [1, 2].zip([3, 4]).any? { |x, y| x * y > 3 } }
-t { A.zip([3, 4, 5]).sum { |x, y| x - y } }
+def z1 = [1, 2].zip([3, 4]).sum { |x, y| x * y }
+t { z1 }
+def z2 = [1, 2].zip([3, 4]).map { |x, y| x * y }
+t { z2 }
+def z3 = [1, 2].zip([3, 4]).count { |x, y| x < y }
+t { z3 }
+def z4 = [1, 2].zip([3, 4]).any? { |x, y| x * y > 3 }
+t { z4 }
+def z5 = A.zip([3, 4, 5]).sum { |x, y| x - y }
+t { z5 }
 p A.length

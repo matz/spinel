@@ -5,15 +5,26 @@ rescue Exception => e
   puts "#{e.class}: #{e.message}"
 end
 
+def kept
+  x = 50
+  y = 60
+  s = [1, 2].zip([3, 4]).sum { |x, y| x * y }
+  [s, x, y]
+end
+t { kept }
 x = 50
 y = 60
-t { [1, 2].zip([3, 4]).sum { |x, y| x * y } }
+def z1 = [1, 2].zip([3, 4]).sum { |x, y| x * y }
+t { z1 }
 p x, y
 def m(a, b, x) = a.zip(b).sum { |x, y| x + y } + x
 t { m([1], [2], 10) }
-t { [1, 2].zip([3, 4]).map { |x, y| z = x if x > 1; z } }
-t { [1, 2].zip([3, 4]).map { |x, y| x = x * 2; y = x + y; y } }
-t { [1, 2].zip([3, 4]).map { |x, y| [[5, 6].zip([7, 8]).sum { |x, y| x * y }, 1] } }
+def z2 = [1, 2].zip([3, 4]).map { |x, y| z = x if x > 1; z }
+t { z2 }
+def z3 = [1, 2].zip([3, 4]).map { |x, y| x = x * 2; y = x + y; y }
+t { z3 }
+def z4 = [1, 2].zip([3, 4]).map { |x, y| [[5, 6].zip([7, 8]).sum { |x, y| x * y }, 1] }
+t { z4 }
 a = [1, 2, 3]
 t { a.zip(a).sum { |x, y| x * y } }
 t { a = a.zip(a).map { |x, y| x * y }; a }

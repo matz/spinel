@@ -11,5 +11,7 @@ class Array
     self
   end
 end
-t { [1, 2].zip([1, 3]).filter_map { |x, y| x * y } }
-t { [1, 2].zip([1, 3]).sum { |x, y| x * y } }
+def z1 = [1, 2].zip([1, 3]).filter_map { |x, y| x * y }
+t { z1 }
+def z2 = [1, 2].zip([1, 3]).sum { |x, y| x * y }
+t { z2 }

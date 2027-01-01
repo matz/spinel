@@ -9,8 +9,10 @@ class Range
   private :sum
   undef_method :map
 end
-t { [1, 2].zip([1, 3]).map { |x, y| x * y } }
-t { [1, 2].zip([1, 3]).sum { |x, y| x * y } }
+def z1 = [1, 2].zip([1, 3]).map { |x, y| x * y }
+t { z1 }
+def z2 = [1, 2].zip([1, 3]).sum { |x, y| x * y }
+t { z2 }
 
 W = [1, 2, 3]
 class NilClass
@@ -19,4 +21,5 @@ class NilClass
     o
   end
 end
-t { W.zip([3]).map { |x, y| y + x } }
+def z3 = W.zip([3]).map { |x, y| y + x }
+t { z3 }

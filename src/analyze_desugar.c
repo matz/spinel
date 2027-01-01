@@ -55273,10 +55273,16 @@ int desugar_zip_walk(Compiler *c) {
     int both = bs_new(&b, "AndNode");
     nt_node_set_ref(nt, both, "left", none);
     nt_node_set_ref(nt, both, "right", miss);
-    int end[2] = { both, bs_bcall(&b, bs_read(&b, rn), "size", NULL, 0) };
+    /* (zip asks an argument for its each where there is a row to fill, before the block sees one) */
+    int oo = bs_read(&b, on), no_arg = bs_new(&b, "AndNode"), refuse = bs_new(&b, "AndNode");
+    nt_node_set_ref(nt, no_arg, "left", bs_bcall(&b, bs_new(&b, "NilNode"), "equal?", &oo, 1));
+    nt_node_set_ref(nt, no_arg, "right", bs_len_gt(&b, rn, 0));
+    nt_node_set_ref(nt, refuse, "left", no_arg);
+    nt_node_set_ref(nt, refuse, "right", cvb_raise(c, "TypeError", "wrong argument type NilClass (must respond to :each)"));
+    int end[3] = { both, refuse, bs_bcall(&b, bs_read(&b, rn), "size", NULL, 0) };
     int range = bs_new(&b, "RangeNode");
     nt_node_set_ref(nt, range, "left", bs_int(&b, 0));
-    nt_node_set_ref(nt, range, "right", ast_paren(nt, bs_stmts(&b, end, 2)));
+    nt_node_set_ref(nt, range, "right", ast_paren(nt, bs_stmts(&b, end, 3)));
     nt_node_set_int(nt, range, "flags", NT_RANGE_EXCLUDE_END);
     int st[3] = { bs_write(&b, rn, r), bs_write(&b, on, o), range };
     int recv = ast_paren(nt, bs_stmts(&b, st, 3));

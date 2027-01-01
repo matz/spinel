@@ -15,10 +15,7 @@ NoMethodError: undefined method 'zip' for nil
 6
 TypeError: wrong argument type NilClass (must respond to :each)
 true
-[6, 12]
-100
-false
-11
+[100, [6, 12], 11, false]
 ab3
 ZeroDivisionError: divided by 0
 56
@@ -51,3 +48,11 @@ TypeError: nil can't be coerced into Integer
 [2.0, 3.0]
 [5, 6]
 [[7, 10], [15, 22]]
+[1]
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+[]
+NoMethodError: undefined method 'zip' for nil
+TypeError: wrong argument type NilClass (must respond to :each)
+TypeError: wrong argument type NilClass (must respond to :each)
+1

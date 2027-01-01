@@ -14035,6 +14035,7 @@ static int uni_vis_over_public(Compiler *c, int id, int cid, const char *qm) {
   return v == ELAB_VIS_NONE || v == SP_VIS_PUBLIC;
 }
 
+static int mixin_reopen_bits(Compiler *c, int id, int cid, const char *qm);
 /* Preserve private versus protected through lookup. Only respond_to?
    collapses both to a single include_all answer. -1 means absent. */
 static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
@@ -14070,8 +14071,8 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
   if (!found && uni) return SP_VIS_PUBLIC;
   /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449), by the class's visibility word there */
   if (!found && comp_ty_ary_root(c, ty_object(cid)) >= 0 && comp_arysub_builtin_name(c, -1, cid, qm)) {
-    int mv = mixin_name_vis(c, id, cid, qm);
-    return mv >= 0 ? mv : SP_VIS_PUBLIC;
+    int mv = mixin_name_vis(c, id, cid, qm), rb = mv > SP_VIS_PUBLIC ? -1 : mixin_reopen_bits(c, id, cid, qm);
+    return rb >= 0 ? core_vis_of_bit(rb) : mv >= 0 ? mv : SP_VIS_PUBLIC;
   }
   /* Both a native class and its subclasses answer the public bindings.
      A source visibility declaration applies just as it does to a def. */
@@ -14088,12 +14089,12 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
      reopening's `public :map`). */
   if (!found && comp_mixin_call_missing(c, id, cid, qm)) return -1;
   if (!found && pr.implied) {
-    int mv = mixin_name_vis(c, id, cid, qm);
-    return mv >= 0 ? mv : SP_VIS_PUBLIC;
+    int mv = mixin_name_vis(c, id, cid, qm), rb = mv > SP_VIS_PUBLIC ? -1 : mixin_reopen_bits(c, id, cid, qm);
+    return rb >= 0 ? core_vis_of_bit(rb) : mv >= 0 ? mv : SP_VIS_PUBLIC;
   }
   if (!found && cid >= 0 && cplan_mixin_name(c, cid, qm)) {
-    int mv = mixin_name_vis(c, id, cid, qm);
-    return mv >= 0 ? mv : SP_VIS_PUBLIC;
+    int mv = mixin_name_vis(c, id, cid, qm), rb = mv > SP_VIS_PUBLIC ? -1 : mixin_reopen_bits(c, id, cid, qm);
+    return rb >= 0 ? core_vis_of_bit(rb) : mv >= 0 ? mv : SP_VIS_PUBLIC;
   }
   /* a class-gated accessor of the builtin exception the class descends from (K-055) */
   /* (a `private :key` the class declares on it is the class's own visibility word) */
@@ -22664,9 +22665,11 @@ int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, c
   return v;
 }
 
-/* Does the program name qm, or a name it computes, to a call that changes a method's visibility or removes it? */
+/* Does the program name qm, or a name it computes, to a call that changes a method's visibility or removes it? 2 where
+   each such call is a visibility word that names qm by a literal: the record orders those. */
 static int method_entry_may_change(Compiler *c, const char *qm) {
   const NodeTable *nt = c->nt;
+  int words = 0;
   for (int n = comp_kind_first(c, NK_CallNode); n >= 0; n = comp_kind_next(c, n)) {
     const char *nm = nt_str(nt, n, "name");
     if (!nm || !(visibility_of_name(nm) || is_method_removal_name(nm))) continue;
@@ -22677,10 +22680,12 @@ static int method_entry_may_change(Compiler *c, const char *qm) {
       if (k == NK_DefNode) continue;   /* `private def m`: the def's own visibility, in the table */
       const char *v = k == NK_SymbolNode ? nt_str(nt, av[i], "value") ? nt_str(nt, av[i], "value") : nt_str(nt, av[i], "unescaped")
                     : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
-      if (!v || sp_streq(v, qm)) return 1;
+      if (v && !sp_streq(v, qm)) continue;
+      if (!v || !visibility_of_name(nm)) return 1;
+      words = 2;
     }
   }
-  return 0;
+  return words;
 }
 
 /* The method_defined? bits of qm that the program adds to a module or superclass of builtin class cls
@@ -22689,8 +22694,8 @@ static int method_entry_may_change(Compiler *c, const char *qm) {
    query (in another file, one the load record places first). 0 otherwise. */
 static int builtin_ancestor_added_bits(Compiler *c, int id, const char *cls, const char *qm) {
   const char *anc = core_class_ancestors(cls);
-  if (!anc || elab_method_versions(c, qm) != 1 || elab_method_edit_unrecorded(c, qm) || method_entry_may_change(c, qm))
-    return 0;
+  int words = method_entry_may_change(c, qm);
+  if (!anc || elab_method_versions(c, qm) != 1 || elab_method_edit_unrecorded(c, qm) || words == 1) return 0;
   size_t len;
   for (const char *a = core_ancestor_step(anc, &len); a;) {
     char name[96];
@@ -22726,7 +22731,9 @@ static int builtin_ancestor_added_bits(Compiler *c, int id, const char *cls, con
     }
     CplanPresence pr;
     cplan_table_presence(c, k, 0, qm, &pr);
-    return core_bit_of_vis(pr.vis);
+    /* (a word after the def, `private :m`: the visibility it has where the query runs) */
+    int at = words ? elab_method_vis_at(c, k, qm, 0, elab_point_of(c, id)) : -1;
+    return core_bit_of_vis(at >= 0 ? at : pr.vis);
   }
   return 0;
 }
@@ -22770,8 +22777,8 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
     if (!found && inherit && *bits <= 0 && elab_class_includes_kernel(c, ci)) *bits = core_method_vis("Kernel", qm, 0, NULL);
     if (*bits < 0) *bits = 0;
   } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) {
-    int mv = mixin_name_vis(c, id, ci, qm);
-    *bits = mv >= 0 ? core_bit_of_vis(mv) : 1;
+    int mv = mixin_name_vis(c, id, ci, qm), rb = mv > SP_VIS_PUBLIC ? -1 : mixin_reopen_bits(c, id, ci, qm);
+    *bits = rb >= 0 ? rb : mv >= 0 ? core_bit_of_vis(mv) : 1;
   }
   else if (!pr.table && c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0) {
     *bits = refl_explicit_vis(&c->classes[ci], qm);
@@ -22848,6 +22855,7 @@ static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *q
 int cplan_object_def_reaches(Compiler *c, int ci, const char *qm) {
   return ci >= 0 && object_def_reaches(c, ci, NULL, qm);
 }
+static const char *builtin_chain_start(Compiler *c, int ci, const char *m);
 /* See call_plan.h. */
 int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out) {
   int ci = out->cls = const_node_class_index(c, recv);
@@ -22868,6 +22876,11 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
     }
     if (!bits && inherit) bits = builtin_ancestor_added_bits(c, id, nt_str(c->nt, recv, "name"), qm);
   } else if (md_class_answer(c, id, ci, qm, inherit, mask, out, &bits)) return 1;
+  else if (!bits && inherit && !cplan_undefined(c, ci, 0, qm)) {
+    /* (a def in a reopened ancestor of a builtin that the program reopens too, or that ci is under) */
+    const char *bn = builtin_chain_start(c, ci, qm);
+    if (bn) bits = builtin_ancestor_added_bits(c, id, bn, qm);
+  }
   /* (none of the class's own: Object's answer where the query runs, as Object.method_defined? answers it) */
   if (inherit && bits == 0 && object_def_reaches(c, ci, rn, qm)) {
     /* (Object's answer where its cells tell it, or where the record places Object's one def before every run of the
@@ -22899,6 +22912,68 @@ static int cplan_object_entry_vis(Compiler *c, int node, int ci, const char *m) 
   if (ci < 0 || ci != comp_core_class(c, CORE_OBJECT) || !elab_main_object_one_entry(c, m)) return -1;
   return elab_method_vis_at(c, ci, m, 0, elab_point_of(c, node));
 }
+/* Is the visibility the program's word gives m in builtin class or module k (`module Enumerable; private :m; end`) in
+   force where reflection call node runs? The word's bit; 0 where it has none yet; where only the order of the run tells,
+   and for a table (node -1), that of the last word, as k's own table holds it. */
+static int builtin_word_bits_at(Compiler *c, int node, int k, const char *m) {
+  int last = refl_explicit_vis(&c->classes[k], m);
+  if (!last || node < 0) return last;
+  LoadPoint p = elab_point_of(c, node);
+  if (p.region < 0) p = elab_point_from(c, node);
+  if (p.region < 0) return last;
+  int v = elab_explicit_vis_for_builtin_at(c, k, m, 1, p);
+  if (v >= 0) return core_bit_of_vis(v);
+  return ct_runs_at_point_only(c, node) && !elab_runs_again(c, node) && elab_vis_words_all_after(c, k, m, p) ? 0 : last;
+}
+/* The builtin class whose ancestors class ci's own chain goes on in: a reopened builtin on it, or the builtin at its
+   root. NULL where none is known, or where a class, or a module one includes, ahead of it gives m a visibility. */
+static const char *builtin_chain_start(Compiler *c, int ci, const char *m) {
+  for (int k = ci, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (ki->is_builtin_const && ki->enclosing_class < 0) return ki->name;
+    if (refl_builtin_vis_in(c, k, m, 0, 1, NULL, NULL)) return NULL;
+  }
+  const char *root = refl_builtin_root(c, ci);
+  return root && *root ? root : NULL;
+}
+/* What the program's reopenings of the builtin ancestors of class ci (-1: builtin class cls) make of the builtin
+   method m it inherits (`module Enumerable; private :min_by; end` asked of Hash): the visibility bit of the nearest
+   one's word, 0 where the nearest undefines it, -1 where none has a say before the builtin that defines m. */
+static int builtin_ancestor_word_bits(Compiler *c, int node, int ci, const char *cls, const char *m) {
+  const char *bn = ci >= 0 ? builtin_chain_start(c, ci, m) : cls;
+  const char *a = bn ? core_class_ancestors(bn) : NULL;
+  if (!a || !*a || core_method_vis(bn, m, 1, NULL) <= 0) return -1;
+  for (const char *next; a; a = next) {
+    size_t len;
+    char name[96];
+    next = core_ancestor_step(a, &len);
+    snprintf(name, sizeof name, "%.*s", (int)len, a);
+    int k = comp_builtin_class_named(c, name);
+    /* (a word or an undef that a throw or a condition may skip has no say: the builtin's own, as without it) */
+    if (k >= 0 && !cplan_kernel_def(c, m) && (node < 0 || elab_body_words_sure(c, k, m))) {
+      if (k != ci && cplan_undefined(c, k, 0, m) &&
+          (node < 0 || cplan_undef_settled(c, node, k, m) == 1)) return 0;
+      int bits = builtin_word_bits_at(c, node, k, m);
+      if (bits) return bits;
+    }
+    if (core_method_vis(name, m, 0, NULL) > 0) return -1;
+  }
+  return -1;
+}
+/* ...for class cid, whose own word comes first, and a name it answers as an Array's or a Hash's (its builtin root)
+   or as an includer of Enumerable or Comparable. -1 where no such word has a say. */
+static int mixin_reopen_bits(Compiler *c, int id, int cid, const char *qm) {
+  for (int k = cid, g = 0; k >= 0 && g <= c->nclasses && !c->classes[k].is_builtin_const; k = c->classes[k].parent, g++)
+    if (refl_explicit_vis(&c->classes[k], qm)) return -1;
+  int bits = builtin_ancestor_word_bits(c, id, cid, NULL, qm);
+  if (bits >= 0 || !cplan_mixin_name(c, cid, qm)) return bits;
+  return builtin_ancestor_word_bits(c, id, -1, name_is_enumerable_module_method(qm) ? "Enumerable" : "Comparable", qm);
+}
+/* ...and a value of builtin type rt */
+static int cplan_builtin_value_word_bits(Compiler *c, int id, TyKind rt, const char *m) {
+  int core = builtin_class_of_type(rt) ? core_of_type(rt) : -1;
+  return core < 0 ? -1 : builtin_ancestor_word_bits(c, id, comp_core_class(c, core), core_class_name(core), m);
+}
 /* See call_plan.h. */
 int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, const char *m, int inherit, int own) {
   const ClassInfo *ki = ci >= 0 ? &c->classes[ci] : NULL;
@@ -22919,6 +22994,8 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   if (own && (ov = elab_inherited_word_vis(c, ci, m, node)) >= 0) return core_bit_of_vis(ov);
   const char *bo = NULL;
   int bv = ki ? refl_builtin_vis(c, ci, m, inherit, own, &bo) : core_method_vis(cls, m, inherit, &bo);
+  int wv = inherit && own && bv >= 0 ? builtin_ancestor_word_bits(c, node, ci, cls, m) : -1;
+  if (wv >= 0) bv = wv;
   /* main's defs are Object's own methods, ahead of its and Kernel's rows */
   const char *on = ki ? (ki->is_builtin_const && ki->enclosing_class < 0 ? ki->name : NULL) : cls;
   /* (a reopened Kernel's def, which desugar_kernel_reopen hoists to main and copies into Object, is Kernel's own
@@ -45292,6 +45369,11 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     if (!foldable) return rto;
     resolved = 1; yes = include_all;
   }
+  /* (or a reopened ancestor of the builtin's, `module Enumerable; private :m; end` of a Hash) */
+  if (!resolved && recv >= 0 && foldable && !ty_is_object(rt) && !ty_is_untyped(rt) && rt != TY_CLASS && rt != TY_BOOL) {
+    int bits = cplan_builtin_value_word_bits(c, id, rt, qm);
+    if (bits >= 0 && bits != 1) { resolved = 1; yes = bits && include_all; }
+  }
   if (!resolved) {
     int u = rto_check_universal(c, id, recv, rt, qm, include_all, foldable, &yes);
     if (u < 0) return rto;
@@ -45301,7 +45383,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       comp_arysub_builtin_name(c, -1, ty_object_class(rt), qm) &&
       !(cplan_undefined(c, ty_object_class(rt), 0, qm) && (id < 0 || cplan_undef_at(c, id, ty_object_class(rt), qm) != 0)) &&
       /* (a name the class's word closes is the object branch's below: `private :upcase`) */
-      mixin_name_vis(c, id, ty_object_class(rt), qm) <= SP_VIS_PUBLIC)
+      mixin_name_vis(c, id, ty_object_class(rt), qm) <= SP_VIS_PUBLIC &&
+      (mixin_reopen_bits(c, id, ty_object_class(rt), qm) & 1))   /* (public, or -1) */
     { yes = resolved = 1; }
   if (!resolved && foldable && include_all && recv >= 0 &&
       !(ty_is_object(rt) && call_target(c, id, ty_object_class(rt), RESPOND_TO_NAME, CT_METHODS, NULL) >= 0)) {

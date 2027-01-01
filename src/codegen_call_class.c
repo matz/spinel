@@ -10201,8 +10201,10 @@ static int refl_md_nearer_defines(const char *root, const char *to, const char *
 }
 /* Rows for reopened builtin ancestors of root (below Object) so subclasses
    of a builtin see undef_method, visibility words, prepends and defs on
-   reopened ancestors before falling back to the static core method table. */
-static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, const ReflNames *asked, int only,
+   reopened ancestors before falling back to the static core method table.
+   With sure, none for a name a word or an undef of which a throw or a
+   condition may skip. */
+static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, int sure, const ReflNames *asked, int only,
                                     const int *callers, int ncallers, Buf *rows) {
   int nrows = 0;
   ReflNames seen = {0};
@@ -10225,6 +10227,7 @@ static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, const 
           if ((only && !refl_names_has(asked, qm)) || refl_names_has(&seen, qm)) continue;
           if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ac, qm)) continue;
           if (refl_md_nearer_defines(root, p, qm)) continue;
+          if (sure && !elab_body_words_sure(c, ac, qm)) continue;
           CplanCells cs;
           if (cplan_guarded_presence(c, ac, qm, 0, &cs)) {
             buf_puts(rows, "      if (inherit && !strcmp(name, \"");
@@ -10473,6 +10476,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         if (u == c->classes[u].parent) break;
       }
       if (!inc) continue;
+      nrows += refl_md_builtin_anc_rows(c, k, refl_bmods[q], 1, &asked, only, callers, ncallers, &rows);
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
                         "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
       nrows++;
@@ -10481,7 +10485,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
        rows. Leave methods reached through Object to the shared tail. */
     const char *root = refl_builtin_root(c, k);
     if (root && *root && !sp_streq(root, "Object") && core_class_ancestors(root)) {
-      nrows += refl_md_builtin_anc_rows(c, k, root, &asked, only, callers, ncallers, &rows);
+      nrows += refl_md_builtin_anc_rows(c, k, root, 0, &asked, only, callers, ncallers, &rows);
       int needed = !only;
       for (int j = 0; j < asked.n && !needed; j++)
         needed = core_method_vis(root, asked.v[j], 1, NULL) > 0;
@@ -10491,6 +10495,9 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         nrows++;
       }
     }
+    /* (a reopened builtin's own ancestors, which are not its root: the tail reads CRuby's table for it) */
+    if (!root && c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0 && core_class_ancestors(c->classes[k].name))
+      nrows += refl_md_builtin_anc_rows(c, k, c->classes[k].name, 1, &asked, only, callers, ncallers, &rows);
     nrows += refl_md_ends(c, k, &rows);
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
@@ -10499,6 +10506,15 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       if (rows.p) buf_puts(b, rows.p + data_at);
       buf_puts(b, "      break;\n");
     }
+    free(rows.p);
+  }
+  /* (a builtin class the program does not reopen, under a module or class it does, `module Enumerable; private :m; end`) */
+  const BuiltinClass *ub;
+  for (int i = 0; (ub = builtin_class_at(i)); i++) {
+    if (!ub->id || !(ub->flags & BC_CLASS) || comp_builtin_class_named(c, ub->name) >= 0) continue;
+    Buf rows; memset(&rows, 0, sizeof rows);
+    if (refl_md_builtin_anc_rows(c, -1, ub->name, 1, &asked, only, callers, ncallers, &rows))
+      buf_printf(b, "    case %d:\n%s      break;\n", ub->id, rows.p);
     free(rows.p);
   }
   free(callers);

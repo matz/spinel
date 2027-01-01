@@ -41562,6 +41562,12 @@ static int cdef_alias_before_cond(Compiler *c, const NodeTable *nt, const CondDe
   return 1;
 }
 static int vwa_taken(const NodeTable *nt, const char *w, int *taken);
+/* A local Symbol passed with & becomes a send later. Its target is
+   invisible here, both in the predicate and in a method it calls. */
+static int cdef_predicate_block_arg(const NodeTable *nt, int call) {
+  int b = nt_call_block_arg(nt, call);
+  return b >= 0 && nt_kind(nt, nt_ref(nt, b, "expression")) != NK_NilNode;
+}
 /* A predicate runs before the alias takes its snapshot. The load
    record is not built yet, so only follow a single, unambiguous def
    that cannot hand control to another method of the program. */
@@ -41570,6 +41576,7 @@ static NtWalkAction cdef_predicate_indirect(const NodeTable *nt, int id, int dep
   NodeKind k = nt_kind(nt, id);
   if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return NT_WALK_STOP;
   if (k != NK_CallNode) return NT_WALK_CONTINUE;
+  if (cdef_predicate_block_arg(nt, id)) return NT_WALK_STOP;
   const char *nm = nt_str(nt, id, "name");
   return is_method_name_reflection(nm) || is_proc_invoke(nm) || is_code_eval_name(nm) ||
          is_eval_exec_family(nm) || an_user_method_kinds(ud, nm) ? NT_WALK_STOP : NT_WALK_CONTINUE;
@@ -41621,8 +41628,9 @@ static int cdef_alias_chain_source(Compiler *c, const NodeTable *nt, const CondD
     NT_FOREACH_KIND(nt, NK_CallNode, q) {
       const char *nm = nt_str(nt, q, "name");
       int send = is_send_family(nm);
-      if ((send || an_user_method_kinds(c, nm)) && nt_subtree_contains(nt, pred, q) &&
-          (send || !cdef_alias_predicate_leaf(c, nm)))
+      int indirect = send || cdef_predicate_block_arg(nt, q);
+      if ((indirect || an_user_method_kinds(c, nm)) && nt_subtree_contains(nt, pred, q) &&
+          (indirect || !cdef_alias_predicate_leaf(c, nm)))
         return CDEF_ALIAS_MAY_REBIND;
       /* Leave visible argument-bearing calls on their existing path.
          Other groups and inherited fallbacks can have different arities. */

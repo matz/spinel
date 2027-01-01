@@ -6,6 +6,11 @@ class Off
   alias saved pick if on?
 end
 p Off.new.pick
+begin
+  p Off.new.saved
+rescue NoMethodError => e
+  p e.class, e.name
+end
 
 class Local
   def self.on = false
@@ -14,6 +19,11 @@ class Local
   alias saved pick if on
 end
 p Local.new.pick
+begin
+  p Local.new.saved
+rescue NoMethodError => e
+  p e.class, e.name
+end
 
 class On
   def source = :saved

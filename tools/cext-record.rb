@@ -596,7 +596,9 @@ module CextRecord
           next
         end
         # mkmf compiles by local name. Keep __FILE__ the same in the scan and the retained object.
-        compile += ["-fmacro-prefix-map=#{File.dirname(source)}/="]
+        # (ccache with a base_dir hands the compiler the path from the working directory)
+        local = Dir.pwd == "/" ? "" : Dir.pwd + "/"
+        compile += [source, source.delete_prefix(local)].uniq.map { |path| "-fmacro-prefix-map=#{File.dirname(path)}/=" }
         preprocessed=command(*compile,"-E",source)
         tokens=preprocessed.scan(TOKEN)
         callable.concat(callable_symbols(tokens))

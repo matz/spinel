@@ -47790,7 +47790,16 @@ const PolyIoArm *poly_io_arm_find(const char *name) {
 int poly_io_arm_name(const char *name) { return poly_io_arm_find(name) != NULL; }
 
 /* ---- Dynamic-send table eligibility and guarded cell queries ---- */
+/* A switch costs about 400 bytes of C per name at each send site.
+   At 4,000 names that is 1.6 MB in a single function. Compiling a
+   16,000-name switch took gigabytes. At or above DT_AUTO_NAMES,
+   prefer the table even when few sites share it. */
 enum { DT_AUTO_NAMES = 1000 };
+/* Below the threshold, compare generated C size. Measurements with
+   30 to 2,000 names at 1 to 10 sites gave about 360 bytes per switch
+   case versus 840 bytes per table name plus 50 KB of fixed overhead.
+   Dividing by 120 gives the weights 3 and 7 and about 420 for the
+   overhead. Builtin names keep a case at every site either way. */
 static int dt_cases_favor_table(Compiler *c) {
   long names = 0, cases = 0;
   for (int i = 0; i < c->dt_names.n; i++) {
@@ -47807,6 +47816,9 @@ static int dt_wanted(Compiler *c) {
 static int dt_builtin_class(const ClassInfo *ci) {
   return is_builtin_reopen(ci->name) || core_class_ancestors(ci->name) != NULL;
 }
+/* Side 0 looks up instances by class id and side 1 looks up class
+   values. Check the whole chain because an inherited builtin or native
+   method may still need the original call site. */
 int dt_class_ok(Compiler *c, int k, int side) {
   for (int d = 0; k >= 0 && d < 4096; d++) {
     ClassInfo *ci = &c->classes[k];
@@ -47819,16 +47831,23 @@ int dt_class_ok(Compiler *c, int k, int side) {
   }
   return 1;
 }
+/* A module can supply instance methods to the table. Check each
+   including class separately when deciding whether it can use a row. */
 int dt_def_ok(Compiler *c, int k, int side) {
   ClassInfo *ci = &c->classes[k];
   if (side == 0 && comp_class_is_module(c, ci))
     return !dt_builtin_class(ci) && !ci->is_native_class && !ci->rt_family;
   return dt_class_ok(c, k, side);
 }
+/* The table needs a closed set of definitions. A run-time class or
+   a definition with an unreadable name can escape that set. Refinements
+   also depend on where the send appears. */
 static int dt_program_ok(Compiler *c) {
   if (!dt_wanted(c) || c->dt_names.n == 0) return 0;
   int sends = 0;
   if (elab_defines_unreadable(c, &sends) || cplan_rt_site(c, -1)) return 0;
+  /* A computed send can itself define a method through a naming
+     operation, eval or another send. */
   for (int i = 0; sends && i < c->dt_names.n; i++) {
     const char *n = c->dt_names.key[i];
     if (is_method_naming_call(n) || is_code_eval_name(n) || is_send_family(n)) return 0;
@@ -47845,6 +47864,8 @@ static int dt_program_ok(Compiler *c) {
   }
   return 1;
 }
+/* An early query sees only the scopes built so far. Cache the
+   decision once the scope set has settled. */
 int dsend_table_on(Compiler *c) {
   if (!g_scopes_settled) return dt_program_ok(c);
   if (c->dt_table_on == 0) c->dt_table_on = dt_program_ok(c) ? 1 : -1;
@@ -47907,6 +47928,8 @@ void refl_free(ReflNames *r) {
   free(r->v); free(r->show); free(r->hash); free(r->slot);
 }
 
+/* With a constant receiver and a literal name, method_defined?
+   can ask directly. Other calls can need the shared lookup table. */
 int refl_md_literal_call(const NodeTable *nt, int recv, int arg) {
   return nt_is_const_ref_kind(nt_kind(nt, recv)) && vis_arg_name(nt, arg) != NULL;
 }
@@ -47922,10 +47945,14 @@ int refl_md_dynamic_used(Compiler *c) {
   return dedit_edit_used(c);
 }
 typedef struct { Compiler *c; ReflNames *rn; } MdTableNames;
+/* Skip synthetic conversion helpers. A user definition with the
+   same spelling still needs a row. */
 static void md_table_name_note(void *ud, const char *name) {
   MdTableNames *t = ud;
   if (name && !(strncmp(name, "__mmc ", 6) == 0 && name_is_synth_method(t->c, name))) refl_note(t->rn, name, 0);
 }
+/* Restrict the table to requested names only when all are known.
+   A dynamic undef_method or remove_method also consults the table. */
 static int refl_md_asked_names(Compiler *c, ReflNames *out) {
   const NodeTable *nt = c->nt;
   int all = 1;
@@ -47940,6 +47967,8 @@ static int refl_md_asked_names(Compiler *c, ReflNames *out) {
   }
   return all && !dedit_edit_used(c);
 }
+/* A visibility change or undef can affect an inherited answer even
+   when this class has no method body for the name. */
 static void refl_md_chain_names(Compiler *c, int k, CplanNameFn fn, void *ud) {
   cplan_chain_names(c, k, fn, ud);
   for (int p = k; p >= 0; p = c->classes[p].parent)
@@ -48050,6 +48079,7 @@ void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **names, int 
   }
   refl_free(&off);
 }
+/* The caller owns the list of call sites served by the table. */
 int *refl_md_callers(Compiler *c, int *n) {
   const NodeTable *nt = c->nt;
   int *ids = NULL, cap = 0;

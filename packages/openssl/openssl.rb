@@ -975,6 +975,9 @@ module OpenSSL
           raise TypeError, "wrong argument type #{name} (expected OpenSSL/SSL/CTX)"
         end
         @context = context
+        # SNI can select another context, but SSL_set_SSL_CTX leaves the
+        # connection's protocol and its retransmission timer in place.
+        @dtls = context.proto_dtls
         @context.setup
         SSLContext.c_int_arg(SSLContext.integer_arg(@context.verify_depth)) unless @context.verify_depth.nil?
         @handle = -1
@@ -1164,7 +1167,7 @@ module OpenSSL
             wait_for_io(want, deadline)
           else
             finish_alpn_error
-            if @context.proto_dtls
+            if @dtls
               raise EOFError, "end of file reached" if want == 3
               raise SSLError, "SSL_read returned an error: #{Native.last_error}"
             end
@@ -1486,14 +1489,14 @@ module OpenSSL
         # TLS passes the interval to IO#wait_readable or #wait_writable.
         # DTLS first clamps it to the time left on the handshake timer.
         unless seconds
-          if !@context.proto_dtls && timeout == false
+          if !@dtls && timeout == false
             raise TypeError, "can't convert false into time interval"
           end
           return -1.0
         end
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         interval = 0.0 + seconds
-        if !@context.proto_dtls && interval < 0.0
+        if !@dtls && interval < 0.0
           raise ArgumentError, "time interval must not be negative"
         end
         interval > 0.0 ? now + interval : now
@@ -1502,7 +1505,7 @@ module OpenSSL
       # A retransmission or a discarded datagram can wake a waiter without
       # advancing the operation. The caller keeps one deadline across retries.
       def wait_for_io(want, deadline, service_timer = true)
-        dtls = service_timer && @context.proto_dtls
+        dtls = service_timer && @dtls
         wait = dtls ? NativeTLS.event_timeout(@handle) : -1.0
         if deadline >= 0.0
           left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -1792,7 +1795,17 @@ module OpenSSL
       # SSL_set_mtu belongs to the connection. The application controls
       # OP_NO_QUERY_MTU independently through SSLContext#options.
       def mtu=(value)
-        size = Native.long_arg(value)
+        number = value
+        unless Integer === value || Float === value
+          unless value.respond_to?(:to_int, true)
+            raise TypeError, "no implicit conversion into Integer"
+          end
+          number = value.__send__(:to_int)
+          unless Integer === number
+            raise TypeError, "can't convert #{value.class} into Integer (#{value.class}#to_int gives #{number.class})"
+          end
+        end
+        size = Native.long_arg(number)
         raise SSLError, "SSL_set_mtu" unless NativeTLS.set_mtu(@handle, size) == 1
         @mtu = size
         value

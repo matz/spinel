@@ -1054,6 +1054,23 @@ static int cov_assigned_before(const NodeTable *nt, const int *par, int id) {
       has = cov_literal_has(nt, nt_ref(nt, st[i], "value"), nt_str(nt, id, "binary_operator"));
   return has;
 }
+/* Is the value of the constant write id read? A condition reads it, which ct_value_discarded takes as dropped. */
+static int cov_value_read(const NodeTable *nt, const int *par, int id) {
+  if (!ct_value_discarded(nt, par, id)) return 1;
+  for (int cur = id, p = par[id]; p >= 0; cur = p, p = par[p])
+    switch (nt_kind(nt, p)) {
+    case NK_IfNode: case NK_UnlessNode: return nt_ref(nt, p, "predicate") == cur;
+    case NK_StatementsNode: {
+      int n = 0;
+      const int *st = nt_arr(nt, p, "body", &n);
+      if (!n || st[n - 1] != cur) return 0;
+      break;
+    }
+    case NK_ParenthesesNode: break;
+    default: return 0;
+    }
+  return 0;
+}
 /* A constant's operator write read as a value, `p(X += 1)`, is the write it
    spells, `p(X = X + 1)`. Only where its own body has given X a literal
    already: a write that reads an inherited or an outer X, or that may have
@@ -1067,7 +1084,7 @@ int desugar_const_op_write_value(Compiler *c) {
     if (!par) { if (cov_removes_const(nt)) return 0; par = comp_parent_map(c); }
     int v = nt_ref(nt, id, "value");
     const char *bop = nt_str(nt, id, "binary_operator");
-    if (!bop || v < 0 || ct_value_discarded(nt, par, id) || !cov_assigned_before(nt, par, id) || cov_other_write(nt, id) ||
+    if (!bop || v < 0 || !cov_value_read(nt, par, id) || !cov_assigned_before(nt, par, id) || cov_other_write(nt, id) ||
         cov_operand_odd(nt, v)) continue;
     char op[8]; snprintf(op, sizeof op, "%s", bop);
     int rd = nt_new_node(nt, "ConstantReadNode");
@@ -1081,6 +1098,141 @@ int desugar_const_op_write_value(Compiler *c) {
     changed = 1;
   }
   return changed;
+}
+/* The constant path `n` (`A`, `A::B`, `::A::B`) after `pre` in buf; 0 when it is more than constants or too long. */
+static int cov_path(const NodeTable *nt, int n, const char *pre, char *buf, size_t cap) {
+  char up[256];
+  if (nt_kind(nt, n) == NK_ConstantPathNode) {
+    int p = nt_ref(nt, n, "parent");
+    if (p < 0) pre = "";
+    else { if (!cov_path(nt, p, pre, up, sizeof up)) return 0; pre = up; }
+  }
+  else if (nt_kind(nt, n) != NK_ConstantReadNode) return 0;
+  const char *name = nt_str(nt, n, "name");
+  return name && (size_t)snprintf(buf, cap, "%s::%s", pre, name) < cap;
+}
+/* The path of the class or module whose body the node `id` stands in, "" at the top level; 0 when it has none. */
+static int cov_scope(const NodeTable *nt, const int *par, int id, char *buf, size_t cap) {
+  int at = id, q = par[id];
+  for (; q >= 0; at = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_SingletonClassNode) return 0;
+    if ((k == NK_ClassNode || k == NK_ModuleNode) && nt_ref(nt, q, "body") == at) break;
+  }
+  if (q < 0) { *buf = 0; return 1; }
+  char up[256];
+  return cov_scope(nt, par, q, up, sizeof up) && cov_path(nt, nt_ref(nt, q, "constant_path"), up, buf, cap);
+}
+static int cov_module_at(const NodeTable *nt, const int *par, const char *path) {
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
+  char up[256], full[256];
+  if (!*path) return 1;
+  for (int i = 0; i < 2; i++)
+    NT_FOREACH_KIND(nt, kinds[i], id)
+      if (cov_scope(nt, par, id, up, sizeof up) && cov_path(nt, nt_ref(nt, id, "constant_path"), up, full, sizeof full) &&
+          sp_streq(full, path)) return 1;
+  return 0;
+}
+/* The scope a constant write is of: that of its body, or the module its path is under, as the body sees it. */
+static int cov_owner(const NodeTable *nt, const int *par, int id, char *buf, size_t cap) {
+  int t = nt_kind(nt, id) == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
+  char up[256];
+  if (!cov_scope(nt, par, id, up, sizeof up)) return 0;
+  if (t < 0) return (size_t)snprintf(buf, cap, "%s", up) < cap;
+  int p = nt_ref(nt, t, "parent");
+  if (p < 0) { *buf = 0; return 1; }
+  for (;;) {
+    if (cov_path(nt, p, up, buf, cap) && cov_module_at(nt, par, buf)) return 1;
+    if (!*up) return 0;
+    for (char *e = up + strlen(up); ; ) if (*--e == ':' || e == up) { e[e > up ? -1 : 0] = 0; break; }
+  }
+}
+static int cov_calls(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (sp_streq(nt_str(nt, id, "name"), name)) return 1;
+  return 0;
+}
+/* Does the write `w` run wherever `id` does, ahead of it: a statement of the same body, or of a class or module there? */
+static int cov_runs_before(const NodeTable *nt, const int *par, int w, int id) {
+  for (int at = w, q = par[w]; q >= 0; at = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_ClassNode || k == NK_ModuleNode) continue;
+    if (k != NK_StatementsNode) return 0;
+    int to = id, n = 0;
+    while (to >= 0 && par[to] != q) to = par[to];
+    if (to < 0) continue;
+    const int *st = nt_arr(nt, q, "body", &n);
+    for (int i = 0; i < n && st[i] != to; i++) if (st[i] == at) return 1;
+    return 0;
+  }
+  return 0;
+}
+/* Is the constant that the write `id` reads the one it writes? It may be an inherited or an outer one, one of
+   const_missing or const_set, or a private one, which a path does not read. */
+static int cov_reads_own(const NodeTable *nt, const int *par, int id) {
+  static const NodeKind plain[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode };
+  static const NodeKind other[] = { NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
+                                    NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode,
+                                    NK_ConstantTargetNode, NK_ConstantPathTargetNode, NK_ClassNode, NK_ModuleNode };
+  NodeKind k = nt_kind(nt, id);
+  int t = nt_ref(nt, id, "target"), elsewhere = 0, proven = 0, or = k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode;
+  const char *name = nt_str(nt, t >= 0 ? t : id, "name");
+  char own[256], at[256];
+  if (!name || cov_removes_const(nt) || (t >= 0 && cov_calls(nt, "private_constant")) || !cov_owner(nt, par, id, own, sizeof own)) return 0;
+  for (size_t i = 0; i < sizeof plain / sizeof *plain; i++)
+    NT_FOREACH_KIND(nt, plain[i], w) {
+      int wt = nt_ref(nt, w, "target");
+      if (!sp_streq(nt_str(nt, wt >= 0 ? wt : w, "name"), name)) continue;
+      if (!cov_owner(nt, par, w, at, sizeof at) || !sp_streq(at, own)) { elsewhere = 1; continue; }
+      /* (`||=` does not give a constant that starts as nil its type) */
+      if (or && nt_kind(nt, nt_ref(nt, w, "value")) == NK_NilNode) return 0;
+      proven |= cov_runs_before(nt, par, w, id);
+    }
+  if (proven) return 1;
+  if (!or || elsewhere || cov_calls(nt, "const_set")) return 0;
+  for (size_t i = 0; i < sizeof other / sizeof *other; i++)
+    NT_FOREACH_KIND(nt, other[i], w) {
+      int wt = nt_ref(nt, w, i < 8 ? "target" : "constant_path");
+      if (sp_streq(nt_str(nt, wt >= 0 ? wt : w, "name"), name) &&
+          (i >= 8 || !cov_owner(nt, par, w, at, sizeof at) || !sp_streq(at, own))) return 0;
+    }
+  return 1;
+}
+/* `M::X &&= v`, `M::X ||= v`, `M::X += v`, `X &&= v` and `X ||= v` read as a value are the write and a read of the
+   constant, `(M::X &&= v; M::X)`: a write of these forms is a statement alone. */
+int desugar_const_write_value(Compiler *c) {
+  static const NodeKind kinds[] = { NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantPathOrWriteNode,
+                                    NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  int n0 = nt->count, nid = 0, *ids = NULL;
+  for (size_t k = 0; k < sizeof kinds / sizeof *kinds; k++)
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      if (id >= n0 || par[id] < 0 || nt_kind(nt, par[id]) == NK_DefinedNode || !cov_value_read(nt, par, id) || !cov_reads_own(nt, par, id)) continue;
+      int p = nt_ref(nt, id, "target");
+      while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
+      if (p >= 0 && nt_kind(nt, p) != NK_ConstantReadNode) continue;
+      ids = sp_xrealloc(ids, sizeof *ids * (size_t)(nid + 2));
+      ids[nid++] = id;
+      ids[nid++] = par[id];
+    }
+  for (int i = 0; i < nid; i += 2) {
+    /* (the write stays the node the load record lists) */
+    int id = ids[i], up = ids[i + 1], t = nt_ref(nt, id, "target"), base = nt->count;
+    int rd = t >= 0 ? nt_clone_subtree(nt, t) : nt_new_node(nt, "ConstantReadNode");
+    if (t < 0) {
+      nt_node_set_str(nt, rd, "name", nt_str(nt, id, "name"));
+      nt_copy_loc(nt, rd, id);
+    }
+    int st = nt_new_node(nt, "StatementsNode"), paren = nt_new_node(nt, "ParenthesesNode"), body[2] = { id, rd };
+    nt_copy_loc(nt, paren, id);
+    nt_node_set_ref(nt, paren, "body", st);
+    an_replace_child(c, up, id, paren);
+    nt_node_set_arr(nt, st, "body", body, 2);
+    comp_grow_node_arrays(c);
+    for (int k = base; k < nt->count; k++) c->nscope[k] = c->nscope[id];
+  }
+  free(ids);
+  return nid > 0;
 }
 
 int desugar_reopened_op_write(Compiler *c) {

@@ -35998,8 +35998,10 @@ static void an_phase_desugar_register(Compiler *c) {
   host_end(c, &hs);
   lower_finish(c, &lc);   /* SPINEL_LOWER_CHECK: the report, and no C */
   prog_refuse_loads(c);
-  an_work_step(c, "elab_const_keys", elab_const_keys);
   if (g_dump_load_record) { elab_dump(c, stdout); exit(0); }   /* the load phase's points, as the walk leaves them */
+  /* (the record lists the writes as written; the keys below take in the reads) */
+  AN_STEP_V("desugar_const_write_value", desugar_const_write_value(c));   /* p(M::X &&= 1) -> p((M::X &&= 1; M::X)) */
+  an_work_step(c, "elab_const_keys", elab_const_keys);
   if (g_opt_warn_conditional_def) elab_note_conditional_defs(c);
   AN_STEP_V("desugar_feat_name_checks", desugar_feat_name_checks(c));   /* o.instance_variable_set(n, v) beside an expanded Concern hook -> n in a check */
   AN_STEP_V("expand_static_splat_args", expand_static_splat_args(c, 0, c->nt->count));

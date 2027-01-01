@@ -12726,6 +12726,7 @@ sp_Time *sp_file_ctime(const char *path);
 sp_Time *sp_file_birthtime(const char *path);
 sp_int sp_process_getpriority(sp_int which, sp_int who);
 sp_IntArray *sp_process_groups(void);
+sp_IntArray *sp_process_initgroups(sp_RbVal user, sp_RbVal gid);   /* (lib/sp_poly_cold.c) */
 /* Process.getpgid / setpgid / setsid, setproctitle and argv0 (lib/sp_cold.c); the generated main
    calls sp_proctitle_init first */
 sp_int sp_process_getpgid(sp_int pid);

@@ -26,6 +26,9 @@
 #include "spinel_rt.h"
 #include "sp_kernel_private.h"
 #include "sp_cruby_consts.h"
+#if !defined(__wasi__) && !defined(_WIN32) && !defined(__NEWLIB__)
+#include <grp.h>   /* initgroups, getgrnam */
+#endif
 
 /* Object conversion probing helpers (used exclusively within sp_poly_cold.c). */
 typedef struct { sp_RbVal obj; int which; int had; sp_RbVal ans; } sp_obj_conv_probe;
@@ -4448,6 +4451,43 @@ void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond) {
   sp_raise_cls(cls, msg);
 }
 void sp_process_fd_value_check(sp_RbVal v, int *owned) { sp_process_fd_past_check(v, owned, "wrong exec redirect action"); }
+#if !defined(__wasi__) && !defined(_WIN32) && !defined(__NEWLIB__)
+/* A group id argument, as CRuby's obj2gid reads it: a String, or what a
+   to_str answers, names the group; any other value converts to an Integer */
+static gid_t sp_process_gid_arg(sp_RbVal v) {
+  const char *name = sp_rbval_is_string(v) ? sp_rbval_string_bytes(v) : v.tag == SP_TAG_OBJ ? sp_poly_check_str(v) : NULL;
+  if (name) {
+    SP_GC_ROOT_STR(name);
+    if (memchr(name, 0, sp_str_byte_len(name))) sp_raise_cls("ArgumentError", SPL("string contains null byte"));
+    struct group *g = getgrnam(name);
+    if (!g) sp_raise_cls("ArgumentError", sp_sprintf("can't find group for %s", name));
+    return g->gr_gid;
+  }
+  if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long'");
+  long long n = sp_poly_to_int_arg(v);
+  if (n > (long long)UINT32_MAX)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'unsigned int'", n));
+  if (n < INT32_MIN)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'unsigned int'", n));
+  return (gid_t)n;
+}
+#endif
+/* Process.initgroups(user, gid): initgroups(3), then the groups it left */
+sp_IntArray *sp_process_initgroups(sp_RbVal user, sp_RbVal gid) {
+#if defined(__wasi__) || defined(_WIN32) || defined(__NEWLIB__)
+  (void)user; (void)gid;
+  sp_raise_cls("NotImplementedError", "initgroups() function is unimplemented on this machine");
+  return NULL;
+#else
+  SP_GC_ROOT_RBVAL(user); SP_GC_ROOT_RBVAL(gid);
+  const char *u = sp_poly_arg_str_chk(user);
+  SP_GC_ROOT_STR(u);
+  if (memchr(u, 0, sp_str_byte_len(u))) sp_raise_cls("ArgumentError", SPL("string contains null byte"));
+  gid_t g = sp_process_gid_arg(gid);
+  if (initgroups(u, g) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+  return sp_process_groups();
+#endif
+}
 static int sp_process_past_std_fd(sp_RbVal key);
 /* [:child, n] as the value of standard slot `slot` names a descriptor the options redirect, as CRuby checks before it
    starts a child: ArgumentError "child fd n is not redirected" when no key redirects n (or the key's value is :close),

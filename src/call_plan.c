@@ -1564,11 +1564,21 @@ int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
   return 0;
 }
 
+/* Is call id a bare or self call of a method the class around it defines itself under name nm, one of Object's
+   public lookups (public_method, public_send)? It is that method, so a private one runs. A capture desugared
+   to `method` is not. */
+static int cplan_own_public_lookup(Compiler *c, int id, const char *nm) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (!nm || nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) || (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  return s && s->class_id >= 0 && call_target(c, -1, s->class_id, nm, s->is_cmethod ? CT_CMETHOD : CT_METHODS, NULL) >= 0;
+}
 /* Is call id a public_method or public_instance_method lookup, as written or once desugared? Public whatever its
    receiver, self included. */
 static int cplan_public_lookup(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  return nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) || (nm && is_public_method_lookup(nm));
+  return nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) ||
+         (nm && is_public_method_lookup(nm) && !cplan_own_public_lookup(c, id, nm));
 }
 /* Does call id enforce visibility: public_send, a public lookup, or a call with an explicit
    receiver that is not self (`send`, a call on self and one that skips
@@ -1579,7 +1589,7 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
   unsigned short cf = nt_cflags(nt, id);
   if (cf & NT_CF_VIS_ENFORCE) return 1;
   const char *nm = nt_str(nt, id, "name");
-  if ((nm && is_public_send(nm)) || cplan_public_lookup(c, id)) return 1;
+  if ((nm && is_public_send(nm) && !cplan_own_public_lookup(c, id, nm)) || cplan_public_lookup(c, id)) return 1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   return !(cf & (NT_CF_SEND_BLIND | NT_CF_DYN_ARM | NT_CF_SELF_CALL)) &&
@@ -1715,7 +1725,10 @@ static int kernel_function_of_io(const char *m) {
 }
 static void cplan_top_self_marks(Compiler *c) {
   const NodeTable *nt = c->nt;
-  unsigned long stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
+  const unsigned long now[] = { (unsigned long)nt->count, (unsigned long)c->nscopes, an_nt_shape_edits(nt), (unsigned long)an_nt_in_probe(),
+                                (unsigned long)nt->version, (unsigned long)comp_class_shape_gen(), (unsigned long)c->scope_edit_gen };
+  unsigned long stamp = 0;
+  for (size_t i = 0; i < sizeof now / sizeof now[0]; i++) stamp = (stamp ^ now[i]) * 1000003ul;
   if (c->top_self_marks && c->top_self_stamp == stamp) return;
   free(c->top_self_marks);
   c->top_self_marks = sp_xcalloc((size_t)c->nscopes + 1, 1);
@@ -17770,6 +17783,10 @@ int cplan_ie_poly_own(Compiler *c, int id) {
   int takes = 0;
   return nt_int(c->nt, id, "ie_own_split", 0) != 2 && cplan_ie_own_any(c, id, &takes) && !(takes & 2);
 }
+/* (the class of a `self.class` without subclasses is known, and `new` on it has its own arms: `[]` has none) */
+static int cv_ctor_known_self_class(Compiler *c, int recv, int aref) {
+  return aref && nt_kind(c->nt, recv) == NK_CallNode && self_class_static_ci(c, recv) >= 0;
+}
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return CVC_NONE;
@@ -17787,11 +17804,13 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
      block: the builtin's `new` takes that, a Hash's as its default proc) */
   if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0 && nt_ref(nt, id, "block") < 0) return CVC_NONE;
   if (aref) {
+    /* (a `[]` of the program's own answers: any class's, or the known class's) */
     int ncc = 0;
-    comp_cmethod_candidates(c, nm, &ncc);
+    if (cv_ctor_known_self_class(c, recv, 1)) ncc = call_target(c, id, self_class_static_ci(c, recv), nm, CT_CMETHOD, NULL) >= 0;
+    else comp_cmethod_candidates(c, nm, &ncc);
     if (ncc) return CVC_NONE;
   }
-  if (!class_recv_may_be_dynamic(c, recv) || class_var_static_ci(c, recv) >= 0) return CVC_NONE;
+  if (!(class_recv_may_be_dynamic(c, recv) || cv_ctor_known_self_class(c, recv, aref)) || class_var_static_ci(c, recv) >= 0) return CVC_NONE;
   return aref ? CVC_AREF : vector ? CVC_NEW_VECTOR : CVC_NEW;
 }
 
@@ -17809,7 +17828,7 @@ CvCtor cplan_cv_ctor(Compiler *c, int id) {
   if (f == CVC_NONE) return f;
   /* a constant holds a class value where its slot is typed one
      (class_recv_is_dynamic) */
-  if (!class_recv_is_dynamic(c, recv)) return CVC_NONE;
+  if (!class_recv_is_dynamic(c, recv) && !cv_ctor_known_self_class(c, recv, f == CVC_AREF)) return CVC_NONE;
   return f;
 }
 
@@ -22092,12 +22111,18 @@ int cplan_capture_uses_default_missing(Compiler *c, int k) {
   }
   return 1;
 }
-static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
-  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
-      ct_accessor_class(c, k, sym) >= 0)
-    return 0;
+/* See call_plan.h. */
+int cplan_class_hooked(Compiler *c, int k) {
+  static const char *const hooks[] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
   for (int i = 0; i < 2; i++)
     if (call_target(c, -1, k, hooks[i], CT_METHODS | CT_SHARED, NULL) < 0 && (i || !cplan_capture_uses_default_missing(c, k))) return 0;
+  return 1;
+}
+static int ct_capture_hooked(Compiler *c, int k, const char *sym) {
+  /* (the hooks first: few classes have them, and what answers the name is a walk of the class's chain) */
+  if (k < 0 || !sym || !cplan_class_hooked(c, k) || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
+      ct_accessor_class(c, k, sym) >= 0)
+    return 0;
   /* (a method of the name, but for the stand-in a later include or
      prepend puts in front of none, cplan_capture_arm) */
   mtab_enter(c);   /* (the plan's own read: the captured name, on k's chain and under it) */
@@ -22144,7 +22169,7 @@ int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
     int n = elab_history_versions(c, k, 0, sym, versions, VER_MAX_ARMS), undef = 0;
     for (int i = 0; i < n; i++) undef |= versions[i].v->kind == LR_UNDEF;
     if (!undef) return 0;
-  } else if (!ct_capture_hooked(c, k, sym, hooks)) return 0;
+  } else if (!ct_capture_hooked(c, k, sym)) return 0;
   /* method_missing a def surely live where the capture runs, or none in the program that k may reach, and respond_to_missing? one the capture's test asks
      there (ct_rtm_asked_live), or either a def on the object (`def o.m`, not an extend's copy), which answers once a
      def on the object has run, as its other methods do (a singleton's stand-in class with neither hook its own has no
@@ -40181,7 +40206,7 @@ int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int
   /* (the classes from cls up, then a reopening of Enumerable itself, whose defs stand in place of the builtin's: not
      one behind a def that is there at every call) */
   int en = elab_module_named(c, "Enumerable"), sure = 0;
-  if (en >= c->nclasses) en = -1;
+  if (en >= c->nclasses || (how & EVG_CLASS) || (id >= 0 && nt_int(c->nt, id, "enum_reopen_ran", 0))) en = -1;
   for (int k = module ? en : cls, d = 0; k >= 0 && d <= c->nclasses; d++) {
     int mod = k == en;
     if (mod ? sure : comp_enum_prepended(c, k)) { if (mod) break; goto done; }

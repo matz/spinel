@@ -1188,8 +1188,8 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
 }
 /* See analyze_internal.h. */
 int an_guard_enum_reopen(Compiler *c, int id, int recv) {
-  int obj = ty_is_object(infer_type(c, recv));
-  return an_guard_enum_call(c, id, recv, obj ? EG_VERSION : EG_REOPEN);
+  TyKind rt = infer_type(c, recv);
+  return an_guard_enum_call(c, id, recv, ty_is_object(rt) && comp_enum_reaches(c, ty_object_class(rt)) ? EG_VERSION : EG_REOPEN);
 }
 int an_guard_range_each(Compiler *c, int id, int recv) {
   return an_guard_enum_call(c, id, recv, EG_RANGE_EACH);
@@ -5268,6 +5268,8 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   if (nt_int(nt, id, "enum_walk_kept", 0)) nt_node_set_int(nt, gen, "enum_walk_kept", 1);
   if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, gen, "enum_copy", nt_int(nt, id, "enum_copy", -1));
   if (takes) nt_node_set_int(nt, gen, "enum_in_copy", (int)nt_int(nt, id, "enum_in_copy", -1));
+  int ahead = (int)nt_int(nt, id, "enum_ahead", 0);   /* (each arm runs where the call does: an_enum_ahead_of_reopen) */
+  if (ahead) nt_node_set_int(nt, gen, "enum_ahead", 1);
   int *hcalls = sp_xmalloc(sizeof(int) * (size_t)narms);
   if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, gen, "orig_name", nt_str(nt, id, "orig_name"));
   int tail = gen;
@@ -5315,6 +5317,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     /* (the site's copy of the Enumerable method serves the arm's call too: desugar_builtin_enum_calls takes only a
        call a copy was made for) */
+    if (ahead) nt_node_set_int(nt, hc, "enum_ahead", 1);
     if (!hname && nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, hc, "enum_copy", nt_int(nt, id, "enum_copy", -1));
     hcalls[a] = hc;
     /* (a Range's subclass walks Range's #each as a Range does) */
@@ -5352,7 +5355,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
       }
     }
     /* (a def, alias or undef of the name that may run after the object is made: the call as written where it has) */
-    int own = takes || written ? -1 : cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_BUILD);
+    int own = takes || written ? -1 : cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_BUILD | (ahead ? EVG_CLASS : 0));
     if (own >= 0) {
       int oc;
       if (cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_UNDEF) >= 0)
@@ -6435,6 +6438,8 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
     return enum_undef_call(c, id, cid, rt) || back;
   }
   if (an_enum_reopen_serves(c, id, rt, nm) && comp_enum_reaches(c, cid)) return 0;
+  /* (on a Hash or Array subclass a reopening's method runs as on the builtin, its copy taking the call) */
+  if (!enum_super && !comp_enum_reaches(c, cid) && an_enum_reopen_takes_sub(c, id, rt, nm)) return 0;
   if (nt_int(nt, id, "enum_guard_skip", 0)) return 0;
   if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct) {
     int er = an_enum_reaches(c, cid);

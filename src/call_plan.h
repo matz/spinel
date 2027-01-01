@@ -369,6 +369,8 @@ int cplan_capture_missing(Compiler *c, int id);
    its NameError. desugar_missing_method_obj makes the Method's methods
    where it answers 1. */
 int cplan_capture_misses(Compiler *c, int id, int k, const char *sym);
+/* Do both hooks answer on class k's chain, as cplan_capture_misses asks of every class but a reopened String? */
+int cplan_class_hooked(Compiler *c, int k);
 /* Can the capture use BasicObject's default method_missing? */
 int cplan_capture_uses_default_missing(Compiler *c, int k);
 /* The test a capture of target t runs first,
@@ -3497,8 +3499,10 @@ int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants)
    of the class is made and after call id may first run. -1 where every one runs before, there is none, or the cells do not tell;
    without EVG_BUILD, 0 where there is a test. For a boxed receiver's arm (EVG_BOXED) an undef that runs before every
    object is one too, as the arm has no other place that raises. With EVG_UNDEF only where every one is an undef. */
-/* With EVG_MODULE the versions a reopening of Enumerable itself has, and those alone (cls is not read). */
-enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4, EVG_MODULE = 8 };
+/* With EVG_MODULE the versions a reopening of Enumerable itself has, and those alone (cls is not read); with EVG_CLASS
+   the classes' alone, for a call told to run ahead of any reopening. One told to run after it (enum_reopen_ran) asks
+   for no more than the classes' either. */
+enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4, EVG_MODULE = 8, EVG_CLASS = 16 };
 int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);

@@ -1,0 +1,32 @@
+{a: 1}
+{1 => 2, 3 => nil}
+{n: 2}
+{a: 1}
+TypeError: can't convert Wrong to Hash (Wrong#to_hash gives Integer)
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+{a: 1}
+{1 => 2, 3 => nil}
+{n: 2}
+TypeError: can't convert Wrong to Hash (Wrong#to_hash gives Integer)
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+ArgumentError: odd number of arguments for Hash
+{1 => 2}
+{b: 2}
+{text: 1}
+ArgumentError: odd number of arguments for Hash
+{asks: 1}
+{text: 1}
+ArgumentError: odd number of arguments for Hash
+{asks: 1}
+{1 => 2}
+{a: 1}
+ArgumentError: odd number of arguments for Hash

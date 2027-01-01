@@ -1825,6 +1825,11 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
+                   /* the methods a class with a method_missing defines, or may undefine from a class above, each with
+                      whether an object may lack it where a call runs (late: -1 not asked yet), for the
+                      histories, scopes and classes they were read from (dsend_mm_late) */
+                   struct DsnLate { const char *nm; int cls, hook, late; } *mml; int nmml, mml_built;
+                   unsigned long mml_hgen; unsigned mml_edit, mml_name, mml_shape; int mml_nhist, mml_recorded;
                    ANameHash lits;
                    /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
                       hands on, the calls that take a name which is no literal, and whether C or a script calls */
@@ -2680,7 +2685,7 @@ typedef struct {
   /* Per-Compiler analysis pass state (yield-value recursion stack and
      pass-level mode flags). */
   struct {
-    int final_bind_pass;
+    int final_bind_pass;       /* 1: settle what is an empty array; 2: widen what an untyped local reaches */
     int bam_open_recv_boxed;   /* converged: a Method's receiver no round typed is the boxed value codegen reads (desugar_builtin_method_obj) */
     /* Set for the one pass that decides, on the settled types, the container
        seeds a box reached while the fixpoint ran: a parameter's, a return's and
@@ -3532,8 +3537,11 @@ typedef struct {
   int always;
 } ConstDefinedPresence;
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own);
-ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own);
-int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own);
+/* A qualified leaf is present on a match, or on a fallback unless shadowed. */
+typedef struct {
+  ConstDefinedPresence match, shadow, fallback;
+} ConstDefinedLeaf;
+ConstDefinedLeaf const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own);
 int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own, int first_seg, int *out, int cap);
 void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);
@@ -3805,7 +3813,9 @@ int        ext_def_in_builtins(const NodeTable *nt, int d);
 const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block);
 int ext_fwd_kw(const char *name);
 int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);
+LocalVar  *ext_fwd_param_of(Compiler *c, int class_id, int si, int p);
 LocalVar  *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p);
+int        ext_param_ty_checked(TyKind t);
 int        comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at);
 /* Is method mi (the one the plan answered for a call, -1 for none) an
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?

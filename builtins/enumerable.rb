@@ -57,9 +57,8 @@ module Enumerable
       rounds = 0
       __no_false(n, "Integer") unless nil.equal?(n)
       if n
-        raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer) || n.is_a?(Float)
         forever = false
-        rounds = n.to_i
+        rounds = __enum_count_int(n)
       end
       # (a BasicObject has no is_a?: Kernel === self keeps it from the test,
       # and its walk below raises the NoMethodError that names cycle)
@@ -95,7 +94,7 @@ module Enumerable
       end
       nil
     else
-      each
+      __cycle_enum(n)
     end
   end
 
@@ -789,6 +788,29 @@ module Enumerable
       j = -1
       sorted = keys.size <= 16 ? __nmin_sort(keys, elems) : elems.sort_by { j += 1; keys.fetch(j) }
       rev ? sorted.reverse! : sorted
+    end
+  end
+
+  # The blockless cycle answers an Enumerator that runs the rounds with its
+  # consumer's block; the count is checked as it runs.
+  def __cycle_enum(n)
+    recv = self
+    size = lambda do
+      # (an object with no size has none to count by; what its size raises is its own)
+      each = recv.respond_to?(:size) ? recv.size : nil
+      if each.nil? || each == 0
+        each
+      elsif nil.equal?(n)
+        Float::INFINITY
+      else
+        rounds = __enum_count_int(n)
+        rounds > 0 ? each * rounds : 0
+      end
+    end
+    if nil.equal?(n)
+      __enum_as_call(Enumerator.new(size) { |y| recv.cycle { |x| y.yield(x) } }, recv, :cycle)
+    else
+      __enum_as_call(Enumerator.new(size) { |y| recv.cycle(n) { |x| y.yield(x) } }, recv, :cycle, n)
     end
   end
 

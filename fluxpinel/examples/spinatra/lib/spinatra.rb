@@ -192,16 +192,11 @@ module Spinatra
       throw :halt, nil
     end
 
-    # ends the block with what the app has set, or with the arguments:
-    # a status, a body, or the two
-    def halt(first = nil, second = nil)
-      if first.is_a?(Integer)
-        @status = first
-        @body = second.to_s unless second.nil?
-      elsif !first.nil?
-        @body = first.to_s
-      end
-      throw :halt, nil
+    # Ends the block. The arguments are the answer, as the value of a
+    # block is. With no argument, the answer is what the app has set.
+    def halt(*answer)
+      throw :halt, nil if answer.empty?
+      throw :halt, answer.size == 1 ? answer.first : answer
     end
 
     # leaves the route, and the next one that matches takes the request
@@ -240,10 +235,30 @@ module Spinatra
       false
     end
 
-    # runs the block with halt; a String that it answers is the body
+    # runs the block with halt, and takes the value that it answers
     def invoke
-      text = catch(:halt) { yield }
-      @body = text.to_s unless text.nil?
+      take(catch(:halt) { yield })
+    end
+
+    # The value of a block. A String is the body, and an Integer is the
+    # status. An Array is the status, then the headers (not mandatory),
+    # then the body. An Array with no status is the body.
+    def take(value)
+      if value.is_a?(Integer)
+        @status = value
+      elsif value.is_a?(Array) && value.first.is_a?(Integer)
+        @status = value.first
+        headers(value[1]) if value.size == 3
+        take_body(value.last) if value.size > 1
+      else
+        take_body(value)
+      end
+    end
+
+    # the parts of an Array are the body; nil keeps the body
+    def take_body(value)
+      return if value.nil?
+      @body = value.is_a?(Array) ? value.join : value.to_s
     end
 
     # invoke, with the handlers of not_found and error

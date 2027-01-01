@@ -602,7 +602,10 @@ static int sp_slab_run(sp_slab_worker *wk, int cls, int payload) {
       unsigned e = sp_slab_epoch & 1;
       if (!sf_load_rlx(&ch->has_young[e])) sf_store(&ch->has_young[e], 1);
     }
-    unsigned i = (unsigned)SP_CTZ64(run), n = (unsigned)SP_POPCOUNT64(run);
+    /* (the bits are consecutive: the carry from the lowest one lands past the last, or falls off the word. No popcount,
+       which is a library call on a plain x86-64) */
+    uint64_t past = run + (run & -run);
+    unsigned i = (unsigned)SP_CTZ64(run), n = (past ? (unsigned)SP_CTZ64(past) : 64) - i;
     wk->rnext[payload][cls] = wk->wbase[cls] + (size_t)i * csize;
     wk->rend[payload][cls] = wk->rnext[payload][cls] + (size_t)n * csize;
     wk->rbase[payload][cls] = wk->wbase[cls];
@@ -923,6 +926,22 @@ static int sp_slab_own_class(size_t need) {
    ends the program, or answers NULL when the caller can collect and try
    again (may_fail). */
 static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, int may_fail) {
+#ifndef SP_NO_SLAB
+  /* the next run of the cached word, if the word has one: as short a way as
+     there is, since each block of a chunk whose free slots stand one by one
+     takes it. The stack is asked about where a word is used up. */
+  if (SP_SLAB_LIVE && need <= SP_SLAB_MAX) {
+    int cls = SP_SLAB_CLS(need);
+    sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
+    if (wk->wmask[cls] && sp_slab_run(wk, cls, payload)) {
+      char *p = wk->rnext[payload][cls];
+      wk->rnext[payload][cls] = p + sp_slab_csize[cls];
+      if (sp_slab_verify_on) sp_slab_note(p, 40 + (int)(sp_slab_epoch & 1) + (payload ? 2 : 0));
+      if (zero) memset(p, 0, need);
+      return p;
+    }
+  }
+#endif
   SP_SLAB_STACK_CHECK();
 #ifndef SP_NO_SLAB
   if (SP_EXPECT(sp_slab_on < 0, 0)) sp_slab_init();
@@ -933,12 +952,7 @@ static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, 
     sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
     sp_slab_chunk *ch = wk->cur[cls];
     void *p = NULL;
-    /* the next run of the cached word, if the word is of this kind */
-    if (sp_slab_run(wk, cls, payload)) {
-      p = wk->rnext[payload][cls]; wk->rnext[payload][cls] = (char *)p + csize;
-      if (sp_slab_verify_on) sp_slab_note(p, 40 + (int)(sp_slab_epoch & 1) + (payload ? 2 : 0));
-    }
-    if (!p && ch) p = sp_slab_take(wk, cls, ch, csize, payload);
+    if (ch) p = sp_slab_take(wk, cls, ch, csize, payload);
 #ifdef SP_SLAB_SHARED_MIN
     /* its shared class is full: on to the class of its own size */
     if (!p && ch && !SP_ATOMIC_LOAD(&wk->avail[cls], __ATOMIC_ACQUIRE) && sp_slab_own_class(need) != cls)
@@ -1057,6 +1071,35 @@ void *sp_slab_alloc_obj(size_t need, void (*fin)(void *), void (*scn)(void *)) {
    a switch turns on once, at start-up or in the first SPINEL_GC_VERIFY cycle. */
 int sp_gc_alloc_fast_ok = 0;
 static void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (*scn)(void *));
+/* Where a lean front finds its run used up: the next run of the cached word,
+   and the object in its first slot. The front has seen that nothing wants a
+   look at the allocation and that no collection is due, so a chunk whose
+   survivors leave its free slots one by one costs a cut for each of them, and
+   not the whole full form. A tail call, as the full form's is, so the front
+   keeps no frame for it. */
+static SP_NOINLINE void *sp_gc_alloc_next_run(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
+#ifndef SP_NO_SLAB
+  size_t need = sizeof(sp_gc_hdr) + sz;
+  int cls = SP_SLAB_CLS(need);
+  sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
+  if (wk->wmask[cls] && sp_slab_run(wk, cls, 0)) {
+    unsigned csize = sp_slab_csize[cls];
+    char *p = wk->rnext[0][cls];
+    wk->rnext[0][cls] = p + csize;
+    if (fin) {
+      unsigned i = (unsigned)(((uint64_t)(size_t)(p - wk->rbase[0][cls]) * sp_slab_recip[cls]) >> 32);
+      bm_or(wk->rfin[0][cls], (uint64_t)1 << i);
+    }
+    sp_slab_zero_small(p, csize);
+    sp_gc_hdr *h = (sp_gc_hdr *)p;
+    h->finalize = fin; h->scan = scn; h->size = need;
+    sp_slab_wk_count_alloc(wk);
+    sp_gc_bytes_add(need);
+    return p + sizeof(sp_gc_hdr);
+  }
+#endif
+  return sp_gc_alloc_full(sz, fin, scn);
+}
 void *sp_gc_alloc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
   size_t need = sizeof(sp_gc_hdr) + sz;
 #ifdef SP_NO_SLAB
@@ -1067,7 +1110,7 @@ void *sp_gc_alloc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
   int cls = SP_SLAB_CLS(need);
   sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
   char *p = wk->rnext[0][cls];
-  if (SP_EXPECT(p == wk->rend[0][cls], 0)) return sp_gc_alloc_full(sz, fin, scn);
+  if (SP_EXPECT(p == wk->rend[0][cls], 0)) return sp_gc_alloc_next_run(sz, fin, scn);
   unsigned csize = sp_slab_csize[cls];
   wk->rnext[0][cls] = p + csize;
   if (fin) {
@@ -1097,7 +1140,7 @@ void *sp_gc_alloc_born(size_t sz) {
   int cls = SP_SLAB_CLS(need);
   sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
   char *p = wk->rnext[0][cls];
-  if (SP_EXPECT(p == wk->rend[0][cls], 0)) return sp_gc_alloc_full(sz, NULL, NULL);
+  if (SP_EXPECT(p == wk->rend[0][cls], 0)) return sp_gc_alloc_next_run(sz, NULL, NULL);
   wk->rnext[0][cls] = p + sp_slab_csize[cls];
   memset(p, 0, sizeof(sp_gc_hdr));
   ((sp_gc_hdr *)p)->size = need;
@@ -1120,7 +1163,7 @@ static SP_INLINE void *sp_gc_alloc_lean(size_t need, void (*scn)(void *), unsign
   if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold), 0)) return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);
   sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
   char *p = wk->rnext[0][cls];
-  if (SP_EXPECT(p == wk->rend[0][cls], 0)) return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);
+  if (SP_EXPECT(p == wk->rend[0][cls], 0)) return sp_gc_alloc_next_run(need - sizeof(sp_gc_hdr), NULL, scn);
   wk->rnext[0][cls] = p + csize;
   sp_slab_zero_small(p, csize);
   sp_gc_hdr *h = (sp_gc_hdr *)p;

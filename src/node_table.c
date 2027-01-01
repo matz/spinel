@@ -3782,31 +3782,104 @@ int nt_param_binds(const NodeTable *nt, int id, const char *name) {
   return nt_walk_preorder(nt, id, nt_param_binds_cb, (void *)name);
 }
 
+/* Keep short paths on the stack. The caller either supplies a bounded
+   buffer or asks for the complete, owned spelling via allocated. */
+static int nt_render_const_path(const NodeTable *nt, int id, char *out, size_t cap,
+                                unsigned flags, int *rooted, char **allocated) {
+  if (rooted) *rooted = 0;
+  if (!allocated) {
+    if (!out || !cap) return 0;
+    out[0] = '\0';
+  }
+  const char *local[32], **parts = local;
+  int room = (int)(sizeof local / sizeof *local), n = 0, cur = id, is_root = 0;
+  while (cur >= 0) {
+    if (n >= nt->count) goto fail;   /* cyclic parent links */
+    NodeKind k = nt_kind(nt, cur);
+    if (cur == id) {
+      if ((flags & NT_CP_WRITE) && k == NK_ConstantWriteNode) k = NK_ConstantReadNode;
+      else if ((flags & NT_CP_TARGET) && k == NK_ConstantPathTargetNode) k = NK_ConstantPathNode;
+    }
+    const char *nm = nt_str(nt, cur, "name");
+    if ((flags & NT_CP_WRITTEN_NAME) && nm) {
+      const char *wn = nt_str(nt, cur, "written_name");
+      if (wn) nm = wn;
+    }
+    if (!nm || !*nm || (k != NK_ConstantPathNode && k != NK_ConstantReadNode)) {
+      if (flags & NT_CP_PARTIAL) break;
+      goto fail;
+    }
+    if (n == room) {
+      int spill = parts == local;
+      parts = sp_vec_grow(spill ? NULL : parts, &room, n + 1, 0, sizeof *parts);
+      if (spill) memcpy(parts, local, sizeof local);
+    }
+    parts[n++] = nm;
+    if (k == NK_ConstantReadNode) break;
+    cur = nt_ref(nt, cur, "parent");
+    if (cur < 0) { is_root = 1; break; }
+  }
+  if (!n) goto fail;
+  if (flags & NT_CP_STRIP_ROOT_OBJECT) {
+    while (is_root && n > 1 && sp_streq(parts[n - 1], "Object")) n--;
+  }
+  else if (flags & NT_CP_STRIP_OBJECT) {
+    if (n > 1 && sp_streq(parts[n - 1], "Object")) n--;
+  }
+  size_t off = (flags & NT_CP_PREFIX_ROOT) && is_root ? 2 : 0;
+  if (allocated) {
+    cap = off + 1;
+    for (int i = 0; i < n; i++) {
+      size_t len = strlen(parts[i]), sep = i ? 2 : 0;
+      if (cap > SIZE_MAX - sep || len > SIZE_MAX - cap - sep) nt_oom();
+      cap += sep + len;
+    }
+    out = sp_xmalloc(cap);
+  }
+  if (off >= cap) goto fail;
+  if (off) out[0] = out[1] = ':';
+  for (int i = n - 1; i >= 0; i--) {
+    size_t sl = strlen(parts[i]);
+    size_t sep = i == n - 1 ? 0 : 2;
+    if (sep >= cap - off || sl >= cap - off - sep) {
+      if (flags & NT_CP_PARTIAL) {
+        int w = snprintf(out + off, cap - off, "%s%s", sep ? "::" : "", parts[i]);
+        if (w >= 0) off = cap - 1;
+        break;
+      }
+      goto fail;
+    }
+    if (sep) { out[off++] = ':'; out[off++] = ':'; }
+    memcpy(out + off, parts[i], sl);
+    off += sl;
+  }
+  out[off] = '\0';
+  if (rooted) *rooted = is_root;
+  if (allocated) *allocated = out;
+  if (parts != local) free(parts);
+  return 1;
+fail:
+  if (parts != local) free(parts);
+  if (allocated) free(out);
+  else out[0] = '\0';
+  return 0;
+}
+
+int nt_const_path_text(const NodeTable *nt, int id, char *out, size_t cap,
+                       unsigned flags, int *rooted) {
+  return nt_render_const_path(nt, id, out, cap, flags, rooted, NULL);
+}
+
+char *nt_const_path_dup(const NodeTable *nt, int id, unsigned flags, int *rooted) {
+  char *out = NULL;
+  nt_render_const_path(nt, id, NULL, 0, flags, rooted, &out);
+  return out;
+}
+
 /* Reconstruct the written constant path of a ConstantPathNode / ConstantReadNode
    into `out`, dropping a leading `Object::` (Object's constants are top-level,
    #3976). Stops at any non-constant prefix (`BLOCK::CODE`). */
 void const_path_written(const NodeTable *nt, int id, char *out, size_t cap) {
-  const char *parts[16];
-  int n = 0, cur = id;
-  while (cur >= 0 && n < 16) {
-    const char *t = nt_type(nt, cur);
-    NodeKind k = nt_kind(nt, cur);
-    const char *nm = t ? nt_str(nt, cur, "name") : NULL;
-    /* a leaf renamed to the builtin class it aliases is shown as written */
-    if (nm && nt_str(nt, cur, "written_name")) nm = nt_str(nt, cur, "written_name");
-    if (!nm || !*nm) break;
-    if (k == NK_ConstantPathNode) { parts[n++] = nm; cur = nt_ref(nt, cur, "parent"); }
-    else if (k == NK_ConstantReadNode) { parts[n++] = nm; break; }
-    else break;
-  }
-  if (n > 1 && sp_streq(parts[n - 1], "Object")) n--;
-  size_t off = 0;
-  out[0] = 0;
-  for (int i = n - 1; i >= 0; i--) {
-    int w = snprintf(out + off, off < cap ? cap - off : 0, "%s%s",
-                     i == n - 1 ? "" : "::", parts[i]);
-    if (w < 0) break;
-    off += (size_t)w;
-    if (off >= cap) { out[cap - 1] = 0; break; }
-  }
+  (void)nt_const_path_text(nt, id, out, cap,
+                           NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT | NT_CP_PARTIAL, NULL);
 }

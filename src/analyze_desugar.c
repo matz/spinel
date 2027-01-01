@@ -8275,6 +8275,11 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int named = rvk0 == NK_ConstantReadNode && rk1 != CG_NONE;
     int flagged = argc == 2 && (rtconst_calls(c) || named) &&
                   (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
+    /* (not a builtin's self: the arms would be dropped and the call answer false, emit_cls_value_const_defined) */
+    int self_k = rvk0 != NK_SelfNode ? -1 : rk1 >= 0 ? rk1 : class_body_self_ci(c, recv);
+    int self_flag = sp_streq(nm, "const_defined?") && self_k >= 0 && self_k < c->nclasses &&
+                    !c->classes[self_k].is_builtin_const && argc == 2 &&
+                    (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
     if (sp_streq(nm, "const_defined?") && argc != 1 && !sock) {
       if (cbt && own_only && !rtconst_calls(c)) {
         if (nt_pass_flag(nt, id, NT_PF_DYN_CBT)) continue;
@@ -8285,9 +8290,9 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
           continue;
         }
       }
-      /* The own-only arm on a class value takes a literal Symbol and false
-         (emit_cls_value_const_defined). Each candidate supplies the Symbol. */
-      if (!flagged && !(rvk0 == NK_LocalVariableReadNode && fk == NK_FalseNode)) continue;
+      /* The own-only arm on a class value takes a literal Symbol and false, and
+         one on self any flag (emit_cls_value_const_defined). Each candidate supplies the Symbol. */
+      if (!flagged && !self_flag && !(rvk0 == NK_LocalVariableReadNode && fk == NK_FalseNode)) continue;
     }
     if (nrest > 8) continue;
     CgShared *got = shareable ? cg_share_find(&sh, &key) : NULL;
@@ -8432,8 +8437,10 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         arms[narm++] = rd;
         continue;
       }
-      int nb = bstart && k < nbase ? bstart[k + 1] - bstart[k] : 0;
-      int own = !bstart || k >= nbase || atrk[k];
+      /* (with an inherit flag on self, one arm on self: the class that holds the constant would find its own, where
+         self may be a class below it) */
+      int nb = bstart && k < nbase && !self_flag ? bstart[k + 1] - bstart[k] : 0;
+      int own = !bstart || k >= nbase || self_flag || atrk[k];
       int rkc = nb > 0 ? const_get_recv_class(c, id, recv) : -1;
       int q = 0, fail = 0;
       for (; q < nb + own && !fail; q++) {
@@ -9698,7 +9705,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (!m || src < 0) continue;
     TyKind st = infer_type(c, src);
     int pair = ty_is_hash(st) &&
-               (sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
+               (is_map_alias(m) || sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
                 sp_streq(m, "find_all") || sp_streq(m, "filter_map") || sp_streq(m, "each") ||
                 sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index"));
     /* (a boxed receiver too: a Hash at run time, since no method of the
@@ -41503,7 +41510,7 @@ static int cdef_section_of(const NodeTable *nt, const CondDef *x) {
   }
   return sect;
 }
-static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
+static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n, int first_copy) {
   struct CondGroups *cg = sp_xmalloc(sizeof *cg);
   *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
   cg->g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));   /* (the groups partition the defs of v: each takes its next ng slots) */
@@ -41541,6 +41548,15 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
        NoMethodError. One whose condition is inside the class body keeps the dispatcher) */
     if (!r->left && r->ng == 1 && !g0->cm && sp_streq(r->base, "to_ary") && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
     if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base, r->bad)) r->left = 2;
+    /* A single dispatcher visibility cannot describe an outside call
+       when the alias was skipped. It may see a public inherited method,
+       a builtin or no method at all. Let version lookup check the active arm. */
+    if (!r->left && !g0->cm) {
+      for (int k = 0; k < r->ng; k++) {
+        const CondDef *arm = &cg->g[r->off + k];
+        if (arm->def >= first_copy && *arm->vis) { r->left = 4; break; }
+      }
+    }
     /* (not one whose superclass answers the name, which the dispatcher's super runs where the def did not: a
        question about it is true either way, cdef_parent_answers) */
     if (!r->left && r->ng == 1 && !g0->cm && !cdef_def_in_builtin_class(c, g0) && cdef_reader_asks(nt, &rd, r->base) &&
@@ -41632,8 +41648,7 @@ static int cdef_unwalked_begin_changes(const NodeTable *nt, int b) {
   if (nt_ref(nt, b, "rescue_clause") >= 0 && cdef_aliases_plain(nt)) return cdef_changes_methods(nt, nt_ref(nt, b, "ensure_clause"));
   return cdef_changes_methods(nt, b);
 }
-static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, const CondDef *v, int i, const char *on) {
-  (void)c;
+static int cdef_cond_alias_super_source(const NodeTable *nt, const CondDef *v, int i, const char *on) {
   int cls = v[i].cls;
   if (cls < 0 || nt_kind(nt, cls) != NK_ClassNode || !v[i].path || strchr(v[i].path + 1, '/')) return -1;
   int sup = nt_ref(nt, cls, "superclass");
@@ -41645,12 +41660,12 @@ static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, con
   for (int j = 0; j < i; j++) {
     if (v[j].cm || strcmp(v[j].path, sp)) continue;
     int jd = v[j].def, ja = v[j].al, jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
-    if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond ? -2 : (d == -2 ? -2 : jd);
+    if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond ? -2 : (d == -2 ? -2 : j);
     else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
     else if (cdef_unwalked_begin_changes(nt, v[j].lf)) d = -2;
     if (d == -2) return -2;
   }
-  return d >= 0 && !cdef_reads_assigned_const(nt, d) ? d : (d >= 0 ? -2 : -1);
+  return d >= 0 && !cdef_reads_assigned_const(nt, v[d].def) ? d : (d >= 0 ? -2 : -1);
 }
 /* A plain alias immediately after its source can be the first arm of
    a later conditional redefinition. Include that snapshot in the group
@@ -41688,7 +41703,227 @@ static int cdef_alias_before_cond(Compiler *c, const NodeTable *nt, const CondDe
   }
   return 1;
 }
+/* A literal name list, including splatted literals. A dynamic
+   name stops the search rather than exposing an earlier edit. */
+static int cdef_alias_vis_names(const NodeTable *nt, const int *av, int an, const char *name, int vis) {
+  for (int i = 0; i < an; i++) {
+    int arg = nt_paren_single(nt, av[i]);
+    /* A def expression returns its name, including a singleton def
+       passed to an instance visibility word. */
+    if (nt_kind(nt, arg) == NK_DefNode) {
+      if (sp_streq(nt_str(nt, arg, "name"), name)) return vis;
+      continue;
+    }
+    if (nt_kind(nt, arg) == NK_SplatNode) {
+      arg = nt_paren_single(nt, nt_ref(nt, arg, "expression"));
+      if (nt_kind(nt, arg) == NK_NilNode) continue;
+    }
+    if (nt_kind(nt, arg) == NK_ArrayNode) {
+      int n = 0;
+      const int *items = nt_arr(nt, arg, "elements", &n);
+      int found = cdef_alias_vis_names(nt, items, n, name, vis);
+      if (found) return found;
+      continue;
+    }
+    const char *word = vis_arg_name(nt, arg);
+    if (!word) return -1;
+    if (sp_streq(word, name)) return vis;
+  }
+  return 0;
+}
+static int cdef_plain_begin(const NodeTable *nt, int node) {
+  return nt_kind(nt, node) == NK_BeginNode && nt_ref(nt, node, "rescue_clause") < 0 &&
+         nt_ref(nt, node, "ensure_clause") < 0;
+}
+/* An accessor can replace one half of a pair. A removal takes
+   the exact method name. Stop on unknown names and splats. */
+static int cdef_alias_rebind(Compiler *c, int node, const char *name) {
+  const NodeTable *nt = c->nt;
+  if (nt_self_singleton_class(nt, nt_ref(nt, node, "receiver"))) return 0;
+  const char *cn = nt_str(nt, node, "name");
+  int an = 0;
+  const int *av = nt_call_args(nt, node, &an);
+  if (is_attr_name(cn)) {
+    const char *base = setter_base(name);
+    /* The splats in a supported attr call can only supply names.
+       Empty ones can stand before or after its literal writer flag. */
+    int attr = sp_streq(cn, "attr");
+    if (base && !is_attr_writer_family(cn)) {
+      if (!attr) return 0;
+      int writer = 0;
+      for (int i = 0; i < an; i++) writer |= nt_kind(nt, av[i]) == NK_TrueNode;
+      if (!writer) return 0;
+    }
+    if (!base && !is_attr_decl_reader(cn)) return 0;
+    if (base) name = base;
+    for (int i = 0; i < an; i++) {
+      if (attr && (nt_kind(nt, av[i]) == NK_TrueNode || nt_kind(nt, av[i]) == NK_FalseNode)) continue;
+      if (nt_kind(nt, av[i]) == NK_SplatNode ? attr_splat_may_name(c, node, av[i], name)
+                                            : cdef_alias_vis_names(nt, av + i, 1, name, -1)) return 1;
+    }
+    return 0;
+  } else if (is_define_method_name(cn) || is_alias_method_name(cn)) {
+    if (an > 1) an = 1;
+  } else if (!is_method_removal_name(cn)) {
+    return 0;
+  }
+  return cdef_alias_vis_names(nt, av, an, name, -1) != 0;
+}
+static char **inh_header_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper, char **possible);
+typedef struct { Compiler *c; char **owner, **possible; int nodes, taken; } CdefAliasVis;
+static int cdef_alias_edit(CdefAliasVis *vis, int node, const char *name, const CondDef *src);
+/* Another namespace can contain a reopening of the source class.
+   Look through it for such bodies, ignoring its own visibility words. */
+static int cdef_alias_reopened(CdefAliasVis *vis, int node, const char *name, const CondDef *src) {
+  NodeTable *nt = (NodeTable *)vis->c->nt;
+  if (nt_kind(nt, node) == NK_DefNode) return 0;
+  if (nt_is_class_or_mod_kind(nt_kind(nt, node))) {
+    /* The headers still have their written names. Resolve their owners
+       once across the pass, so C::Other::C and ::C stay distinct. */
+    if (!vis->owner) {
+      vis->nodes = nt->count;
+      vis->possible = sp_xcalloc((size_t)vis->nodes, sizeof(char *));
+      vis->owner = inh_header_names(nt, nt_parents(nt), vis->nodes, NULL, vis->possible);
+    }
+    if (node >= vis->nodes || src->cls >= vis->nodes) return 1;
+    const char *owner = vis->owner[src->cls];
+    if (!owner || !vis->owner[node] || sp_streq(owner, vis->owner[node]))
+      return cdef_alias_edit(vis, class_def_body(nt, node), name, src) != 0;
+    /* A visibility word in a possible reopening can refer to the
+       original method. After a local definition it names that method
+       instead. Look for the first edit in execution order. */
+    if (vis->possible[node] && sp_streq(owner, vis->possible[node])) {
+      int n = 0;
+      const int *body = nt_arr(nt, class_def_body(nt, node), "body", &n);
+      for (int i = 0; i < n; i++) {
+        int edit = cdef_alias_edit(vis, body[i], name, src);
+        if (edit > 0) return 1;
+        if (edit < 0) break;
+      }
+    }
+  }
+  int child;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
+    if (cdef_alias_reopened(vis, child, name, src)) return 1;
+  return 0;
+}
+/* A visibility edit under another condition need not run, even if a
+   later alias does. Only honor literal edits on the path to the alias. */
+static int cdef_alias_edit(CdefAliasVis *vis, int node, const char *name, const CondDef *src) {
+  Compiler *c = vis->c;
+  const NodeTable *nt = c->nt;
+  int parens = nt_kind(nt, node) == NK_ParenthesesNode;
+  if (parens || cdef_plain_begin(nt, node)) {
+    int n = 0;
+    int st = parens ? nt_ref(nt, node, "body") : nt_ref(nt, node, "statements");
+    const int *b = nt_arr(nt, st, "body", &n);
+    while (n) {
+      int edit = cdef_alias_edit(vis, b[--n], name, src);
+      if (edit) return edit;
+    }
+    return 0;
+  }
+  /* The enclosing begin may be src->top. Only stop after looking
+     through it for edits following the source definition. */
+  int def = nt_kind(nt, node) == NK_DefNode ? node : cdef_vis_def(nt, node);
+  if (node == src->al || node == src->top ||
+      (def >= 0 && nt_ref(nt, def, "receiver") < 0 && sp_streq(nt_str(nt, def, "name"), name))) return -1;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    /* A send may itself be overridden. Leave indirect words and
+       module_function copies to the normal class-body handling. */
+    if (is_send_family(nt_str(nt, node, "name")) || nt_send_blind(nt, node)) {
+      const char *sent = call_sent_name(nt, node, NULL);
+      if (!sent || visibility_of_name(sent) || is_send_family(sent) ||
+          is_attr_name(sent) || is_class_body_word_name(sent)) return -1;
+    }
+    int v = visibility_of_name(vis_word_call(nt, node, NULL));
+    if (v) {
+      /* A builtin visibility word ignores a literal block. An explicit
+         &expression can change the class before the word runs. */
+      int block = nt_ref(nt, node, "block");
+      if (v == BVIS_MODULE_FUNCTION || (block >= 0 && nt_kind(nt, block) != NK_BlockNode)) return -1;
+      int an = 0;
+      const int *av = nt_call_args(nt, node, &an);
+      return cdef_alias_vis_names(nt, av, an, name, v);
+    }
+    if (cdef_alias_rebind(c, node, name)) return -1;
+    /* A helper on the class can change visibility, including one
+       inherited or supplied by extend. Its arguments alone cannot
+       establish the visibility after the call. */
+    int recv = nt_paren_single(nt, nt_ref(nt, node, "receiver"));
+    const char *called = call_sent_name(nt, node, NULL);
+    if (called && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+        !an_prog_never_gives(called, 0) && prog_defines_method_named(nt, called)) return -1;
+  }
+  /* A nested reopening runs now. Its edits invalidate an earlier
+     word in the outer body, but do not belong to its statement list. */
+  if (nt_is_module_body_kind(nt_kind(nt, node))) return cdef_alias_reopened(vis, node, name, src) ? -1 : 0;
+  if (nt_kind(nt, node) == NK_DefNode) return 0;
+  /* A preceding if/unless always evaluates its predicate. Keep an
+     edit there only when neither branch can change it again. */
+  int pred = nt_is_cond_kind(nt_kind(nt, node)) ? nt_ref(nt, node, "predicate") : -1;
+  int child;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
+    if (child != pred && cdef_alias_edit(vis, child, name, src)) return -1;
+  return pred >= 0 ? cdef_alias_edit(vis, pred, name, src) : 0;
+}
+static int vwa_taken(const NodeTable *nt, const char *w, int *taken);
+/* Search backwards, stopping at the actual source definition. An
+   intervening conditional edit keeps the original visibility wrapper. */
+static const char *cdef_alias_copy_vis(CdefAliasVis *vis, const CondDef *src, const CondDef *v, int n, int i,
+                                       const char *name, const char *dest) {
+  NodeTable *nt = (NodeTable *)vis->c->nt;
+  const CondDef *a = &v[i];
+  if (a->cls < 0 || a->cls != src->cls || a->cm) return src->vis;
+  const int *parents = nt_parents(nt);
+  /* A plain begin may survive normalization around the source.
+     Its edits are in order with the surrounding statement list. */
+  int outer = src->st;
+  while (outer >= 0 && cdef_plain_begin(nt, parents[outer])) {
+    int b = parents[outer];
+    if (nt_kind(nt, parents[b]) != NK_StatementsNode) break;
+    outer = parents[b];
+  }
+  int at = parents[a->al];
+  for (; at >= 0 && at != outer; at = parents[at]) {
+    /* Only plain statement lists and if/unless branches have a single
+       path here. A loop can carry an edit from a previous iteration. */
+    NodeKind k = nt_kind(nt, at);
+    if (k != NK_StatementsNode && k != NK_ElseNode && !cdef_plain_begin(nt, at) &&
+        k != NK_ParenthesesNode && !nt_is_cond_kind(k)) return src->vis;
+  }
+  if (at != outer) return src->vis;
+  /* A later alias can snapshot this arm. Earlier snapshots cannot
+     observe it and must not suppress a new visibility edit. */
+  for (int j = i + 1; j < n; j++) {
+    if (v[j].al < 0 || v[j].cm != a->cm || strcmp(v[j].path, a->path)) continue;
+    int nw, od = cdef_alias(nt, v[j].al, &nw);
+    if (od >= 0 && sp_streq(cdef_lit(nt, od), dest) &&
+        !engine_exclusive_arms(nt, a->al, v[j].al)) return src->vis;
+  }
+  int edit = 0;
+  for (int child = a->al; child >= 0 && !edit; child = parents[child]) {
+    int st = parents[child];
+    /* The guard runs after the preceding statements. A conditional
+       edit inside it, such as a short-circuited one, stops the scan. */
+    if (nt_is_cond_kind(nt_kind(nt, st))) {
+      edit = cdef_alias_edit(vis, nt_ref(nt, st, "predicate"), name, src);
+    } else if (nt_kind(nt, st) == NK_StatementsNode) {
+      int count = 0;
+      const int *b = nt_arr(nt, st, "body", &count);
+      while (count && b[count - 1] != child) count--;
+      for (int k = count - 2; k >= 0 && !edit; k--) edit = cdef_alias_edit(vis, b[k], name, src);
+    }
+    if (st == outer) break;
+  }
+  if (edit <= 0) return src->vis;
+  const char *word = edit == BVIS_PRIVATE ? "private" : edit == BVIS_PROTECTED ? "protected" : "public";
+  /* As in visibility argument lowering, require the builtin word.
+     A wrapper for a user-defined word could call it a second time. */
+  return vwa_taken(nt, word, &vis->taken) ? src->vis : word;
+}
 static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n, int grouped) {
+  CdefAliasVis scan = { .c = c, .taken = -1 };
   int made = 0, own_am = -1;
   for (int i = 0; i < n; i++) {
     int a = v[i].al;
@@ -41722,7 +41957,10 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     }
     /* (none of the class's own: the superclass's, for a top-level class whose superclass is a top-level class of the
        program the bodies before it define m in under no condition) */
-    if (d == -1 && !v[i].cm && !sgc) d = cdef_cond_alias_super_def(c, nt, v, i, on);
+    if (d == -1 && !v[i].cm && !sgc) {
+      dj = cdef_cond_alias_super_source(nt, v, i, on);
+      if (dj >= 0) d = v[dj].def;
+    }
     if (d < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_needs_original_def(c, d) ||
         cdef_body_sets_visibility(nt, v[i].tst))
       continue;
@@ -41730,13 +41968,11 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     int at = -1;
     for (int k = 0; k < bn && at < 0; k++) if (b[k] == a) at = k;
     if (at < 0 || (grouped && (at == 0 || b[at - 1] != d))) continue;
-    /* (a source with a visibility word of its own, `private def m`, is copied with that word: the alias keeps
-       its source's visibility) */
-    int vc = -1;
-    NT_FOREACH_KIND(nt, NK_CallNode, q) if (cdef_vis_def(nt, q) == d) { vc = q; break; }
-    int top = nt_clone_subtree(nt, vc >= 0 ? vc : d), cp = vc >= 0 ? cdef_vis_def(nt, top) : top;
+    const char *vis = cdef_alias_copy_vis(&scan, &v[dj], v, n, i, on, nn);
+    int cp = nt_clone_subtree(nt, d);
     if (cp < 0) continue;
     nt_node_set_str(nt, cp, "name", nn);
+    int top = vis && *vis ? fwd_new_call(nt, -1, vis, cp) : cp;
     /* (`def self.m` copied into a `class << R` body is a def of the body's own) */
     if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
     nt_copy_loc(nt, cp, a);
@@ -41754,6 +41990,8 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     nt_node_reset_keep_loc(nt, a, "NilNode");
     made = 1;
   }
+  for (int j = 0; j < scan.nodes; j++) { free(scan.owner[j]); free(scan.possible[j]); }
+  free(scan.owner); free(scan.possible);
   return made;
 }
 /* An alias of a name that an attr_* call or a def under a case, a loop, a rescue, an `&&` or a ternary's parentheses
@@ -41959,6 +42197,7 @@ void analyze_cond_def_groups(Compiler *c) {
   int n = 0;
   if (cdef_alias_sources(c)) comp_grow_node_arrays(c);
   cdef_collect(c, nt, 0, 0, &v, &n);
+  int first_copy = nt->count;
   if (cdef_cond_alias_copies(c, nt, v, n, 0)) comp_grow_node_arrays(c);
   cdef_free_vec(v, n);
   cdef_collect(c, nt, 1, 0, &v, &n);
@@ -41967,7 +42206,7 @@ void analyze_cond_def_groups(Compiler *c) {
   if (cdef_cond_alias_copies(c, nt, v, n, 1)) comp_grow_node_arrays(c);
   cdef_refuse_no_use(c, nt, v, n);
   cdef_note_conv_hooks(c, nt, v, n);
-  cdef_form_groups(c, nt, v, n);
+  cdef_form_groups(c, nt, v, n, first_copy);
 }
 /* The includes of module mod (`include M`, M the module's name or a path ending in it; `K.include(M)` raises), and so its
    prepends and extends for the hook of theirs (feat: append_features, prepend_features, extend_object)
@@ -57024,6 +57263,69 @@ static int cn_other_class_stmt(const NodeTable *nt, int s, int w) {
   return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !cn_reads_written(nt, r, w) &&
          (k == NK_DefNode || cn_singleton_def_call(nt, s, r));
 }
+/* `self.class.new` below n, where self is a class or module (made: "Class" or "Module"): that builtin's `new`. Not in
+   a block, which may run on another self */
+static int scn_rewrite(Compiler *c, int n, const char *made) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  if (k == NK_NONE || k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode ||
+      nt_is_class_or_mod_kind(k)) return 0;
+  int changed = 0, r = k == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
+  if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS) && sp_streq(nt_str(nt, n, "name"), "new") &&
+      nt_ref(nt, r, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SelfNode &&
+      nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "block") < 0 && !nt_safe_nav(nt, r) && !nt_safe_nav(nt, n) &&
+      nt_ref(nt, n, "arguments") < 0 && nt_ref(nt, n, "block") < 0) {
+    int base = nt->count, cr = fwd_new_node_like(nt, r, "ConstantReadNode");
+    if (cr < 0) return 0;
+    nt_node_set_str(nt, cr, "name", made);
+    nt_node_set_ref(nt, n, "receiver", cr);
+    comp_stamp_scope_from(c, base, n);
+    return 1;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) changed |= scn_rewrite(c, _ch, made); }
+  return changed;
+}
+/* ...in each class method of a class's or module's body (sclass: of its `class << self`) */
+static int scn_in_body(Compiler *c, int def, const char *made, int sclass) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, def, "body"), n = 0, changed = 0;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    int s = nt_arr(nt, body, "body", &n)[i], x;
+    if (nt_kind(nt, s) == NK_SingletonClassNode && !sclass && (x = nt_ref(nt, s, "expression")) >= 0 &&
+        nt_kind(nt, x) == NK_SelfNode) changed |= scn_in_body(c, s, made, 1);
+    if (nt_kind(nt, s) != NK_DefNode) continue;
+    x = nt_ref(nt, s, "receiver");
+    if (sclass ? x < 0 : x >= 0 && nt_kind(nt, x) == NK_SelfNode) changed |= scn_rewrite(c, nt_ref(nt, s, "body"), made);
+  }
+  return changed;
+}
+/* Does the body of class or module node def hold a Class or a Module of the program's own? */
+static int scn_own_builtin(const NodeTable *nt, int def) {
+  int body = nt_ref(nt, def, "body"), n = 0;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *b = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    int x = nt_is_class_or_mod_kind(nt_kind(nt, b[i])) ? nt_ref(nt, b[i], "constant_path") : nt_kind(nt, b[i]) == NK_ConstantWriteNode ? b[i] : -1;
+    const char *nm = x >= 0 ? nt_str(nt, x, "name") : NULL;
+    if (nm && (sp_streq(nm, "Class") || sp_streq(nm, "Module"))) return 1;
+  }
+  return 0;
+}
+/* `def self.make = self.class.new`: self is a class, and its class is Class (a module's Module), whose `new` makes one.
+   Not where the program has a method `class`, or a class or module of it a constant of either name. */
+int desugar_class_side_self_class_new(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n0 = nt->count, changed = 0;
+  if (program_defines_name(nt, n0, "class")) return 0;
+  for (int id = 0; id < n0; id++)
+    if (nt_is_class_or_mod_kind(nt_kind(nt, id)) && scn_own_builtin(nt, id)) return 0;
+  for (int id = 0; id < n0; id++)
+    if (nt_is_class_or_mod_kind(nt_kind(nt, id)))
+      changed |= scn_in_body(c, id, nt_kind(nt, id) == NK_ClassNode ? "Class" : "Module", 0);
+  return changed;
+}
 /* `k = Class.new(Base)` and, right after it, what gives k methods: `def k.m`, `k.define_singleton_method(:m) { }`,
    `class << k`, an instance_eval or class_eval of such. They are statements of the class's own body, where the class
    is told from others at compile time and a variable's is not: moved to the end of the block. */
@@ -63079,6 +63381,38 @@ static void inh_add_name(ANameHash *h, const char *q) {
   }
 }
 
+/* A write under a branch or block can supply a constant to later
+   headers in that body, but not to a header outside it. A negative
+   region means the write is unconditional. */
+static int inh_alias_region(const NodeTable *nt, const int *parent, int id) {
+  for (int child = id, p = parent[id]; p >= 0; child = p, p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return -1;
+    if (k == NK_StatementsNode) continue;
+    if ((nt_is_class_or_mod_kind(k) || k == NK_ParenthesesNode) && child == nt_ref(nt, p, "body")) continue;
+    if (k == NK_ElseNode && child == nt_ref(nt, p, "statements")) continue;
+    if (nt_is_cond_kind(k)) {
+      int truth = nt_pred_const(nt, nt_ref(nt, p, "predicate"));
+      if (truth < 0) return child;
+      int take = k == NK_IfNode ? truth : !truth;
+      const char *other = k == NK_IfNode ? "subsequent" : "else_clause";
+      if (child == nt_ref(nt, p, take ? "statements" : other)) continue;
+    }
+    return child;
+  }
+  return id;
+}
+typedef struct { char *target; int region; } InhAlias;
+typedef struct { ANameHash known, alias, anc, inner; InhAlias *binding; int cap; } InhNames;
+
+static const char *inh_alias_at(const InhNames *r, const int *parent, int id, const char *name) {
+  for (int a = anh_find(&r->alias, name); a >= 0; a = r->alias.next[a]) {
+    const InhAlias *b = &r->binding[a];
+    if (b->region < 0 || nt_within(parent, id, b->region)) return b->target;
+  }
+  return NULL;
+}
+
 /* The name each class and module node defines, by node: the path its header
    writes (`A::Foo`, not just Foo), placed where its first segment resolves.
    As in CRuby, that segment is looked up in the scopes around the header,
@@ -63090,7 +63424,6 @@ static void inh_add_name(ANameHash *h, const char *q) {
    innermost scope. `*lexical` (when given) is set when the first segment is
    found in a scope around the header, not at the top level: there no
    ancestor can supply another one. */
-typedef struct { ANameHash known, alias, anc, inner; char **target; int ntarget; } InhNames;
 static void inh_resolve_path(InhNames *r, char **qn, const NodeTable *nt, const int *parent,
                              int id, int path, int ref, char *q, size_t cap, int *lexical) {
   char w[512], head[1024];
@@ -63110,13 +63443,13 @@ static void inh_resolve_path(InhNames *r, char **qn, const NodeTable *nt, const 
     for (int t = s; t >= 0 && !found; t = inh_scope_of(nt, parent, t)) {
       if (!qn[t]) continue;
       snprintf(head, sizeof head, "%s::%s", qn[t], first);
-      if (anh_has(&r->known, head)) found = qn[t];
+      if (anh_has(&r->known, head) || inh_alias_at(r, parent, id, head)) found = qn[t];
     }
     if (found) { in = found; if (lexical) *lexical = 1; }
-    else if (anh_has(&r->known, first)) in = "";
+    else if (anh_has(&r->known, first) || inh_alias_at(r, parent, id, first)) in = "";
     snprintf(head, sizeof head, "%s%s%s", in, *in ? "::" : "", first);
-    int a = anh_find(&r->alias, head);
-    if (a >= 0) { snprintf(q, cap, "%s%s", r->target[a], sep); return; }
+    const char *target = inh_alias_at(r, parent, id, head);
+    if (target) { snprintf(q, cap, "%s%s", target, sep); return; }
   }
   snprintf(q, cap, "%s%s%s", in, *in ? "::" : "", p);
 }
@@ -63177,13 +63510,12 @@ static void inh_inner_names(ANameHash *h, const NodeTable *nt, const int *parent
   }
 }
 char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper) {
-  char **qn = calloc((size_t)(n0 > 0 ? n0 : 1), sizeof(char *));
-  if (!qn) return NULL;
-  /* and, by class node, the class its superclass names, resolved the same
-     way from where the header stands */
-  char **qs = calloc((size_t)(n0 > 0 ? n0 : 1), sizeof(char *));
-  if (!qs) { free(qn); return NULL; }
-  *qsuper = qs;
+  return inh_header_names(nt, parent, n0, qsuper, NULL);
+}
+static char **inh_header_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper, char **possible) {
+  size_t n = (size_t)(n0 > 0 ? n0 : 1);
+  char **qn = sp_xcalloc(n, sizeof(char *));
+  if (qsuper) *qsuper = sp_xcalloc(n, sizeof(char *));
   InhNames r; memset(&r, 0, sizeof r);
   inh_inner_names(&r.inner, nt, parent, n0);
   for (int id = 0; id < n0; id++) {
@@ -63193,26 +63525,29 @@ char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char 
       int v = nt_ref(nt, id, "value");
       NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
       const char *nm = nt_str(nt, id, "name");
-      if (!nm || (!nt_is_const_ref_kind(vk))) continue;
+      if (!nm || !nt_is_const_ref_kind(vk)) continue;
       char target[1024];
       inh_resolve_path(&r, qn, nt, parent, id, v, 1, target, sizeof target, NULL);
       if (!anh_has(&r.known, target)) continue;   /* not a class or module */
       int s = inh_scope_of(nt, parent, id);
       snprintf(q, sizeof q, "%s%s%s", s >= 0 && qn[s] ? qn[s] : "", s >= 0 && qn[s] ? "::" : "", nm);
-      if (anh_has(&r.alias, q)) continue;
-      char **t = realloc(r.target, sizeof(char *) * (size_t)(r.ntarget + 1));
-      char *qd = sp_xstrdup(q), *td = sp_xstrdup(target);
-      if (!t || !qd || !td) { free(qd); free(td); if (t) r.target = t; break; }
-      r.target = t;
-      r.target[r.ntarget++] = td;
-      anh_add(&r.alias, qd);
-      inh_add_name(&r.known, q);
+      SP_VEC_ENSURE(r.binding, r.cap, r.alias.n + 1, 8);
+      r.binding[r.alias.n] = (InhAlias){ sp_xstrdup(target), inh_alias_region(nt, parent, id) };
+      anh_add(&r.alias, sp_xstrdup(q));
       continue;
     }
     if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
     int sc = class_def_super(nt, id);
-    if (sc >= 0) qs[id] = inh_resolve_super(&r, qn, nt, parent, id, sc);
+    if (qsuper && sc >= 0) (*qsuper)[id] = inh_resolve_super(&r, qn, nt, parent, id, sc);
     inh_resolve_path(&r, qn, nt, parent, id, class_def_path(nt, id), 0, q, sizeof q, NULL);
+    /* A header opens the constant in its own namespace. Follow an
+       alias there, without searching enclosing scopes for a bare name. */
+    const char *target = inh_alias_at(&r, parent, id, q);
+    if (possible) {
+      int a = anh_find(&r.alias, q);
+      if (a >= 0 && r.binding[a].target != target) possible[id] = sp_xstrdup(r.binding[a].target);
+    }
+    if (target) snprintf(q, sizeof q, "%s", target);
     qn[id] = sp_xstrdup(q);
     if (!qn[id]) break;
     inh_add_name(&r.known, q);
@@ -63223,10 +63558,12 @@ char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char 
     }
   }
   for (int k = 0; k < r.known.n; k++) free((char *)r.known.key[k]);
-  for (int k = 0; k < r.alias.n; k++) free((char *)r.alias.key[k]);
+  for (int k = 0; k < r.alias.n; k++) {
+    free((char *)r.alias.key[k]);
+    free(r.binding[k].target);
+  }
   for (int k = 0; k < r.anc.n; k++) free((char *)r.anc.key[k]);
-  for (int k = 0; k < r.ntarget; k++) free(r.target[k]);
-  free(r.target);
+  free(r.binding);
   anh_free(&r.known); anh_free(&r.alias); anh_free(&r.anc); anh_free(&r.inner);
   return qn;
 }
@@ -86982,6 +87319,7 @@ static int vwa_runtime_arg(const NodeTable *nt, int x) {
    or a constant (desugar_visibility_names), a call with a block of its own (`.select { }`) too */
 static int vwa_runtime_splat_arg(const NodeTable *nt, int x) {
   NodeKind k = nt_kind(nt, x);
+  if (k == NK_NilNode) return 0;   /* *nil supplies no names */
   if (k == NK_CallNode && nt_ref(nt, x, "block") >= 0) {
     const char *cn = nt_str(nt, x, "name");
     return cn && !(is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn) ||
@@ -88217,6 +88555,12 @@ int lazy_program_calls(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) if (lzv_call(nt, id) && (!own || lzv_plain_source(nt, id))) return 1;
   return 0;
 }
+/* A stage, or an external walk, that only the class has */
+static int lzv_class_stage(const NodeTable *nt, int id, const char *nm) {
+  static const char *const names[] = { "chunk", "slice_before", "slice_after", "next", "peek", "next_values", "peek_values", "rewind", NULL };
+  static const char *const blockless[] = { "cycle", "each_entry", "reverse_each", NULL };
+  return str_in(nm, names) || (nt_ref(nt, id, "block") < 0 && str_in(nm, blockless));
+}
 /* Does a call of Enumerable's written on the chain that starts at `lazy` call id force it where it stands? The loop
    that forces it takes the stages in (the lazy emitters, desugar_lazy_terminal). A flat_map's block may answer a Lazy,
    which only the class takes apart, and an `each { }` with no stage before it answers the source's. */
@@ -88228,6 +88572,7 @@ static int lzv_forced_in_place(const NodeTable *nt, int id) {
     if (cur == id && (sp_streq(nm, "each") || sp_streq(nm, "eager"))) return 0;
     if (sp_streq(nm, "with_index") && nt_ref(nt, up, "block") >= 0) return 0;   /* (no loop takes its block in) */
     if (is_with_object_alias(nm) && nt_ref(nt, up, "block") < 0) return 0;   /* (a stage, which no loop takes in) */
+    if (lzv_class_stage(nt, up, nm)) return 0;
     if (an_lazy_terminal_fuses(nt, up)) return 1;
     if (is_each_window(nm)) return nt_ref(nt, up, "block") < 0 && !an_lazy_past_window(nt, up) && an_lazy_next_call(nt, up) >= 0;
     if (!lazy_stage_name(nm) && !is_with_index_alias(nm) && !sp_streq(nm, "zip"))
@@ -88299,6 +88644,21 @@ static int lzv_class(NodeTable *nt, int id) {
 static int lzv_enumerator(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_ConstantReadNode && nt_str_is(nt, id, "name", "Enumerator") && !nt_int(nt, id, "node_bi", 0);
 }
+/* Does the method (or top level) around call id read what a match left: `$~`, `$1`, `Regexp.last_match`? */
+static NtWalkAction lzv_reads_match_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (depth && nt_is_scope_owner_kind(k)) return NT_WALK_SKIP;
+  if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode) return NT_WALK_STOP;
+  if (k == NK_GlobalVariableReadNode && is_match_global_name(nt_str(nt, id, "name"))) return NT_WALK_STOP;
+  return k == NK_CallNode && nt_str_is(nt, id, "name", "last_match") ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int lzv_match_read(const NodeTable *nt, int id) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int top = id;
+  while (par[top] >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, top))) top = par[top];
+  return nt_walk_preorder(nt, top, lzv_reads_match_cb, NULL);
+}
 /* `def l = a.lazy.map { }` -> `def l = Enumerator::Lazy.__sp_of(a).map { }`, in the second compile of a program that
    holds a Lazy as a value: each chain that no call forces where it is written is an instance of the class of
    builtins/enumerator_lazy.rb. So is a super in a `def lazy` that the first compile found to be Enumerable's. (A
@@ -88343,6 +88703,24 @@ int desugar_lazy_values(Compiler *c) {
   }
   free(hold);
   lazy_retry_placed(NULL, 0);
+  /* a held Lazy's grep does not set the caller's $~, which its block or a later stage's may read: one that answers a Lazy
+     raises there. (The answer is asked, not the receiver: any other grep stays as written) */
+  int *grep = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), ng = 0;
+  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; changed && i < n && ids[i] < base; i++)
+    if (nt_ref(nt, ids[i], "receiver") >= 0 && !nt_int(nt, ids[i], "node_bi", 0) &&
+        (nt_str_is(nt, ids[i], "name", "grep") || nt_str_is(nt, ids[i], "name", "grep_v")) &&
+        nt_kind(nt, nt_ref(nt, ids[i], "receiver")) != NK_ArrayNode && lzv_match_read(nt, ids[i])) grep[ng++] = ids[i];
+  for (int i = 0; i < ng; i++) {
+    int up = nt_parents(nt)[grep[i]], word = fwd_new_node_like(nt, grep[i], "StringNode");
+    nt_node_set_str(nt, word, "unescaped", nt_str(nt, grep[i], "name"));
+    nt_node_set_str(nt, word, "content", nt_str(nt, grep[i], "name"));
+    int two[2] = { grep[i], word }, ask = fwd_new_call(nt, lzv_class(nt, grep[i]), "__sp_not_lazy", -1);
+    if (up < 0) continue;
+    an_replace_child(c, up, grep[i], ask);
+    nt_node_set_ref(nt, ask, "arguments", ast_args(nt, two, 2));
+  }
+  free(grep);
   /* the class stands beside Enumerator, not under it: `Enumerator === l` asks for either */
   for (int id = 0; changed && id < base; id++) {
     NodeKind k = nt_kind(nt, id);

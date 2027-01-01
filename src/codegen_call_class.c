@@ -981,12 +981,6 @@ static int root_method_vis(Compiler *c, int id, const char *qm) {
   }
   return SP_VIS_PUBLIC;
 }
-/* `v.respond_to?(:m, flag)` on a builtin value, where the flag is known
-   only at run time and it alone decides (a private method of an Object
-   reopening): the answer to each flag, picked by the flag, which is read
-   after the receiver. A nil the slot may hold (a nullable Integer or Float,
-   a pointer that may be NULL) answers its own surface. 0 when an answer
-   turns on more than the flag. */
 /* Is qm a name only the program's Object, Kernel or BasicObject defines,
    with no class or module of its own defining or undefining it and no
    respond_to_missing? anywhere? Then a builtin value's answer to each flag
@@ -1040,65 +1034,79 @@ static int flag_split_root_only(Compiler *c, const char *qm) {
   }
   return 1;
 }
-/* the answer nil gives in a nil-able slot's nil arm: `_ia<ia>` the
-   run-time include_all, 0 for none */
-static void emit_nil_side_answer(Compiler *c, int id, const char *qm, int argc, const int *argv, int ia, Buf *b) {
-  int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-  if (ia && nil_too == 2) buf_printf(b, "_ia%d", ia);
-  else if (nil_prog) buf_printf(b, "%d", nil_too);
-  else {
-    buf_puts(b, "sp_poly_responds_builtin(sp_box_nil(), ");
-    emit_str_literal(b, qm);
-    buf_puts(b, ")");
-  }
+/* Use the planned nil answer, including private builtins. */
+static void emit_nil_side_answer(int answer, int ia, Buf *b) {
+  if (answer == 2) buf_printf(b, "_ia%d", ia);
+  else buf_printf(b, "%d", answer);
 }
-static int emit_respond_to_flag_split(Compiler *c, int id, int recv, TyKind rt, const char *qm,
-                                      int argc, const int *argv, Buf *b) {
-  const NodeTable *nt = c->nt;
-  if (argc != 2 || recv < 0) return 0;
-  NodeKind fk = nt_kind(nt, argv[1]);
-  if (fk == NK_TrueNode || fk == NK_FalseNode) return 0;
-  if (ty_is_object(rt) || rt == TY_CLASS || rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_VOID ||
-      !flag_split_root_only(c, qm))
-    return 0;
-  int an[2], ok = 1;
-  for (int ia = 0; ia < 2; ia++) {
-    CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, ia);
-    an[ia] = rto.ans;
-    if (rto.ans < 0 || rto.nil_obj || rto.by_cls >= 0 || rto.exc) ok = 0;
+/* Builtin presence can depend on live method versions, include_all
+   or both. Bind the receiver before the flag and read the cells after
+   both. A nullable slot holding nil has its own answer. */
+static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
+                                   int argc, const int *argv, int split_flag, Buf *b) {
+  if (recv < 0 || argc > 2) return 0;
+  int cls = cplan_builtin_presence_class(c, rt, qm);
+  CplanCells cs[2];
+  int cells = cls >= 0 ? cplan_builtin_respond_cells(c, id, cls, qm, cs) : 0;
+  int an[2];
+  if (!cells) {
+    if (argc != 2 || nt_kind(c->nt, argv[1]) == NK_TrueNode || nt_kind(c->nt, argv[1]) == NK_FalseNode ||
+        ty_is_object(rt) || rt == TY_CLASS || rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_VOID ||
+        (!split_flag && !flag_split_root_only(c, qm))) return 0;
+    for (int ia = 0; ia < 2; ia++) {
+      CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, ia);
+      /* A nullable pointer has a separate nil arm below. */
+      if (rto.ans < 0 || rto.by_cls >= 0 || rto.exc) return 0;
+      an[ia] = rto.ans;
+    }
   }
-  if (!ok) return 0;
-  int num = (ty_is_int_or_float(rt)) && repr_has_opt(c, recv), str = 0;
-  if (!num) {
+  int scalar = repr_has_nil_sentinel(c, recv, rt), ptr = 0;
+  if (!scalar) {
     Repr rr = repr_of(c, recv);
     /* (a pointer whose NULL is its nil; any other nil form is left alone) */
     if (rr.may_nil && rr.kind != RK_PTR) return 0;
-    str = rr.may_nil;
+    ptr = rr.may_nil;
   }
   int t = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
   if (boxed) buf_puts(b, "sp_box_bool(");
   buf_puts(b, "({ ");
   char ref[32];
-  if (num) emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
-  else if (str) {
-    buf_printf(b, "const void *_t%d = (const void *)(", t);
+  if (scalar) emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
+  else if (ptr) {
+    buf_printf(b, "int _t%d = (", t);
     emit_expr(c, recv, b);
-    buf_puts(b, "); ");
+    buf_puts(b, ") != NULL; ");
     snprintf(ref, sizeof ref, "_t%d", t);
   } else {
     buf_puts(b, "(void)(");
     emit_expr_for_effect(c, recv, b);
     buf_puts(b, "); ");
   }
-  buf_printf(b, "int _ia%d = ", t);
-  emit_cond(c, argv[1], b);
-  buf_puts(b, "; ");
-  if (num || str) {
-    if (num) emit_slot_truthy(rt, ref, b);
-    else buf_printf(b, "%s != NULL", ref);
-    buf_printf(b, " ? (_ia%d ? %d : %d) : ", t, an[1], an[0]);
-    emit_nil_side_answer(c, id, qm, argc, argv, t, b);
-  } else buf_printf(b, "(_ia%d ? %d : %d)", t, an[1], an[0]);
+  int flag = cells != 1;
+  if (flag) {
+    buf_printf(b, "int _ia%d = ", t);
+    emit_cond(c, argv[1], b);
+    buf_puts(b, "; ");
+  }
+  if (scalar || ptr) {
+    if (scalar) emit_slot_truthy(rt, ref, b);
+    else buf_puts(b, ref);
+    buf_puts(b, " ? ");
+  }
+  if (!cells) buf_printf(b, "(_ia%d ? %d : %d)", t, an[1], an[0]);
+  else {
+    if (flag) {
+      buf_printf(b, "_ia%d ? ", t);
+      emit_class_cells_answer(c, &cs[1], cs[1].els, b);
+      buf_puts(b, " : ");
+    }
+    emit_class_cells_answer(c, &cs[0], cs[0].els, b);
+  }
+  if (scalar || ptr) {
+    buf_puts(b, " : ");
+    int nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &(int){0});
+    emit_nil_side_answer(nil_ans, t, b);
+  }
   buf_puts(b, "; })");
   if (boxed) buf_puts(b, ")");
   return 1;
@@ -1805,17 +1813,22 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
       return 1;
     }
   }
-  /* the answer is the slot kind's; a nullable Integer or Float whose
-     nil flag is set is nil, which answers its own, smaller surface */
-  if (recv >= 0 && ty_is_int_or_float(rt) && repr_has_opt(c, recv)) {
+  /* A scalar's nil answers for itself even when the non-nil
+     answer is constant. Evaluate include_all after the receiver. */
+  if (recv >= 0 && repr_has_nil_sentinel(c, recv, rt)) {
     char ref[24];
+    if (boxed) buf_puts(b, "sp_box_bool(");
     buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
     int ia = nil_too == 2 ? ++g_tmp : 0;
     if (ia) { buf_printf(b, "int _ia%d = ", ia); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+    else if (argc >= 2 && !order_operand_inert(c, id, argv[1], 0)) {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); ");
+    }
     emit_slot_truthy(rt, ref, b);
     buf_printf(b, " ? %d : ", ans);
-    emit_nil_side_answer(c, id, qm, argc, argv, ia, b);
+    emit_nil_side_answer(nil_too, ia, b);
     buf_puts(b, "; })");
+    if (boxed) buf_puts(b, ")");
     return 1;
   }
   /* boxed when the call is typed so ($stderr, a global, is folded here
@@ -1852,6 +1865,14 @@ static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind r
   return 1;
 }
 
+/* A boxed receiver stays live across include_all. Even when the
+   answer ignores the flag, the argument can act or raise. */
+static void emit_boxed_respond_flag(Compiler *c, int tv, int flag, int use, Buf *b) {
+  emit_gc_root_tmp(c, TY_POLY, tv, b);
+  if (use) { buf_printf(b, " int _ia%d = ", tv); emit_cond(c, flag, b); buf_puts(b, "; "); }
+  else { buf_puts(b, " (void)("); emit_expr_for_effect(c, flag, b); buf_puts(b, "); "); }
+}
+
 static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                         int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -1873,16 +1894,17 @@ static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt
   /* (a boxed value's classes that all answer no leave it the builtin's answer, as with none) */
   if (cls_arm && rt != TY_CLASS && !class_value_arms_yes(&cvl)) cplan_presence_list_free(&cvl), cls_arm = 0;
   int gone = rt != TY_CLASS && emit_undef_builtin_hides(c, id, -1, qm, NULL);
-  int tv = cls_arm || nil_arm || gone ? ++g_tmp : 0;
+  int ia_effect = !ia_once && argc >= 2 && !order_operand_inert(c, id, argv[1], 0);
+  int tv = cls_arm || nil_arm || gone || ia_effect ? ++g_tmp : 0;
   if (!tv && argc == 1 && ty_is_untyped(rt) &&
       emit_boxed_responds_builtin_absent(c, recv, qm, b))
     return 1;
   if (tv) {
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b); buf_puts(b, "; ");
-    if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+    if (ia_once || ia_effect) emit_boxed_respond_flag(c, tv, argv[1], ia_once, b);
     if (nil_arm) {
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
-      emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
+      emit_nil_side_answer(nil_ans, tv, b);
       buf_puts(b, ") : ");
     }
     buf_printf(b, "%ssp_poly_responds_builtin(_t%d", gone ? "(" : "", tv);
@@ -1954,7 +1976,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
   /* an include_all only the run time knows: read once */
   NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;
-  if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+  if (ia_once) emit_boxed_respond_flag(c, tv, argv[1], 1, b);
   /* (the classes whose versions' cells answer, the plan's list: cplan_presence_list) */
   CplanPresList pl;
   int listed = cplan_presence_list(c, id, rt, &pl) && pl.form == PRL_BOXED;
@@ -1969,7 +1991,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
     int nil_prog = 0, nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
     if (nil_prog && (nil_ans != 2 || ia_once)) {
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
-      emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
+      emit_nil_side_answer(nil_ans, tv, b);
       buf_puts(b, ") : ");
     }
   }
@@ -1992,6 +2014,11 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
         buf_puts(b, ") ? ");
       }
       else buf_printf(b, "%s%d ? ", key, pl.arm[i].cls);
+      if (pl.all) {
+        buf_printf(b, "_ia%d ? ", tv);
+        emit_presence_answer(c, &pl.all[i], b);
+        buf_puts(b, " : ");
+      }
       emit_presence_answer(c, &pl.arm[i], b);
       buf_puts(b, " : ");
     }
@@ -2203,7 +2230,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, &rto, boxed, b)) return 1;
   if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
-  if (emit_respond_to_flag_split(c, id, recv, rt, qm, argc, argv, b)) return 1;
+  if (emit_respond_to_builtin(c, id, recv, rt, qm, argc, argv, rto.split_flag, b)) return 1;
   /* a user object's include_all known only at run time, or one of
      Object's private methods (exit, puts) to a literal one where some
      class could answer otherwise: the run-time answer, which reads the
@@ -2260,11 +2287,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
     buf_puts(b, "; ");
-    if (ia_once || ia_effect) {
-      emit_gc_root_tmp(c, TY_POLY, tv, b);
-      if (ia_once) { buf_printf(b, " int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
-      else { buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); "); }
-    }
+    if (ia_once || ia_effect) emit_boxed_respond_flag(c, tv, argv[1], ia_once, b);
     emit_literal_builtin_responds(c, id, tv, rt, qm, iak == NK_TrueNode,
                                   ia_once, NULL, 0, 0, b);
     buf_puts(b, "; })");
@@ -7393,11 +7416,30 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
   if ((argc != 1 && argc != 2) || class_recv_user_cmethod(c, id, recv, name) >= 0) return 0;
   /* `k.const_defined?(:NAME, false)` on a class held in a value */
   if (argc == 2) {
-    if (nt_kind(nt, argv[1]) != NK_FalseNode || nt_kind(nt, argv[0]) != NK_SymbolNode ||
-        nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode ||
-        view_class_is(c, recv, ELAB_GAIN_CONSTS) >= 0) return 0;
-    const char *own0 = nt_str(nt, argv[0], "value");
+    /* self in a class method or a class body: any inherit flag, read before the lookup it picks. Not a builtin's
+       self, whose own constants the program's classes do not list */
+    int self = nt_kind(nt, recv) == NK_SelfNode;
+    NodeKind fk = nt_kind(nt, argv[1]);
+    if ((!self && (fk != NK_FalseNode || nt_kind(nt, argv[0]) != NK_SymbolNode ||
+                   view_class_is(c, recv, ELAB_GAIN_CONSTS) >= 0)) ||
+        nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+    const char *own0 = self ? vis_arg_name(nt, argv[0]) : nt_str(nt, argv[0], "value");
+    if (self && own0 && const_name_is_wrong(own0) && const_flag_literal(fk))
+      return emit_cls_value_const_defined(c, id, nt, name, recv, 1, argv, b);
     if (!own0 || const_name_is_wrong(own0) || strstr(own0, "::")) return 0;
+    if (self) {
+      int sk = const_get_recv_class(c, id, recv);
+      if (sk < 0) sk = class_body_self_ci(c, recv);
+      if (sk < 0 || sk >= c->nclasses || c->classes[sk].is_builtin_const) return 0;
+      if (fk == NK_TrueNode) return emit_cls_value_const_defined(c, id, nt, name, recv, 1, argv, b);
+      if (!const_flag_literal(fk)) {
+        Buf up = {0};
+        int r = emit_cls_value_const_defined(c, id, nt, name, recv, 1, argv, &up);
+        if (r != 1) { free(up.p); return r; }
+        buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_printf(b, ") ? %s : ", up.p);
+        free(up.p);
+      }
+    }
     int tc = ++g_tmp, obj = comp_core_class(c, CORE_OBJECT);
     char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
     class_value_key(c, -1, tcn, key, sizeof key);
@@ -7413,11 +7455,13 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
     if (const_defined_own(c, CG_OBJECT, own0))
       buf_printf(b, " || %s == %d", key, builtin_class_id("Object"));
     buf_puts(b, "); })");
+    if (self && !const_flag_literal(fk)) buf_puts(b, ")");
     return 1;
   }
   NodeKind a0k = nt_kind(nt, argv[0]);
   const char *cn0 = a0k == NK_SymbolNode ? nt_str(nt, argv[0], "value")
                   : a0k == NK_StringNode ? nt_str(nt, argv[0], "unescaped") : NULL;
+  if (!cn0) cn0 = vis_arg_name(nt, argv[0]);
   if (!cn0) return 0;
   const NodeKind rk0 = nt_kind(nt, recv);
   if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket"))

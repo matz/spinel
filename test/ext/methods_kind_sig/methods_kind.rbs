@@ -1,0 +1,8 @@
+class ExtKind
+  def sym: (Symbol x, ?Integer o) -> untyped
+  def cls: (Class x, ?Integer o) -> untyped
+  def time: (Time x, ?Integer o) -> untyped
+  def key: (x: Symbol) -> untyped
+  def text: (?x: String) -> untyped
+  def list: (x: Array[Integer]) -> untyped
+end

@@ -479,7 +479,7 @@ static int engine_may_rerun(NodeTable *nt, int id) {
    conditions is inlined under each (ffi-yajl's `if FORCE == "ffi" ... else
    begin ... rescue LoadError ... end`), so the copy in the other arm is no
    writer the guard in this one can observe. */
-static int engine_exclusive_arms(NodeTable *nt, int a, int b) {
+int engine_exclusive_arms(NodeTable *nt, int a, int b) {
   if (a < 0 || a >= nt->count || b < 0 || b >= nt->count) return 0;
   const int *par = nt_parents(nt);
   for (int n = par[a]; n >= 0; n = par[n]) {

@@ -12729,7 +12729,7 @@ static int ext_ty_crosses(TyKind t) {
    an object whose unbox checks the class, or a boxed value. The other
    kinds (Range, Time, Symbol, Regexp, IO, ...) unbox by a plain cast, so
    a method with such a parameter stays out of the table. */
-static int ext_param_ty_checked(TyKind t) {
+int ext_param_ty_checked(TyKind t) {
   switch (t) {
   case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_POLY:
   case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
@@ -12882,7 +12882,8 @@ int ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new) {
   return comp_method_in_chain(c, class_id, "initialize", NULL);
 }
 
-LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
+/* The parameter, of the method that forwarder scope si calls, that takes the forwarder's fixed argument p; NULL for none */
+LocalVar *ext_fwd_param_of(Compiler *c, int class_id, int si, int p) {
   int nfixed = 0;
   if (!ext_fwd_orig(c->scopes[si].name, &nfixed, NULL, NULL) || p >= nfixed) return NULL;
   int osi = ext_fwd_callee(c, class_id, si, NULL);
@@ -12897,7 +12898,11 @@ LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
     nt_arr(c->nt, ps, "posts", &np);
   }
   if (np > 0 || p >= nr + no || p >= os->nparams) return NULL;
-  LocalVar *lv = scope_local(os, os->pnames[p]);
+  return scope_local(os, os->pnames[p]);
+}
+/* ...where the thunk converts the host's argument to it */
+LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
+  LocalVar *lv = ext_fwd_param_of(c, class_id, si, p);
   return lv && ext_param_ty_checked(lv->type) && !comp_ty_value_obj(c, lv->type) ? lv : NULL;
 }
 

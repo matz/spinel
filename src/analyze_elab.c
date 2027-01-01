@@ -23460,6 +23460,13 @@ void lr_run_points(Compiler *c) {
   LoadRecord *r = elab_fresh(c);
   if (lr_runs_ready(c, r)) return;
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
+  /* (a lookup that lists a constant's writes, elab_class_candidates, may be what asks: the constants read below are
+     not its own, and its list waits) */
+  const LrDef **cand = r->cand;
+  int ncand = r->ncand, ccand = r->ccand, cand_bad = r->cand_bad;
+  unsigned char collect = r->collect;
+  r->cand = NULL;
+  r->ncand = r->ccand = r->cand_bad = r->collect = 0;
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
   free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1; r->exit_load = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
   if (r->extix) memset(r->extix, 0, sizeof(int) * (size_t)r->cextix);
@@ -23516,6 +23523,8 @@ void lr_run_points(Compiler *c) {
   r->runs_of = r->plan_depth ? 1 : r->builds;
   r->runs_ncls = c->nclasses;
   r->runs_hgen = r->hgen;
+  free(r->cand);
+  r->cand = cand; r->ncand = ncand; r->ccand = ccand; r->cand_bad = cand_bad; r->collect = collect;
 }
 
 /* The statement of region 0 that code of statement e (of any region) starts

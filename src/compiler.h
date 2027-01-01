@@ -146,6 +146,11 @@ extern unsigned long g_nt_transient_edits;
 extern int g_nt_probe_depth;
 static inline unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
 static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
+/* The edits that count for what reads the tree's names and shape alone: not an int field's or a pass flag's, nor, outside a
+   probe, those a probe made and took back. A cache keyed on it keeps an_nt_in_probe beside it. */
+static inline unsigned long an_nt_shape_edits(const NodeTable *nt) {
+  return (an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
+}
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)

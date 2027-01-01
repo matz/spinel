@@ -46,6 +46,10 @@ static void symbol(Buf *b, const char *s) {
   }
   buf_puts(b, "'");
 }
+static void name_add(char ***names, int *count, const char *name) {
+  *names = sp_xrealloc(*names, sizeof(char *) * (size_t)(*count + 1));
+  (*names)[(*count)++] = name ? sp_xstrdup(name) : NULL;
+}
 static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity, const char *constant) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeTable *tmp = sp_parse_snippet(b->p ? b->p : "nil");
@@ -310,14 +314,18 @@ void desugar_cext_decls(Compiler *c) {
         }
         buf_puts(&b, ")\n");
         /* the bridge keeps the value of the constant Init bound it to, which this line defines */
-        if (boolean(c, site, av[2])) c->cext_extensions[ext].constants++;
+        if (boolean(c, site, av[2])) {
+          const char *key = strrchr(cn, ':');
+          name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key ? key + 1 : cn);
+        }
       } else if (sp_streq(name, "__cext_method")) {
         need(c, site, ac, 6);
         const char *cn = text(c, site, av[0]); (void)text(c, site, av[1]);
         const char *scope = text(c, site, av[2]), *vis = text(c, site, av[3]);
         arity = (int)integer(c, site, av[4]); slot = (int)integer(c, site, av[5]);
-        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots++)
+        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots)
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, text(c, site, av[1]));
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
         if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton"))
@@ -341,7 +349,8 @@ void desugar_cext_decls(Compiler *c) {
       } else if (sp_streq(name, "__cext_allocator")) {
         need(c, site, ac, 2); const char *cn = text(c, site, av[0]);
         int alloc = (int)integer(c, site, av[1]);
-        if (alloc != c->cext_extensions[ext].slots++) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        if (alloc != c->cext_extensions[ext].slots) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, NULL);
         int found = 0;
         for (int q = 0; q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn)) {
           c->cext_classes[q].allocator = alloc; c->cext_classes[q].extension = ext; found = 1;
@@ -460,9 +469,17 @@ void desugar_cext_decls(Compiler *c) {
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
         } else if (kind == 0) {
+          /* Forwarding &nil hides a private Kernel fallback on a boxed receiver. */
+          int kernel = kernel_private_method(key);
+          if (kernel) buf_puts(&b, "block ? ");
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
           buf_puts(&b, argc ? ", &block)" : "&block)");
+          if (kernel) {
+            buf_puts(&b, " : r.__send__("); symbol(&b, key);
+            for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
+            buf_puts(&b, ")");
+          }
         } else if (kind == 6) {
           /* a spread send: the arguments as one Array (rb_apply, and a
            * rb_funcallv whose count the extension computes) */
@@ -486,7 +503,8 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn = text(c, site, av[0]), *key = text(c, site, av[1]);
         path(c, site, cn); path(c, site, key);
         if (strstr(key, "::")) unsupported_feature(c, site, "C extension constant key must be a single name");
-        int idx = c->cext_extensions[ext].constants++;
+        int idx = c->cext_extensions[ext].constants;
+        name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key);
         if (!sp_streq(cn, "Object")) owner_open(c, site, &b, cn);
         /* BEGIN and END are keywords at the start of a statement. Give
            the imported assignment its recorded name after parsing. */

@@ -12,6 +12,9 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Does method n run its block once for each element: each, map, select, reduce and the like? */
+int iter_elem_block_method(const char *n);
+
 /* Block forwarding and emission use the same constructor cycle marks. */
 int proc_form_source(Compiler *c, int s);
 int ctor_site_on_cycle(Compiler *c, int id, int initm);
@@ -1203,6 +1206,9 @@ unsigned long elab_mixin_gen(Compiler *c);
    first such question found them (analyze_elab.c): 1 when the frame is in,
    until elab_plan_leave; 0 for a node it cannot place */
 int elab_plan_enter(Compiler *c, int id);
+/* Does a call of `name` on an instance of a class with no builtin above it but Object tell whether the program's def of
+   it has run, whatever the core answers for the name before (the late histories, lr_late_asked)? */
+int elab_core_name_followed(Compiler *c, const char *name);
 int elab_accessor_first(Compiler *c, int node, const char *name, int cls);
 unsigned long elab_hgen(Compiler *c);   /* bumped by every change to the histories and the mixins */
 /* The state of the record an answer read through it is of, for a memo kept
@@ -1237,7 +1243,8 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
    later, from the statement that makes it on. ELAB_UNKNOWN when the call
    has no point there (a file the load graph does not place). never: the
    body around the call never runs (lr_rta found no call or load that
-   reaches it, and no --ext-entry lets a host call in after the load), so
+   reaches it, and no --ext-entry or --ext-class lets a host call in after
+   the load), so
    the call runs at no statement at all; from and to then hold its
    region's last statement only to stay a window, and prove nothing about
    which version the call meets. post: the call may also run in the
@@ -1538,6 +1545,8 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* Does another version, an undef or a removal end the version of cls's method `name` that node makes? *end is its point. */
+int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass
    (`public :m`, `public_class_method :m`) that changed the one it inherits: the nearest class on cls's chain with an
    entry of the name holds words alone, which surely run, ahead of the call. That class then has an entry of its own,
@@ -1877,6 +1886,10 @@ int elab_const_path_fails(Compiler *c, int node);
 /* the superclass the first header of cls naming one names, as the record
    resolved it there; -1 when it names none or one the record does not know */
 int elab_class_super(Compiler *c, int cls);
+/* ...while the walk runs too: the program's class, ELAB_SUP_NONE where no header that ran names one, ELAB_SUP_CORE and
+   the builtin's CORE_* in *core, or ELAB_SUP_UNKNOWN */
+enum { ELAB_SUP_NONE = -1, ELAB_SUP_CORE = -2, ELAB_SUP_UNKNOWN = -3 };
+int elab_class_super_now(Compiler *c, int cls, int *core);
 /* does the superclass the first header of cls names (a bare constant) name a class or module whose header there may
    not have run (under a condition), where another write of the name makes another class: the run picks which */
 int elab_class_super_by_run(Compiler *c, int cls);
@@ -2090,6 +2103,9 @@ int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_def
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
+/* Can spawn check unknown option keys after the Ruby wrappers have
+   processed the Hash without a program method changing the result? */
+int an_spawn_check_keys(Compiler *c);
 int an_prog_meta_by_value(void);
 int an_prog_gives_by_value(void);   /* does the program define or rename a method by a name it computes? */
 /* A single word-sized Integer literal, including nested parentheses. */
@@ -2861,6 +2877,5 @@ void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src'
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
-const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 
 #endif

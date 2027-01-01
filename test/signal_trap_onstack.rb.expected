@@ -1,0 +1,5 @@
+[true, true, true]
+"from trap"
+:trap_overflow_ok
+true
+:overflow_ok

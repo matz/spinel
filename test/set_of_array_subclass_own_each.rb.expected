@@ -1,0 +1,17 @@
+Set[1, 2]
+Set[1, 2]
+Set[2, 4]
+Set[1, 2]
+Set[1, 5, 2]
+Set[]
+Set[1, 5]
+Set[5, 2]
+false
+true
+Set[1, 7]
+Set[1, 2]
+Set[1, 2]
+Set[1, 2]
+Set[[:z, 1]]
+Set[[:z, 1]]
+Set[1, [:z, 1]]

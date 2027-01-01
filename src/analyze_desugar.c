@@ -61420,6 +61420,24 @@ void split_self_calls_undefined_below(Compiler *c) {
     comp_stamp_nodes_from(c, base, id);
   }
 }
+/* ...with one the program gives Object, or the top level (`public def m`), live at question id? */
+static int undef_object_answers(Compiler *c, int id, int k, const char *nm) {
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  if (class_is_blank_slate(c, k) || !root || !sp_streq(root, "Object")) return 0;
+  int oc = comp_core_class(c, CORE_OBJECT), vis = root_reopen_method_vis(c, id, k, nm, NULL);
+  if (vis < 0) vis = cplan_top_def_vis(c, id, nm);
+  if (vis != SP_VIS_PUBLIC) return 0;
+  for (int i = 0; i < 2; i++) {
+    int at = i ? -1 : oc;
+    if (!i && oc < 0) continue;
+    const LrDef *d = NULL;
+    int framed = elab_plan_enter(c, id), live = elab_call_method(c, id, at, nm, 0, 0);
+    if (live == ELAB_UNKNOWN) live = elab_call_span(c, id, at, nm, 0, 0, NULL, &d, 1) == 1 && d && d->kind != LR_UNDEF && d->kind != LR_REMOVE ? ELAB_YES : ELAB_NO;
+    if (framed) elab_plan_leave(c);
+    if (live == ELAB_YES) return 1;
+  }
+  return 0;
+}
 /* Would class k answer nm with a public method at question id, were its own undef of nm not run: a builtin's, or one of a class of the
    program above it? Not where a def of k's own, or of a class below, is not public, nor beside another class of the same
    chain that undefines it, whose answer would hang on two undefs. */
@@ -61436,7 +61454,7 @@ static int undef_k_answers_before(Compiler *c, int id, int k, const char *nm) {
     above = m.at == ELAB_YES || (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n > 0 && m.n <= 8);
     for (int i = 0; above && m.at != ELAB_YES && i < m.n; i++) above = ds[i] && ds[i]->kind != LR_UNDEF && ds[i]->kind != LR_REMOVE;
   }
-  if (!(above ? cplan_method_vis(c, -1, up, nm, 0, NULL) == SP_VIS_PUBLIC : comp_chain_builtin_answers(c, k, nm))) return 0;
+  if (!(above ? cplan_method_vis(c, -1, up, nm, 0, NULL) == SP_VIS_PUBLIC : comp_chain_builtin_answers(c, k, nm) || undef_object_answers(c, id, k, nm))) return 0;
   for (int p = up; p >= 0; p = c->classes[p].parent) if (cplan_undefined(c, p, 0, nm)) return 0;
   /* (nor where the program takes the name from Object, Kernel or BasicObject: whether that has run is not asked here) */
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };

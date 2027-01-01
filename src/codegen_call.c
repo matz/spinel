@@ -19934,7 +19934,11 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
   }
   /* Redirecting a bare identifier onto self preserves its vcall flag
      and the NameError a rescue observes (#3037). */
-  if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0) {
+  /* (not one on a self whose class undefs it, with a method in its plan: a switch over the classes below that def it
+     past the undef, the dispatch's) */
+  int past_undef = recv >= 0 && nt_vcall(nt, id) && cplan_user(c, id).mi >= 0 &&
+                   cplan_undef_below_object(c, comp_scope_of(c, id)->class_id, name);
+  if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0 && !past_undef) {
     if (emit_bare_self_raise(c, id, CM_NAMEERROR, b)) return 1;
     BareRaiseSelf rs = cplan_bare_raise_self(c, id);
     int at_main = rs.fixed && rs.self == BARE_SELF_MAIN;
@@ -24097,6 +24101,11 @@ static int emit_boxed_word_refusal(Compiler *c, int id, Buf *b) {
       emit_missing_operand(c, argv[i], te, &pre);
       buf_printf(&pre, "sp_PolyArray_push(_t%d, _t%d); ", ta, te);
     }
+    /* (a bare `name` on self: CRuby's NameError) */
+    if (g && nt_vcall(c->nt, id))
+      buf_printf(&pre, "sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' for %%s\", "
+                       "\"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); }", name, t, t);
+    else
     if (g) buf_printf(&pre, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, _t%d ? _t%d->len : 0, _t%d ? _t%d->data : NULL)); }",
                       name, t, ta, ta, ta, ta);
     else buf_printf(&pre, "sp_raise_private_call(\"%s\", _t%d, _t%d); }", name, t, ta);

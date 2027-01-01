@@ -5629,7 +5629,11 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     /* outside a class method, self reaches a program's own Object method (an instance_eval block's self, a blank
        slate, none: cplan_self_reaches_object) */
     Scope *self = comp_scope_of(c, id);
-    if (!(self && self->is_cmethod) && cplan_self_reaches_object(c, ie_class_of(c, id))) {
+    int scls = ie_class_of(c, id);
+    if (scls < 0 && self) scls = self->class_id;
+    /* (not past an undef below Object, which call_target has answered none for) */
+    if (!(self && self->is_cmethod) && cplan_self_reaches_object(c, ie_class_of(c, id)) &&
+        !(scls >= 0 && cplan_undef_stops_object(c, id, scls, name))) {
       int oc = comp_core_class(c, CORE_OBJECT);
       cplan_root_reopen(c, id, name, self && self->class_id >= 0 ? cplan_class_builtin_name(c, self->class_id) : "Object",
                         CORE_OBJECT, self && oc >= 0 && self->class_id == oc, p);
@@ -5780,7 +5784,8 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     const char *abase = NULL;
     int attr_answers = reader || (p->mi < 0 && (abase = setter_base(name)) != NULL &&
                                   call_attr_target(c, -1, cid, abase, CT_WRITER, NULL));
-    if (p->mi < 0 && !attr_answers) {
+    /* (an undef below Object: call_target has asked Object's method with it, and answered none) */
+    if (p->mi < 0 && !attr_answers && !cplan_undef_stops_object(c, id, cid, name)) {
       cplan_root_reopen(c, id, name, cplan_class_builtin_name(c, cid), CORE_OBJECT, 0, p);
       /* `self.m` (or a bare m the analysis gave self) reaching Object's
          method that a descendant of self's class overrides: a switch on
@@ -16136,6 +16141,17 @@ static int ct_vis(Compiler *c, int cls, const char *name, unsigned flags) {
     if (sp_streq(k->vis_names[i], own)) return k->vis_kinds[i];
   return pr_alias(c, cls, CT_OWN, name) ? comp_method_vis_declared(c, cls, name, NULL) : SP_VIS_PUBLIC;
 }
+/* See call_plan.h. */
+int cplan_undef_below_object(Compiler *c, int cls, const char *name) {
+  if (!elab_name_has_undef(c, name)) return 0;
+  for (int k = cls, hop = 0; k >= 0 && hop < 64 && !c->classes[k].is_builtin_const; k = c->classes[k].parent, hop++)
+    if (elab_own_has_undef_only(c, k, name)) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_undef_stops_object(Compiler *c, int id, int cls, const char *name) {
+  return cplan_pin_scope(c, id) < 0 && cplan_undef_below_object(c, cls, name);
+}
 /* ct_lookup, and for a call asked on Object that its tables give no
    method: the top-level def of the name where it is one of the versions
    Object's chain holds beside a module's (ct_top_chain), whose entry the
@@ -16143,8 +16159,21 @@ static int ct_vis(Compiler *c, int cls, const char *name, unsigned flags) {
 static int ct_lookup_object_top(Compiler *c, int id, int cls, const char *name, unsigned *flags, MethodLookup *ml) {
   int mi = ct_lookup(c, id, cls, name, flags, ml);
   int oc = comp_core_class(c, CORE_OBJECT);
-  if (mi >= 0 || id < 0 || cls < 0 || oc < 0 || (*flags & ~(unsigned)(CT_PUBLIC | CT_PROTECTED | CT_NOFACE)) ||
+  const unsigned faces = CT_PUBLIC | CT_PROTECTED | CT_NOFACE;
+  if (mi >= 0 || id < 0 || cls < 0 || (*flags & ~(faces | CT_REACH | CT_CAPTURE)) ||
       ml->kind == ML_SINGLETON || ml->kind == ML_ATTR || !elab_method_versions(c, name)) return mi;
+  /* (an undef in a class of the program's, or in one above it below Object: the lookup stops there, and Object's
+     method, or the top level's, is a version the record tells from it, as a superclass's is) */
+  if (cls != oc && cplan_undef_below_object(c, cls, name)) {
+    /* (it has run wherever the call may: none) */
+    if (cplan_undef_before(c, id, cls, name) || cplan_undef_at(c, id, cls, name) == 1) return mi;
+    unsigned of = *flags;
+    MethodLookup ol = { .def_class = -1 };
+    int oi = oc >= 0 ? ct_lookup(c, id, oc, name, &of, &ol) : -1;
+    if (oi < 0) { of = CT_TOP; ol = (MethodLookup){ .def_class = -1 }; oi = ct_lookup(c, id, -1, name, &of, &ol); }
+    if (oi >= 0 && !c->scopes[oi].is_cmethod) { *ml = ol; return oi; }
+  }
+  if (oc < 0 || (*flags & ~faces)) return mi;
   /* (main's history and Object's are one entry, an undef in Object's among its versions: the tables give no method
      to a call asked on Object's chain, Object's or a class's below it, where the undef took the top-level def out of
      Object's table. The def stays a version of the entry, which the record chooses where the call runs) */
@@ -22149,7 +22178,8 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
   int def = c->scopes[wrapper].def_node;
   if (nt_int(c->nt, def, "bam_may_lack", 0))
     g.builtin = nt_int(c->nt, def, "bam_never_made", 0) ? CP_BAM_NEVER : CP_BAM_BUILTIN;
-  else if (!nt_int(c->nt, def, "bam_obj_may_lack", 0)) return g;
+  int undef_only = nt_int(c->nt, def, "bam_undef_lacks", 0);
+  if (!g.builtin && !undef_only && !nt_int(c->nt, def, "bam_obj_may_lack", 0)) return g;
   if (builtin_object_method_known(sym) || object_instance_method_name(sym)) return g;
 
   int n, cap = 0, mcap = 0, hcap = 0, at = 0;
@@ -22171,6 +22201,7 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
       at++;
       if (!undone) continue;
     }
+    if (undef_only && !(undone && cplan_undef_below_object(c, k, sym))) continue;
     const ClassInfo *ci = &c->classes[k];
     if (comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->rt_family || ci->is_struct ||
         ci->is_data || ci->is_anon_struct || ci->is_builtin_const) continue;
@@ -22497,6 +22528,16 @@ static int core_method_nearer_than_object(const char *cls, const char *m) {
   const char *owner = NULL;
   return core_method_vis(cls, m, 1, &owner) && owner && !is_object_root(owner);
 }
+/* ...may an undef of qm stop class ci's lookup (-1: a builtin class's) ahead of Object's def: one on ci's chain, in a module, or in a
+   builtin class or root? An undef in another class of the program's does not reach ci. */
+static int undef_may_hide_object(Compiler *c, int ci, const char *qm) {
+  if (!elab_name_has_undef(c, qm)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (elab_own_has_undef_only(c, k, qm) &&
+        (comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_builtin_const || c->classes[k].core_slot >= 0 || c->classes[k].is_singleton_of ||
+         (ci >= 0 && (k == ci || is_descendant(c, ci, k))))) return 1;
+  return elab_own_has_undef_only(c, -1, qm);
+}
 static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *qm) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || ci == oc || !qm) return 0;
@@ -22524,7 +22565,7 @@ static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *q
   /* (an undef of the name anywhere, Kernel's too, whose defs Object holds, a remove_method of Object's, or more than
      one version of Object's) */
   ElabVersion vs[2];
-  if (elab_name_has_undef(c, qm) || cplan_undefined(c, oc, 0, qm) || ver_chain_slot(c, oc, 0, qm)->removed ||
+  if (undef_may_hide_object(c, ci, qm) || cplan_undefined(c, oc, 0, qm) || ver_chain_slot(c, oc, 0, qm)->removed ||
       name_list_has(c->classes[oc].removes, c->classes[oc].nremoves, qm) || elab_history_versions(c, oc, 0, qm, vs, 2) > 1)
     return 0;
   /* (a method moved to Object from a guard class's reopening is that class's only: root_guard_admits) */
@@ -30878,8 +30919,21 @@ static int cpoly_arm_classes(Compiler *c, int id, const char *name, int *ks) {
   }
   int npc = 0;
   const PolyCand *pcs = comp_poly_candidates_at(c, id, name, &npc);
-  for (int i = 0; i < npc; i++) ks[n++] = pcs[i].cls;
+  if (!elab_name_has_undef(c, name)) {
+    for (int i = 0; i < npc; i++) ks[n++] = pcs[i].cls;
+    return n;
+  }
+  /* (...and a class an undef keeps from Object's method: the default arm would call it) */
+  for (int k = 0, i = 0; k < c->nclasses; k++) {
+    if (i < npc && pcs[i].cls == k) { ks[n++] = k; i++; }
+    else if (!comp_class_is_module(c, &c->classes[k]) && !cls_fact_excludes(c, recv, k) && cplan_undef_below_object(c, k, name)) ks[n++] = k;
+  }
   return n;
+}
+/* Does the dispatch's default arm hold a method of the program's Object, or of the top level's? */
+static int cpoly_object_answers(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return (oc >= 0 && call_target(c, id, oc, name, 0, NULL) >= 0) || cplan_root_top_default(c, id, name) >= 0;
 }
 
 /* The dispatch switch has an arm for each reopening with the method
@@ -31642,6 +31696,12 @@ static void cpoly_user_arms(Compiler *c, int id, const char *name, int argc, con
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
+    /* (...and where the default is Object's method, which the undef stops the lookup ahead of, an arm of its own) */
+    if (mi < 0 && c->classes[k].instantiated && cplan_undef_below_object(c, k, name) &&
+        !call_attr_target(c, id, k, name, argc ? CT_WRITER : 0, NULL) && cpoly_object_answers(c, id, name)) {
+      cpoly_add(p, &cap, PA_UNDEF, k, -1, TY_UNKNOWN, PC_VOID);
+      continue;
+    }
     /* a guard class's method moved onto Object is not Object's or a plain class's arm */
     if (mi >= 0 && root_guard_marked(c, name) && !cplan_root_guard_admits_class(c, k, name) && root_guard_hides(c, k, name))
       continue;

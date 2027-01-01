@@ -12,6 +12,7 @@ lib English
 lib delegate
 lib forwardable	the file of the package is almost empty (the first exception of rule 4)
 lib io/nonblock
+lib random/formatter
 lib sqlite3/sqlite3_native	FFI replaces the C extension of the package (the second exception of rule 4)
 #
 # hook NAME: Fluxpinel sets the hook NAME and does not save the function

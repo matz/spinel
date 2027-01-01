@@ -28508,7 +28508,7 @@ static void rewrite_array_subclass_calls(Compiler *c) {
         nt_ref(nt, id, "block") < 0)
       opnd = nt_ref(nt, id, "receiver");
     if (opnd >= 0 && nt_kind(nt, opnd) != NK_ArrayNode)
-      nt_node_set_int((NodeTable *)nt, opnd, "ary_operand", 1);
+      nt_node_set_int((NodeTable *)nt, opnd, "ary_operand", k == NK_SplatNode ? 4 : 1);   /* (4: by a to_a of its own first) */
     /* ... and the argument of `Array.new(x)`, which copies an Array x even with a block (3:
        an Array subclass instance only; a Hash or String one is a size).
        Only self, a plain read or a call with no block: the view of a value an
@@ -28950,6 +28950,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
+  AN_STEP_V("desugar_own_vis_word_defs", desugar_own_vis_word_defs(c));   /* private def x = 1, private a method of the program's -> def x = 1; private :x */
   AN_STEP_V("desugar_core_body_calls", desugar_core_body_calls(c));   /* class Integer; hi 1; end, hi a def of Module's or Object's own -> Integer.hi 1 */
   AN_STEP_V("desugar_own_allocate_super", desugar_own_allocate_super(c));   /* def self.allocate(*a) = super -> (a.size == 0 ? super() : raise ArgumentError) */
   AN_STEP_V("desugar_own_class_eval", desugar_own_class_eval(c));   /* K.class_eval { }, K with a def self.class_eval -> K.__spinel_own_class_eval { } */
@@ -28997,6 +28998,8 @@ static void an_phase_desugar_register(Compiler *c) {
   if (AN_STEP("desugar_vis_word_args", desugar_vis_word_args(c)))   /* class K; private (nil; :m) / n = :m; private n -> private :m */
     AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* (the words it writes under a case) */
   AN_STEP_V("desugar_module_method_vis_words", desugar_module_method_vis_words(c));   /* module H; def hide = private(:b) -> private("b".to_sym) */
+  AN_STEP_V("desugar_outside_defs", desugar_outside_defs(c));   /* K.define_method(:m) { } -> K.class_eval { define_method(:m) { } } */
+  AN_STEP_V("desugar_class_eval_mixed", desugar_class_eval_mixed(c));   /* K.class_eval { def a = 1; attr_reader :c }, in a class body -> one class_eval each */
   AN_STEP_V("desugar_class_eval_guard_jump", desugar_class_eval_guard_jump(c));   /* class_eval do next if c; def a end -> unless c; def a end */
   AN_STEP_V("desugar_class_eval_value_tail", desugar_class_eval_value_tail(c));   /* x = K.class_eval do def a = 1; :v end -> x = (K.class_eval do def a = 1 end; K.class_eval do :v end) */
   AN_STEP_V("desugar_class_eval_value_hoist", desugar_class_eval_value_hoist(c));   /* (K.class_eval { def a = 1 }).tap { } -> K.class_eval { def a = 1 }; :a.tap { } */
@@ -29005,6 +29008,9 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_math_runtime_vis", desugar_math_runtime_vis(c));
   AN_STEP_V("desugar_class_eval_undefined_guards", desugar_class_eval_undefined_guards(c));
   AN_STEP_V("desugar_inherited_new_words", desugar_inherited_new_words(c));  /* class Hash; public_class_method :new if c -> a flag each Hash.new asks */
+  AN_STEP_V("desugar_clone_rest", desugar_clone_rest(c));   /* def clone(*a, **kw) = super(*a, **kw) -> def clone(**kw) = super(**kw) */
+  AN_STEP_V("desugar_outside_removals", desugar_outside_removals(c));   /* K.undef_method :m, K.class_eval { undef_method :m } -> class K; undef_method :m; end */
+  AN_STEP_V("desugar_removals_over_enumerable", desugar_removals_over_enumerable(c));   /* remove_method :sum, Enumerable's behind it -> remove_method :sum; def sum(*a, &b) = super */
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));
   AN_STEP_V("desugar_class_eval_block_stmts", desugar_class_eval_block_stmts(c));   /* K.class_eval do $g = 1 end -> class K; class_eval do $g = 1 end; end */
   /* `m(&nil)` is the blockless call */

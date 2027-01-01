@@ -3374,6 +3374,8 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
        NoMethodError, where Set.new said "value must be enumerable") */
     if (ty_object_class(rt) >= 0 && !comp_enum_behind(c, ty_object_class(rt))) return 0;
   }
+  /* (nor have these) */
+  if (rt == TY_TIME || rt == TY_MATCHDATA || rt == TY_EXCEPTION || rt == TY_PROC || rt == TY_METHOD || rt == TY_CLASS || rt == TY_REGEX) return 0;
   /* an Array goes in as it is: CRuby's to_set walks it with each,
      and a program's own Array#to_a (`def to_a = map(&:to_s)`) is no
      step of it (the set package walks one so too) */
@@ -6784,6 +6786,7 @@ int desugar_enum_method_recv(Compiler *c) {
     if (rt == TY_POLY && !chain_is_lazy_valued(c, recv) && (((blk >= 0 || enum_stream_asks(enum_stream_kind(nm, demr_call_argc(nt, id), 0))) && enum_stream_split(c, id, &ctx)) ||
                           enum_root_split(c, id, &ctx))) { changed = 1; continue; }
     if (rt == TY_POLY && blk >= 0 && sym_proc_poly_pair_view(c, id)) changed = 1;
+    if (rt == TY_ENUMERATOR && to_h_block_walked(nt, id)) continue;   /* (walked as its block runs: desugar_to_h_block) */
     if (rt == TY_ENUMERATOR && demr_desugar_enumerator(c, nt, id, nm, recv, rk, blk, rt, &changed)) continue;
     if (ctx.has_any_e2a && is_zip) changed |= demr_desugar_zip_args(c, nt, id, nm, qn, rt, &ctx);
     /* (a Range of other ends has no guard for an #each that may not have run) */
@@ -7395,9 +7398,15 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   return 1;
 }
 
+/* Does the program reopen Array (or Hash), t's class, with an #each? */
+static int core_each_reopened(Compiler *c, TyKind t) {
+  int core = ty_is_array(t) ? CORE_ARRAY : ty_is_hash(t) ? CORE_HASH : -1, k = core >= 0 ? comp_core_class(c, core) : -1;
+  return k >= 0 && call_target(c, -1, k, "each", CT_METHODS, NULL) >= 0;
+}
 /* Has the program a class of its own that answers an each a `for` over a
    boxed value may call, by its instances or itself? */
 static int for_poly_may_be_user_each(Compiler *c, int id) {
+  if (core_each_reopened(c, TY_POLY_ARRAY) || core_each_reopened(c, TY_POLY_POLY_HASH)) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ki = &c->classes[k];
     if (!ki->name || ki->is_native_class || k == c->toplevel_class) continue;
@@ -7406,6 +7415,19 @@ static int for_poly_may_be_user_each(Compiler *c, int id) {
     if (call_target(c, id, k, "each", CT_METHODS, NULL) >= 0) return 1;
   }
   return 0;
+}
+/* The type of the collection a `for` walks. It is marked to be read as the Array or Hash an instance of a subclass of one
+   is (ary_operand): one whose class has an #each of the program's is the instance, and the loop that each's block. */
+static TyKind for_collection_type(Compiler *c, int coll) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  TyKind rt = infer_type(c, coll);
+  long long op = nt_int(nt, coll, "ary_operand", 0);
+  if (!op || ty_is_object(rt)) return rt;
+  nt_node_set_int(nt, coll, "ary_operand", 0);
+  TyKind t = infer_uncached(c, coll);
+  if (ty_is_object(t) && an_builtin_sub_each(c, ty_object_class(t))) return t;
+  nt_node_set_int(nt, coll, "ary_operand", op);
+  return rt;
 }
 int desugar_for_enumerable(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -7417,7 +7439,11 @@ int desugar_for_enumerable(Compiler *c) {
     if (ck == NK_CallNode && nt_str(nt, coll, "name") &&
         (nt_name_is(nt, coll, SYM_U_ENUM_TO_A) ||
          sp_streq(nt_str(nt, coll, "name"), "__enum_to_a_raw"))) continue;  /* idempotent */
-    TyKind rt = infer_type(c, coll);
+    TyKind rt = for_collection_type(c, coll);
+    if (core_each_reopened(c, rt)) {   /* (an Array or a Hash whose #each the program reopened) */
+      if (for_each_block(c, id, coll, -1)) changed = 1;
+      continue;
+    }
     /* (a boxed collection an instance of the program's class with an each may
        be: the loop is that each's block, whatever the value is, as CRuby's
        `for` calls each; the collected walk reads a builtin's items only) */

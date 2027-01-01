@@ -7213,6 +7213,14 @@ static int method_noinline_sjlj(Compiler *c, Scope *s) {
   return cg->sjn_state[si] == 1;
 }
 
+/* The class id an object moved to singleton class k is stamped with: one of the family whose methods give it
+   accessors of its own keeps its accessor class (register_self_accessors), which is below k. */
+int sg_self_variant(Compiler *c, int k) {
+  for (int s = 0; c->n_self_attrs && s < c->nclasses; s++)
+    if (c->classes[s].sg_self == 2 && c->classes[s].is_singleton_of == k + 1) return s;
+  return k;
+}
+
 /* The cls_id a fresh instance is stamped with. A synthesized singleton subclass
    starts as its PARENT: the `extend` / `def obj.m` that created the subclass
    has not run yet, and in Ruby the override takes effect from there rather than
@@ -10287,7 +10295,9 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
    barriers are: many emitters write the accesses and the calls. */
 typedef struct { const char *name; size_t len; int is_void; } NpFn;
 typedef struct { NpFn *fn; size_t n, cap; } NpFns;
-static int np_ident(char ch) { return ch == '_' || (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); }
+/* Generated identifiers retain UTF-8 bytes. Both the definition scan
+   and call scan must include them when walking back from '('. */
+static int np_ident(char ch) { return (unsigned char)ch >= 0x80 || poll_is_ident(ch); }
 static int np_fn_cmp(const void *a, const void *b) {
   const NpFn *x = a, *y = b;
   int d = memcmp(x->name, y->name, x->len < y->len ? x->len : y->len);
@@ -18031,20 +18041,18 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ";\n");
       continue;
     }
-    if (mi < 0) {
-      /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's;
-         the runtime's question whether the class answers to_ary at all (a
-         value with no payload, which Array#== asks before it compares, as
-         CRuby's respond_to? does) is still yes, as the arm above answers it */
-      if (msg[0])
-        buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
-      continue;
-    }
-    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
+    if (mi < 0 && !msg[0]) continue;
     /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
        the class is known to have) */
     buf_printf(b, "    case %d: ", i);
     emit_conv_row_mm(c, i, "to_ary", "sp_box_nil()", b);
+    if (mi < 0) {
+      /* A live method that requires an argument still answers the
+         presence query. Only an actual conversion raises. */
+      buf_printf(b, "if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", msg);
+      continue;
+    }
+    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
     buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */
@@ -26153,12 +26161,12 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
 }
 
 /* Can a hash table's call run this #hash: it answers a kind the table reads,
-   any other (true, a String: CRuby's TypeError of the answer,
-   sp_hash_answer_word), or it needs an argument (a parameter or a keyword
+   any other (true, nil, a String: CRuby's TypeError of the answer,
+   sp_hash_answer_word) or none, as it raises, or it needs an argument (a parameter or a keyword
    with no default), where the call raises whatever it answers? */
 static int hash_method_emits(const Scope *s) {
   if (s->ret == TY_INT || s->ret == TY_POLY || s->nrequired > 0) return 1;
-  if (s->ret != TY_UNKNOWN && !ty_is_nil_or_void(s->ret)) return 1;
+  if (s->ret != TY_UNKNOWN) return 1;
   for (int i = 0; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx && (!s->pdefault || s->pdefault[i] < 0)) return 1;
   return 0;
@@ -26406,6 +26414,8 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
   else if (m->ret == TY_POLY)
     buf_printf(b, "return sp_hash_answer_word(%s(%s%s));", mc_method(c, m), self, ha);
+  else if (m->ret == TY_VOID)
+    buf_printf(b, "%s(%s%s); return sp_hash_answer_word(sp_box_nil());", mc_method(c, m), self, ha);
   else {
     Buf callb = {0}, boxb = {0};
     buf_printf(&callb, "%s(%s%s)", mc_method(c, m), self, ha);
@@ -27149,10 +27159,12 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
     if (program_has_exc_mod_match(c))
       buf_puts(b, "  sp_user_exc_mod_match_fn = sp_user_exc_mod_match;\n");
   }
-  /* an unoptimised build runs its fibers on 1 MB stacks (see g_opt_level);
+  /* an unoptimised build runs its fibers on 8 MB stacks (see g_opt_level),
+     the usual limit of a main thread's: one frame of a large program's
+     dispatch can pass 1 MB there. 1 MB where addresses are 32 bits.
      SPINEL_FIBER_STACK in the environment still wins */
   if (g_opt_level < 2)
-    buf_puts(b, "  sp_fiber_stack_hint((size_t)1 << 20);\n");
+    buf_puts(b, "  sp_fiber_stack_hint((size_t)(sizeof(void *) >= 8 ? 8 : 1) << 20);\n");
   /* Replace the runtime's hook with the superset that also marks this
      program's heap-typed globals/constants/class-ivars (it chains to
      sp_re_mark_globals itself). Skipped when there are none or under
@@ -34111,6 +34123,63 @@ static void emit_missing_cext_send(Compiler *c, Buf *b) {
               "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"C extension called %s with %d argument%s, \"\n"
               "\"a call missing from the compiled send table\", key, argc, argc == 1 ? \"\" : \"s\")); }\n");
 }
+/* Keep the generated switch in emit_literal_stubs in sync. */
+static unsigned dispatch_name_hash(const char *s) {
+  size_t n = strlen(s);
+  return n ? ((unsigned char)s[0] * 7u + (unsigned char)s[n / 2] * 5u + (unsigned char)s[n - 1] * 3u + (unsigned)n) & 255 : 0;
+}
+/* the method index and hash of each literal name's stub, for the two switches */
+typedef struct { int mi; unsigned hash; } DispatchCase;
+static int dispatch_case_order(const void *a, const void *b) {
+  const DispatchCase *x = a, *y = b;
+  if (x->hash != y->hash) return x->hash < y->hash ? -1 : 1;
+  return (x->mi > y->mi) - (x->mi < y->mi);
+}
+static CextStub *scope_stub(Compiler *c, int mi) {
+  Scope *sc = &c->scopes[mi];
+  int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
+  return idx < 0 ? NULL : &c->cext_stubs[idx];
+}
+/* spread: the sends of a literal name with a count no stub has, through the
+ * stub that takes an Array; otherwise each stub for its own kind and count */
+static void emit_literal_stubs(Compiler *c, Buf *b, int spread) {
+  DispatchCase *cases = sp_xmalloc(sizeof *cases * (size_t)(c->nscopes + 1));
+  int n = 0;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    CextStub *stub = scope_stub(c, mi);
+    if (!stub || (spread ? stub->kind != 6 : stub->kind == 9 || stub->kind == 7 || stub->kind == 5)) continue;
+    cases[n++] = (DispatchCase){mi, dispatch_name_hash(stub->key)};
+  }
+  /* Keep the short comparison chains in small extensions. */
+  int indexed = n >= 8;
+  if (indexed) {
+    qsort(cases, (size_t)n, sizeof *cases, dispatch_case_order);
+    buf_puts(b, "{ const size_t len = key ? strlen(key) : 0; const unsigned char *const name = (const unsigned char *)key;\n"
+                "const unsigned hash = len ? (name[0] * 7u + name[len / 2] * 5u + name[len - 1] * 3u + (unsigned)len) & 255 : 0;\n");
+    buf_puts(b, spread ? "if (kind == 0) switch (hash) {\n" : "switch (hash) {\n");
+  }
+  for (int i = 0; i < n; i++) {
+    CextStub *stub = scope_stub(c, cases[i].mi);
+    if (indexed && (!i || cases[i].hash != cases[i - 1].hash))
+      buf_printf(b, "%scase %u:\n", i ? "break;\n" : "", cases[i].hash);
+    if (spread) buf_puts(b, indexed ? "if (!strcmp(key, " : "if (kind == 0 && !strcmp(key, ");
+    else buf_printf(b, "if (kind == %d && argc == %d && !strcmp(key, ", stub->kind, stub->argc);
+    emit_str_literal(b, stub->key);
+    if (spread)
+      buf_puts(b, ")) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
+                  "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
+    else buf_puts(b, ")) return ");
+    buf_puts(b, mc_method(c, &c->scopes[cases[i].mi]));
+    if (spread) buf_puts(b, "(r, sp_box_poly_array(spread), block); }\n");
+    else {
+      buf_puts(b, "(r");
+      for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
+      buf_puts(b, ", block);\n");
+    }
+  }
+  if (indexed) buf_puts(b, "break;\ndefault: break; } }\n");
+  free(cases);
+}
 /* Stubs have ordinary call plans and representations; this table only adapts
  * the boxed external ABI to their permanently boxed parameters. */
 static void emit_cext_dispatch(Compiler *c, Buf *b) {
@@ -34125,43 +34194,24 @@ static void emit_cext_dispatch(Compiler *c, Buf *b) {
   if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
   /* Literal names first; a computed name the literal table does not hold
    * then goes to the send of its arity. */
-  for (int computed = 0; computed < 2; computed++)
+  emit_literal_stubs(c, b, 0);
   for (int mi = 1; mi < c->nscopes; mi++) {
-    Scope *sc = &c->scopes[mi];
-    int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
-    if (idx < 0) continue;
-    CextStub *stub = &c->cext_stubs[idx];
-    if (stub->kind == 9 || stub->kind == 7 || (stub->kind == 5) != computed) continue;
-    if (computed) buf_printf(b, "if (kind == 0 && argc == %d) return ", stub->argc);
-    else {
-      buf_printf(b, "if (kind == %d && argc == %d && !strcmp(key, ", stub->kind, stub->argc);
-      emit_str_literal(b, stub->key); buf_puts(b, ")) return ");
-    }
-    buf_puts(b, mc_method(c, sc)); buf_puts(b, computed ? "(r, sp_box_sym(sp_sym_intern(key))" : "(r");
+    CextStub *stub = scope_stub(c, mi);
+    if (!stub || stub->kind != 5) continue;
+    buf_printf(b, "if (kind == 0 && argc == %d) return %s(r, sp_box_sym(sp_sym_intern(key))", stub->argc, mc_method(c, &c->scopes[mi]));
     for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
     buf_puts(b, ", block);\n");
   }
-  /* a literal name's send with a count no stub has: through its spread
-   * stub, the arguments gathered into an Array; then a computed name's,
-   * sent or applied, through the computed spread stub */
-  for (int pass = 0; pass < 2; pass++)
+  /* then the sends with a count no stub has: of a literal name, and of a
+   * computed one, sent or applied, through the computed spread stub */
+  emit_literal_stubs(c, b, 1);
   for (int mi = 1; mi < c->nscopes; mi++) {
-    Scope *sc = &c->scopes[mi];
-    int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
-    if (idx < 0 || c->cext_stubs[idx].kind != (pass ? 7 : 6)) continue;
-    if (pass) {
-      buf_puts(b, "if (kind == 6 && argc == 1) return ");
-      buf_puts(b, mc_method(c, sc)); buf_puts(b, "(r, sp_box_sym(sp_sym_intern(key)), argv[0], block);\n");
-      buf_puts(b, "if (kind == 0");
-    } else {
-      buf_puts(b, "if (kind == 0 && !strcmp(key, "); emit_str_literal(b, c->cext_stubs[idx].key); buf_puts(b, ")");
-    }
-    int ts = ++g_tmp;
-    buf_puts(b, ") { "); emit_root_new(b, "sp_PolyArray", ts, "\n");
-    buf_printf(b, "for (int i = 0; i < argc; i++) sp_PolyArray_push(_t%d, argv[i]);\nreturn ", ts);
-    buf_puts(b, mc_method(c, sc));
-    buf_printf(b, pass ? "(r, sp_box_sym(sp_sym_intern(key)), sp_box_poly_array(_t%d), block); }\n"
-                       : "(r, sp_box_poly_array(_t%d), block); }\n", ts);
+    CextStub *stub = scope_stub(c, mi);
+    if (!stub || stub->kind != 7) continue;
+    buf_printf(b, "if (kind == 6 && argc == 1) return %s(r, sp_box_sym(sp_sym_intern(key)), argv[0], block);\n", mc_method(c, &c->scopes[mi]));
+    buf_puts(b, "if (kind == 0) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
+                "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
+    buf_printf(b, "%s(r, sp_box_sym(sp_sym_intern(key)), sp_box_poly_array(spread), block); }\n", mc_method(c, &c->scopes[mi]));
   }
   emit_missing_cext_send(c, b);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"C extension dispatch has no compiled stub\");\n}\n");

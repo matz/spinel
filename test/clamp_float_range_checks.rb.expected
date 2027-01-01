@@ -1,0 +1,22 @@
+"cannot clamp with an exclusive range"
+"cannot clamp with an exclusive range"
+"min argument must be less than or equal to max argument"
+"min argument must be less than or equal to max argument"
+"min argument must be less than or equal to max argument"
+"cannot clamp with an exclusive range"
+"cannot clamp with an exclusive range"
+"comparison of Float with 1.0 failed"
+2
+3.0
+1.0
+2.0
+"min argument must be less than or equal to max argument"
+"min argument must be less than or equal to max argument"
+"min argument must be less than or equal to max argument"
+"min argument must be less than or equal to max argument"
+3
+3
+1
+1
+2
+1.0

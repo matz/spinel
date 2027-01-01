@@ -1,0 +1,5 @@
+[true, true, false]
+[false, false, true]
+[false, true, false]
+[0, 1, 0, 0]
+[1, 0, true]

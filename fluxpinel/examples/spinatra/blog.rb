@@ -35,7 +35,7 @@ class Blog < Spinatra::Base
     "made post #{params["id"]} with #{params["title"]}"
   end
 
-  get("/old/:id") { redirect "/posts/#{params["id"]}" }
+  get("/old/:id") { redirect "/posts/#{params[:id]}" }
 
   get("/admin/stats") { "#{POSTS.size} posts" }
 

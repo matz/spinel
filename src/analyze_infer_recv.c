@@ -2299,8 +2299,8 @@ static int infer_poly_core_surface(PolyCallCtx *p, TyKind *out) {
   if (sp_streq(name, "cycle") && !has_blk &&
       ((argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) || argc == 0)) {
     int oci = comp_core_class(c, CORE_OBJECT);
-    int own = oci >= 0 && call_target(c, id, oci, name, 0, NULL) >= 0;
-    if (!own) own = poly_boxed_own_or_cmethod(c, id, name, argc);
+    int own = !an_reads_behind_root(id) && oci >= 0 && call_target(c, id, oci, name, 0, NULL) >= 0;
+    if (!own && !an_reads_behind_root(id)) own = poly_boxed_own_or_cmethod(c, id, name, argc);
     if (!own) { *out = TY_ENUMERATOR; return 1; }
   }
   if (argc == 0 && sp_streq(name, "name") && !pctx_udr(p)) {

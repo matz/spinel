@@ -2261,6 +2261,7 @@ void an_pure_read_end(void);
 /* Read a recorded arm, or measure an unrecorded signature under
    the current view without publishing it as a fact about the site. */
 TyKind an_read_builtin_arm(Compiler *c, int id, int omit_block);
+TyKind an_read_builtin_behind_root(Compiler *c, int id, int omit_block);
 
 /* String#lines' argument shapes besides none: (sep), (chomp: ...) and
    (sep, chomp: ...), sep a String -- what a boxed receiver takes the

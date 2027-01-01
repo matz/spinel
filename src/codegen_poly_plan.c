@@ -4614,7 +4614,9 @@ static void emit_poly_default_generic(Compiler *c, int id, int recv, const char 
   size_t dl_pos = b->len;   /* the builtin fallback below reads it */
   /* (the program's root method for the values no class answers ahead, the whole default where none does:
      cplan_root_default) */
-  int root_whole = emit_poly_root_default_kw(c, id, recv, name, T, kw, is_setter_val ? -1 : T->tr, b) == 2;
+  int root = emit_poly_root_default_kw(c, id, recv, name, T, kw, is_setter_val ? -1 : T->tr, b), root_whole = root == 2;
+  int sv_split = g_arm.root_split;
+  if (root == 1) g_arm.root_split = id + 1;
   /* `replace` reaches this dispatch only because a user class owns the
      name; a String, Array or Hash receiver still has to be replaced
      rather than told it has no such method. Same shape as the to_i /
@@ -4696,6 +4698,7 @@ static void emit_poly_default_generic(Compiler *c, int id, int recv, const char 
        !(answer = emit_poly_builtin_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h,
                                             T->ret, T->tv, is_setter_val ? -1 : T->tr, 0, b) ? 3 : 0))))
     emit_poly_miss_raise(c, id, name, T, T->tv, b);
+  g_arm.root_split = sv_split;
   view_unbind(kwvmark);
   /* A declined builtin trial may leave a nested frame behind. Its
      result belongs to this switch, as the plan's trial does. */

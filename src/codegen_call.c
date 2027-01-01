@@ -14505,7 +14505,8 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
     "_t%d.tag == SP_TAG_OBJ && sp_poly_io_owns(_t%d) && !sp_poly_io_is_stat(_t%d)",
     "_t%d.tag == SP_TAG_CLASS",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0" };
-  if (reopened_owns(c, id, "Object", name) || reopened_owns(c, id, "Kernel", name) ||
+  /* (past the values Object's method answers, root_split, the count is the builtin's) */
+  if ((g_arm.root_split != id + 1 && (reopened_owns(c, id, "Object", name) || reopened_owns(c, id, "Kernel", name))) ||
       reopened_owns(c, id, "Comparable", name) || reopened_owns(c, id, "Enumerable", name) ||
       reopened_owns(c, id, "FalseClass", name) || reopened_owns(c, id, "Numeric", name))
     return 0;
@@ -16342,7 +16343,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
      they are CRuby's ArgumentError (an_blockless_chunk_raises, which types
      the call as the Enumerator its block form answers). A boxed value that
      is no collection is the call's NoMethodError (sp_poly_enum_chk). */
-  if (an_blockless_chunk_raises(c, id)) {
+  /* (so does the builtin arm of a dispatch, ahead of which the program's methods took their values) */
+  int chunk_arm = view_builtin_arm_call(id) && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && repr_as_ty(c, recv) == TY_POLY &&
+                  (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when"));
+  if (chunk_arm || an_blockless_chunk_raises(c, id)) {
     int boxed = repr_as_ty(c, recv) == TY_POLY;
     buf_puts(b, "({ ");
     if (boxed) { buf_puts(b, "(void)sp_poly_enum_chk("); emit_boxed(c, recv, b); buf_printf(b, ", \"%s\")", name); }

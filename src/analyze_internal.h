@@ -905,6 +905,7 @@ void seed_unsupplied_nil_defaults(Compiler *c);
 int infer_container_flow(Compiler *c);
 void an_cls_facts(Compiler *c);   /* analyze_cls.c (#8530) */
 int an_builtin_only_p(void);
+int an_reads_behind_root(int id);   /* is the call read for its builtin answer, Object's method left out? */
 /* Is the builtin-only re-derivation (an_builtin_answer) asking about the call whose receiver is recv: the answer of
    a dispatch's default arm, which takes the receivers no class's method of the name answers? */
 int an_builtin_reading(int recv);

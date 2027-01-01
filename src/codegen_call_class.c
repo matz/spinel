@@ -9640,9 +9640,10 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         /* (nor past an undef on the receiver's class below Object) */
         if (!planned && ty_is_object(rt) && cplan_undef_stops_object(c, id, ty_object_class(rt), name)) builtin_first = 1;
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
+        /* (the values Object's method answers were taken ahead of this default) */
+        if (g_arm.root_split == id + 1) { planned = 0; oc_mi3 = -1; }
         if (!planned && oc_mi3 >= 0 && root_guard_marked(c, name)) {
-          if (g_arm.root_split == id + 1) oc_mi3 = -1;
-          else if (ty_is_object(rt)) {
+          if (ty_is_object(rt)) {
             if (!cplan_root_guard_admits_class(c, ty_object_class(rt), name)) oc_mi3 = -1;
           }
           else if (rt != TY_POLY && rt != TY_UNKNOWN) {

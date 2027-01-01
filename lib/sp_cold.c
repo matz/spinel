@@ -11238,16 +11238,23 @@ sp_PolyArray *sp_io_pipe(void) {
    does its own: a close would stop the scheduler or the trap thread, and
    their bytes would go to the file that takes the number. */
 int (*sp_fd_owned_fn)(int);   /* Fluxpinel's own, or NULL */
-static int sp_fd_owned(int fd) {
-  if (fd < 0) return 0;
+static int sp_fd_owned(int fd) {   /* -1: not open */
+  if (fd < 0) return -1;
+  int own = 0;
 #ifdef SP_THREADS
   extern int sp_sched_owns_fd(int fd);
-  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1] || sp_sched_owns_fd(fd)) return 1;
+  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1]) return 1;
+  own = sp_sched_owns_fd(fd);
+#else
+  if (fcntl(fd, F_GETFD) < 0) own = -1;
 #endif
-  return sp_fd_owned_fn && sp_fd_owned_fn(fd);
+  return own ? own : sp_fd_owned_fn && sp_fd_owned_fn(fd);
 }
 void sp_io_check_fd(int fd) {
-  if (sp_fd_owned(fd)) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+  int own = sp_fd_owned(fd);
+  if (own > 0) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+  /* (one of the runtime's on its way up, sp_fd_up, has left the number since) */
+  if (own < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
 }
 /* IO.for_fd(fd, mode): wrap a descriptor the program already owns. autoclose
    false leaves the fd open when the handle is collected, which is the point of
@@ -11281,7 +11288,13 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
   int d = (int)fd;
   if (!autoclose) {
     d = dup(d);
-    if (d < 0) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
+    if (d < 0 && errno != EBADF) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
+    /* (asked again: the runtime may have opened one on the number since) */
+    if (d < 0 || sp_fd_owned((int)fd)) {
+      if (d >= 0) close(d);
+      sp_io_check_fd((int)fd);
+      sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+    }
   }
   sp_File *f = sp_io_fdopen_ex(d, *mode ? mode : SPL("r"), !autoclose);
   if (f) {

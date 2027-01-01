@@ -1,0 +1,9 @@
+[:cable, 1]
+[:cable, 2]
+[:cable, "a"]
+2
+[:mine, 2]
+:custom
+TCPSocket
+TCPSocket
+Socket

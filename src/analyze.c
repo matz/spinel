@@ -20165,6 +20165,11 @@ int is_socket_constructor_class(const char *n) {
 int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
   return sp_feature_required("socket");
 }
+/* The socket class node n reads, or NULL: not a class of that name under another */
+static const char *socket_class_read(Compiler *c, int n) {
+  const char *cn = top_level_const_name(c->nt, n);
+  return is_socket_constructor_class(cn) && !const_reads_nested_class(c, n) ? cn : NULL;
+}
 /* Is class cn the socket class cls, or the one above it, whose class methods it has? */
 static int socket_class_or_above(const char *cn, const char *cls) {
   return cn && (sp_streq(cn, cls) || (sp_streq(cls, "TCPServer") && sp_streq(cn, "TCPSocket")) ||
@@ -20180,19 +20185,19 @@ static int socket_class_own_method(Compiler *c, int id) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     if (!sp_streq(nt_str(nt, d, "name"), nm)) continue;
     int r = nt_ref(nt, d, "receiver");
-    if (r >= 0 && socket_class_or_above(top_level_const_name(nt, r), cls)) return 1;
+    if (r >= 0 && socket_class_or_above(socket_class_read(c, r), cls)) return 1;
     if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
     if (!par && !(par = comp_parent_map(c))) return 1;
     int p = par[d], meta = r >= 0, of = -1;
     for (; p >= 0 && of < 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p])
       if (nt_kind(nt, p) == NK_SingletonClassNode) {
         meta = 1;
-        of = nt_ref(nt, p, "expression");
+        of = nt_paren_single(nt, nt_ref(nt, p, "expression"));
         if (nt_kind(nt, of) == NK_SelfNode) of = -1;
       }
     /* (`class << TCPSocket`: that class's, wherever it is written) */
     if (of >= 0) {
-      if (socket_class_or_above(top_level_const_name(nt, of), cls)) return 1;
+      if (socket_class_or_above(socket_class_read(c, of), cls)) return 1;
       continue;
     }
     int cp = p >= 0 && meta && nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "constant_path") : -1;
@@ -20223,8 +20228,8 @@ int desugar_socket_open_left(Compiler *c, LowerCtx *lc, int id) {
   if (!sp_streq(nm, "open"))
     return addrinfo_open_call(nt, id) ||
            (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK) &&
-            !socket_class_own_method(c, id));
-  if (!is_socket_constructor_class(top_level_const_name(nt, nt_ref(nt, id, "receiver")))) return 0;
+            socket_class_read(c, nt_ref(nt, id, "receiver")) && !socket_class_own_method(c, id));
+  if (!socket_class_read(c, nt_ref(nt, id, "receiver"))) return 0;
   return (nt_ref(nt, id, "block") < 0 ||
           (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK))) &&
          !socket_class_own_method(c, id);

@@ -3675,6 +3675,17 @@ static int lexical_def_depth(const NodeTable *nt, const int *par, int at, const 
 static int lexical_class_def(const NodeTable *nt, const int *par, int at, const char *path, int is_abs) {
   return lexical_def_depth(nt, par, at, path, is_abs, 0, NULL);
 }
+/* Is n a bare constant that reads a class inside another (`module Cable; class Socket; end; Socket`), and not the
+   top-level one of that name? */
+int const_reads_nested_class(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, n) == NK_ConstantReadNode ? nt_str(nt, n, "name") : NULL;
+  const int *par = nm ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int d = lexical_class_def(nt, par, n, nm, 0);
+  char q[600];
+  return d == -2 || (d >= 0 && def_qualified(nt, par, d, q, sizeof q) && !sp_streq(q, nm));
+}
 
 static int class_qualified_super(const NodeTable *nt, const int *par, int def, int *owner_out) {
   int sc = class_def_super(nt, def);

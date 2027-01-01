@@ -84,10 +84,15 @@ Dir.mktmpdir do |dir|
       break :left
     end
   end
-  sleep 0.01 until File.exist?(path)
-  UNIXSocket.open(path) do |s|
-    s.puts "hello"
-    puts s.read
+  begin
+    UNIXSocket.open(path) do |s|
+      s.puts "hello"
+      puts s.read
+    end
+  rescue Errno::ENOENT, Errno::ECONNREFUSED
+    # (the server has not made its socket, or does not listen on it yet)
+    sleep 0.01
+    retry
   end
   p loop_thread.value, File.exist?(path)
 end

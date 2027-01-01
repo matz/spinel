@@ -20,8 +20,10 @@ examples/spinatra/
 ├── lib/spinatra.rb          the framework
 ├── lib/spinatra/main.rb     the classic style: `set`, `helpers`, the top level
 ├── lib/spinatra/erb.rb      the `erb` helper
+├── lib/spinatra/webrick.rb  a WEBrick server for an app
 ├── blog.rb                  the modular style: 2 apps, Blog and Site
 ├── bin/blog.rb              its main: answers each request of a file
+├── bin/blog_server.rb       its server: answers HTTP requests
 ├── site.rb                  the classic style: an app at the top level
 ├── views/                   its templates: `page.erb` and `layout.erb`
 ├── bin/serve.rb             its main: loads the app at each run
@@ -36,6 +38,8 @@ examples/spinatra/
 - `before` and `after` filters, for each path or for a pattern
 - `halt`, `pass` and `redirect`
 - `status`, `body`, `headers` and `content_type`
+- `request`, with `request_method`, `path_info`, `query_string`,
+  `content_type` and `body`
 - `not_found`, and `error` for a class of exception
 - A subclass of an app, which has the routes, the filters and the
   handlers of its parent too
@@ -43,16 +47,32 @@ examples/spinatra/
 - `erb`, with a layout and with locals (`lib/spinatra/erb.rb`)
 
 The framework has no socket. `Blog.call(verb, path, query)` answers the
-status, the headers and the body of one request.
+status, the headers and the body of one request. The call takes the
+body and the content type of the request as 2 more arguments.
+`lib/spinatra/webrick.rb` gives the requests of a WEBrick server to
+that call.
 
 ## Differences from Sinatra
 
-- `params` has String keys only. `params[:id]` is `nil`.
+- `params` is a Hash with String keys. `params[:id]` reads
+  `params["id"]`. `params.key?(:id)` is `false`, and
+  `params.fetch(:id)` raises `KeyError`. Write with a String key:
+  `params["title"] = "x"`.
 - A route answers a String, which is the body. An Integer or an Array
   is not a status.
 - After `halt 404, "text"`, the body is the text. Sinatra runs the
   `not_found` block for each answer with the status 404.
-- The framework does not decode the query (`%20`, `+`).
+- The framework decodes the query and a form body with
+  `URI.decode_www_form_component` of the `uri` package. For a key or a
+  value with a `%` and no 2 hex digits after it, the answer has the
+  status 400, and no filter and no route runs.
+- The pairs of a body go in `params` only for the content type
+  `application/x-www-form-urlencoded`. A body with no content type is
+  not a form. The framework does not read a multipart body.
+- `request.body` has `read` and `rewind` only. `request` has no `env`
+  and no cookies. `request.content_type` is `""` for a request with no
+  content type.
+- The framework does not decode the path.
 - `pass` works in a route only. After a `pass`, the parameters of the
   route stay in `params`.
 - A filter with no path puts the path in `params["splat"]`.
@@ -96,6 +116,38 @@ build/fluxpinel examples/spinatra/bin/blog.rb examples/spinatra/requests.txt
 
 The 3 commands print the same lines. Spinel compiles all of the app, so
 the binary has no interpreter.
+
+## A server with WEBrick
+
+`bin/blog_server.rb` answers HTTP requests with the app of `blog.rb`.
+It needs the WEBrick gem (`gem install webrick`). From `fluxpinel/`:
+
+```sh
+WEBRICK_LIB=$(ruby -e 'print Gem::Specification.find_by_name("webrick").full_gem_path + "/lib"')
+../bin/spinel --defer-refusals -I "$WEBRICK_LIB" \
+  examples/spinatra/bin/blog_server.rb -o /tmp/blog_server
+PORT=9292 /tmp/blog_server
+```
+
+In another terminal:
+
+```sh
+curl http://127.0.0.1:9292/posts/2
+# post 2: Spinel
+curl -H 'content-type: application/json' -d '{"rate":"100%"}' http://127.0.0.1:9292/notes
+# a note of 15 bytes (application/json)
+```
+
+Spinel compiles the app, the framework and the source of the gem. The
+binary has no interpreter. `spinel` refuses 1 place of WEBrick, which the
+server of this example does not run, and `--defer-refusals` moves that
+refusal to the run. CRuby runs the same file:
+`ruby examples/spinatra/bin/blog_server.rb`.
+
+The server listens on 127.0.0.1 only. The app gets the query of the
+URL in `params`. The pairs of a form in the body go in `params` too
+(`title=Nine`). A route reads a body of another content type with
+`request.body.read`.
 
 ## The classic style
 

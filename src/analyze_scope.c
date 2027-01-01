@@ -8363,6 +8363,7 @@ static int ox_write_traced(Compiler *c, int w, int rv) {
    `x = C.new; x.extend(M); M.extended(x)`. A `C.new.extend(M)` in another place takes a hidden local:
    `(t = C.new; t.extend(M); M.extended(t); t)`. */
 int desugar_object_extends(Compiler *c) {
+  mtab_enter(c);   /* (construction, as register_singleton_defs, which follows) */
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
@@ -8438,6 +8439,7 @@ int desugar_object_extends(Compiler *c) {
     comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
+  mtab_leave(c);
   return changed;
 }
 

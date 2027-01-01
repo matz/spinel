@@ -39552,10 +39552,39 @@ static unsigned char *an_reach_census(Compiler *c, int any_name) {
   free(roots); free(told);
   return live;
 }
+/* May a call of `callee` run a builtin? Not where each is on a class or an object of the program's that has the method. */
+static int an_reach_runs_builtin(Compiler *c, const char *callee) {
+  const NodeTable *nt = c->nt;
+  int first = an_calls_named_first(c, callee);
+  for (int id = first; id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_ref(nt, id, "receiver"), cls = -1, side = 0;
+    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) { cls = const_node_class_index(c, recv); side = CT_CMETHOD; }
+    else if (recv >= 0 && ty_is_object(comp_ntype(c, recv))) cls = ty_object_class(comp_ntype(c, recv));
+    if (cls < 0 || call_target(c, id, cls, callee, side, NULL) < 0) return 1;
+  }
+  return first < 0;   /* (named by the syntax or a send alone) */
+}
+/* The names of the methods that the builtins a reached call names may call by themselves, as `loop` reads the `result`
+   of a StopIteration, and those their aliases reach (Date's `succ`, which a Range calls, is its `next`) */
+static void an_reach_called_back(Compiler *c, const ANameHash *names, ANameHash *back) {
+  for (int k = 0; k < names->n; k++) {
+    const BopCallback *cb = NULL;
+    int nc = bop_name_callbacks(names->key[k], &cb), asked = 0;
+    if (nc < 0) nc = bop_callback_names(&cb);   /* (a name the table does not cover may call any) */
+    for (int i = 0; i < nc; i++) {
+      if (!(cb[i].roles & BCR_HANDED) || anh_has(back, cb[i].name)) continue;
+      if (!asked && !an_reach_runs_builtin(c, names->key[k])) break;
+      asked = 1;
+      anh_add(back, cb[i].name);
+    }
+  }
+  for (int grew = 1; grew; ) { grew = 0; an_reach_aliases(c, back, &grew); }
+}
 /* Take back the parked bodies the reached ones name. One that builds a class it was handed (an_builds_any) comes back
    only where the census reaches it, whatever its name, which tells the classes and sides a call may run: by the name alone, any
    `load` or `parse` took back json's, which build what the document names, and the types of every class of the program
-   were joined with theirs. The census is asked where `ask` is set. Returns whether a body came back. */
+   were joined with theirs. So does one that no call names but a builtin may call by itself (an_reach_called_back),
+   asked once the rounds settle (`ask` 2). The census is asked where `ask` is set. Returns whether a body came back. */
 int an_reach_live_update(Compiler *c, int ask) {
   if (!an_reach_skip_on() || g_reach_c != c || !g_park || !g_park_left) return 0;
   int left = g_park_left;
@@ -39577,19 +39606,21 @@ int an_reach_live_update(Compiler *c, int ask) {
   int *queue = sp_xmalloc(sizeof(int) * (size_t)(ns + 1)), qh = 0, qt = 0;
   for (int s = 0; s < ns; s++)
     if (s >= g_park_n || g_reach_live[s] || c->scopes[s].reachable) { seen[s] = 1; queue[qt++] = s; }
-  ANameHash names = {0};
+  ANameHash names = {0}, back = {0};
   int computed = 0, any_name = an_reach_any_name_missing(c);
   while (qh < qt) {
     while (qh < qt) { int s = queue[qh++]; an_reach_names(c, head, next, s, 1, &names, any_name, &computed); }
     for (int grew = 1; grew; ) { grew = 0; an_reach_aliases(c, &names, &grew); }
+    if (ask == 2 && !computed) an_reach_called_back(c, &names, &back);
     for (int t = 0; t < g_park_n; t++)
       if (!seen[t] && c->scopes[t].name) {
-        if (g_reach_builds[t] && g_park[t].n) {
+        int named = anh_has(&names, c->scopes[t].name) || (computed && !an_reach_enum_copy(c, t));
+        if (!named && (!g_park[t].n || !anh_has(&back, c->scopes[t].name))) continue;
+        if (g_park[t].n && (g_reach_builds[t] || !named)) {
           if (!ask) continue;
           if (!live) live = an_reach_census(c, any_name);
           if (!live[t]) continue;
         }
-        else if (!anh_has(&names, c->scopes[t].name) && !(computed && !an_reach_enum_copy(c, t))) continue;
         seen[t] = 1; queue[qt++] = t;
         g_reach_live[t] = 1;
         if (g_park[t].n) { an_unpark(c, t); an_calls_of(nt, c->scopes[t].body, t, head, next); }
@@ -39597,7 +39628,7 @@ int an_reach_live_update(Compiler *c, int ask) {
   }
   for (int s = 0; s < g_park_n; s++)
     if (seen[s] && g_park[s].n) { g_reach_live[s] = 1; an_unpark(c, s); }
-  anh_free(&names);
+  anh_free(&names); anh_free(&back);
   free(queue); free(seen); free(head); free(next);
   if (live) { g_reach_ver = nt->version; g_reach_ty = comp_ty_edits; g_reach_ns = ns; }
   free(live);
@@ -40345,7 +40376,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       if (p->flags & ANPF_BUMP_NARROW) sp_narrow_memo_bump();
     }
     /* (settled on the methods reached so far: a call the later rounds made may reach more) */
-    if (!ch && !g_infer_optimistic && an_reach_live_update(c, 1)) {
+    if (!ch && !g_infer_optimistic && an_reach_live_update(c, 2)) {
       ch = 1;
       if (iter + 1 == rc.cap) rc.cap++;
     }

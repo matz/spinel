@@ -430,6 +430,18 @@ frontend-link-check: $(FRONTEND_LINK_OBJS)
 	@NM="$(NM)" ruby tools/frontend_link_check.rb -- $(FRONTEND_LINK_OBJS)
 	@CC="$(CC)" NM="$(NM)" ruby tools/frontend_link_check_test.rb >/dev/null
 
+# The PR checkout is a merge commit (fetch-depth 2). On an archive or
+# local build check the live graph alone unless a base is given explicitly.
+BOUNDARY_BASE ?= $(if $(filter pull_request,$(GITHUB_EVENT_NAME)),HEAD^1)
+TU_COMPILER_OBJS = $(filter-out $(PLATFORM_OBJ),$(FRONTEND_LINK_OBJS))
+.PHONY: tu-dependencies-check compiler-boundary-check
+gate-props: compiler-boundary-check
+compiler-boundary-check: tu-dependencies-check
+tu-dependencies-check: $(TU_COMPILER_OBJS)
+	@NM="$(NM)" TU_RBS=$(if $(RBS_EXTRACT_TARGET),1,0) BOUNDARY_BASE="$(BOUNDARY_BASE)" \
+	  ruby tools/tu_dependencies_check.rb $(TU_COMPILER_OBJS)
+	@ruby tools/tu_dependencies_check_test.rb
+
 # Every call target lookup goes through call_target (call_plan.c), unless
 # tools/route_audit.allow records why the function surveys a name directly.
 route-audit:

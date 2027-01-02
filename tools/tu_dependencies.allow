@@ -1,0 +1,25 @@
+# Additional exceptions to tools/tu_roles.tsv. Frontend exceptions live in frontend_link.allow.
+# importer  symbol  provider
+analyze.o                  lazy_retry_note                  main.o
+analyze_desugar.o          lazy_retry_note                  main.o
+analyze_desugar.o          lazy_retry_placed                main.o
+builtin_names.o            builtin_class_id                 analyze_util.o
+builtin_names.o            builtin_class_parent_id          analyze_util.o
+builtin_names.o            g_range_self_boxed               analyze_infer.o
+builtin_names.o            is_builtin_class_name            analyze_util.o
+builtin_names.o            is_builtin_exception_name        analyze_util.o
+builtin_names.o            is_builtin_module_name           analyze_util.o
+builtin_names.o            sp_feature_required              spinel_parse.o
+builtin_names.o            sp_features_required_count       spinel_parse.o
+builtin_ops.o              sp_feature_enabled               spinel_parse.o
+codegen.o                  lazy_retry_note                  main.o
+codegen_call.o             lazy_retry_note                  main.o
+codegen_call_lazy.o        lazy_retry_note                  main.o
+codegen_expr.o             lazy_retry_note                  main.o
+ty_traits_check.o          emit_boxed_repr                  codegen.o
+ty_traits_check.o          emit_boxed_text_form             codegen.o
+ty_traits_check.o          emit_unbox_nilable_repr          codegen.o
+ty_traits_check.o          emit_unbox_repr                  codegen.o
+ty_traits_check.o          g_tmp                            codegen_util.o
+ty_traits_check.o          local_nil_test                   codegen_util.o
+types.o                    g_infer_optimistic               analyze.o

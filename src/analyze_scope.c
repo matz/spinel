@@ -23721,6 +23721,17 @@ static TyKind ivar_merge_with_boxed_write(Compiler *c, TyKind slot, TyKind vt, i
   if (ty_is_array(slot) && ty_is_array(vt) && slot != vt) return vt == TY_POLY_ARRAY ? TY_POLY_ARRAY : TY_POLY;
   return ivar_merge_with_write(slot, vt);
 }
+/* See analyze_internal.h. */
+int ivar_set_recv_open(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "instance_variable_set")) continue;
+    int an, recv = nt_ref(nt, id, "receiver");
+    const int *av = nt_call_args(nt, id, &an);
+    if (recv >= 0 && an == 2 && !nt_is_str_or_sym_kind(nt_kind(nt, av[0])) && infer_type(c, recv) == TY_UNKNOWN) return 1;
+  }
+  return 0;
+}
 static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -23882,6 +23893,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
       else if (san == 2 && sav && !nt_is_str_or_sym_kind(a0k)) {
         int ivrecv = nt_ref(nt, id, "receiver");
         TyKind rt = ivrecv >= 0 ? comp_ntype(c, ivrecv) : TY_UNKNOWN;
+        if (ivrecv >= 0 && rt == TY_UNKNOWN && c->an.ivar_set_recv_boxed) rt = TY_POLY;
         int explicit_self = ivrecv >= 0 && nt_kind(nt, ivrecv) == NK_SelfNode;
         int scid = -1, jside = IVS_INST;
         if ((ivrecv < 0 || explicit_self) && !ie_pending_node(c, id))

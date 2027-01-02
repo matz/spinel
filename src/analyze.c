@@ -39629,6 +39629,14 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         ch = desugar_builtin_method_obj(c);
         c->an.bam_open_recv_boxed = 0;
       }
+      /* A computed instance_variable_set on a still untyped receiver will
+         box its possible targets. Do this while a call on one of those
+         ivars can still get a Proc form for its block. */
+      if (!ch && !c->an.ivar_set_recv_boxed && ivar_set_recv_open(c)) {
+        c->an.ivar_set_recv_boxed = 1;
+        comp_touch_global();
+        ch = infer_ivar_types(c);
+      }
       int settled = !ch;
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may

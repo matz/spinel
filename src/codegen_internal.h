@@ -870,6 +870,8 @@ int missing_call_in_order(Compiler *c, int v, OrderRun *run);
 int missing_call_raised(Compiler *c, int v);
 /* Is node a call the tables prove no method answers (`[1].zork`), or a number's operator or a unary sign over one
    (`1 + [1].zork`)? It raises NoMethodError, and nothing reads its value. */
+/* A call or super of no type into a method that answers nothing. */
+int operand_has_no_value(Compiler *c, int node);
 int operand_only_raises(Compiler *c, int node);
 /* ...with no `&.` on the way, whose nil receiver would skip the call that raises (`n&.+(a.zork)`) */
 int operand_always_raises(Compiler *c, int node);

@@ -4789,7 +4789,9 @@ void emit_coerce_into(Compiler *c, int node, Repr dest, int how, const char *wha
       emit_expr(c, node, &t);
       const char *tx = t.p ? t.p : "";
       if (emitted_no_method(past_open_parens(tx))) emit_unresolved_coerced_text(c, node, slot, tx, b);
-      else if (strncmp(tx, "((void)(", 8) == 0 && text_diverges(tx))
+      /* (and so is a call or super into a method that answers nothing, `return w` through an ensure) */
+      else if ((strncmp(tx, "((void)(", 8) == 0 && text_diverges(tx)) ||
+               operand_has_no_value(c, node))
         buf_printf(b, "({ (void)%s; %s; })", tx, default_value_from_compiler(c, slot));
       else buf_puts(b, tx);
       free(t.p);

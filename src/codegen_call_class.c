@@ -3677,9 +3677,11 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int argc; const int *argv = call_args(nt, id, &argc);
-  /* (a statement has no reader for the value: emit_stmt marks it) */
-  if (g_arm.effect_id == id || id == g_cg.fn.setter_stmt_id || argc != 1 || !name || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id))
+  /* (a statement has no reader for the value: emit_stmt marks it. A `&.` tests its class first, and the call in that
+     test's arm has the assignment's type even in a statement) */
+  if (g_arm.effect_id == id || (id == g_cg.fn.setter_stmt_id && g_cg.arm.sn_skip != id) || argc != 1 || !name ||
+      nt_ref(nt, id, "block") >= 0 || nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id) ||
+      sn_guard_pending(c, id))
     return 0;
   const CallPlan pl = cplan_user(c, id);
   if (pl.mi < 0 || pl.via != UC_CMETH || !c->scopes[pl.mi].is_cmethod) return 0;

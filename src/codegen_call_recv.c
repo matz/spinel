@@ -5027,6 +5027,16 @@ void emit_str_bang_transform(Compiler *c, int id, const char *bang, StrTransform
   cg_pre_leave(sv_pre);
 }
 
+/* Is setbyte's value one the runtime converts (sp_poly_low_byte): a boxed one, a Bignum, a Float? */
+static int setbyte_value_boxed(Compiler *c, int v) {
+  Repr r = repr_of(c, v);
+  return r.kind == RK_BOXED || r.big || (r.as_ty != TY_INT && r.as_ty != TY_UNKNOWN);
+}
+/* ...and the call's answer, that value as _t<tv> holds it, closing its `({` */
+static void emit_setbyte_answer(Compiler *c, int id, int tv, Buf *b) {
+  buf_printf(b, repr_of(c, id).kind == RK_BOXED ? "_t%d; })" : "sp_poly_seed_arg(_t%d); })", tv);
+}
+
 static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, int enc_wb, const char *rtext, Buf *b) {
   const char *set_fn = enc_wb ? "sp_String_set_bin_enc" : "sp_String_set_bin";
   /* Mutate the receiver captured before argument evaluation. An
@@ -9277,6 +9287,15 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
        (a literal's bytes live in static storage, #2029) */
     int lvw = str_mut_var_recv(c, recv) || sb_shadowed_reader(c, recv);
     int tv2 = ++g_tmp;
+    if (setbyte_value_boxed(c, argv[1])) {
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv2); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _v%d = sp_poly_low_byte(_t%d); ", tv2, tv2, tv2);
+      if (lvw) { emit_recv_lvalue(c, recv, b); buf_puts(b, " = "); }
+      buf_printf(b, "sp_str_setbyte_cow(%s, ", r); emit_int_expr(c, argv[0], b);
+      buf_printf(b, ", _v%d); ", tv2);
+      emit_setbyte_answer(c, id, tv2, b);
+      return 1;
+    }
     buf_printf(b, "({ sp_int _t%d = ", tv2); emit_int_expr(c, argv[1], b);
     buf_puts(b, "; ");
     if (lvw) { emit_recv_lvalue(c, recv, b); buf_puts(b, " = "); }
@@ -10699,6 +10718,16 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
         emit_route_recv_root(c, haveB, tH, acS, avS, TY_INT, b);
         buf_printf(b, " sp_int _i%d = ", tH);
         emit_int_expr(c, avS[0], b);
+        if (setbyte_value_boxed(c, avS[1])) {
+          int tv = ++g_tmp;
+          buf_printf(b, "; sp_RbVal _t%d = ", tv);
+          emit_boxed(c, avS[1], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _v%d = sp_poly_low_byte(_t%d);"
+                        " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
+                        " sp_String_setbyte(_t%d, _i%d, _v%d); ", tv, tH, tv, tH, tH, tH, tH, tH);
+          emit_setbyte_answer(c, id, tv, b);
+          return 1;
+        }
         buf_printf(b, "; sp_int _v%d = ", tH);
         emit_int_expr(c, avS[1], b);
         buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"

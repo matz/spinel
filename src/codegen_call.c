@@ -1757,7 +1757,7 @@ int sn_guard_pending(Compiler *c, int id) {
   /* every receiver holding a nil of its own C kind -- an Integer's or a
      Float's nil flag, a NULL String, container or object -- which
      emit_call_safe_nav_arms guards too (its sn_obj, sn_scalar and String
-     cases, and the Array and Hash among its sn_cont; a Lazy or another
+     cases, its sn_cls, and the Array and Hash among its sn_cont; a Lazy or another
      handle is left to the chain emitters that fuse it). Taken first, the element-loop emitters ran
      `v&.times { }`, `v&.gsub(re) { }` or `v&.then { }` on the nil. */
   TyKind rt = rr.as_ty;
@@ -1774,7 +1774,7 @@ int sn_guard_pending(Compiler *c, int id) {
       ty_is_array(rt) || ty_is_hash(rt) || rt == TY_BIGINT ||
       rt == TY_PROC || rt == TY_CURRY || rt == TY_METHOD || rt == TY_IO ||
       rt == TY_TIME || rt == TY_FIBER || rt == TY_MATCHDATA ||
-      rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM)
+      rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM || (rt == TY_CLASS && node_may_be_null_nil(c, recv)))
     return 1;
   /* a link after a pending one (`v&.each_with_index&.to_a`): a chain
      emitter fusing from this terminal would read past the inner guard;
@@ -25321,11 +25321,26 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a class method called through a path that starts with a call (`own(x)::Inner.hi`): the plan binds the method
      by the class the path names, and the receiver is not emitted, so the call under it runs here */
   int root = call_recv_path_root_call(c, id);
-  /* (the writer's call of an assignment, which ran it: emit_setter_assign_value) */
-  if (g_arm.effect_id == id) root = -1;
-  if (root >= 0) { buf_puts(b, "("); emit_path_root_effect(c, root, b); buf_puts(b, ", "); }
-  emit_call_unwrapped(c, id, b);
-  if (root >= 0) buf_puts(b, ")");
+  /* (not where it ran already: for the writer's call of an assignment (emit_setter_assign_value), with the reads of a
+     longer path (const_recv_hold), or for a receiver held in a temp) */
+  int path = nt_ref(c->nt, id, "receiver");
+  if (root >= 0 && (g_arm.effect_id == id || sn_guard_pending(c, id) || view_const_read_done(c, path) ||
+                    view_value_slot(c, path) >= 0)) root = -1;
+  if (root < 0) emit_call_unwrapped(c, id, b);
+  else {
+    /* what the call hoists (arguments held in order) stays behind the root */
+    Buf pre = {0}, body = {0};
+    CgPre saved = cg_pre_enter(&pre, 0);
+    int ran = view_push_const_read(c, path);
+    emit_call_unwrapped(c, id, &body);
+    view_pop(c, ran);
+    cg_pre_leave(saved);
+    buf_puts(b, pre.len ? "({ " : "(");
+    emit_path_root_effect(c, root, b);
+    if (pre.len) buf_printf(b, "; %s%s; })", pre.p, body.p ? body.p : "");
+    else buf_printf(b, ", %s)", body.p ? body.p : "");
+    free(pre.p); free(body.p);
+  }
   if (env_args >= 0) view_unbind(env_args);
 }
 
@@ -28100,7 +28115,7 @@ static int emit_const_user_call(Compiler *c, int id, Buf *b) {
   int own = nt_is_const_ref_kind(rk) ? -1 : cplan_self_user(c, id, recv);
   if (!nt_is_const_ref_kind(rk) && own < 0) return 0;
   int mi = own >= 0 ? own : cplan_const_user(c, id, recv, 0).mi;
-  if (mi < 0) return 0;
+  if (mi < 0 || sn_guard_pending(c, id)) return 0;   /* (the guard's non-nil arm comes back here) */
   int yields = c->scopes[mi].yields;
   if (emit_vis_refusal(c, id, b) || emit_operands_in_order(c, id, b)) return 1;
   /* Yielding wrappers, including blockless calls, use the inline path below;

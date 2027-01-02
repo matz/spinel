@@ -978,6 +978,8 @@ int desugar_copy_hook_supers(Compiler *c) {
     int k = s->class_id, p = c->classes[k].parent;
     if (comp_class_is_module(c, &c->classes[k])) continue;   /* (the includer decides) */
     if (comp_super_shadow(c, s) || (p >= 0 && call_target(c, -1, p, un, 0, NULL) >= 0)) continue;
+    /* (a class below BasicObject with no Kernel has no such method above it: the super raises NoMethodError) */
+    if (cplan_class_kernel(c, k) == KERN_LACKS) continue;
     /* (self's own class picks it: a subclass's initialize_copy is reached from here too) */
     int copy = call_target(c, -1, k, "initialize_copy", 0, NULL) >= 0;
     for (int d = 0; d < c->nclasses && !copy; d++)
@@ -34098,6 +34100,9 @@ int desugar_enumerable_via_to_a(Compiler *c) {
         call_target(c, id, ty_object_class(rt), "each", 0, NULL) < 0)
       sub = 1, rt = TY_POLY_POLY_HASH;
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
+    /* (each_entry answers its receiver: desugar_iter_splat_args spreads the splat, for the call with no argument) */
+    int ean = 0; const int *eav = nt_call_args(nt, id, &ean);
+    if (!sub && sp_streq(nm, "each_entry") && ean == 1 && nt_kind(nt, eav[0]) == NK_SplatNode && nt_ref(nt, id, "block") >= 0) continue;
     /* (`each_slice(*a, &b)`, spread first: its arm with no block is the Enumerator over the object) */
     if (sub && spl_own_rest_only(c, id) && spl_sub_leaves_builtin(c, id, ty_object_class(comp_ntype(c, recv)), nm)) continue;
     if (how == 3 && (!sub || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode ||
@@ -41204,6 +41209,49 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
   nt_node_set_ref(nt, iff, "subsequent", el);
   return iff;
 }
+/* What Kernel's initialize_dup or initialize_clone (name) does with a dispatcher's ar parameters: initialize_copy on
+   self with the original, where a class of self's has one (copy), and self. It takes the original alone, another
+   count being CRuby's ArgumentError; keywords count as one more argument of initialize_dup. initialize_clone's are not
+   passed on, nor checked (CRuby takes a freeze: of true, false or nil alone). */
+static int disp_builtin_eq(NodeTable *nt, int l, int r);
+int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (ar >= 0 && ar != 1) {
+    int wrong = disp_raise_arity(c, nt_new_int(nt, ar), 1);
+    nt_node_set_int(nt, wrong, "vk_obj_builtin_else", 1);   /* (a method found all the same, as below) */
+    return wrong;
+  }
+  int run = nt_new_node(nt, "SelfNode");
+  if (copy) {
+    int call = disp_forward_call(nt, "initialize_copy", 1, 0);
+    nt_set_ignore_visibility(nt, call, 1);
+    if (ar < 0) {
+      /* (keywords alone are the one argument) */
+      int first = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "[]", nt_new_int(nt, 0));
+      int none = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "empty?", -1);
+      nt_mark_builtin_call(nt, first);
+      nt_mark_builtin_call(nt, none);
+      int orig = disp_choose(nt, none, cdef_local(nt, "LocalVariableReadNode", "__condk"), first);
+      nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", &orig, 1);
+    }
+    run = disp_ahead(nt, &call, 1, run);
+  }
+  if (ar < 0) {
+    int given = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "size", -1);
+    nt_mark_builtin_call(nt, given);
+    if (!sp_streq(name, "initialize_clone")) {
+      int none = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1);
+      nt_mark_builtin_call(nt, none);
+      given = fwd_new_call(nt, given, "+", disp_choose(nt, none, nt_new_int(nt, 0), nt_new_int(nt, 1)));
+      nt_mark_builtin_call(nt, given);
+    }
+    int one = disp_builtin_eq(nt, nt_clone_subtree(nt, given), nt_new_int(nt, 1));
+    run = disp_choose(nt, one, run, disp_raise_arity(c, given, 1));
+  }
+  /* (a super here finds a method: defined?(super), ver_else_runs_builtin) */
+  nt_node_set_int(nt, run, "vk_obj_builtin_else", 1);
+  return run;
+}
 /* `raise ArgumentError, "wrong number of arguments (given #{given}, expected
    arity)"`, a dispatcher arm's raise for the count node given */
 int disp_raise_arity(Compiler *c, int given, int arity) {
@@ -47550,7 +47598,8 @@ static int iter_splat_args(Compiler *c, int late) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
     "find_all", "reject", "sort_by", "group_by", "partition", "take_while", "drop_while",
-    "each_with_index", "reverse_each", "uniq", "minmax_by", "minmax", "sort", "to_h", NULL };
+    "each_with_index", "reverse_each", "uniq", "minmax_by", "minmax", "sort", "to_h",
+    "chunk_while", "slice_when", "each_entry", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   SplatClassVals vals = { .n = -1 };
@@ -47600,7 +47649,7 @@ static int iter_splat_args(Compiler *c, int late) {
     if (rt == TY_POLY && cmeth[ni] < 0) cmeth[ni] = (signed char)iter_name_class_method(c, nm);
     if (rt == TY_POLY)
       poly = an_user_defines_method(c, nm) || cmeth[ni] || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
-             sp_streq(nm, "reverse_each") || sp_streq(nm, "partition") ||
+             sp_streq(nm, "reverse_each") || sp_streq(nm, "each_entry") || sp_streq(nm, "partition") ||
              splat_may_be_class_method(c, recv, nm, &vals) ? 1 : -1;
     if (!poly && !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
       continue;

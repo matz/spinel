@@ -183,6 +183,12 @@ if "$SPINEL" test/rbs-seed/boxed_row_then_conflict.rb --rbs test/rbs-seed/sig -o
 elif ! grep -q 'seed contradicted' "$tmp/brc.err"; then
   echo "rbs-seed-test: FAIL (the rows after a boxed row refused for another reason)"; sed -n 1,2p "$tmp/brc.err"; ok=0; fi;
 ;;
+boxed_param_then_conflict)
+if "$SPINEL" test/rbs-seed/boxed_param_then_conflict.rb --rbs test/rbs-seed/sig -o "$tmp/bpc" >"$tmp/bpc.err" 2>&1; then
+  echo "rbs-seed-test: FAIL (a Float row after a boxed parameter met an Array[Array[Integer]] seed and was not refused)"; ok=0;
+elif ! grep -q 'seed contradicted' "$tmp/bpc.err"; then
+  echo "rbs-seed-test: FAIL (the row after a boxed parameter refused for another reason)"; sed -n 1,2p "$tmp/bpc.err"; ok=0; fi;
+;;
 seeded_param_behind_version_entry)
 "$SPINEL" test/rbs-seed/seeded_param_behind_version_entry.rb --rbs test/rbs-seed/sig -o "$tmp/spve" >"$tmp/spve.err" 2>&1 &&
   "$tmp/spve" > "$tmp/spve.out" 2>/dev/null && cmp -s "$tmp/spve.out" test/rbs-seed/seeded_param_behind_version_entry.expected ||
@@ -622,6 +628,36 @@ if "$SPINEL" test/rbs-seed/strict_rbs_guarded_to_i.rb --rbs test/rbs-seed/sig --
   "$tmp/sgt" > "$tmp/sgt.out" 2>/dev/null &&
   cmp -s "$tmp/sgt.out" test/rbs-seed/strict_rbs_guarded_to_i.expected || { echo "rbs-seed-test: FAIL (strict_rbs_guarded_to_i output mismatch)"; ok=0; };
 else echo "rbs-seed-test: FAIL (strict_rbs_guarded_to_i: --strict-rbs refused to_i behind is_a?(Integer))"; sed -n 1,5p "$tmp/sgt.err"; ok=0; fi;
+;;
+strict_nested_tables)
+src=test/rbs-seed/strict_nested_tables.rb
+"$SPINEL" "$src" --rbs test/rbs-seed/sig --strict-rbs -o "$tmp/tables" >"$tmp/err" 2>&1 &&
+  "$tmp/tables" >"$tmp/out" && cmp -s "$tmp/out" "${src%.rb}.expected" ||
+  { echo "rbs-seed-test: FAIL (valid nested table signatures)"; head -3 "$tmp/err"; ok=0; }
+for name in strings integers floats; do
+  for site in parameter return; do
+    if [ "$site" = parameter ]; then
+      sed "s/StrictNestedTables\.$name(\[.*$/StrictNestedTables.$name(3)/" "$src" >"$tmp/bad.rb"
+    else
+      sed "s/$name(rows) = rows/$name(rows) = 3/" "$src" >"$tmp/bad.rb"
+    fi
+    if "$SPINEL" "$tmp/bad.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$tmp/bad.c" >"$tmp/err" 2>&1 ||
+       ! grep -q "seed contradicted: .*$site.*Integer" "$tmp/err"; then
+      echo "rbs-seed-test: FAIL ($name $site contradicts the nested signature)"; head -3 "$tmp/err"; ok=0
+    fi
+  done
+done
+for target in '@rows' 'parameter rows'; do
+  if [ "$target" = '@rows' ]; then
+    sed 's/@rows = .*/@rows = 3/' "$src" >"$tmp/bad.rb"
+  else
+    sed 's/strings(rows) = rows/strings(rows); rows = 3; nil; end/' "$src" >"$tmp/bad.rb"
+  fi
+  if "$SPINEL" "$tmp/bad.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$tmp/bad.c" >"$tmp/err" 2>&1 ||
+     ! grep -q "seed contradicted: $target.*assigns Integer" "$tmp/err"; then
+    echo "rbs-seed-test: FAIL ($target assigned an Integer)"; head -3 "$tmp/err"; ok=0
+  fi
+done
 ;;
 strict_rbs_dynamic_new)
 if "$SPINEL" test/rbs-seed/strict_rbs_dynamic_new.rb --rbs test/rbs-seed/sig --strict-rbs \

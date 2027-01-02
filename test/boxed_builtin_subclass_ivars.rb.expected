@@ -1,0 +1,20 @@
+[:@x, :@title]
+[:@x, :@title]
+3
+nil
+[1]
+"\x04\b[\aIC:\tList[\x06i\x06\a:\a@xi\a:\v@titlei\b@\x06"
+[:@x, :@title]
+3
+true
+[:@title, :@x]
+"\x04\b[\aIC:\tText\"\x06a\b:\x06ET:\v@titlei\b:\a@xi\ai\x06"
+[:@title, :@x]
+[:@x]
+[:@x, :@sub]
+"\x04\b[\x06IC:\nTable{\x06:\x06ki\x06\a:\a@xi\a:\t@subi\t"
+[:@x, :@sub]
+[:@x, :@title]
+1
+2
+nil

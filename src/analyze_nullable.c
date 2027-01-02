@@ -434,6 +434,7 @@ int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const ch
   int nd = 0, over = 0, takes = mi >= 0 && c->scopes[mi].yields;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd && !(over && takes); i++) {
+    if (cplan_kernel_def_unreached(c, ds[i], name)) continue;
     int kmi = call_target(c, call, ds[i], name, 0, NULL);
     if (kmi < 0 || kmi == mi) continue;
     over = 1;
@@ -491,6 +492,7 @@ static int dispatch_answers_nil(Compiler *c, int call, int cid, const char *name
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
+    if (cplan_kernel_def_unreached(c, ds[i], name)) continue;
     int kmi = call_target(c, call, ds[i], name, cmeth ? CT_CMETHOD : 0, NULL);
     if (kmi >= 0 && kmi != mi && method_answers_nil(&c->scopes[kmi])) return 1;
   }
@@ -2526,11 +2528,12 @@ static void alloc_sites_build(Compiler *c) {
   /* `[]` on a Class value builds an Array or Hash subclass without its initialize (emit_class_value_aref) */
   if (c->has_arysub) {
     for (int u = an_calls_named_first(c, "[]"); u >= 0; u = an_calls_named_next(u)) {
-      if (!nt_name_is(nt, u, SYM_AREF) || cplan_cv_ctor(c, u) != CVC_AREF) continue;
+      if (!nt_name_is(nt, u, SYM_AREF)) continue;
+      int cv = cplan_cv_ctor(c, u) == CVC_AREF;
       AllocSite st = { u, -1, -1, 0, 1, NULL, NULL, -1, -1, 0 };
       int hit = 0;
       st.own = sp_xcalloc((size_t)(mn > 0 ? mn : 1), 1);
-      for (int j = 0; j < mn; j++) if (cplan_cv_ctor_builds(c, u, j)) st.own[j] = hit = 1;
+      for (int j = 0; j < mn; j++) if (cv ? cplan_cv_ctor_builds(c, u, j) : cplan_boxed_aref_builds(c, u, j)) st.own[j] = hit = 1;
       if (!hit) { free(st.own); continue; }
       SP_VEC_ENSURE(g_alloc_sites, cap, g_nalloc_sites + 1, 16);
       g_alloc_sites[g_nalloc_sites++] = st;
@@ -2798,6 +2801,7 @@ int allocated_without(Compiler *c, int k, const char *ivn) {
    `new` may run writes it, and no `allocate` makes one past them (an
    allocated object reads nil there until a write). */
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn) {
+  if (ivn && k >= 0 && k < c->nclasses && c->classes[k].never_made) return 1;   /* (no object of it lacks one) */
   return ivn && iai_written(c, k, ivn) && !allocated_without(c, k, ivn);
 }
 
@@ -7301,7 +7305,7 @@ static int mark_block_param_arrays(Compiler *c) {
 
 /* `[[1, 2], [3]].each { |a, b| }`: a literal table whose row is shorter
    than the block's parameters (or is no literal row) leaves the
-   parameters past it nil. A table of Integer or Float rows built any
+   parameters past it nil. A table of typed rows built any
    other way can hold a row of any length, or a nil row. */
 static int nullable_table_row_params(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -7312,7 +7316,7 @@ static int nullable_table_row_params(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     if (!rn2 || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rtt = infer_type(c, recv);
-    int built = nt_kind(nt, recv) != NK_ArrayNode && (rtt == TY_INT_ARRAY_ARRAY || rtt == TY_FLOAT_ARRAY_ARRAY);
+    int built = nt_kind(nt, recv) != NK_ArrayNode && ty_is_row_table(rtt);
     if (nt_kind(nt, recv) != NK_ArrayNode && !built) continue;
     if (!sp_streq(rn2, "each") && !sp_streq(rn2, "each_entry") && !sp_streq(rn2, "map") &&
         !sp_streq(rn2, "collect") && !sp_streq(rn2, "flat_map") && !sp_streq(rn2, "select") &&

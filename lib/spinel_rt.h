@@ -1123,6 +1123,8 @@ const char *sp_File_readpartial(sp_File *f, sp_int n);
    ArgumentError, raised before the stream is checked, each in CRuby's words */
 const char *sp_File_readpartial_checked(sp_File *f, sp_int n);
 const char *sp_File_sysread_checked(sp_File *f, sp_int n);
+const char *sp_File_sysread_or_nil(sp_File *f, sp_int n);
+const char *sp_File_sysread_into(sp_File *f, sp_int n, sp_String *buf);
 /* The same read answering NULL at EOF instead of raising: a boxed output
    buffer is emptied before the EOFError (the codegen's output-buffer path). */
 const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n);
@@ -1888,6 +1890,7 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v);
 /* The first n of them, all a receiver of n elements reads: an endless Range
    or Enumerator stops there. */
 sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n);
+sp_PolyArray *sp_zip_arg_row(sp_RbVal v, sp_int n);
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
 sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 static inline int sp_poly_is_user_obj(sp_RbVal v);
@@ -3962,17 +3965,19 @@ static SP_O0_INLINE SP_UNUSED sp_float sp_frange_first_v(sp_FloatRange r) { if (
 static SP_O0_INLINE SP_UNUSED sp_ofloat sp_frange_min_v(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
   if (r.omitted & SP_FRANGE_RT_INT_BEGIN) sp_frange_int_bound_raise("min");
-  if (!(r.omitted & SP_FRANGE_NO_END) && (r.first > r.last || (r.first == r.last && r.excl))) return sp_ofloat_nil();
+  int order = sp_frange_order(r);
+  if (!(r.omitted & SP_FRANGE_NO_END) && (order > 0 || (order == 0 && r.excl))) return sp_ofloat_nil();
   return sp_ofloat_of(r.first);
 }
 static SP_O0_INLINE SP_UNUSED sp_float sp_frange_last_v(sp_FloatRange r) { if (r.omitted & SP_FRANGE_NO_END) sp_raise_cls("RangeError", "cannot get the last element of endless range"); if (r.omitted & SP_FRANGE_RT_INT_END) sp_frange_int_bound_raise("last"); return r.last; }
 static SP_O0_INLINE SP_UNUSED sp_ofloat sp_frange_max_v(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_END) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
   if (r.omitted & SP_FRANGE_RT_INT_END) sp_frange_int_bound_raise("max");
-  if (!(r.omitted & SP_FRANGE_NO_BEGIN) && r.first > r.last) return sp_ofloat_nil();
+  int order = sp_frange_order(r);
+  if (!(r.omitted & SP_FRANGE_NO_BEGIN) && order > 0) return sp_ofloat_nil();
   /* an exclusive end CRuby checks next: a Float one has no greatest member */
   if (r.excl && !(r.omitted & SP_FRANGE_INT_END)) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
-  if (r.excl && !(r.omitted & SP_FRANGE_NO_BEGIN) && r.first == r.last) return sp_ofloat_nil();
+  if (r.excl && !(r.omitted & SP_FRANGE_NO_BEGIN) && order == 0) return sp_ofloat_nil();
   return sp_ofloat_of(sp_frange_max(r));
 }
 /* to_a: 1 for to_a, 2 for reverse_each, which starts from the end */
@@ -4049,13 +4054,6 @@ sp_bool sp_range_cover_rng(sp_Range a, sp_Range b);
    sp_range_cover_rng decides it for an Integer a (CRuby's
    r_cover_range_p): b is not empty, its begin is not below a's, and its end
    lies within a's. */
-/* an Integer Range's end against a Float: -1, 0 or 1, or 2 when one is NaN.
-   An Integer end compares exactly (#7505). */
-static SP_O0_INLINE SP_UNUSED int sp_range_end_flt_cmp(sp_Range r, sp_float x) {
-  if (!r.fe) return sp_int_flt_cmp(r.last, x);
-  if (r.fend != r.fend || x != x) return 2;
-  return (r.fend > x) - (r.fend < x);
-}
 sp_bool sp_frange_cover_rng(sp_FloatRange a, sp_Range b);
 /* Range#cover?(range) for two Float Ranges, as sp_frange_cover_rng decides
    it for an Integer Range b (CRuby's r_cover_range_p): b is not empty, its
@@ -4412,20 +4410,16 @@ sp_RbVal sp_range_count_v(sp_Range r, int is_size);
 sp_PolyArray *sp_range_first_n_v(sp_Range r, sp_int n);
 /* A boxed Float Range's readers, as the typed ones answer: an Integer end
    (the literal 1.5..5) reads back as one, an open side raises or is nil. */
-static SP_O0_INLINE SP_UNUSED sp_RbVal sp_frange_box_bound(sp_FloatRange r, sp_ofloat x, int int_bit) {
-  if (x.nil) return sp_box_nil();   /* an empty range's #max */
-  return (r.omitted & int_bit) ? sp_box_int((sp_int)x.v) : sp_box_float(x.v);
-}
 /* A Float Range's readers where its bound may be an Integer (written or
    known at run time): the Integer read back as one, the rest as the Float
    readers answer, an open side raising or nil as they do */
 static SP_UNUSED sp_RbVal sp_frange_begin_box(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_BEGIN) return sp_box_nil();
-  return sp_frange_box_bound(r, sp_ofloat_of(r.first), SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN);
+  return (r.omitted & SP_FRANGE_INT_BEGIN) ? sp_box_int(r.int_first) : sp_box_float(r.first);
 }
 static SP_UNUSED sp_RbVal sp_frange_end_box(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_END) return sp_box_nil();
-  return sp_frange_box_bound(r, sp_ofloat_of(r.last), SP_FRANGE_INT_END | SP_FRANGE_RT_INT_END);
+  return (r.omitted & SP_FRANGE_INT_END) ? sp_box_int(r.int_last) : sp_box_float(r.last);
 }
 static SP_UNUSED sp_RbVal sp_frange_first_box(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("RangeError", "cannot get the first element of beginless range");
@@ -4436,15 +4430,12 @@ static SP_UNUSED sp_RbVal sp_frange_last_box(sp_FloatRange r) {
   return sp_frange_end_box(r);
 }
 static SP_UNUSED sp_RbVal sp_frange_min_box(sp_FloatRange r) {
-  int rt = r.omitted & SP_FRANGE_RT_INT_BEGIN;
   r.omitted &= (unsigned char)~SP_FRANGE_RT_INT_BEGIN;
-  return sp_frange_box_bound(r, sp_frange_min_v(r), rt ? SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN : SP_FRANGE_INT_BEGIN);
+  return sp_frange_min_v(r).nil ? sp_box_nil() : sp_frange_begin_box(r);
 }
 static SP_UNUSED sp_RbVal sp_frange_max_box(sp_FloatRange r) {
-  int rt = r.omitted & SP_FRANGE_RT_INT_END;
-  /* (an Integer end known at run time is an Integer end for the exclusion test too) */
-  if (rt) r.omitted = (unsigned char)((r.omitted & ~SP_FRANGE_RT_INT_END) | SP_FRANGE_INT_END);
-  return sp_frange_box_bound(r, sp_frange_max_v(r), SP_FRANGE_INT_END);
+  r.omitted &= (unsigned char)~SP_FRANGE_RT_INT_END;
+  return sp_frange_max_v(r).nil ? sp_box_nil() : sp_frange_end_box(r);
 }
 static SP_UNUSED sp_PolyArray *sp_frange_minmax_poly(sp_FloatRange r) {
   sp_RbVal hi = sp_frange_max_box(r); SP_GC_ROOT_RBVAL(hi);
@@ -4480,8 +4471,7 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_poly_frange_bits(sp_RbVal v, sp_int nil_
    sp_range_new_box makes of a Float begin, else the Integer one as written */
 static SP_UNUSED sp_FloatRange sp_range_frange_box(sp_RbVal f, sp_RbVal l, sp_int x) {
   if (f.tag == SP_TAG_FLT || (f.tag == SP_TAG_NIL && l.tag == SP_TAG_FLT))
-    return sp_frange_new_o(sp_poly_frange_bound(f, -HUGE_VAL), sp_poly_frange_bound(l, HUGE_VAL), x,
-                           sp_poly_frange_bits(f, 1, 4) | sp_poly_frange_bits(l, 2, 8));
+    return sp_frange_new_box(f, l, x);
   return sp_range_frange(sp_range_new_pend(sp_range_lo_bound(f), l, x));
 }
 static SP_O0_INLINE SP_UNUSED sp_int sp_poly_recv_i(const char *m, sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_raise_nomethod(sp_nomethod_msg(m, v)); return sp_poly_to_i(v); }
@@ -5494,7 +5484,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_begin_v((sp_TimeRange *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->first;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 0);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_BEGIN) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.first), SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN); }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_begin_box(*(sp_FloatRange *)v.v.p);
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("begin", v);
   return sp_box_oint(sp_range_begin_o(*(sp_Range *)v.v.p));
 }
@@ -5503,7 +5493,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_end_v((sp_TimeRange *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->last;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 1);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_END) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.last), SP_FRANGE_INT_END | SP_FRANGE_RT_INT_END); }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_end_box(*(sp_FloatRange *)v.v.p);
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("end", v);
   return sp_range_end_box(*(sp_Range *)v.v.p);
 }
@@ -6086,8 +6076,8 @@ static SP_O0_INLINE sp_bool sp_range_frange_eq(sp_Range r, sp_FloatRange f) {
   int rb = r.nobeg, re = !r.fe && r.noend;
   int fb = (f.omitted & SP_FRANGE_NO_BEGIN) != 0, fe = (f.omitted & SP_FRANGE_NO_END) != 0;
   if (rb != fb || re != fe) return FALSE;
-  if (!rb && sp_int_flt_cmp(r.first, f.first) != 0) return FALSE;
-  if (!re && (r.fe ? r.fend != f.last : sp_int_flt_cmp(r.last, f.last) != 0)) return FALSE;
+  if (!rb && sp_range_end_order((sp_range_end_t){ .i = r.first }, sp_frange_lo(f)) != 0) return FALSE;
+  if (!re && sp_range_end_order(sp_range_hi(r), sp_frange_hi(f)) != 0) return FALSE;
   return sp_range_excl_end(r) == (f.excl != 0);
 }
 /* Complex#eql?: each part eql? to the other's, so the values and the kind
@@ -9219,6 +9209,8 @@ sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recvfrom_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
+/* a boxed Addrinfo's or Socket's bind, connect and listen, of one argument or none */
+sp_RbVal sp_sock_or_addrinfo_call(sp_RbVal v, const char *m, int argc, sp_RbVal arg);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
@@ -9919,7 +9911,7 @@ extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 static void (*sp_user_init_copy_hook)(sp_RbVal, sp_RbVal, int) = NULL;
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 #endif
-/* dup / clone (keep_frozen) of a builtin subclass instance boxed as its
+/* dup (0) or clone (1, freeze: true 2, false 3) of a subclass boxed as its
    builtin (#7449): the program's own copy of its class, with the class's
    initialize_copy; *handled stays FALSE for anything else. NULL in a
    program with no such class. sp_poly_dup (lib/sp_poly_cold.c) reads
@@ -10631,11 +10623,15 @@ static SP_O0_INLINE sp_RbVal sp_poly_store(sp_RbVal v, sp_RbVal k, sp_RbVal val)
    hash outer. Codegen yields the rhs separately, so the return is advisory. */
 /* The element at outer[oidx], read the way the container itself indexes: an
    integer names a KEY in a hash, not a position, and reading one as a position
-   answered nil -- the write-back below then replaced the value with it (#3940). */
+   answered nil -- the write-back below then replaced the value with it (#3940).
+   A receiver of any other kind (a String, a Proc, a MatchData, nil) answers its
+   own [], or raises for having none. */
 static SP_O0_INLINE sp_RbVal sp_poly_slot_inner(sp_RbVal outer, sp_int oidx) {
-  if (outer.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(outer.cls_id))
-    return sp_poly_index_poly(outer, sp_box_int(oidx));
-  return sp_poly_arr_get(outer, oidx);
+  if (outer.tag == SP_TAG_OBJ && sp_poly_is_array_kind(outer.cls_id))
+    return sp_poly_arr_get(outer, oidx);
+  /* (a default block or a Proc may run) */
+  SP_GC_ROOT_RBVAL(outer);
+  return sp_poly_index_poly(outer, sp_box_int(oidx));
 }
 /* Store `res`, what a change through outer[oidx] made of the element
    `inner`, back into outer's slot. An element changed in place (the same
@@ -10647,6 +10643,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_slot_inner(sp_RbVal outer, sp_int oidx) {
    place. */
 static SP_O0_INLINE void sp_poly_slot_store_back(sp_RbVal outer, sp_int oidx, sp_RbVal inner, sp_RbVal res) {
   if (res.tag == inner.tag && res.cls_id == inner.cls_id && res.v.p == inner.v.p) return;
+  /* only a container has a slot: what another receiver's [] answered is no part of it */
+  if (outer.tag != SP_TAG_OBJ || !(sp_poly_is_array_kind(outer.cls_id) || sp_poly_is_hash_kind(outer.cls_id))) return;
   if (outer.tag == SP_TAG_OBJ && outer.cls_id == SP_BUILTIN_POLY_ARRAY && outer.v.p) {
     sp_PolyArray *pa = (sp_PolyArray *)outer.v.p;
     sp_int i = oidx < 0 ? oidx + pa->len : oidx;
@@ -13113,6 +13111,7 @@ sp_StrArray *sp_dir_glob_flags(const char *pattern, const char *base, sp_int fla
    (a match two patterns share kept twice, as CRuby does). */
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given);
+sp_StrArray *sp_dir_aref(sp_PolyArray *patterns, sp_RbVal opts);
 sp_StrArray *sp_dir_glob_dot(const char *pattern);
 /* Dir.entries / Dir.children: every entry of one directory, dotfiles
    included; children drops "." / "..". Sorted for determinism (CRuby
@@ -13239,9 +13238,6 @@ sp_PolyArray *sp_queue_init_items(sp_RbVal v);
    NoMethodError when the call is made, where the Enumerator walked it as
    empty (nil, a user object with no #each) */
 sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m);
-/* One end of a numeric Range for Range#overlap?: absent (nil), or an
-   Integer or a Float. */
-typedef struct { int nil, flt; sp_int i; sp_float f; } sp_range_end_t;
 int sp_range_end_cmp(sp_range_end_t a, sp_range_end_t b);
 /* The ends of a boxed Integer or Float Range; 0 when v is no such Range. */
 int sp_range_ends(sp_RbVal v, sp_range_end_t *b, sp_range_end_t *e, int *excl);
@@ -14251,6 +14247,7 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v);
 /* Block zip snapshots Array operands and bounds Enumerator preparation by
    the initial receiver length. A Range is read one element at a time. */
 sp_RbVal sp_zip_block_arg(sp_RbVal v, sp_int n);
+sp_RbVal sp_zip_block_arg_row(sp_RbVal v, sp_int n);
 sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_int n);
 /* The boxed-receiver entry points the poly surface above forwards to: an
    Enumerator read out of a container answers #to_a / #next like the typed

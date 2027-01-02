@@ -39,6 +39,9 @@ VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_DEFINE_ERROR(var, name) VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DEFINE_ERROR)
+#undef SP_CEXT_DEFINE_ERROR
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
 static void refuse(const char *api, const char *why) {
@@ -145,6 +148,9 @@ void sp_cext_record_begin(const char *name) {
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
     BUILTIN(rb_eLoadError, "LoadError", 0);
     BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
+#define SP_CEXT_INIT_ERROR(var, name) BUILTIN(var, name, 0);
+    SP_CEXT_STANDARD_ERRORS(SP_CEXT_INIT_ERROR)
+#undef SP_CEXT_INIT_ERROR
 #undef BUILTIN
     for (Node *n=nodes; n; n=n->next) { n->builtin=1; bind(rb_cObject,n->name,(VALUE)n); }
 }
@@ -303,6 +309,12 @@ VALUE rb_class_new(VALUE super) {
     return define(rb_cObject, name, super, 0);
 }
 #define DENIED(api) refuse(api,"Ruby execution or runtime state is not allowed during Init")
+int rb_is_const_id(ID id) { (void)id;DENIED("rb_is_const_id"); }
+int rb_is_global_id(ID id) { (void)id;DENIED("rb_is_global_id"); }
+int rb_is_instance_id(ID id) { (void)id;DENIED("rb_is_instance_id"); }
+int rb_is_class_id(ID id) { (void)id;DENIED("rb_is_class_id"); }
+int rb_is_local_id(ID id) { (void)id;DENIED("rb_is_local_id"); }
+int rb_is_attrset_id(ID id) { (void)id;DENIED("rb_is_attrset_id"); }
 /* rb_struct_define(NULL, members..., NULL): a class under a generated name, as Class.new's, and its members */
 VALUE rb_struct_define(const char *name, ...) {
     if (name) refuse("rb_struct_define","a named Struct under Struct:: is not supported");
@@ -363,8 +375,15 @@ int rb_const_defined(VALUE value,ID id) {
     Binding *b=binding(rb_cObject,name);
     return b && owner(b->value,"rb_const_defined")->builtin;
 }
+VALUE rb_eval_string_protect(const char *s, int *state) { (void)s;(void)state;DENIED("rb_eval_string_protect"); }
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
+VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
+    (void)argc; (void)argv; (void)fmt; DENIED("rb_str_format");
+}
 VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
+VALUE rb_vsprintf(const char *fmt, va_list ap) { (void)fmt; (void)ap; DENIED("rb_vsprintf"); }
+VALUE rb_str_catf(VALUE v, const char *fmt, ...) { (void)v; (void)fmt; DENIED("rb_str_catf"); }
+VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { (void)v; (void)fmt; (void)ap; DENIED("rb_str_vcatf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
     (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
 }
@@ -427,6 +446,7 @@ void rb_error_frozen(const char *what) { (void)what;DENIED("rb_error_frozen"); }
 VALUE rb_obj_init_copy(VALUE v,VALUE orig) { (void)v;(void)orig;DENIED("rb_obj_init_copy"); }
 void rb_io_check_initialized(rb_io_t *io) { (void)io;DENIED("rb_io_check_initialized"); }
 void rb_io_check_closed(rb_io_t *io) { (void)io;DENIED("rb_io_check_closed"); }
+void rb_io_set_nonblock(rb_io_t *io) { (void)io;DENIED("rb_io_set_nonblock"); }
 VALUE rb_obj_frozen_p(VALUE v) { (void)v;DENIED("rb_obj_frozen_p"); }
 const char *rb_obj_classname(VALUE v) { (void)v;DENIED("rb_obj_classname"); }
 VALUE rb_obj_is_instance_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_instance_of"); }
@@ -441,6 +461,12 @@ VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
 
 /* Body-only APIs: definitions may reference these, but Init cannot execute
  * them. The runtime archive supplies their real implementations. */
+VALUE rb_data_object_wrap(VALUE k,void *p,RUBY_DATA_FUNC m,RUBY_DATA_FUNC f) {
+    (void)k;(void)p;(void)m;(void)f;DENIED("Data_Wrap_Struct");
+}
+VALUE rb_data_object_zalloc(VALUE k,size_t n,RUBY_DATA_FUNC m,RUBY_DATA_FUNC f) {
+    (void)k;(void)n;(void)m;(void)f;DENIED("Data_Make_Struct");
+}
 VALUE rb_data_typed_object_wrap(VALUE k,void *p,const rb_data_type_t *t) { (void)k;(void)p;(void)t;DENIED("TypedData_Wrap_Struct"); }
 void *rb_data_typed_object_zalloc(VALUE k,size_t n,const rb_data_type_t *t,VALUE *v) { (void)k;(void)n;(void)t;(void)v;DENIED("TypedData_Make_Struct"); }
 int rb_typeddata_is_kind_of(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENIED("rb_typeddata_is_kind_of"); }
@@ -483,6 +509,7 @@ VALUE rb_str_to_interned_str(VALUE v) { (void)v;DENIED("rb_str_to_interned_str")
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
 VALUE rb_str_inspect(VALUE str) { (void)str; DENIED("rb_str_inspect"); }
 VALUE rb_str_dump(VALUE str) { (void)str; DENIED("rb_str_dump"); }
+VALUE rb_str_scrub(VALUE v,VALUE r) { (void)v;(void)r;DENIED("rb_str_scrub"); }
 VALUE rb_str_substr(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_substr"); }
 long rb_str_strlen(VALUE v) { (void)v;DENIED("rb_str_strlen"); }
 VALUE rb_str_length(VALUE v) { (void)v;DENIED("rb_str_length"); }
@@ -502,24 +529,29 @@ VALUE rb_locale_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_local
 VALUE rb_locale_str_new_cstr(const char *s) { (void)s;DENIED("rb_locale_str_new_cstr"); }
 VALUE rb_filesystem_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_filesystem_str_new"); }
 VALUE rb_filesystem_str_new_cstr(const char *s) { (void)s;DENIED("rb_filesystem_str_new_cstr"); }
-VALUE rb_external_str_new_with_enc(const char *s,long n,rb_encoding *e) {
-    (void)s;(void)n;(void)e;DENIED("rb_external_str_new_with_enc");
-}
+VALUE rb_usascii_str_new(const char *s,long len) { (void)s;(void)len;DENIED("rb_usascii_str_new"); }
+VALUE rb_usascii_str_new_cstr(const char *s) { (void)s;DENIED("rb_usascii_str_new_cstr"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
 VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;(void)s;(void)n;(void)e;DENIED("rb_enc_str_buf_cat"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
 int rb_enc_mbminlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbminlen"); }
 int rb_enc_mbmaxlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbmaxlen"); }
+int rb_enc_mbcput(unsigned int c,void *p,rb_encoding *enc) { (void)c;(void)p;(void)enc;DENIED("rb_enc_mbcput"); }
+long rb_enc_strlen(const char *p,const char *e,rb_encoding *enc) { (void)p;(void)e;(void)enc;DENIED("rb_enc_strlen"); }
 unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *n,rb_encoding *enc) { (void)p;(void)e;(void)n;(void)enc;DENIED("rb_enc_codepoint_len"); }
 VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_check_convert_type"); }
 VALUE rb_any_to_s(VALUE v) { (void)v;DENIED("rb_any_to_s"); }
 VALUE sp_cext_convert_must(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_convert_type"); }
 VALUE sp_cext_obj_as_string(VALUE v,VALUE c) { (void)v;(void)c;DENIED("rb_obj_as_string"); }
+void rb_notimplement(void) { DENIED("rb_notimplement"); }
 void rb_error_arity(int a,int mn,int mx) { (void)a;(void)mn;(void)mx;DENIED("rb_error_arity"); }
 VALUE rb_ary_new(void) { DENIED("rb_ary_new"); }
 VALUE rb_range_new(VALUE a,VALUE b,int x) { (void)a;(void)b;(void)x;DENIED("rb_range_new"); }
 int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;(void)x;DENIED("rb_range_values"); }
-VALUE rb_hash_new(void) { DENIED("rb_hash_new"); }
+VALUE rb_hash(VALUE obj) { (void)obj;DENIED("rb_hash"); }
+/* an empty Hash made in Init and handed to Ruby (nokogiri's XSLT @modules):
+   an opaque value here, as the bridge's own Init makes it */
+VALUE rb_hash_new(void) { Node *n=new_node();n->opaque=T_HASH;return (VALUE)n; }
 char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
 int rb_cloexec_open(const char *p,int f,mode_t m) { (void)p;(void)f;(void)m;DENIED("rb_cloexec_open"); }
@@ -530,6 +562,9 @@ void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }
 void rb_fd_set(int fd,rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_set"); }
 int rb_fd_isset(int fd,const rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_isset"); }
+int rb_wait_for_single_fd(int fd,int events,struct timeval *tv) { (void)fd;(void)events;(void)tv;DENIED("rb_wait_for_single_fd"); }
+int rb_thread_wait_fd(int fd) { (void)fd;DENIED("rb_thread_wait_fd"); }
+int rb_thread_fd_writable(int fd) { (void)fd;DENIED("rb_thread_fd_writable"); }
 int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct timeval *t) { (void)n;(void)r;(void)w;(void)e;(void)t;DENIED("rb_thread_fd_select"); }
 void *rb_alloc_tmp_buffer(volatile VALUE *v,long n) { (void)v;(void)n;DENIED("rb_alloc_tmp_buffer"); }
 void *rb_alloc_tmp_buffer_with_count(volatile VALUE *v,size_t n,size_t c) { (void)v;(void)n;(void)c;DENIED("rb_alloc_tmp_buffer_with_count"); }
@@ -543,6 +578,8 @@ int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
 VALUE rb_hash_new_capa(long n) { (void)n;DENIED("rb_hash_new_capa"); }
 VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k;(void)v;DENIED("rb_hash_aset"); }
 void rb_hash_bulk_insert(long n,const VALUE *v,VALUE h) { (void)n;(void)v;(void)h;DENIED("rb_hash_bulk_insert"); }
+VALUE rb_to_int(VALUE v) { (void)v;DENIED("rb_to_int"); }
+VALUE rb_check_to_int(VALUE v) { (void)v;DENIED("rb_check_to_int"); }
 int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }
 long rb_num2long(VALUE v) { (void)v;DENIED("NUM2LONG"); }
 VALUE rb_obj_id(VALUE v) { (void)v;DENIED("rb_obj_id"); }
@@ -565,7 +602,9 @@ int rb_type(VALUE v) {
     return n->module ? T_MODULE : T_CLASS;
 }
 VALUE rb_Integer(VALUE v) { (void)v;DENIED("rb_Integer"); }
-VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }
+VALUE rb_time_num_new(VALUE s,VALUE o) { (void)s;(void)o;DENIED("rb_time_num_new"); }
+/* an Integer a Fixnum holds (INT2NUM of an enum in nokogiri's constants): no runtime state */
+VALUE rb_ll2inum(long long n) { if(n<RUBY_FIXNUM_MIN || n>RUBY_FIXNUM_MAX)DENIED("LL2NUM");return INT2FIX(n); }
 /* Init constructs the Float at runtime, including values JSON cannot represent. */
 VALUE rb_float_new(double n) {
     (void)n;
@@ -612,6 +651,7 @@ VALUE rb_hash_set_ifnone(VALUE hash, VALUE value) { (void)hash; (void)value; DEN
 VALUE rb_extract_keywords(VALUE *hash) { (void)hash;DENIED("rb_extract_keywords"); }
 VALUE rb_hash_clear(VALUE h) { (void)h;DENIED("rb_hash_clear"); }
 VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
+VALUE rb_hash_update_by(VALUE h,VALUE other,rb_hash_update_func *f) { (void)h;(void)other;(void)f;DENIED("rb_hash_update_by"); }
 void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }
 size_t sp_cext_hash_size(VALUE h) { (void)h;DENIED("RHASH_SIZE"); }
 size_t rb_hash_size_num(VALUE h) { (void)h;DENIED("rb_hash_size_num"); }
@@ -619,6 +659,7 @@ VALUE rb_hash_size(VALUE h) { (void)h;DENIED("rb_hash_size"); }
 
 void rb_check_arity(int n,int min,int max) { (void)n;(void)min;(void)max;DENIED("rb_check_arity"); }
 void rb_need_block(void) { DENIED("rb_need_block"); }
+ID rb_frame_this_func(void) { DENIED("rb_frame_this_func"); }
 int rb_block_given_p(void) { DENIED("rb_block_given_p"); }
 VALUE rb_block_proc(void) { DENIED("rb_block_proc"); }
 VALUE rb_yield_splat(VALUE v) { (void)v;DENIED("rb_yield_splat"); }
@@ -637,10 +678,15 @@ ID rb_intern2(const char *s, long len) {
     memcpy(name, s, (size_t)len); name[len] = 0;
     ID id = rb_intern(name); free(name); return id;
 }
+VALUE rb_check_funcall(VALUE v, ID id, int argc, const VALUE *args) {
+    (void)v; (void)id; (void)argc; (void)args;
+    DENIED("rb_check_funcall");
+}
 VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
     DENIED("rb_funcallv");
 }
+VALUE rb_funcall_passing_block(VALUE v, ID id, int argc, const VALUE *args) { (void)v; (void)id; (void)argc; (void)args; DENIED("rb_funcall_passing_block"); }
 VALUE rb_io_path(VALUE io) { (void)io; DENIED("rb_io_path"); }
 VALUE rb_io_print(int n,const VALUE *a,VALUE io) { (void)n;(void)a;(void)io;DENIED("rb_io_print"); }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
@@ -683,7 +729,7 @@ VALUE rb_uint2big(uintptr_t n) { (void)n;DENIED("rb_uint2big"); }
 VALUE rb_big_norm(VALUE v) { (void)v;DENIED("rb_big_norm"); }
 VALUE rb_dbl2big(double d) { (void)d;DENIED("rb_dbl2big"); }
 VALUE rb_big2str(VALUE v,int base) { (void)v;(void)base;DENIED("rb_big2str"); }
-VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
+VALUE rb_ull2inum(unsigned long long n) { if(n>(unsigned long long)RUBY_FIXNUM_MAX)DENIED("ULL2NUM");return INT2FIX((long long)n); }
 VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
 VALUE rb_Rational(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_Rational"); }
@@ -761,7 +807,19 @@ int rb_utf8_encindex(void) { return 1; }
 int rb_usascii_encindex(void) { return 2; }
 rb_encoding *rb_enc_find(const char *n) { (void)n;DENIED("rb_enc_find"); }
 int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
-rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
+/* A UTF-8 String made in Init (nokogiri's version constants come through
+   rb_external_str_new_with_enc): the encoding is a marker here, as the
+   bridge's own Init makes the value; any other encoding refuses. */
+static char utf8_marker;
+rb_encoding *rb_utf8_encoding(void) { return (rb_encoding *)(void *)&utf8_marker; }
+VALUE rb_external_str_new_with_enc(const char *s,long n,rb_encoding *e) {
+    if(e!=rb_utf8_encoding())refuse("rb_external_str_new_with_enc","only UTF-8 Strings are recorded during Init");
+    return rb_str_new(s,n);
+}
+VALUE rb_enc_str_new_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_str_new_cstr"); }
+rb_encoding *rb_to_encoding(VALUE v) { (void)v;DENIED("rb_to_encoding"); }
+VALUE rb_range_beg_len(VALUE r,long *b,long *l,long n,int e) { (void)r;(void)b;(void)l;(void)n;(void)e;DENIED("rb_range_beg_len"); }
+VALUE rb_call_super(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_call_super"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
 rb_encoding *rb_enc_from_index(int i) { (void)i;DENIED("rb_enc_from_index"); }
 int rb_enc_to_index(rb_encoding *e) { (void)e;DENIED("rb_enc_to_index"); }

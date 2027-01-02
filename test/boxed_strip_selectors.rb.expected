@@ -1,0 +1,21 @@
+"aXb"
+"Xb "
+" aX"
+"Xb"
+"aXb"
+"NoMethodError: undefined method 'strip' for an instance of Integer"
+"NoMethodError: undefined method 'strip' for an instance of Array"
+"TypeError: no implicit conversion of Integer into String"
+"abcdefghijxk"
+"x"
+"x"
+"a"
+"a"
+[" b"]
+[1, [2]]
+[0, []]
+"z"
+"z"
+"undefined method 'strip' for an instance of Integer"
+"undefined method 'strip' for an instance of Array"
+"undefined method 'strip' for nil"

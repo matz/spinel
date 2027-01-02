@@ -247,7 +247,7 @@ static SP_ALWAYS_INLINE inline char *sp_str_alloc_born(size_t len, int nogc) {
   body[0] = (char)SP_STR_MARKER_HEAP;
   body[1 + len] = 0;
   r->data = body + 1; r->len = (int64_t)len; r->cap = (int64_t)len; r->binary = 0;
-  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0; r->coderange_unknown = 0;
+  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0; r->coderange_unknown = 0; r->valid_nonascii = 0;
   if (sp_alloc_report_on) sp_alloc_report_str(len);
   return body + 1;
 }
@@ -385,9 +385,16 @@ static inline void sp_str_fd_gen_bump(sp_str_hdr *h) {
   h->size = (h->size & ~SP_STR_SIZE_GEN_MASK) | ((h->size + 1) & SP_STR_SIZE_GEN_MASK);
 #endif
 }
+/* Independent of the adjacent handle bits: a thread can inspect the
+   coderange while a writer clears it on a payload change. */
+static inline void sp_str_set_valid_nonascii(struct sp_String_s *owner, int value) {
+  SP_ATOMIC_STORE(&owner->valid_nonascii, (unsigned char)value, __ATOMIC_RELAXED);
+}
 /* Single-CAS publish for 0xfd headers: bump generation, clear ASCII7, and
    optionally set BINARY in one atomic operation under SP_THREADS. */
 static inline void sp_str_fd_publish_flags(sp_str_hdr *h, int binary) {
+  struct sp_String_s *owner = (struct sp_String_s *)(void *)h->next;
+  if (owner) sp_str_set_valid_nonascii(owner, 0);
 #ifdef SP_THREADS
   uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
   for (;;) {
@@ -534,6 +541,10 @@ static inline struct sp_String_s *sp_str_encoding_owner(const char *s) {
   const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
   struct sp_String_s *owner = (struct sp_String_s *)SP_STR_BORN_LINK(h);
   return owner && (const char *)(owner + 1) == (const char *)h ? owner : NULL;
+}
+static inline int sp_str_valid_nonascii(const char *s) {
+  struct sp_String_s *owner = sp_str_encoding_owner(s);
+  return owner && SP_ATOMIC_LOAD(&owner->valid_nonascii, __ATOMIC_RELAXED);
 }
 static inline int sp_str_ascii_name(const char *s) {
   struct sp_String_s *owner = sp_str_encoding_owner(s);

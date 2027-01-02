@@ -559,6 +559,10 @@ Compiled code raises `NotImplementedError` for such a feature.
 - `yaml` (`psych`): the interpreter loads and dumps values that need a
   tag, such as an object of the program, a Regexp or a Range. Compiled
   code does not. It loads a Time and a Date, and does not dump them.
+- `random/formatter`: the interpreter has `Random.is_a?(Random::Formatter)`,
+  a call on a value that is `Random` or another generator, and a method
+  the program adds to the module, called on `Random`. Compiled code
+  answers false to the first and does not run the other two.
 
 `xpin compile` does not tell this difference. This is a defect of
 Fluxpinel. [docs/work_items.md](docs/work_items.md), section 7, tells
@@ -573,6 +577,12 @@ the extension is a LoadError, and the Ruby files of the gem load.
 `--disable=gems` turns the gems off.
 `Gem.find_files` lists the files of `$LOAD_PATH` and of each version of
 the gems in the same directories.
+`Gem.loaded_specs` has a gem for each directory of `$LOAD_PATH` that
+lies under a gem directory, and after `bundler/setup` each installed gem
+of the lock. The specification of a `path:` or `git:` gem has the name
+and the version of the lock and `lib` as the require path. Another
+specification has the name, the version, the gem directory, the require
+paths and the platform, from the gemspec, which is not run.
 
 After `require "bundler/setup"` (or `-rbundler/setup`), Fluxpinel takes
 the versions that `Gemfile.lock` names, and no gem that is not in the
@@ -608,6 +618,15 @@ first `gems.rb` or `Gemfile` from the current directory upward.
 - A gem in a folder with a newline in its path is not found.
 - A gem that the program required before `bundler/setup` stays in use at
   its version, where Bundler raises.
+- `Gem.loaded_specs` differs from CRuby: a gem that another gem needs is
+  listed when a require takes it, and CRuby lists it with the other gem.
+  The gems that CRuby has at the start are not listed. `metadata` is an empty Hash. A gem directory on
+  `$LOAD_PATH` counts also with `-I`, and a gem leaves the Hash when its
+  directory leaves `$LOAD_PATH`. A Hash that the program holds changes at
+  the next call of `Gem.loaded_specs`, not at the `require`. With
+  `BUNDLE_WITHOUT` or `BUNDLE_ONLY` set, a gem of the lock is listed when
+  a require takes it. A gemspec that cannot be read is left
+  out, where CRuby raises. A binary of `xpin compile` has no gem in it.
 - `gem "name"` raises for a gem of the lock that the program has not
   required yet, as it does with no lock.
 - A `git:` source with `sparse_checkout:` and a gem with a content

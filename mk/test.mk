@@ -528,6 +528,9 @@ SHARE_TESTS = $(wildcard test/share/*.rb test/share_strings_*.rb) \
 ifneq ($(FFI_AVAILABLE),yes)
 SHARE_SKIP = test/share/share_strings_fiddle.rb packages/ffi/test/%.rb packages/fiddle/test/%.rb
 endif
+ifneq ($(OPENSSL_AVAILABLE),yes)
+SHARE_SKIP += packages/openssl/test/%.rb
+endif
 # The test/rbs-seed programs that have an .expected (their CRuby answer) run
 # under the flag too, with their signatures (--rbs test/rbs-seed/sig, added by
 # tools/share_strings_one.sh): a seed pins a slot's type, so the inferred
@@ -709,6 +712,14 @@ inspect-super-reach-test: $(SPINEL)
 	@SPINEL="$(SPINEL)" sh tools/inspect_super_reach_test.sh
 
 test-run: inspect-super-reach-test
+
+# An allocate on self in a class method gives a nil byte only to its class's
+# family: an unrelated class keeps none. One of test-run's legs.
+.PHONY: allocate-self-nilbit-test
+allocate-self-nilbit-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/allocate_self_nilbit_test.sh
+
+test-run: allocate-self-nilbit-test
 
 # A boxed receiver's freeze marks only the classes it can hold: a
 # String-or-nil's leaves a class no ivar rank. One of test-run's legs.

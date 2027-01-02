@@ -19,7 +19,6 @@ src/analyze_desugar.c codegen_internal.h Remaining frontend -> codegen edge (#20
 src/call_plan.c codegen_call_arms.h Remaining frontend -> codegen edge (#20000)
 src/call_plan.c codegen_internal.h Remaining frontend -> codegen edge (#20000)
 src/call_plan.c codegen_poly.h Remaining frontend -> codegen edge (#20000)
-src/compiler.c codegen_poly.h Remaining frontend -> codegen edge (#20000)
 src/holder.c codegen_internal.h Remaining frontend -> codegen edge (#20000)
 src/order_plan.c codegen_call_arms.h Remaining frontend -> codegen edge (#20000)
 src/order_plan.c codegen_internal.h Remaining frontend -> codegen edge (#20000)

@@ -328,3 +328,25 @@ end
   - A write of an instance variable that the compiled class has raises
     `NotImplementedError` (section 3.14).
 - The build tells these limits on the line of each such place.
+
+### 3.16 Require `stringio` and `strscan` in a loaded file that uses them
+
+- **Rule.** In a file that the app loads, write `require "stringio"`
+  before a use of StringIO, and `require "strscan"` before a use of
+  StringScanner. Write it also when the compiled part has the same
+  `require`.
+- **Reason.** The interpreter does not know the packages that the
+  compiled part requires. StringIO and StringScanner are each a class
+  in C of a package. Until a `require` runs in the interpreter, such a
+  class has no methods there:
+  - `StringIO.new` raises `NotImplementedError`.
+  - A call with no block on an instance that the compiled part made
+    raises `NoMethodError`.
+- After the `require`, the two parts use one class, and an instance of
+  the class from one part works in the other.
+- Do not do this for a package in Ruby that the compiled part
+  requires, such as `uri`. `URI.parse` works in a loaded file with no
+  `require`. There, write `URI.parse(base).merge(path)` in place of
+  `URI.join` (matz/spinel#22041), and `URI.parse(text)` in place of
+  `URI(text)`. After a `require "uri"` there, many methods of a URI
+  raise `NotImplementedError` (`URI.join`, `==`, `path=`).

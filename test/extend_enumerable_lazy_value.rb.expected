@@ -1,0 +1,27 @@
+#<Enumerator::Lazy: Three>
+#<Enumerator::Lazy: Three>
+#<Enumerator::Lazy: Three>
+[6, 2, 4]
+#<Enumerator::Lazy: #<Enumerator::Lazy: Three>:select>
+[3]
+[3, 2]
+#<Enumerator: Three:map>
+#<Enumerator: Three:each_slice(2)>
+#<Enumerator: Three:each_with_index>
+#<Enumerator::Lazy: Sub>
+#<Enumerator: Sub:each_entry>
+#<Enumerator::Lazy: Named!>
+#<Enumerator: Named!:each_cons(1)>
+[5]
+#<Enumerator: Quiet!:map>
+#<Enumerator: Quiet!:each_slice(2)>
+#<Enumerator::Lazy: Quiet!>
+#<Enumerator: Twin:map>
+#<Enumerator::Lazy: Twin>
+[1, 2]
+[[1, 2]]
+true
+[5]
+#<Enumerator::Lazy: Out::In>
+[2, 3]
+true

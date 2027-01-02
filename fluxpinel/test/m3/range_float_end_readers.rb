@@ -17,3 +17,11 @@ t {(1..-Float::INFINITY).minmax}
 t {(1...3.0).exclude_end?}
 t {(1..3.0).exclude_end?}
 t {(1...3.0).last}
+
+# A Float begin keeps an Integer end past the precision of a double.
+n = 9007199254740993
+r = 0.5..n
+t { [r.end, r.last, r.max, r.minmax, r.cover?(n), r.cover?(n..n)] }
+t { [r == (0.5..(n - 1)), (0.5..(n - 1)).eql?(0.5..9007199254740992.0)] }
+t { (n + 1).clamp(r) }
+t { (n + 1).clamp(0.5...n) }

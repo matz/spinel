@@ -43,3 +43,18 @@ CextKept.rest_each(KaB.new, KaC.new) { |x, i| p [x.v, i] }
 r = [KaA.new]
 CextKept.rest_each(r) { |x, i| x.concat([KaD.new]) }
 p r.last.v
+
+# A C store into a seeded row must reach the table, even after Ruby's push.
+class CextSeedRows
+  # @rbs @rows: Array[Array[String]]
+
+  def initialize
+    @rows = [[]]
+  end
+  def edit
+    @rows[0] << "a"
+    CextKept.add(@rows[0], "b")
+    p @rows
+  end
+end
+CextSeedRows.new.edit

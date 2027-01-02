@@ -2,6 +2,7 @@
  * libspinel_rt.a. See sp_core.h for the rationale. */
 #include "sp_core.h"
 #include <float.h>
+#include <math.h>
 #include <limits.h>
 #include <string.h>
 #include "sp_alloc.h"   /* sp_str_byte_len: embedded-NUL detection in Integer()/Float() */
@@ -87,6 +88,55 @@ else {
   return v;
 }
 
+static int sp_digit36(int c);
+
+/* String#to_f rejects an unsigned 0x before parsing, but a signed
+   hexadecimal input follows Ruby's digit-by-digit binary rounding.
+   Accumulate the significand near one and apply the exponent once. */
+static double sp_signed_hex_float(const char *start) {
+  const char *p = start + 3;
+  const char *first = p + strspn(p, "0");
+  int fraction = 0, separated = 0;
+  int64_t scale = -4;
+  double value = 0.0, weight = 1.0;
+  if (*p != '.' && !isxdigit((unsigned char)*p)) return 0.0;
+  for (; *p; p++) {
+    if (*p == '.' && !fraction) { fraction = 1; continue; }
+    if (*p == '_' && isxdigit((unsigned char)p[-1]) && isxdigit((unsigned char)p[1])) {
+      separated = 1;
+      continue;
+    }
+    int digit = sp_digit36((unsigned char)*p);
+    if (digit < 0 || digit >= 16) break;
+    if (digit == 0 && value == 0.0) {
+      if (fraction) scale -= 4;
+      continue;
+    }
+    if (!fraction) scale += 4;
+    value += digit * weight;
+    weight *= 0.0625;
+  }
+  if (*p == 'p' || *p == 'P') {
+    p++;
+    int negative = *p == '-';
+    if (negative || *p == '+') p++;
+    if (!isdigit((unsigned char)*p)) return 0.0;
+    int64_t exponent = 0;
+    do {
+      if (exponent <= INT_MAX) exponent = exponent * 10 + (*p - '0');
+      p++;
+      if (*p == '_' && isdigit((unsigned char)p[1])) { separated = 1; p++; }
+    } while (isdigit((unsigned char)*p));
+    scale += negative ? -exponent : exponent;
+  }
+  /* Ruby retries partial input without leading zeros. A zero-only
+     integer part then leaves no digit before a separator or exponent. */
+  if ((*p || separated) && first > start + 3 && *first != '.' && !isxdigit((unsigned char)*first))
+    return 0.0;
+  double result = ldexp(value, scale < INT_MIN ? INT_MIN : scale > INT_MAX ? INT_MAX : (int)scale);
+  return *start == '-' ? -result : result;
+}
+
 /* `String#to_f`: parse a leading float, tolerating `_` between digits as a
    separator (CRuby's `"1_000.5".to_f == 1000.5`), returning 0.0 when no
    number leads. Underscores are stripped into a small scratch buffer before
@@ -95,16 +145,16 @@ sp_float sp_str_to_f_cruby(const char *s) {
   if (!s) return 0.0;
   const char *p = s;
   while (isspace((unsigned char)*p)) p++;
+  if ((*p == '+' || *p == '-') && p[1] == '0' && (p[2] == 'x' || p[2] == 'X'))
+    return sp_signed_hex_float(p);
   /* copy the leading numeric run, dropping `_` that sit between two digits;
      a run that may not fit the local buffer takes one of its own */
   char local[512];
-  size_t len = strlen(p), cap = sizeof local;
-  char *buf = len < cap ? local : malloc(len + 1);
-  if (buf && buf != local) cap = len + 1;
-  else buf = local;
-  size_t n = 0;
-  if (*p == '+' || *p == '-') { if (n < cap - 1) buf[n++] = *p; p++; }
-  for (; *p && n < cap - 1; p++) {
+  size_t len = strlen(p), n = 0;
+  char *buf = len < sizeof local ? local : malloc(len + 1);
+  if (!buf) sp_oom_die();
+  if (*p == '+' || *p == '-') buf[n++] = *p++;
+  for (; *p; p++) {
     if ((*p >= '0' && *p <= '9') || *p == '.' || *p == 'e' || *p == 'E' ||
         *p == '+' || *p == '-') {
       buf[n++] = *p;

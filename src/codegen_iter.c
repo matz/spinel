@@ -1632,11 +1632,11 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      effect, and the statement expression's value was what the writer's body
      returns (`try { Config.limit = 5 }` read a String as an Integer) */
   if (call_is_setter_assign(nt, id)) return 1;
-  /* a call that answers a String subclass instance: its statement form
-     ends in the String's box (a mutator's, String.new's), while the block
-     answers the instance (`t { a.dup.concat(b) }`) */
+  /* a call that answers an instance of a String, Array or Hash subclass: a
+     mutator's statement form ends in the String's box or is void, while the
+     block answers the instance (`t { a.dup.concat(b) }`, `t { list << x }`) */
   { TyKind vt = repr_as_ty(c, id);
-    if (ty_is_object(vt) && comp_ary_is_str(c, ty_object_class(vt))) return 1; }
+    if (ty_is_object(vt) && comp_ary_root(c, ty_object_class(vt)) >= 0) return 1; }
   int recv = nt_ref(nt, id, "receiver");
   /* `system(cmd)` as the tail: its statement form is a compound (the argv
      array is built inside braces), whose value is void, while the call has
@@ -3221,6 +3221,8 @@ static int emit_block_spliced_expr_tail(Compiler *c, int bbody, const int *bd, i
                (c->has_arysub && tk == NK_CallNode && nt_str(nt, tl, "name") &&
                 sp_streq(nt_str(nt, tl, "name"), "[]=")))) ||
              stmt_form_drops_value(c, tl) ||
+             /* (a call of the block, a real Proc: its value comes boxed beside the C result the statement leaves) */
+             (g_cg.yield.proc_ref && is_blockless_block_param_call(c, tl) && !ty_is_nil_void_or_unknown(repr_as_ty(c, tl))) ||
              (tk == NK_CallNode &&
               ((repr_of(c, tl).opt_producer && tail_iter_receiver(c, tl) < 0) ||
                sn_guard_pending(c, tl) ||
@@ -7346,7 +7348,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       LocalVar *bp0 = orig_p0_name ? scope_local(blk_s, orig_p0_name) : NULL;
       TyKind bp0_type = bp0 ? bp0->type : TY_UNKNOWN;
       int np = 0; while (block_param_name(c, block, np)) np++;
-      /* a table of Integer or Float rows: each param its element of the row */
+      /* bind each parameter to its element of the row */
       if (np >= 2) {
         Buf row; memset(&row, 0, sizeof row);
         buf_printf(&row, "sp_PtrArray_get(%s, _t%d)", rb.p ? rb.p : "NULL", t);
@@ -7486,6 +7488,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
 static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
                                 const int *zargv, int zargc, const char *p0,
                                 Buf *b, int indent) {
+  char acond[24], afn[72];
   const NodeTable *nt = c->nt;
   int tr = ++g_tmp, to = ++g_tmp, ti = ++g_tmp, te = ++g_tmp;
   emit_indent(b, indent); emit_root_boxed_node(c, recv, tr, "\n", b);
@@ -7506,7 +7509,12 @@ static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
       emit_boxed(c, zargv[j], b); buf_puts(b, ");\n");
     }
   }
+  ZipBoxed was = zip_recv_boxed((ZipBoxed){ -1, 0 });
   if (repr_of(c, recv).kind == RK_BOXED) {
+    int tf = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id);\n", tf, tr, tr);
+    zip_recv_boxed((ZipBoxed){ recv, tf });
     emit_indent(b, indent);
     /* (any other receiver walks the elements its #each yields, a Hash its
        pairs: sp_poly_enum_recv_arr raises the NoMethodError for one that
@@ -7520,8 +7528,9 @@ static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
   buf_printf(b, "sp_int _t%d = sp_poly_index_len(_t%d);\n", tn, tr);
   emit_indent(b, indent);
   buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
-                " sp_PolyArray_set(_t%d, _t%d, sp_zip_block_arg(_t%d->data[_t%d], _t%d));\n",
-             tj, tj, to, tj, to, tj, to, tj, tn);
+                " sp_PolyArray_set(_t%d, _t%d, %s(_t%d->data[_t%d], _t%d));\n",
+             tj, tj, to, tj, to, tj, zip_arg_fn(zip_recv_array_cond(c, recv, acond, sizeof acond), "sp_zip_block_arg_row", "sp_zip_block_arg", afn, sizeof afn), to, tj, tn);
+  zip_recv_boxed(was);
   emit_indent(b, indent);
   buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_index_len(_t%d); _t%d++) {\n", ti, ti, tr, ti);
   emit_indent(b, indent + 1);
@@ -7736,6 +7745,8 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
   int t = ++g_tmp;
   Buf rb = {0}, ob = {0};
   if (recv_poly) emit_boxed(c, recv, &rb); else emit_expr(c, recv, &rb);
+  ZipBoxed was = zip_recv_boxed((ZipBoxed){ -1, 0 });
+  char acond[24], afn[72];
   if (recv_poly) {
     int trz = ++g_tmp;
     emit_indent(b, indent);
@@ -7750,6 +7761,10 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     g_pre = pre;
     hoist_loop_recv_as(c, arg_poly ? TY_POLY : a0t, &ob, b, indent,
                        !arg_poly && !hcv_node_stable(c, body, block, zargv[0]));
+    int tf = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id);\n", tf, trz, trz);
+    zip_recv_boxed((ZipBoxed){ recv, tf });
     emit_indent(b, indent);
     buf_printf(b, "_t%d = sp_poly_index_walk(_t%d, \"zip\");\n", trz, trz);
   }
@@ -7757,6 +7772,20 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     if (arg_poly) emit_boxed(c, zargv[0], &ob); else emit_expr(c, zargv[0], &ob);
     hoist_loop_recv_as(c, rt, &rb, b, indent, !hcv_node_stable(c, body, block, recv));
     if (a0_typed) hoist_loop_recv_as(c, a0t, &ob, b, indent, !hcv_node_stable(c, body, block, zargv[0]));
+  }
+  /* (a typed Array's NULL is nil, `a.zip(a[9..]) { }`, which has no :each
+     where the receiver has a row) */
+  if (a0_typed && ob.p && repr_of(c, zargv[0]).may_nil) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (SP_UNLIKELY(!%s)", ob.p);
+    const char *arr = zip_recv_array_cond(c, recv, acond, sizeof acond);
+    if (arr[0] != '0') {
+    buf_printf(b, " && (!%s || ", arr);
+    if (recv_poly) buf_printf(b, "sp_poly_index_len(%s)", rb.p ? rb.p : "sp_box_nil()");
+    else buf_printf(b, "sp_%sArray_length(%s)", k, rb.p ? rb.p : "NULL");
+    buf_puts(b, " > 0)");
+    }
+    buf_puts(b, ") sp_raise_cls(\"TypeError\", \"wrong argument type NilClass (must respond to :each)\");\n");
   }
   int tzn = 0;
   if (arg_poly) {
@@ -7766,10 +7795,11 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     if (recv_poly) buf_printf(b, "sp_int _t%d = sp_poly_index_len(%s);\n", tzn, rb.p ? rb.p : "sp_box_nil()");
     else buf_printf(b, "sp_int _t%d = sp_%sArray_length(%s);\n", tzn, k, rb.p ? rb.p : "NULL");
     emit_indent(b, indent);
-    emit_root_rbvalf(b, tz, "\n", "sp_zip_block_arg(%s, _t%d)", ob.p ? ob.p : "sp_box_nil()", tzn);
+    emit_root_rbvalf(b, tz, "\n", "%s(%s, _t%d)", zip_arg_fn(zip_recv_array_cond(c, recv, acond, sizeof acond), "sp_zip_block_arg_row", "sp_zip_block_arg", afn, sizeof afn), ob.p ? ob.p : "sp_box_nil()", tzn);
     free(ob.p); ob = (Buf){0};
     buf_printf(&ob, "_t%d", tz);
   }
+  zip_recv_boxed(was);
   /* (the block's own scope: one handed on through a spliced method, `def g(&b) = v.zip(a, &b)`, is its caller's) */
   Scope *zs = comp_scope_of(c, block);
   LocalVar *zlv0 = (p0_orig && zs) ? scope_local(zs, p0_orig) : NULL;
@@ -8726,7 +8756,9 @@ static void emit_stream_collector(Compiler *c, int block, int te, int tres, Buf 
   emit_indent(b, indent);
   buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
   emit_indent(b, indent);
-  emit_collector_test(b, top, 1, 1);
+  /* (a generator takes it too where the method it runs may read the block's arity) */
+  if (an_program_reads_enum_block_shape(c)) buf_printf(b, "if (_t%d != -1 && _t%d != SP_ENUM_EWO_OP) ", top, top);
+  else emit_collector_test(b, top, 1, 1);
   buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
   if (tres) buf_printf(b, "_t%d = ", tres);
   buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);

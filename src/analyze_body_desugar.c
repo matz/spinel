@@ -1489,7 +1489,7 @@ static int cvr_const_builder(const NodeTable *nt, int id) {
 }
 /* Is recv `self.class`, by Object's own `class`, which can be read twice? */
 static int cvr_self_class(const NodeTable *nt, int recv) {
-  if (!nt_recv_self_class(nt, recv)) return 0;
+  if (!nt_recv_self_class(nt, recv) || an_prog_meta_names_method("class")) return 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_name_is(nt, d, SYM_CLASS)) return 0;
   return 1;
 }
@@ -3681,6 +3681,24 @@ static int lexical_def_depth(const NodeTable *nt, const int *par, int at, const 
 
 static int lexical_class_def(const NodeTable *nt, const int *par, int at, const char *path, int is_abs) {
   return lexical_def_depth(nt, par, at, path, is_abs, 0, NULL);
+}
+/* Is n a bare constant that reads a class inside another (`module Cable; class Socket; end; Socket`), and not the
+   top-level one of that name? `Socket = ::Socket` in the module is the top-level one again. */
+int const_reads_nested_class(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, n) == NK_ConstantReadNode ? nt_str(nt, n, "name") : NULL;
+  const int *par = nm ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int d = lexical_class_def(nt, par, n, nm, 0);
+  char q[600];
+  if (d == -2) return 1;
+  if (d < 0 || !def_qualified(nt, par, d, q, sizeof q) || sp_streq(q, nm)) return 0;
+  int v = nt_kind(nt, d) == NK_ConstantWriteNode ? nt_paren_single(nt, nt_ref(nt, d, "value")) : -1;
+  if (v < 0 || const_path_root_kind(nt, v) != 1 || !sp_streq(nt_str(nt, v, "name"), nm)) return 1;
+  /* (`::Socket`, or `Object::Socket` and `::Object::Socket` where that is the top-level Object) */
+  int of = nt_ref(nt, v, "parent");
+  const char *on = of >= 0 ? nt_str(nt, of, "name") : NULL;
+  return of >= 0 && !(on && sp_streq(on, "Object") && nt_ref(nt, of, "parent") < 0 && !const_reads_nested_class(c, of));
 }
 
 static int class_qualified_super(const NodeTable *nt, const int *par, int def, int *owner_out) {

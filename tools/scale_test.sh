@@ -328,6 +328,11 @@ fi
 # and 2.43x when a reader's variable was followed by its bare name over each
 # class's writes and a call on a named class was bound to each class.
 : "${CLASS_IVARS_LIMIT:=2.2}"
+# A table of stored blocks run by instance_exec, and methods that each fill a
+# local Array and Hash of their own (test/scale/ie_table_storers.sh), at N=200
+# and N=400: 1.99x, and 2.34x when the trace of the stored blocks read every
+# local write of the program for each storing call's receiver.
+: "${IE_TABLE_STORERS_LIMIT:=2.2}"
 # Class-body macros (test/scale/class_macros.sh), compiled to C at N=100
 # and N=200 classes of ten calls each to a
 # superclass's define_method macro: the walk runs each call at its point and
@@ -1330,6 +1335,9 @@ add_job case_ratio splices 200 400 "$SPLICES_LIMIT" \
 add_job case_ratio concern_hooks 100 200 "$CONCERN_HOOKS_LIMIT" \
   "Concern hook work at 2x the modules is" \
   "an expanded hook read the program again: see desugar_class_value_class_eval, an_calls_named_first and lr_feat_name_called"
+add_job case_ratio ie_table_storers 200 400 "$IE_TABLE_STORERS_LIMIT" \
+  "stored-block trace work at 2x the storing methods is" \
+  "a receiver's table key read every local write of the program: see ie_local_table_key and an_local_writes_named_first"
 add_job case_ratio class_ivars 100 200 "$CLASS_IVARS_LIMIT" \
   "instance variable work at 2x the classes is" \
   "a reader of an instance variable read the writes of each class: see ivar_owner_write_ids"

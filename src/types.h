@@ -203,9 +203,13 @@ typedef enum {
                       last for the same reason */
   TY_OBJ_RANGE,    /* (d1..d2): a Range of the program's objects whose class
                       defines <=> (sp_ObjRange *, its ends boxed) */
-  TY_ENV           /* ENV, the process environment: one value, a pointer to
+  TY_ENV,           /* ENV, the process environment: one value, a pointer to
                       the static sp_env_obj as ARGF's is to its own (sp_Env *),
                       after the last for the same reason */
+  /* Array of string-arrays (sp_PtrArray of sp_StrArray*): the table of a
+     `lines.map { |l| l.split(",") }`. As its Integer and Float siblings, and
+     last for the reason TY_FLOAT_ARRAY_ARRAY gives. */
+  TY_STR_ARRAY_ARRAY
 } TyKind;
 
 /* The receiver type an owner bit re-enters the typed emitter with. */
@@ -406,7 +410,8 @@ static inline TyKind ty_poly_handle_face(const char *nm) {
       "ipv4_loopback?", "ipv4_multicast?", "ipv4_private?", "ipv6_loopback?",
       "ipv6_multicast?", "ipv6_linklocal?", "ipv6_sitelocal?", "ipv6_unique_local?",
       "ipv6_unspecified?", "ipv6_v4compat?", "ipv6_v4mapped?", "ipv6_mc_nodelocal?",
-      "ipv6_mc_linklocal?", "ipv6_mc_sitelocal?", "ipv6_mc_orglocal?", "ipv6_mc_global?", 0 };
+      "ipv6_mc_linklocal?", "ipv6_mc_sitelocal?", "ipv6_mc_orglocal?", "ipv6_mc_global?",
+      "family_addrinfo", "getnameinfo", "connect_from", "connect_to", 0 };
     for (int i = 0; ADDRINFO[i]; i++) if (sp_streq(nm, ADDRINFO[i])) return TY_ADDRINFO;
   }
   {
@@ -446,25 +451,30 @@ static inline TyKind ty_poly_handle_face_args(const char *nm, int argc) {
     { "named_captures", TY_MATCHDATA, 1, 1 },
     { "with_index", TY_ENUMERATOR, 1, 1 },
     { "feed", TY_ENUMERATOR, 1, 1 },
+    { "family_addrinfo", TY_ADDRINFO, 1, 3 }, { "getnameinfo", TY_ADDRINFO, 1, 1 },
+    { "connect_from", TY_ADDRINFO, 1, 3 }, { "connect_to", TY_ADDRINFO, 1, 3 },
     { 0, TY_UNKNOWN, 0, 0 } };
   for (int i = 0; ARGS[i].nm; i++)
     if (sp_streq(nm, ARGS[i].nm) && argc >= ARGS[i].lo && argc <= ARGS[i].hi) return ARGS[i].k;
   return TY_UNKNOWN;
 }
 
-/* TY_OBJ_ARRAY, TY_INT_ARRAY_ARRAY and TY_FLOAT_ARRAY_ARRAY are all backed by
+/* A table: an array whose rows are all one kind of scalar array. */
+static inline int    ty_is_row_table(TyKind t)   { return t == TY_INT_ARRAY_ARRAY || t == TY_FLOAT_ARRAY_ARRAY ||
+                                                          t == TY_STR_ARRAY_ARRAY; }
+/* TY_OBJ_ARRAY and the row tables (ty_is_row_table) are all backed by
    sp_PtrArray (unboxed void* elements): code that only cares about the container
    representation (new, push, length, box, GC-root) uses this; the element cast on
    index differs. ty_ptr_array_elem_ctype names that cast. */
 static inline int    ty_is_ptr_array(TyKind t)   { return ty_is_obj_array(t) ||
-                                                          t == TY_INT_ARRAY_ARRAY ||
-                                                          t == TY_FLOAT_ARRAY_ARRAY; }
+                                                          ty_is_row_table(t); }
 /* The scalar-array element of a nested ptr-array kind ("sp_IntArray" /
    "sp_FloatArray"), or NULL for an object array, whose element C type is the
    class's own struct and has to come from the class table. */
 static inline const char *ty_ptr_array_elem_ctype(TyKind t) {
   if (t == TY_INT_ARRAY_ARRAY)   return "sp_IntArray";
   if (t == TY_FLOAT_ARRAY_ARRAY) return "sp_FloatArray";
+  if (t == TY_STR_ARRAY_ARRAY)   return "sp_StrArray";
   return 0;   /* types.h has no stddef.h; NULL is not in scope here */
 }
 
@@ -501,7 +511,7 @@ typedef struct {
   const char *elem_sfx;       /* typed_elem_sfx: the element-store entries of a typed Array or a String Hash's values */
   unsigned char elem_held;    /* typed_elem_held: the kind its element (a Hash's value) is held as */
 } TyTraits;
-#define TY_TRAITS_N ((int)TY_ENV + 1)
+#define TY_TRAITS_N ((int)TY_STR_ARRAY_ARRAY + 1)
 extern const TyTraits ty_traits[TY_TRAITS_N];
 /* the row of builtin kind t, or NULL (a user object's kind) */
 extern int g_traits_promote;   /* --int-overflow=promote (main.c) */

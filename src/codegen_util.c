@@ -1521,6 +1521,7 @@ static CgUtilCaches *cg_util_caches(Compiler *c) {
     u->sn_nscopes = -1;
     u->bo_count = -1;
     c->cg_util = u;
+    comp_register_cleanup(codegen_util_caches_free);
   }
   return c->cg_util;
 }
@@ -5304,6 +5305,7 @@ const char *ptr_array_stamp(Compiler *c, TyKind t) {
   (void)c;
   if (t == TY_INT_ARRAY_ARRAY)   return "SP_PTR_ELEM_INT_ROWS, -1";
   if (t == TY_FLOAT_ARRAY_ARRAY) return "SP_PTR_ELEM_FLT_ROWS, -1";
+  if (t == TY_STR_ARRAY_ARRAY)   return "SP_PTR_ELEM_STR_ROWS, -1";
   snprintf(buf, sizeof buf, "SP_PTR_ELEM_OBJ, %d", ty_obj_array_class(t));
   return buf;
 }
@@ -6474,6 +6476,11 @@ static const Scope *mc_entry_pf_source(Compiler *c, const Scope *s) {
   const Scope *src = &c->scopes[s->pf_source - 1];
   return src->entry == ENTRY_DISPATCH ? src : NULL;
 }
+/* Is scope si an accessor a method gives its own self that a def can replace? */
+int sg_held_scope(Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  return s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].sg_self == 2 && sg_repl_bit(c, s->name) >= 0;
+}
 const char *mc_method(Compiler *c, const Scope *s) {
   /* a call that names one would run the wrong version without a word */
   if (mc_version_unkept(s)) {
@@ -6490,6 +6497,7 @@ const char *mc_method(Compiler *c, const Scope *s) {
   else if (s->is_cmethod) out = mc_ring_setf(c, "sp_%s_s_%s", c->classes[s->class_id].c_name, mc(name));
   else out = mc_ring_setf(c, "sp_%s_%s", mc_reopen_cls(c, s->class_id, name), mc(name));
   free(name);
+  if (c->sg_held && s == &c->scopes[c->sg_held - 1]) out = mc_ring_setf(c, "%s__held", out);
   return out;
 }
 /* mc_method's answers live in eight slots, each grown to the name set in
@@ -6797,100 +6805,7 @@ const char *iv_c(const char *name) {
   }
   return buf;
 }
-/* scope_is_shadowed asks every later scope, and emission asks it per method
-   and per call site, which made the C emission grow with the square of the
-   program (the scale test's codegen leg). Once analysis has settled the
-   scopes (g_scopes_settled, set by codegen_program), the answers for all of
-   them come from one backward pass, kept until the scope count changes. */
-/* g_scopes_settled is defined in compiler.c. */
-typedef struct { const char *name; int class_id, is_cm, used, any, d1, multi; } ShadowKey;
-static unsigned shadow_hash(const char *nm, int cls, int cm) {
-  return sp_strhash(nm) ^ ((unsigned)cls * 2654435761u) ^ (unsigned)cm;
-}
-static int scope_is_shadowed_scan(Compiler *c, int s);
-/* A proc form is hidden from the by-name lookups as the method it clones
-   is: the clone of an argument-specific version entry is no method of the
-   class's table, and counted as one it shadowed the table method's clone
-   of the same `m#pf` name, which then went unwritten. */
-static int scope_name_hidden(const Compiler *c, const Scope *sc) {
-  if (scope_by_name_hidden(sc)) return 1;
-  return sc->is_proc_form && sc->pf_source > 0 && sc->pf_source <= c->nscopes &&
-         scope_by_name_hidden(&c->scopes[sc->pf_source - 1]);
-}
-/* raw: by the class and the kind the scope has now, which is what the
-   scan compares before the scopes settle; else by the scope's own class */
-static void shadow_tab_build(Compiler *c, int raw) {
-  int n = c->nscopes;
-  free(c->shadow.tab);
-  c->shadow.tab = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
-  size_t cap = 16; while (cap < (size_t)n * 2 + 2) cap *= 2;
-  ShadowKey *tab = sp_xcalloc(cap, sizeof(ShadowKey));
-  for (int k = n - 1; k >= 0; k--) {
-    Scope *sc = &c->scopes[k];
-    if (!sc->name || scope_name_hidden(c, sc)) continue;   /* a hidden entry shadows no method; the public guard does */
-    /* by the scope's own class, whatever an instance_exec block has moved
-       (comp_scope_own_class): the move defines nothing in the class it
-       moves to, and the table then reads the same whenever it is built */
-    int cls, cm;
-    if (raw) { cls = sc->class_id < 0 ? -1 : sc->class_id; cm = sc->is_cmethod; }
-    else { int own_cm, own = comp_scope_own_class(c, k, &own_cm); cls = own < 0 ? -1 : own; cm = own_cm ? 1 : 0; }
-    size_t i = shadow_hash(sc->name, cls, cm) & (cap - 1);
-    while (tab[i].used && !(tab[i].class_id == cls && tab[i].is_cm == cm && sp_streq(tab[i].name, sc->name)))
-      i = (i + 1) & (cap - 1);
-    ShadowKey *e = &tab[i];
-    if (!e->used) { e->used = 1; e->name = sc->name; e->class_id = cls; e->is_cm = cm; e->d1 = -1; }
-    int def = sc->def_node >= 0 && nt_kind(c->nt, sc->def_node) == NK_DefNode ? sc->def_node : -1;
-    if (cls >= 0) c->shadow.tab[k] = (unsigned char)e->any;
-    else c->shadow.tab[k] = (unsigned char)(def >= 0 && e->d1 >= 0 && (e->d1 != def || e->multi));
-    e->any = 1;
-    if (cls < 0 && def >= 0) {
-      if (e->d1 < 0) e->d1 = def;
-      else if (e->d1 != def) e->multi = 1;
-    }
-  }
-  free(tab);
-  c->shadow.built = 1; c->shadow.n = n; c->shadow.raw = raw; c->shadow.gen = comp_scope_index_gen();
-}
-/* The table grown to scopes appended since it was built, when none of
-   them shadows a method: each has no name, or is a hidden entry (the
-   version entries the fixpoint makes, one per call's chain: a rebuild
-   for each grew with the square of their number). The others' answers
-   stand, and the new scopes' are 0, as the pass would answer. 0 when one
-   may shadow: the pass is run again. */
-static int shadow_tab_extend(Compiler *c) {
-  int n = c->nscopes;
-  if (!c->shadow.built || c->shadow.n > n) return 0;
-  for (int k = c->shadow.n; k < n; k++)
-    if (c->scopes[k].name && !scope_name_hidden(c, &c->scopes[k])) return 0;
-  unsigned char *t = sp_xrealloc(c->shadow.tab, (size_t)(n > 0 ? n : 1));
-  memset(t + c->shadow.n, 0, (size_t)(n - c->shadow.n));
-  c->shadow.tab = t;
-  c->shadow.n = n;
-  return 1;
-}
-int scope_is_shadowed(Compiler *c, int s) {
-  if (c->scopes[s].c_name) return 0;
-  /* a replaced method version, and a version entry, is a function of its
-     own while a call bound to it reaches it (compute_reachable) */
-  if (c->scopes[s].replaced || c->scopes[s].entry) return !c->scopes[s].reachable;
-  /* so is a replaced version's proc form (an initialize version's,
-     make_yield_proc_forms) while its source is: the table's clone after it
-     has its name but not its function */
-  int src = proc_form_source(c, s);
-  if (src >= 0 && c->scopes[src].replaced) return !c->scopes[src].reachable;
-  /* Before the scopes settle, the scan's answer holds while the scope
-     index is frozen (the inference fixpoint among others): a scope is then
-     only appended, and the indexed ones keep their names and classes
-     (sm_build), so one pass answers for all of them until the count or the
-     index's epoch moves. Each ask scanned every later scope, and the call
-     planner asks per arm of every dispatch it weighs, every round. */
-  int raw = !g_scopes_settled;
-  if (raw && !comp_scope_index_is_frozen() && !c->ver_asking) return scope_is_shadowed_scan(c, s);
-  if (!c->shadow.built || c->shadow.raw != raw || (raw && c->shadow.gen != comp_scope_index_gen()) ||
-      (c->shadow.n != c->nscopes && !shadow_tab_extend(c)))
-    shadow_tab_build(c, raw);
-  return c->shadow.tab[s];
-}
+/* scope_is_shadowed is defined in analyze_util.c. */
 void codegen_util_caches_free(Compiler *c) {
   if (!c) return;
   if (c->cg_util) {
@@ -6909,30 +6824,6 @@ void codegen_util_caches_free(Compiler *c) {
   for (int i = 0; i < mc_ren_n; i++) { free(mc_ren_name[i]); free(mc_ren_part[i]); }
   free(mc_ren_name); free(mc_ren_part);
   mc_ren_name = mc_ren_part = NULL; mc_ren_n = mc_ren_cap = 0;
-}
-static int scope_is_shadowed_scan(Compiler *c, int s) {
-  Scope *sc = &c->scopes[s];
-  if (sc->c_name) return 0;
-  if (!sc->name) return 0;
-  /* a redefined top-level method: only a later `def` of the same name
-     shadows it, and comp_method_index answers that one. Emitting both was
-     a C redefinition when the signatures matched. */
-  if (sc->class_id < 0) {
-    if (sc->def_node < 0 || nt_kind(c->nt, sc->def_node) != NK_DefNode) return 0;
-    for (int k = s + 1; k < c->nscopes; k++) {
-      Scope *o = &c->scopes[k];
-      if (o->class_id < 0 && o->is_cmethod == sc->is_cmethod && o->name && !o->entry &&
-          sp_streq(o->name, sc->name) && o->def_node >= 0 && o->def_node != sc->def_node &&
-          nt_kind(c->nt, o->def_node) == NK_DefNode) return 1;
-    }
-    return 0;
-  }
-  for (int k = s + 1; k < c->nscopes; k++) {
-    Scope *o = &c->scopes[k];
-    if (o->class_id == sc->class_id && o->is_cmethod == sc->is_cmethod &&
-        o->name && !scope_name_hidden(c, o) && sp_streq(o->name, sc->name)) return 1;
-  }
-  return 0;
 }
 /* True when scope `s` is emitted as a standalone `sp_Class_method` function, so
    a poly-dispatch `case` arm may call it without dangling at link. Mirrors the
@@ -7679,68 +7570,9 @@ void emit_retf_return(int eid, int has_retval, Buf *b) {
    left the keywords out. The counts the compiler knows are written here;
    those only the run time knows go through sp_raise_arity (lib/sp_exc.c),
    which takes the same suffix. max < 0 is no upper bound. */
-void arity_expected(char *out, size_t n, int min, int max) {
-  if (min == max) snprintf(out, n, "%d", min);
-  else if (max < 0) snprintf(out, n, "%d+", min);
-  else snprintf(out, n, "%d..%d", min, max);
-}
-void arity_message(char *out, size_t n, int given, int min, int max, const char *kw) {
-  char exp[48];
-  arity_expected(exp, sizeof exp, min, max);
-  snprintf(out, n, "wrong number of arguments (given %d, expected %s%s)", given, exp, kw ? kw : "");
-}
-static int param_is_required_kw(const NodeTable *nt, int p) {
-  return nt_kind(nt, p) == NK_RequiredKeywordParameterNode;
-}
-/* The required-keyword suffix of a parameter list: a def's ParametersNode or
-   a block's BlockParametersNode. "" when it has none. */
-void arity_kw_suffix(const Compiler *c, int params, char *out, size_t n) {
-  const NodeTable *nt = c->nt;
-  out[0] = 0;
-  if (params >= 0 && nt_kind(nt, params) == NK_BlockParametersNode)
-    params = nt_ref(nt, params, "parameters");
-  if (params < 0) return;
-  int nk = 0; const int *kws = nt_arr(nt, params, "keywords", &nk);
-  int nreq = 0;
-  for (int i = 0; i < nk; i++) if (param_is_required_kw(nt, kws[i])) nreq++;
-  if (!nreq) return;
-  size_t off = (size_t)snprintf(out, n, "; required keyword%s: ", nreq > 1 ? "s" : "");
-  for (int i = 0, first = 1; i < nk && off < n; i++) {
-    if (!param_is_required_kw(nt, kws[i])) continue;
-    const char *kn = nt_str(nt, kws[i], "name") ? nt_wname(nt, kws[i]) : "?";
-    off += (size_t)snprintf(out + off, n - off, "%s%s", first ? "" : ", ", kn);
-    first = 0;
-  }
-}
-/* The suffix of method (or block) scope `m`, read off its own definition. */
-void scope_arity_kw_suffix(Compiler *c, const Scope *m, char *out, size_t n) {
-  out[0] = 0;
-  if (!m || m->def_node < 0) return;
-  arity_kw_suffix(c, nt_ref(c->nt, m->def_node, "parameters"), out, n);
-}
-/* "missing keyword: :b" / "missing keywords: :b, :d" for method scope `m`
-   called with no keyword: each required keyword of its definition. 0 when
-   it has none. */
-int scope_missing_kw_message(Compiler *c, const Scope *m, char *out, size_t n) {
-  out[0] = 0;
-  if (!m || m->def_node < 0) return 0;
-  const NodeTable *nt = c->nt;
-  int pn = nt_ref(nt, m->def_node, "parameters");
-  if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
-  if (pn < 0) return 0;
-  int nk = 0; const int *kws = nt_arr(nt, pn, "keywords", &nk);
-  char names[400] = "";
-  int count = 0;
-  for (int i = 0; i < nk; i++) {
-    if (!param_is_required_kw(nt, kws[i]) || !nt_str(nt, kws[i], "name")) continue;
-    char ki[200];
-    kw_key_inspect(nt_wname(nt, kws[i]), 1, ki, sizeof ki);
-    kw_names_add(names, sizeof names, &count, ki);
-  }
-  if (!count) return 0;
-  kw_error_message(out, n, "missing", count, names);
-  return 1;
-}
+/* arity_expected, arity_message, arity_kw_suffix, scope_arity_kw_suffix,
+   scope_missing_kw_message are defined in param_layout.c. */
+
 /* The raise of a count only the run time knows, the C expression `given`,
    as one statement. */
 void emit_arity_raise(Buf *b, const char *given, int min, int max, const char *kw) {
@@ -8781,4 +8613,43 @@ void emit_hash_ident_copy(Compiler *c, TyKind dt, int dst, TyKind st, int src, B
       (st != TY_POLY_POLY_HASH && st != TY_SYM_POLY_HASH)) return;
   emit_indent(b, ind);
   buf_printf(b, "_t%d->ident = _t%d->ident;\n", dst, src);
+}
+
+/* Is zip's receiver an Array the program wrote, and no Range, Hash or other
+   Enumerable read into one? Only Array#zip leaves a nil argument unasked
+   where there is no row. */
+int zip_recv_is_array(Compiler *c, int recv) {
+  TyKind t = recv < 0 ? TY_UNKNOWN : comp_ntype_unviewed(c, recv);
+  if (!ty_is_array(t) && !ty_is_obj_array(t)) return 0;
+  /* (a to_a the compiler wrote around an Enumerable, or a copy of one, is not
+     the program's Array) */
+  int src = recv;
+  for (int d = 0, from; d < 8 && (from = nt_clone_source(c->nt, src)) >= 0; d++) src = from;
+  const char *nm = src >= c->parsed_nodes && nt_kind(c->nt, src) == NK_CallNode ? nt_str(c->nt, src, "name") : NULL;
+  return !nm || !(sp_streq(nm, "to_a") || sp_streq(nm, "__enum_to_a"));
+}
+
+/* A boxed receiver is viewed as the Array of its elements: the arm that does
+   so says here which C int holds whether it was an Array. */
+static ZipBoxed g_zip_boxed = { -1, 0 };
+ZipBoxed zip_recv_boxed(ZipBoxed next) {
+  ZipBoxed was = g_zip_boxed;
+  g_zip_boxed = next;
+  return was;
+}
+
+/* The C condition for "zip's receiver is an Array": "1", "0", or the int of
+   a boxed receiver, written into buf. */
+const char *zip_recv_array_cond(Compiler *c, int recv, char *buf, size_t cap) {
+  if (recv < 0 || recv != g_zip_boxed.recv) return zip_recv_is_array(c, recv) ? "1" : "0";
+  snprintf(buf, cap, "_t%d", g_zip_boxed.flag);
+  return buf;
+}
+
+/* The helper reading a zip argument: `row` beside an Array receiver. */
+const char *zip_arg_fn(const char *cond, const char *row, const char *plain, char *buf, size_t cap) {
+  if (cond[0] == '1') return row;
+  if (cond[0] == '0') return plain;
+  snprintf(buf, cap, "(%s ? %s : %s)", cond, row, plain);
+  return buf;
 }

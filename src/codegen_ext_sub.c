@@ -170,9 +170,17 @@ int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b) {
   snprintf(box, sizeof box, "_t%d", t);
   snprintf(copy, sizeof copy, "sp_ext_sub_copy(_t%d, \"%s\")", t, nt_str(c->nt, id, "name"));
   buf_printf(b, "({ sp_RbVal _t%d = ", t);
-  int v = view_push(c, recv, TY_POLY);
-  emit_expr(c, recv, b);
-  view_pop(c, v);
+  if (nt_kind(c->nt, recv) == NK_LocalVariableReadNode) {
+    int v = view_push(c, recv, TY_POLY);
+    emit_expr(c, recv, b);
+    view_pop(c, v);
+  }
+  else if (r.as_ty == TY_STRING && repr_is_strbuf(repr_of(c, recv))) {
+    buf_puts(b, "sp_box_nullable_obj(");   /* (by the handle, which has the class) */
+    emit_strbuf_handle_of(c, recv, b);
+    buf_puts(b, ", SP_BUILTIN_STRBUF)");
+  }
+  else emit_boxed(c, recv, b);
   buf_printf(b, "; sp_ext_sub_p(%s) ? ", box);
   if (r.as_ty == TY_STRING) buf_printf(b, native_handle_wanted(c, id) || repr_native_call_handle(c, id) ? "sp_poly_as_strbuf(%s)" : "sp_strbuf_read(sp_poly_as_strbuf(%s))", copy);
   else emit_unbox_text(c, r.as_ty, copy, b);

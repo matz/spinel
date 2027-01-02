@@ -53,6 +53,7 @@ int main(void) {
     sp_tu_init();
     _sp_cext_setup();
     sp_cext_init(&_sp_cext_0);
+    native_allocations = 0;
     sp_cext_arena_mark arena = sp_cext_arena_enter();
     int state = 0, roots = sp_gc_nroots;
     rb_protect(invalid_data_class, Qnil, &state);
@@ -63,7 +64,7 @@ int main(void) {
     rb_gc_register_address(&bad_constants[1]);
     for (int retry = 0; retry < 3; ++retry) {
         rb_protect(initialize_bad, Qnil, &state);
-        assert(state != 0 && !bad.initialized);
+        assert(state != 0 && !bad.initialized && !bad.method_ids);
         assert(NIL_P(bad_constants[0]));
         assert(sp_cext_register_address(&bad_constants[0]) == 1);
         rb_gc_unregister_address(&bad_constants[0]);

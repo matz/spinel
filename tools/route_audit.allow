@@ -4,7 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_method_obj.c src/analyze_nullable.c src/analyze_obj_array.c
+files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_method_obj.c src/analyze_nullable.c src/analyze_obj_array.c src/analyze_reach.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
@@ -31,8 +31,8 @@ files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.
 # which classes answer a name, over every class: a poly receiver's arms
 src/analyze_capture.c a_dispatch_arm_takes_block which classes answer the name
 src/analyze_scope.c sg_chain_defines whether a singleton chain has the name already
-src/analyze.c cr_mark_dyn a send's name, in every class
-src/analyze.c cr_seed_roots_and_index comp_method_in_chain --ext-class copy hooks, in every class
+src/analyze_reach.c cr_mark_dyn a send's name, in every class
+src/analyze_reach.c cr_seed_roots_and_index comp_method_in_chain --ext-class copy hooks, in every class
 src/analyze_ie.c ie_class_value_target which classes answer the name
 src/analyze_ie.c ie_answered_below which classes below the caller's answer the name
 src/analyze_ie.c ie_two_selves which classes answer the name, and whether one runs the block as written
@@ -113,8 +113,8 @@ src/compiler.c comp_method_vis_declared a name's declared visibility
 src/compiler.c comp_toplevel_mod_defines a name's presence
 
 # a method the language calls by a name from a fixed table
-src/analyze.c compute_reachable comp_cmethod_in_chain an --ext-entry name
-src/analyze.c mark_ext_entry comp_cmethod_in_chain an --ext-entry name
+src/analyze_reach.c compute_reachable comp_cmethod_in_chain an --ext-entry name
+src/analyze_reach.c mark_ext_entry comp_cmethod_in_chain an --ext-entry name
 src/analyze_cls.c cf_call comp_method_in_chain the conversion protocol's names
 src/analyze_cls.c cf_proto_ret_build the protocol methods' names
 src/analyze_cls.c cf_scal_build Enumerable's iterator names
@@ -289,8 +289,8 @@ src/analyze_desugar.c desugar_value_callable_forwards comp_method_in_chain a nam
 src/analyze.c desugar_redef_version_calls the renaming of a redefined method's calls
 
 # Class liveness and method presence queries across classes.
-src/analyze.c cr_live_weak which segment classes answer a constant call's name (class liveness)
-src/analyze.c cr_live_event which segment classes answer a constant call's name (class liveness)
+src/analyze_reach.c cr_live_weak which segment classes answer a constant call's name (class liveness)
+src/analyze_reach.c cr_live_event which segment classes answer a constant call's name (class liveness)
 src/analyze.c class_takes_merge_argc whether the class's own merge takes the arguments
 
 # Guard construction and callback reach read the table, not an ordinary call.
@@ -322,9 +322,11 @@ src/analyze_nullable.c nn_program_defines whole-program survey asking whether an
 src/analyze.c lower_super_call comp_method_in_chain survey of a builtin subclass's descendants for a method of the name, which no single call stands behind
 src/analyze_desugar.c desugar_unused_block_arg comp_method_in_chain whole-program survey asking whether any user class defines the name, so a dropped block is restored on a boxed receiver
 src/analyze_infer.c infer_poly_op_or_cmp comp_name_responders candidate-class survey for boxed comparison and `==` return typing (falls back to call_target when the responder index is absent)
+src/call_plan.c cplan_cmp_answers_box comp_name_responders candidate-class survey for boxed comparison return typing (falls back to call_target when the responder index is absent)
 src/analyze_pass.c infer_bp_resolve_user_target comp_name_responders candidate-class survey for boxed/untyped receiver block-parameter resolution (falls back to call_target when the responder index is absent)
 src/analyze_pass.c yielding_cmethods comp_name_responders which classes' methods of the name yield, for the block of a call on a class only the run knows (falls back to call_target when the responder index is absent)
 src/analyze_pass.c scv_ext_entry comp_cmethod_in_chain an --ext-entry name
+src/analyze_scope.c attr_replaced_above comp_method_in_class registration-time walk of the modules a class includes, checking whether one has a def of the accessor's name; no call is dispatched
 src/analyze_scope.c module_tree_defines comp_method_in_class registration-time walk checking whether a module or its included modules define a name it removes or undefines
 src/analyze_scope.c body_extend_module_removes_in comp_cmethod_in_class registration-time check whether a class defines its own class method shadowing an extended module's removal or undef
 src/call_plan.c behind_reached_from_outside comp_method_in_class call-plan internal checking whether a class holds an own def shadowing a stand-in behind a later include

@@ -108,15 +108,7 @@ static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   return m.n;
 }
 
-/* The parameters node of method mi: its def's, or a define_method's
-   block's (inside its BlockParametersNode); -1 for none */
-int scope_params_node(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-  if (dn >= 0 && nt_kind(nt, dn) == NK_CallNode) dn = nt_ref(nt, dn, "block");
-  int pn = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
-  return pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode ? nt_ref(nt, pn, "parameters") : pn;
-}
+/* scope_params_node is defined in param_layout.c. */
 
 /* The entries of a list as sp_BoundMethod.params carries it, "kind[:name]"
    separated by spaces (builtin_method_params), onto v */
@@ -2954,18 +2946,12 @@ int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
   int mn = plan.method_node, target = plan.mi;
   if (plan.dispatch == CP_DIRECT) {
     Scope *tm = &c->scopes[target];
-    int np = tm->nparams;
     const char *tid = uid_new();
     /* a bound __bam wrapper carries param[0] in the Method's self slot:
        proc arg k maps to param[k + shift] */
     int shift = method_call_param_shift(c, mn, target);
     char mtpn[UNIT_TAG_MAX + 16]; snprintf(mtpn, sizeof mtpn, "_mtp_%s", tid);
     emit_method_tramp_fn(c, tm, shift, mtpn, 0, method_node_recv_class(c, recv, tm->class_id), NULL, NULL);
-    /* arity: required count (minus the self-carried wrapper param),
-       negative when the signature is variadic (the Scope folds
-       optionals/rest into nparams > nrequired). */
-    int m_arity = (np != tm->nrequired) ? -(tm->nrequired - shift + 1)
-                                        : tm->nrequired - shift;
     /* The capture, the Method, which answers the proc's #parameters too
        (sp_method_proc_scan, sp_proc_parameters_of), is built before
        sp_proc_new_meta allocates the proc it goes into, and until the proc
@@ -2975,11 +2961,9 @@ int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "({ void *_t%d = (void *)(", tcap);
       emit_expr(c, recv, b);
       buf_printf(b, "); SP_GC_ROOT(_t%d);", tcap);
-      buf_printf(b, " sp_proc_new_meta((void *)_mtp_%s, _t%d, sp_method_proc_scan, ", tid, tcap);
-      /* (of a def a run-time condition chose, or of a boxed receiver's class, the Method's own) */
-      if (method_def_chosen(c, target) || bam_poly_wrapper(c, target)) buf_printf(b, "((sp_BoundMethod *)_t%d)->arity", tcap);
-      else buf_printf(b, "%d", m_arity);
-      buf_puts(b, ", TRUE, 0, NULL, NULL); })"); }
+      /* (the arity is the Method's own) */
+      buf_printf(b, " sp_proc_new_meta((void *)_mtp_%s, _t%d, sp_method_proc_scan, ((sp_BoundMethod *)_t%d)->arity, TRUE, 0, NULL, NULL); })",
+                 tid, tcap, tcap); }
     return 1;
   }
   /* sp_method_to_proc allocates the proc and stores the Method as its
@@ -4643,6 +4627,12 @@ int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap) {
   return na;
 }
 static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
+  if (sg_held_scope(c, mi)) {
+    c->sg_held = mi + 1;
+    buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));
+    c->sg_held = 0;
+    return;
+  }
   int arms[16], preds[16];
   int na = cond_capture_arms(c, mi, arms, preds, 16);
   if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
@@ -5921,7 +5911,8 @@ static void emit_capture_never_made_raise(Compiler *c, int id, int recv, Buf *b)
   buf_printf(b, "({ sp_RbVal _t%d = ", t);
   if (recv >= 0) emit_boxed(c, recv, b);
   else emit_call_self_boxed(c, id, b);
-  buf_printf(b, "; if (_t%d.v.p == sp_main_self().v.p) ", t);
+  /* (rooted: the first sp_main_self makes main, which could take the address of a box collected there) */
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJECT && _t%d.v.p == sp_main_self().v.p) ", t, t, t, t);
   emit_main_capture_absent_raise(c, id, b);
   buf_puts(b, " sp_exc_stage_name(");
   emit_str_literal(b, mn);
@@ -5994,10 +5985,16 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   size_t start = b->len;
   int tr = ++g_tmp, ok = 1, th = -1;
   char obj[64];
+  /* (an accessor a def has replaced on the object is not what the name captures: the switch takes its default, the
+     method under it) */
+  int hb = -1, hk = -1;
+  for (int i = 0; i < nf && hk < 0; i++)
+    if (sg_held_scope(c, fm[i])) { hb = sg_repl_bit(c, c->scopes[fm[i]].name); hk = fc[i]; }
   buf_printf(b, "({ sp_BoundMethod *_t%d; ", tr);
   if (on_self) {
     snprintf(obj, sizeof obj, "%s", g_cg.self.self);
     buf_puts(b, "switch (");
+    if (hk >= 0) buf_printf(b, "(((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", c->classes[hk].c_name, obj, 1u << hb);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, ") { ");
   }
@@ -6007,7 +6004,9 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     snprintf(obj, sizeof obj, "_t%d", th);
     buf_printf(b, "__auto_type %s = (", obj);
     emit_expr(c, recv, b);
-    buf_printf(b, "); switch (%s ? (int)", obj);
+    buf_puts(b, "); switch (");
+    if (hk >= 0) buf_printf(b, "%s && (((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", obj, c->classes[hk].c_name, obj, 1u << hb);
+    buf_printf(b, "%s ? (int)", obj);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, " : -1) { ");
   }

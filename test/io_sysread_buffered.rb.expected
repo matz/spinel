@@ -1,0 +1,56 @@
+getc: IOError: sysread for buffered IO
+gets: IOError: sysread for buffered IO
+eof?: IOError: sysread for buffered IO
+ungetc: IOError: sysread for buffered IO
+getc, read: IOError: sysread for buffered IO
+read: "c"
+readpartial: "c"
+drained: EOFError: end of file reached
+sysseek: IOError: sysseek for buffered IO
+the bytes stay: "bcdef\nxyz"
+file gets: IOError: sysread for buffered IO
+file gets, r: IOError: sysread for buffered IO
+file getbyte: IOError: sysread for buffered IO
+file eof?: IOError: sysread for buffered IO
+file each_line: IOError: sysread for buffered IO
+file gets, read: IOError: sysread for buffered IO
+file gets, read to the end: EOFError: end of file reached
+file read: "c\nd"
+file read, read: "\nde"
+file read, gets: IOError: sysread for buffered IO
+file read, eof?: IOError: sysread for buffered IO
+file read, getc, ungetc: IOError: sysread for buffered IO
+file read, ungetc: IOError: sysread for buffered IO
+file read, ungetc, getc: "c\nd"
+file read, a long sysread: [9000, 9002]
+read, ungetc, a long gets: IOError: sysread for buffered IO
+read, ungetc, a long gets, sysseek: IOError: sysseek for buffered IO
+read, ungetc, gets to a limit: IOError: sysread for buffered IO
+read, reopen, getc: IOError: sysread for buffered IO
+read, reopen: "a"
+read, reopen, getc, one left: IOError: sysread for buffered IO
+seek: "bc\n"
+rewind: "abc"
+pos: "def"
+flush: "def"
+write: "ef\n"
+flock: "def"
+flock, r: IOError: sysread for buffered IO
+flock writes: "12"
+syswrite: ["f\n", "abc\nXYf\nghi\n"]
+sysseek gets: IOError: sysseek for buffered IO
+sysseek gets, bad offset: IOError: sysseek for buffered IO
+sysseek keeps the place: [4, "def\n"]
+sysseek read: [3, "\nd"]
+sysseek at the end: [4, "def"]
+sysseek after seek: [4, "def"]
+buffer: ["sysread for buffered IO", "keep"]
+buffer, read: ["c\nd", "c\nd"]
+zero: ""
+zero, buffer: "keep"
+negative: ArgumentError: negative string size (or size too big)
+boxed buffer: ["sysread for buffered IO", "bc"]
+boxed: ["sysread for buffered IO", "bc"]
+send: IOError: sysread for buffered IO
+method: IOError: sysread for buffered IO
+splat: IOError: sysseek for buffered IO

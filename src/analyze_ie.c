@@ -143,6 +143,8 @@ int ie_implicit_self_class(Compiler *c, int id) {
   if (bk != NK_BlockNode && bk != NK_BlockArgumentNode) return -1;
   Scope *s = comp_scope_of(c, id);
   if (!s || s->class_id < 0 || s->is_cmethod) return -1;
+  /* (one that a remove_method, an undef or a later def changes for the class's instances is not known to run) */
+  if (!cplan_ie_plain(c, id) && cplan_ie_own_class(c, id, s->class_id) && elab_instance_settled(c, s->class_id, nm, 1)) return -1;
   return s->class_id;
 }
 
@@ -862,9 +864,9 @@ int ie_own_recv_block(Compiler *c, int call) {
   if (!nm || !is_instance_eval_family(nm) || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || blk < 0) return -1;
   /* a receiver whose class writes its own instance_exec runs that method,
      which yields as any method does: the block keeps its self */
-  if (an_user_defines_method(c, nm)) {
+  if (cplan_ie_has_own(c, nm)) {
     TyKind rt = infer_type(c, recv);
-    if (ty_is_object(rt) && call_target(c, call, ty_object_class(rt), nm, 0, NULL) >= 0) return -1;
+    if ((ty_is_object(rt) || !cplan_ie_plain(c, call)) && cplan_ie_recv(c, call, recv, rt) == IE_RUN_OWN) return -1;
   }
   if (nt_kind(nt, blk) != NK_BlockArgumentNode) return blk;
   int x = nt_ref(nt, blk, "expression");
@@ -953,45 +955,43 @@ static const char *ie_local_table_key(Compiler *c, int t, int *owner) {
   if (!pn || def < 0 || depth >= 4) return NULL;
   /* (a block's own binding of the name is another local) */
   if (ie_local_shadowed(nt, par, t, def, pn)) return NULL;
+  /* (the writes of the name only, from the index of local writes: a walk
+     of every write of the program per ask was most of build_ie_map's time
+     in a large program, which asks once per storing call and table read) */
   int one = -1, writes = 0;
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-    if (!nt_str(nt, w, "name") || !sp_streq(nt_str(nt, w, "name"), pn) || ie_local_shadowed(nt, par, w, def, pn)) continue;
+  for (int w = an_local_writes_named_first(c, pn); w >= 0; w = an_local_writes_named_next(w)) {
+    if (ie_local_shadowed(nt, par, w, def, pn)) continue;
     int d = par[w];
     while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
     if (d == def) { writes++; one = nt_ref(nt, w, "value"); }
   }
-  NT_FOREACH_KIND(nt, NK_MultiWriteNode, w) {
-    int ln = 0, en = 0, v = nt_ref(nt, w, "value");
-    const int *ls = nt_arr(nt, w, "lefts", &ln);
-    const int *es = v >= 0 && nt_kind(nt, v) == NK_ArrayNode ? nt_arr(nt, v, "elements", &en) : NULL;
-    int d = par[w], rn = 0, spread = 0;
-    const int *rs = nt_arr(nt, w, "rights", &rn);
-    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
-    if (d == def && ie_local_shadowed(nt, par, w, def, pn)) d = -1;
-    /* (a value list with a splat matches no target by position) */
-    for (int i = 0; i < en; i++) spread |= nt_kind(nt, es[i]) == NK_SplatNode;
-    for (int i = 0; i < ln && d == def; i++)
-      if (nt_kind(nt, ls[i]) == NK_LocalVariableTargetNode && nt_str(nt, ls[i], "name") && sp_streq(nt_str(nt, ls[i], "name"), pn)) {
-        writes++; one = es && !spread && i < en && en == ln ? es[i] : -1;
-      }
-    /* (a target after the list's splat takes no one value) */
-    for (int i = 0; i < rn && d == def; i++)
-      if (nt_kind(nt, rs[i]) == NK_LocalVariableTargetNode && nt_str(nt, rs[i], "name") && sp_streq(nt_str(nt, rs[i], "name"), pn)) {
-        writes += 2; one = -1;
-      }
-  }
-  /* (any other write, `||=` or a target outside such a list, is no one value) */
-  static const NodeKind rmw[] = { NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
-                                  NK_LocalVariableOperatorWriteNode, NK_LocalVariableTargetNode };
-  for (int i = 0; i < 4; i++)
-    NT_FOREACH_KIND(nt, rmw[i], w) {
-      const char *wn = nt_str(nt, w, "name");
+  for (int s = an_local_stores_first(c, pn); s >= 0; s = an_local_stores_next(c, pn, s)) {
+    NodeKind sk = nt_kind(nt, s);
+    if (sk == NK_LocalVariableWriteNode) continue;
+    int w = par[s];
+    if (sk == NK_LocalVariableTargetNode && w >= 0 && nt_kind(nt, w) == NK_MultiWriteNode) {
+      /* a target of a multiple assignment's own list: its value by position */
+      int ln = 0, en = 0, rn = 0, v = nt_ref(nt, w, "value"), spread = 0;
+      const int *ls = nt_arr(nt, w, "lefts", &ln), *rs = nt_arr(nt, w, "rights", &rn);
+      const int *es = v >= 0 && nt_kind(nt, v) == NK_ArrayNode ? nt_arr(nt, v, "elements", &en) : NULL;
       int d = par[w];
-      if (!wn || !sp_streq(wn, pn) || (i == 3 && d >= 0 && nt_kind(nt, d) == NK_MultiWriteNode) ||
-          ie_local_shadowed(nt, par, w, def, pn)) continue;
       while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
-      if (d == def) { writes += 2; one = -1; }
+      if (d != def || ie_local_shadowed(nt, par, w, def, pn)) continue;
+      /* (a value list with a splat matches no target by position) */
+      for (int i = 0; i < en; i++) spread |= nt_kind(nt, es[i]) == NK_SplatNode;
+      for (int i = 0; i < ln; i++)
+        if (ls[i] == s) { writes++; one = es && !spread && i < en && en == ln ? es[i] : -1; }
+      /* (a target after the list's splat takes no one value) */
+      for (int i = 0; i < rn; i++)
+        if (rs[i] == s) { writes += 2; one = -1; }
+      continue;
     }
+    /* (any other write, `||=` or a target outside such a list, is no one value) */
+    if (ie_local_shadowed(nt, par, s, def, pn)) continue;
+    int d = w;
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+    if (d == def) { writes += 2; one = -1; }
+  }
   int pos = -1, at = 0, params = nt_ref(nt, def, "parameters");
   static const char *const lists[] = { "requireds", "optionals" };
   int nreq = 0, nposts = 0;
@@ -1008,8 +1008,8 @@ static const char *ie_local_table_key(Compiler *c, int t, int *owner) {
   else if (pos >= 0 && !writes) {
     const char *dn = nt_str(nt, def, "name");
     int calls = 0, bad = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, u) {
-      if (bad || !dn || dsi < 0 || !nt_str(nt, u, "name") || !sp_streq(nt_str(nt, u, "name"), dn)) continue;
+    for (int u = dn && dsi >= 0 ? an_calls_named_first(c, dn) : -1; u >= 0 && !bad; u = an_calls_named_next(u)) {
+      if (nt_kind(nt, u) != NK_CallNode) continue;
       /* (only a call that reaches this def: receiverless or on self in a
          method of the class line, or on the class for a class method) */
       int cr = nt_ref(nt, u, "receiver"), ucls = -1, uside = 0;
@@ -1164,15 +1164,9 @@ static int ie_store_value_at(const NodeTable *nt, int v, const char *ikey) {
    `+=`, a multiple assignment's target)? */
 static int ie_local_written_in(Compiler *c, const char *name, int root) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const NodeKind kinds[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
-                                    NK_LocalVariableOperatorWriteNode, NK_LocalVariableTargetNode };
   const int *par = nt_parents(nt);
-  for (int i = 0; i < 5; i++)
-    NT_FOREACH_KIND(nt, kinds[i], w) {
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, name)) continue;
-      for (int u = par[w]; u >= 0; u = par[u]) if (u == root) return 1;
-    }
+  for (int w = an_local_stores_first(c, name); w >= 0; w = an_local_stores_next(c, name, w))
+    for (int u = par[w]; u >= 0; u = par[u]) if (u == root) return 1;
   return 0;
 }
 /* A value an assignment to a table's ivar may store and keep it a table
@@ -1226,8 +1220,14 @@ static int ie_table_stored_literals(Compiler *c, const char *key, int kown, int 
       const char *wkey = ie_table_key(c, nt_ref(nt, w, "receiver"), &wown);
       if (wkey && sp_streq(wkey, key) && ie_owner_related(c, wown, kown)) return -1;
     }
-  int storers[16], ns = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+  /* (the calls of those names only, ascending, as a walk of every call met them) */
+  static const char *const changers[] = { "[]=", "store", "<<", "push", "append", "unshift", "prepend", "insert", "concat", "replace",
+                                          "fill", "merge!", "update", "map!", "collect!", "delete", "delete_at", "delete_if", "reject!",
+                                          "select!", "filter!", "keep_if", "clear", "pop", "shift", "slice!", "compact!",
+                                          "transform_values!", NULL };
+  int storers[16], ns = 0, *cw = NULL, ncw = an_calls_named_any(c, changers, nt->count, &cw), res = 0;
+  for (int ci = 0; ci < ncw && !res; ci++) {
+    int w = cw[ci];
     const char *wn = nt_str(nt, w, "name");
     if (!wn) continue;
     int keyed = sp_streq(wn, "[]=") || sp_streq(wn, "store"), listed = sp_streq(wn, "<<") || sp_streq(wn, "push") || sp_streq(wn, "append");
@@ -1237,24 +1237,26 @@ static int ie_table_stored_literals(Compiler *c, const char *key, int kown, int 
     int wown = -1;
     const char *wkey = ie_table_key(c, nt_ref(nt, w, "receiver"), &wown);
     if (!wkey || !sp_streq(wkey, key) || !ie_owner_related(c, wown, kown)) continue;
-    if (keyed != hash || listed == hash) return -1;
+    if (keyed != hash || listed == hash) { res = -1; break; }
     int wn2; const int *wv = nt_call_args(nt, w, &wn2);
     const Scope *s = comp_scope_of(c, w);
     int v = ie_store_value_at(nt, wn2 == (hash ? 2 : 1) ? wv[wn2 - 1] : -1, ikey);
     /* (a write of anything but a storing method's own block, one the
        method never writes, makes the table's content unknown) */
     int found[16], nf = ie_block_param_storers(c, s, v, found, 16, 0);
-    if (nf < 0) return -1;
+    if (nf < 0) { res = -1; break; }
     for (int f = 0; f < nf; f++) {
       int si = found[f], seen = 0;
       const Scope *fs = &c->scopes[si];
-      if (fs->blk_param && fs->blk_param[0] && fs->def_node >= 0 && ie_local_written_in(c, fs->blk_param, fs->def_node)) return -1;
+      if (fs->blk_param && fs->blk_param[0] && fs->def_node >= 0 && ie_local_written_in(c, fs->blk_param, fs->def_node)) { res = -1; break; }
       for (int q = 0; q < ns; q++) seen |= storers[q] == si;
       if (seen) continue;
-      if (ns >= 16) return -1;
+      if (ns >= 16) { res = -1; break; }
       storers[ns++] = si;
     }
   }
+  free(cw);
+  if (res) return res;
   return ns ? ie_calls_into(c, storers, ns, out, cap) : -1;
 }
 /* The literal blocks a table read `T[k]` handed to instance_eval /
@@ -1540,7 +1542,9 @@ static int ie_name_may_forward(Compiler *c, const char *nm) {
 /* (*rb as ie_forward_target's, for the targets taken) */
 /* A forward to a boxed receiver's instance_eval/exec runs literal blk on the
    one class its self calls pick (ie_poly_self_classes), the proc checked
-   there at run time (emit_ie_proc); -1 when they pick none or several. */
+   there at run time (emit_ie_proc); when they pick none or several, on a
+   self of no one class (-2 - call_id) where the method the call names does
+   nothing else with the block, and so runs it in place, else -1. */
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out) {
   if (t <= IE_FWD_CLASS && t > IE_FWD_POLY) {
     int enc = IE_FWD_CLASS - t;
@@ -1551,7 +1555,15 @@ static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int
   if (t > IE_FWD_POLY) return t;
   int site = (IE_FWD_POLY - t) >> 1, body = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? nt_ref(c->nt, blk, "body") : -1, k[2];
   if (body < 0) return -1;
-  if (ie_poly_self_classes(c, site, nt_str(c->nt, site, "name"), body, k, 2, NULL) != 1) return -1;
+  int one = ie_poly_self_classes(c, site, nt_str(c->nt, site, "name"), body, k, 2, NULL) == 1;
+  /* (a receiver that may be a builtin value as well is of no one class: ie_poly_mark) */
+  if (!one || poly_recv_known_builtin(c, site)) {
+    const Scope *fs = comp_scope_of(c, site);
+    const char *nm = nt_str(c->nt, call_id, "name");
+    if (fs && fs->name && nm && sp_streq(fs->name, nm) && fs->blk_param && fs->blk_param[0] &&
+        ie_blk_only_evaled(c, fs->body, fs->blk_param, 0)) k[0] = -2 - call_id;
+    else if (!one) return -1;
+  }
   *rb |= (IE_FWD_POLY - t) & 1;
   return k[0];
 }
@@ -3044,6 +3056,38 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
     for (int j = 0; j < m; j++) { ie_own_maker_calls(c, ids[j], mk); ids = nt_arr_at(nt, n, i, &m); }
   }
 }
+/* Is call n, without a receiver, of a name that nothing in the program or the runtime has? */
+int ie_call_unknown(Compiler *c, int n) {
+  const char *nm = nt_str(c->nt, n, "name");
+  return nm && !ie_call_stays_bare(c, n) && an_scopes_named_first(c, nm) < 0 && !is_kernel_module_function(nm) &&
+         !bop_kernel_internal(nm) && !is_codegen_intrinsic_name(nm) && !ie_rself_name_selfish(c, nm) &&
+         !ie_rself_name_builtin(c, nm) && !builtin_object_method_known(nm);
+}
+/* A split call's receiverless call of a name that nothing in the program or the runtime has raises for the self the
+   block runs on, which the literal reads at run time: it takes `self` as its receiver. 1 when it gave one. */
+static int ie_own_unknown_calls(Compiler *c, int n, int lit) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || nt_is_block_kind(nt_kind(nt, n)) || ie_rself_boundary(c, n)) return 0;
+  int gave = 0;
+  if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) &&
+      ie_call_unknown(c, n)) {
+    int sn = ie_rself_new_self(c, n);
+    if (sn >= 0) {
+      /* (a literal marked before is not marked again: ie_rself_literal) */
+      if (lit) nt_node_set_int(nt, sn, "ie_rself", IE_RSELF_BOXED);
+      nt_set_self_receiver(nt, n, sn);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
+      nt_set_vcall(nt, n, 0);
+      gave = 1;
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) gave |= ie_own_unknown_calls(c, nt_ref_at(nt, n, i), lit);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { gave |= ie_own_unknown_calls(c, ids[j], lit); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  return gave;
+}
 /* A boxed receiver's `o.instance_exec(v) { }` or `o.instance_eval { }`
    where a class of the program defines the method itself and takes the
    block (cplan_ie_own_any): the call is split by class (emit_ie_own_split),
@@ -3071,7 +3115,13 @@ static void ie_own_split_blocks(Compiler *c) {
   }
   for (int i = 0; i < n; i++) {
     int id = ids[i], blk = nt_ref(nt, id, "block"), takes = 0;
-    if (infer_type(c, nt_ref(nt, id, "receiver")) != TY_POLY || !cplan_ie_own_any(c, id, &takes) || !takes) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    TyKind rt = infer_type(c, recv);
+    /* (a local that has held nil alone so far, or an Integer that may outgrow the machine's, is boxed once the types
+       settle) */
+    if (!cplan_ie_plain(c, id) && (rt == TY_NIL || (rt == TY_INT && g_promote_mode)) && nt_kind(nt, recv) == NK_LocalVariableReadNode) rt = TY_POLY;
+    if ((rt != TY_POLY && !cplan_ie_typed_split(c, id, nt_str(nt, id, "name"), recv, rt)) ||
+        !cplan_ie_own_any(c, id, &takes) || !takes) continue;
     /* (a class's method that may pass the block on yet has no parameter for
        it: not split, the splice runs for every value) */
     if (takes & 2) { nt_node_set_int(nt, id, "ie_own_split", 2); continue; }
@@ -3081,6 +3131,10 @@ static void ie_own_split_blocks(Compiler *c) {
     if (u & (2 | IE_SELF_NESTED)) continue;
     nt_node_set_int(nt, blk, "ie_own_proc", 1);
     c->an.ie_own_procs = 1;
+    if (!cplan_ie_plain(c, id)) {
+      int lit = nt_ref(nt, blk, "body") >= 0 && nt_int(nt, nt_ref(nt, blk, "body"), "ie_rself_lit", 0);
+      u |= ie_own_unknown_calls(c, nt_ref(nt, blk, "body"), lit) | ie_own_unknown_calls(c, nt_ref(nt, blk, "parameters"), lit);
+    }
     if (u) {
       /* (the body and the parameters' defaults, whether or not the literal
          was made a runtime-self one earlier) */
@@ -3165,7 +3219,7 @@ void build_ie_map(Compiler *c) {
   for (int i = 0; i < ncands; i++) {
     int id = cands[i], blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
     if (r < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC) ||
-        infer_type(c, r) != TY_CLASS) continue;
+        infer_type(c, r) != TY_CLASS || (!cplan_ie_plain(c, id) && cplan_ie_recv(c, id, r, TY_CLASS) == IE_RUN_OWN)) continue;
     int b = ie_block_body(c, blk);
     if (b >= 0) ncl[ncl_n++] = b;
   }
@@ -3192,6 +3246,8 @@ void build_ie_map(Compiler *c) {
     }
     else {
       TyKind rt = infer_type(c, recv);
+      /* (a block that reads its self at run time keeps its mark) */
+      if (!ty_is_object(rt) && !cplan_ie_plain(c, id) && nt_int(nt, id, "ie_own_split", 0) != 1 && cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN) continue;
       /* (a Proc literal a class value's instance_eval runs as well runs on
          its receiver at run time here too: an untraced site, whose literal
          no class is marked on) */
@@ -3225,7 +3281,7 @@ void build_ie_map(Compiler *c) {
       if (cls == -1) continue;
       /* (an instance_eval or instance_exec the receiver's class writes
          itself is such a method too: its yield keeps the block's self) */
-      if (ty_is_object(rt) && (!is_instance_eval_family(nm) || call_target(c, id, cls, nm, 0, NULL) >= 0)) {
+      if (ty_is_object(rt) && (!is_instance_eval_family(nm) || cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN)) {
         /* not a direct instance_eval/exec: maybe a trampoline method on `cls`? */
         if (!comp_trampoline_kind(c, call_target(c, id, cls, nm, 0, NULL))) {
           cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb, &cls_ie);

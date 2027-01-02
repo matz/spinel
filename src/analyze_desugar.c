@@ -9783,7 +9783,7 @@ static int hwi_value_walk_ty(Compiler *c, int id, int n0, TyKind *st) {
   int src = nt_ref(nt, r, "receiver"), k = 0;
   safe |= nt_safe_nav(nt, r);
   if (hwi_arysub_walk(c, r, st))
-    return !program_defines_name(nt, n0, "each_with_index") && !program_defines_name(nt, n0, "with_index");
+    return !program_defines_name(nt, n0, "each_with_index");   /* (marked the builtin's, hwi_name_with_index) */
   while (m && walks[k] && !sp_streq(m, walks[k])) k++;
   if (!m || !walks[k] || src < 0 || (!safe && sp_streq(m, "each"))) return 0;
   *st = infer_type(c, src);
@@ -9795,6 +9795,14 @@ static int hwi_value_walk_ty(Compiler *c, int id, int n0, TyKind *st) {
 static int hwi_value_walk_recv(Compiler *c, int id, int n0) {
   TyKind st;
   return hwi_value_walk_ty(c, id, n0, &st) && st != TY_UNKNOWN;
+}
+/* Name the each_with_index of a walk (hwi_value_walk_recv) the with_index(0) it is. Over an Array subclass's walk it
+   stays the builtin's: the program's own Enumerator#with_index, or its undef, is not each_with_index's */
+static void hwi_name_with_index(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  TyKind t;
+  nt_node_set_str(nt, id, "name", "with_index");
+  if (hwi_arysub_walk(c, nt_ref(nt, id, "receiver"), &t)) nt_mark_builtin_call(nt, id);
 }
 /* The walks that call their block once an element, in order, with the element alone */
 static int hwi_single_walk(const char *m) {
@@ -9840,7 +9848,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
        walk that answers by its block's values (`a.map.each_with_index { }`),
        the walk takes the pair, and the with_index arms make it */
     if (sp_streq(nm, "each_with_index") && hwi_value_walk_recv(c, id, n0)) {
-      nt_node_set_str(nt, id, "name", "with_index");
+      hwi_name_with_index(c, id);
       changed = 1;
       continue;
     }
@@ -9881,8 +9889,9 @@ int desugar_hash_iter_with_index(Compiler *c) {
     TyKind st = TY_UNKNOWN;
     int arysub = hwi_arysub_walk(c, recv, &st);
     if (!m || (src < 0 && !arysub)) continue;
-    /* (the program's own Enumerator#with_index is the one called) */
-    if (arysub && sp_streq(nm, "with_index") && en >= 0 && call_answers(c, id, en, "with_index", 0, NULL)) continue;
+    /* (the program's own Enumerator#with_index is the one called, and one it undefined raises) */
+    if (arysub && sp_streq(nm, "with_index") && en >= 0 && !cplan_builtin_call(c, id) &&
+        (call_answers(c, id, en, "with_index", 0, NULL) || cplan_undefined(c, en, 0, "with_index"))) continue;
     if (!arysub) st = infer_type(c, src);
     int pair = ty_is_hash(st) &&
                (is_map_alias(m) || sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
@@ -33744,7 +33753,7 @@ int desugar_sort_by_with_index_at(Compiler *c, LowerCtx *lc, int id) {
   const char *wnm = nt_str(nt, id, "name");
   int src = sbwi_site(nt, id, &blk, &wi_off);
   if (src < 0 && wnm && sp_streq(wnm, "each_with_index") && hwi_value_walk_recv(c, id, lc->n0)) {
-    nt_node_set_str(nt, id, "name", "with_index");
+    hwi_name_with_index(c, id);
     return 1;
   }
   /* (a program with a sort_by of its own waits until the receiver's type is known: sbwi_deferred) */

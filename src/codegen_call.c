@@ -24492,7 +24492,8 @@ static BigintNilSplit bigint_nil_split_kind(Compiler *c, int id, int recv_done, 
       (args >= 0 && nt_args_has_splat(nt, args))) return BNS_NONE;
   *name = nm;
   int boxed = repr_as_ty(c, id) == TY_BOOL && nt_ref(nt, id, "block") < 0;
-  if (!recv_done && bigint_node_may_nil(c, recv)) {
+  /* (a boxed receiver's Bignum arm is entered by its tag, which no nil has: VR_NIL_TESTED) */
+  if (!recv_done && !view_nil_tested(c, recv) && bigint_node_may_nil(c, recv)) {
     *operand = recv;
     if (!bigint_nil_answers(c, id, nm)) return BNS_NO_METHOD;
     if (is_to_i_name(nm) && repr_of(c, id).big) return BNS_ZERO;

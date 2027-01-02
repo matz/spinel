@@ -16627,8 +16627,9 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      too, so the value its row reads is never nil (VR_NIL_TESTED): the row
      does not test it again. So did a String face's (sp_poly_recv_s): its
      row's own nil test wrapped the row's answer, an arity raise's boxed
-     token included, which then went on boxed as the owner's answer. */
-  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING
+     token included, which then went on boxed as the owner's answer. A
+     Bignum face is entered by its tag, which no nil has. */
+  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING || kind == PF_BIGINT
            ? view_push_nil_tested(c, recv, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
   TyKind nat = cg_arm_type(c, id);

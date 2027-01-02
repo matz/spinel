@@ -2928,13 +2928,18 @@ static void fx_compose_scan(void *p) {
   sp_mark_rbval(c->second);
 }
 
-static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
+static sp_RbVal fx_compose_call(void *ctx, int argc, sp_RbVal *argv, const FxBlock *blk) {
   FxCompose *c = (FxCompose *)ctx;
   SP_GC_ROOT(c);
   fx_flagged_kw = L.kwnone = NULL;
-  sp_RbVal v = fx_send(c->first, "call", argc, argv);
+  sp_RbVal v = fx_send_b(c->first, "call", argc, argv, blk);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   return fx_send(c->second, "call", 1, &v);
+}
+
+static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
+  return fx_compose_call(ctx, argc, argv, NULL);
 }
 
 /* r >> g or r << g, for a Proc or a Method r: a lambda when r is one */

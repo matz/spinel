@@ -35,6 +35,7 @@ p c.apply(lambda { |x| return x + 1 }, 1)
 # the kernel calls the Proc with a block of its own: the Proc calls the
 # block, keeps it, or does not use it
 p c.apply_block(->(x, &b) { b.call(x) * 2 }, 5), c.apply_block(->(x) { x }, 5)
+p c.apply_block(->(x, &b) { b.call(x) } >> ->(y) { y * 2 }, 5)
 kept = nil
 c.apply_block(->(x, &b) { kept = b }, 5)
 p kept.call(10), kept.call(20)

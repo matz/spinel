@@ -1382,6 +1382,9 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
                                FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                                const FxEntry *at, unsigned gen) {
   if (b->cfn) {
+    /* These Procs forward a block of call, which a plain C callback lacks. */
+    if (mblk && b->cfn == fx_compose_step) return fx_compose_call(b->ctx, argc, argv, mblk);
+    if (mblk && b->cfn == fx_method_value_step) return fx_method_value_call(b->ctx, argc, argv, mblk);
     if (self && b->cfn == fx_native_block_step) fx_native_block_bind((sp_Proc *)b->ctx, *self, m != NULL);
     return b->cfn(b->ctx, argc, argv);
   }

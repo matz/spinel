@@ -1139,17 +1139,29 @@ static double fx_cbrt(double x) {
 
 /* A function of Math, as codegen emits it: libc for a function that takes
    any real, sp_math_* for one with a domain (Math::DomainError outside).
-   An argument converts as sp_num_to_f converts it (TypeError for nil or a
-   String). */
+   The logarithms take boxed arguments so the runtime can scale large
+   Integers before converting them to Float. */
 static int fx_math_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   static const struct { const char *name; double (*fn)(double); } one[] = {
     { "sin", sin }, { "cos", cos }, { "tan", tan }, { "asin", sp_math_asin }, { "acos", sp_math_acos },
     { "atan", atan }, { "sinh", sinh }, { "cosh", cosh }, { "tanh", tanh }, { "asinh", asinh },
     { "acosh", sp_math_acosh }, { "atanh", sp_math_atanh }, { "exp", exp }, { "sqrt", sp_math_sqrt },
     { "cbrt", fx_cbrt }, { "expm1", expm1 }, { "log1p", sp_math_log1p }, { "erf", erf }, { "erfc", erfc },
-    { "gamma", sp_math_gamma }, { "log2", sp_math_log2 }, { "log10", sp_math_log10 },
+    { "gamma", sp_math_gamma },
   };
   if (argc == 1) {
+    if (FX_IS("log")) {
+      *out = sp_box_float(sp_poly_math_log(argv[0]));
+      return 1;
+    }
+    if (FX_IS("log2")) {
+      *out = sp_box_float(sp_poly_math_log2(argv[0]));
+      return 1;
+    }
+    if (FX_IS("log10")) {
+      *out = sp_box_float(sp_poly_math_log10(argv[0]));
+      return 1;
+    }
     for (size_t i = 0; i < sizeof one / sizeof one[0]; i++)
       if (FX_IS(one[i].name)) {
         *out = sp_box_float(one[i].fn(sp_num_to_f(argv[0])));
@@ -1170,15 +1182,8 @@ static int fx_math_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
       return 1;
     }
   }
-  if (FX_IS("log") && (argc == 1 || argc == 2)) {
-    double x = sp_num_to_f(argv[0]);
-    if (argc == 1) {
-      *out = sp_box_float(sp_math_log(x));
-      return 1;
-    }
-    /* log base 1 is NaN in CRuby */
-    double b = sp_num_to_f(argv[1]);
-    *out = sp_box_float(b == 1.0 ? 0.0 / 0.0 : sp_math_log(x) / sp_math_log(b));
+  if (argc == 2 && FX_IS("log")) {
+    *out = sp_box_float(sp_poly_math_log_base(argv[0], argv[1]));
     return 1;
   }
   if (argc == 2 && (FX_IS("atan2") || FX_IS("hypot"))) {

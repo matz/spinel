@@ -6375,7 +6375,7 @@ static int fresh_hash_merge_recv(const NodeTable *nt, int recv) {
   return rn && (sp_streq(rn, "merge") || is_hash_merge_bang(rn)) &&
          fresh_hash_merge_recv(nt, nt_ref(nt, recv, "receiver"));
 }
-static int lit_name_is(const NodeTable *nt, int n, const char *nm) {
+int lit_name_is(const NodeTable *nt, int n, const char *nm) {
   NodeKind k = nt_kind(nt, n);
   const char *s = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
   return s && sp_streq(s, nm);
@@ -6387,7 +6387,7 @@ static int lit_name_is(const NodeTable *nt, int n, const char *nm) {
    is a `prepend M` in a `class Hash` by now) */
 /* Call `call` is an alias_method or define_method that may bind `nm`: of
    that name, or of a name not written out. */
-static int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm) {
+int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm) {
   const char *cn = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
   if (!cn || (!sp_streq(cn, "alias_method") && !sp_streq(cn, "define_method"))) return 0;
   int an; const int *av = nt_call_args(nt, call, &an);
@@ -36257,6 +36257,7 @@ static void an_phase_desugar_register(Compiler *c) {
   if (g_opt_warn_conditional_def) elab_note_conditional_defs(c);
   AN_STEP_V("desugar_feat_name_checks", desugar_feat_name_checks(c));   /* o.instance_variable_set(n, v) beside an expanded Concern hook -> n in a check */
   AN_STEP_V("expand_static_splat_args", expand_static_splat_args(c, 0, c->nt->count));
+  AN_STEP_V("desugar_object_extends", desugar_object_extends(c));   /* x = C.new.extend(M) -> x = C.new; x.extend(M); M.extended(x) */
   AN_STEP_V("register_singleton_defs", register_singleton_defs(c));   /* def CONST.m / def x.m -> synthesized subclass */
   register_structs(c);
   desugar_struct_index_ctor(c);

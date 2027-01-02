@@ -4974,6 +4974,12 @@ spinel: test/reject/object_builtin_alias_late_include.rb:9: K#old_to_s: alias of
 spinel: test/reject/object_builtin_alias_redefine.rb:6: K#old_to_s: alias of the builtin to_s that the class later overrides is not supported; see docs/limitations.md
 == test/reject/object_builtin_alias_redefine.rb [promote] rc=1
 spinel: test/reject/object_builtin_alias_redefine.rb:6: K#old_to_s: alias of the builtin to_s that the class later overrides is not supported; see docs/limitations.md
+== test/reject/object_extend_object_hook.rb [default] rc=1
+spinel: test/reject/object_extend_object_hook.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_extend_object_hook.rb [promote] rc=1
+spinel: test/reject/object_extend_object_hook.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/object_method_ivar_native_slot.rb [default] rc=1
 spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written

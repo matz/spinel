@@ -806,6 +806,7 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
 int struct_member_names(Compiler *c, int val, const char **out, int cap);   /* a record call's member names, as registered */
 int struct_member_accessor(Compiler *c, int val, const char *name);
 void register_structs(Compiler *c);
+int desugar_object_extends(Compiler *c);
 void register_singleton_defs(Compiler *c);
 void register_attr_versions(Compiler *c);
 void register_attrs(Compiler *c);
@@ -2702,6 +2703,8 @@ AnMainCaches *an_main_get(Compiler *c);
 int an_prog_string_name(const char *nm);
 int an_prog_symbol_name(const char *nm);
 int prog_defines_method_named(const NodeTable *nt, const char *nm);
+int lit_name_is(const NodeTable *nt, int n, const char *nm);
+int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm);   /* an alias_method or define_method of nm, or of a name not written out */
 int qc_written_before(const NodeTable *nt, int a, int b);
 
 /* analyze_obj_array.c */

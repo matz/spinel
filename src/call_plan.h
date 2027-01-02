@@ -3767,6 +3767,7 @@ int cplan_alias_holder(Compiler *c, int id, int cls, const char *name, int sg, i
    builtin mixin's? may (certain 0) or must (certain 1) an answer exist: see the
    definition. Once the accessors are registered. */
 int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int certain);
+int cplan_other_answers_at(Compiler *c, int cls, const char *name, int at);   /* ...an instance, where statement at runs: no builtin module a later include brings */
 /* What node id, a Method's maker, meets as an instance of cls's accessor
    `name` (a writer's as `x=`), as its Method answers #owner and
    #source_location: node, the attr_* call it meets (-1: none); owner,

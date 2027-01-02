@@ -1,0 +1,27 @@
+undefined method 'tally' for class 'E1'
+:tally
+{1 => 1}
+false
+true
+undefined method 'clamp' for class 'E2'
+false
+true
+undefined method 'mm' for class 'E3'
+:mm
+false
+undefined method 'map' for class 'E4'
+[3]
+false
+NoMethodError
+undefined method 'to_a' for class 'J1'
+[1]
+false
+[2]
+[3]
+[4]
+:own
+:own
+undefined method 'to_a' for module 'Q'
+[10]
+false
+String

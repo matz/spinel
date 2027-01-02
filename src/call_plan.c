@@ -30310,7 +30310,7 @@ static int cplan_definer_value_used(Compiler *c, int id) {
   return !hn || cplan_definer_result_read(c, par, hn, ac > 0 ? av[0] : -1);
 }
 static int ver_dm_keywords(const NodeTable *nt, int dm);
-static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader);
+static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader, int at);
 /* Why the readers of name nm cannot read the version definer call id makes (host: the body whose runs make it, on
    cls's side sg), or NULL: a reader that answers from the method tables, which hold the method from the start
    (walk_scope registers its scope there), or one that does not read a definer call's versions yet. They are the
@@ -30795,7 +30795,7 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
         if ((wr ? comp_sg_writer_reached(c, tc, nm, &base) : comp_is_sg_reader(&c->classes[tc], nm)) &&
             !elab_attr_replaced(c, tc, 1, nm))
           return "it names a class-side attr_* accessor without a method scope";
-        if (cm_builtin_answers(c, tc, nm) || other_answers(c, tc, 1, nm, 0, 0))
+        if (cm_builtin_answers(c, tc, nm) || other_answers(c, tc, 1, nm, 0, 0, -1))
           return "a builtin class method of the name answers on the class's chain";
       } else {
         if (call_target(c, -1, tc, nm, rm ? CT_OWN : 0, NULL) < 0) {
@@ -30805,7 +30805,7 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
           mtab_leave(c);
           if (has_attr) return "it names an attr_* accessor without a method scope";
         }
-        if ((other_answers(c, tc, 0, nm, 0, 0) || capture_builtin_answers(c, tc, nm) ||
+        if ((other_answers(c, tc, 0, nm, 0, 0, -1) || capture_builtin_answers(c, tc, nm) ||
              ver_builtin_chain(c, tc, 0, nm, 0, 0) ||
              (c->classes[tc].is_builtin_const && builtin_instance_method_known(c->classes[tc].name, nm))) &&
             !tc_obj_ok)
@@ -38009,7 +38009,8 @@ static int guard_closed_late(Compiler *c, int cls, int k, const char *name) {
   /* (the history holds the words too, which the chain's versions leave out) */
   return elab_closing_words_late(c, k, name, cls);
 }
-static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain);
+static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain, int at);
+static int other_mixins_answer_at(Compiler *c, int k, const char *name, int at, unsigned char *seen);
 /* How a class on cls's instance-side chain (cls, then its superclasses) closes `name` to the method the hidden
    method behind a guard's copies reaches where no program method of the name stands on the chain (a builtin's,
    `class Array; undef_method :first; end` above `class Z < Array; include Impl if c; end`): 1 by an undef, 2 + the
@@ -38044,7 +38045,7 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
     /* (a builtin module the class prepends answers ahead of its own word or undef, `class Array; private :first;
        prepend Enumerable; end`, and one it includes may stand where the word does not reach; a remove_method takes the
        word's method away, `private :first; remove_method :first`: keep the plan's answer for each) */
-    if (other_mixins_answer(c, k, 0, name, 1) || name_list_has(ki->removes, ki->nremoves, name)) break;
+    if (other_mixins_answer(c, k, 0, name, 1, -1) || name_list_has(ki->removes, ki->nremoves, name)) break;
     /* (an accessor or an alias of the name, the class's own or one a program module brings, `include Reader` with
        `attr_reader :first`, has no method scope here and answers ahead of the word: keep the plan's answer) */
     if (guard_accessor_at(c, k, name)) break;
@@ -38057,7 +38058,7 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
           guard_closed_late(c, cls, k, name) ? 0 : undef ? 1 : 2 + vis;
       break;
     }
-    if (other_mixins_answer(c, k, 0, name, 1) || k == ki->parent) break;
+    if (other_mixins_answer(c, k, 0, name, 1, -1) || k == ki->parent) break;
   }
   /* (a class below cls that writes its own word or undef of the name, `class Z < Y; public :upcase; end`, answers for
      its objects ahead of the closing class: the guard's arm runs for them too, so keep the plan's answer) */
@@ -38068,7 +38069,7 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
       const ClassInfo *di = ds[d] >= 0 && ds[d] < c->nclasses ? &c->classes[ds[d]] : NULL;
       if (!di || name_list_has(di->undefs, di->nundefs, name)) { r = 0; break; }
       /* (and one whose builtin mixin, removal or accessor answers the name, `class Z < Y; prepend Enumerable; end`) */
-      if (ds[d] != cls && (other_mixins_answer(c, ds[d], 0, name, 1) || name_list_has(di->removes, di->nremoves, name) ||
+      if (ds[d] != cls && (other_mixins_answer(c, ds[d], 0, name, 1, -1) || name_list_has(di->removes, di->nremoves, name) ||
                            guard_accessor_at(c, ds[d], name))) { r = 0; break; }
       for (int i = 0; i < di->nvis; i++) if (sp_streq(di->vis_names[i], name)) { r = 0; break; }
     }
@@ -39412,11 +39413,17 @@ static int other_builtin_mixins(Compiler *c, int k, int sg) {
   *at = start + 1;
   return start;
 }
-static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain) {
+static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain, int at_stmt) {
   int nmx = 0;
   if (k < 0 || k >= c->nclasses) return 0;
   elab_class_mixins(c, k, &nmx);
   if (nmx == 0) return 0;
+  if (at_stmt >= 0) {
+    unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+    int r = other_mixins_answer_at(c, k, name, at_stmt, seen);
+    free(seen);
+    return r;
+  }
   int at = other_builtin_mixins(c, k, sg);
   const int *to = c->other_mixins.to + at;
   for (int i = 0; i < to[0]; i++) {
@@ -39454,9 +39461,28 @@ static const char *other_builtin_root(Compiler *c, int cls, int *root) {
    with one the program requires, at the version CRuby ships, cls's own
    reader too, and no definition hook (a conditional hook def replaces the
    no-op the load fires without). */
-static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader);
+static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader, int at);
 int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int certain) {
-  return other_answers(c, cls, sg, name, certain, 1);
+  return other_answers(c, cls, sg, name, certain, 1, -1);
+}
+/* ...MAY one answer an instance of cls where the statement at, a part of cls's own body, runs: a builtin module whose
+   include surely runs after it (`alias x tally` above `include Enumerable`) does not yet */
+int cplan_other_answers_at(Compiler *c, int cls, const char *name, int at) {
+  return other_answers(c, cls, 0, name, 0, 1, at);
+}
+static int other_mixins_answer_at(Compiler *c, int k, const char *name, int at, unsigned char *seen) {
+  int n = 0;
+  seen[k] = 1;
+  const LrMixin *mx = elab_class_mixins(c, k, &n);
+  for (int j = 0; j < n; j++) {
+    if (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND) continue;
+    if (!mx[j].unplaced && elab_cmp(elab_point_of(c, mx[j].node), elab_point_of(c, at)) == PROG_AFTER) continue;
+    const char *mn = other_mixin_name(c, &mx[j]);
+    int m = mx[j].mod;
+    if (mn && builtin_method_answers(mn, name, 0)) return 1;
+    if (m >= 0 && m < c->nclasses && !seen[m] && other_mixins_answer_at(c, m, name, at, seen)) return 1;
+  }
+  return 0;
 }
 /* (CRuby's table answer for builtin cn's own side: the instance methods, or with sg the class side as the record of its
    singleton gives it, public in the libraries required when certain) */
@@ -39466,7 +39492,7 @@ static int other_table_answers(const char *cn, const char *name, int sg, int cer
   return certain ? bs.certain : bs.any;
 }
 /* (own_reader 0: not cls's own reader, a version of the history the asker stands for, ver_named_kind) */
-static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader) {
+static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader, int at) {
   int root = cls, mod = cls >= 0 && comp_class_is_module(c, &c->classes[cls]);
   if (builtin_every_object_answers(name, sg) || is_object_receiver_handoff(name) || is_method_missing_name(name) ||
       is_implicitly_private_name(name) || (sg && is_class_plain_query(name)) ||
@@ -39491,7 +39517,7 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
   for (int k = cls; k >= 0; k = other_super(c, k)) {
     /* (a `class Class` reopening is registered as the module Class__reopen) */
     if ((tab && other_table_answers(k == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[k].name, name, sg, certain)) ||
-        (tab && other_mixins_answer(c, k, sg, name, certain))) return 1;
+        (tab && other_mixins_answer(c, k, sg, name, certain, at))) return 1;
   }
   if (sg) return elab_record_cmethod(c, cls, name);
   const char *wb = NULL;
@@ -39680,7 +39706,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   int stand_in = 0;
   for (int i = 0; i < nv && !stand_in; i++)
     stand_in = to[i] >= 0 && c->scopes[to[i]].def_node >= 0 && nt_int(c->nt, c->scopes[to[i]].def_node, "mixin_stand_in", 0);
-  if (!bare && !stand_in && other_answers(c, cls, sg, name, 1, !acc)) return VK_KEEP;
+  if (!bare && !stand_in && other_answers(c, cls, sg, name, 1, !acc, -1)) return VK_KEEP;
   if (par >= 0 && !sg && !ar && !blk) {
     mtab_enter(c);   /* (entry construction: an attribute reader the parent's chain holds, and the visibility its table gives it) */
     int rdc = -1, rd = comp_reader_in_chain(c, par, name, &rdc), pv = rd ? comp_method_vis_in_chain(c, par, name) : 0;

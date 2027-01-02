@@ -8621,6 +8621,9 @@ void sp_sig_run_pending(void) {
     /* (nothing to run: a delivery recorded since the exchange is re-signalled) */
     if (!p) { sp_sig_proc_left(no); continue; }
     sp_sig_run_one(no, p);
+    /* a signal its proc sent, this one again or a lower one, runs before what follows, as CRuby looks for the
+       lowest one recorded after each proc */
+    no = 0;
   }
 }
 /* Block SIGINT and SIGTERM during the take. A jump out of a handler
@@ -12193,6 +12196,7 @@ void sp_sleep(sp_float s) {
 #else
   /* a trap delivered meanwhile runs, and the sleep goes on, as CRuby's does */
   extern void sp_sleep_plain(double seconds, int raise_in_sleep, void (*on_eintr)(void));   /* lib/sp_sched.c */
+  sp_sig_after_wait();   /* (one recorded since the last safe point does not wait for the sleep's end) */
   sp_sleep_plain((double)s, 1, sp_sig_after_wait);
 #endif
 }

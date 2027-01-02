@@ -721,6 +721,14 @@ allocate-self-nilbit-test: $(SPINEL)
 
 test-run: allocate-self-nilbit-test
 
+# A borrowed :str argument read last: a variadic operand beside it runs in a
+# temp ahead of the call. One of test-run's legs.
+.PHONY: ffi-str-borrow-vararg-test
+ffi-str-borrow-vararg-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/ffi_str_borrow_vararg_order_test.sh
+
+test-run: ffi-str-borrow-vararg-test
+
 # A boxed receiver's freeze marks only the classes it can hold: a
 # String-or-nil's leaves a class no ivar rank. One of test-run's legs.
 .PHONY: freeze-poly-bound-test

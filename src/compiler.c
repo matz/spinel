@@ -4572,6 +4572,13 @@ const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n) {
   CompCaches *cc = comp_caches(c);
   return comp_own_sub_classes(c, name, 0, 0, &cc->bsub_own.ks, &cc->bsub_own.cap, n);
 }
+/* Is call id an `each` of a builtin Enumerable copy made for a method the builtin above class cid defines itself
+   (enum_copy_marks_elements): `find` on a boxed value, which walks an Array's own elements whatever #each a subclass
+   of Array has? */
+static int comp_arysub_walks_elements(Compiler *c, int id, int cid) {
+  const char *of = nt_str(c->nt, id, "enum_elems_of");
+  return of && !comp_ary_is_range(c, cid) && an_builtin_sub_own_each(c, cid, of);
+}
 /* Whether a call named n on an instance of Array subclass cid is Array's:
    no method, reader or writer of the class chain takes the name (as
    call_target and call_attr_target answer call id, an accessor where an
@@ -4580,6 +4587,7 @@ const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n) {
    has it. */
 int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   if (comp_ary_root(c, cid) < 0 || !n) return 0;
+  if (id >= 0 && comp_arysub_walks_elements(c, id, cid)) return 1;
   /* (an undef of the name in the class or between it and the builtin
      leaves the class without the builtin's method, from where it runs) */
   if (cplan_undefined(c, cid, 0, n) && (id < 0 || cplan_undef_at(c, id, cid, n) != 0)) return 0;

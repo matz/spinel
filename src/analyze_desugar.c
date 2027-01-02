@@ -51551,6 +51551,30 @@ static void enum_copy_walks_elements(Compiler *c, int copy, int site) {
   }
 }
 
+/* ...and where the receiver is boxed, one copy serves the objects of such a class and every other value: each such
+   `each` has the name the call asks for ("enum_elems_of"), and a dispatch of it takes an object of a class whose
+   builtin defines that name for the builtin it is, past the class's own #each (comp_arysub_walks_elements). */
+static void enum_copy_marks_elements(Compiler *c, int id, int recv, const char *qn) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0) return;   /* (Array#minmax with a block is Enumerable's) */
+  int any = 0;
+  for (int k = 0; !any && k < c->nclasses; k++)
+    any = comp_ary_root(c, k) >= 0 && !comp_ary_is_range(c, k) && an_builtin_sub_own_each(c, k, qn) && !cls_fact_excludes(c, recv, k);
+  if (!any) return;
+  static const char *const which[] = { "enum_copy", "enum_copy_own" };
+  for (int w = 0; w < 2; w++) {
+    int copy = (int)nt_int(nt, id, which[w], -1);
+    if (copy < 0 || nt_int(nt, copy, "enum_site", -1) != id || nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) continue;
+    an_reach_wake(c, copy);   /* (as enum_copy_walks_elements) */
+    int end = (int)nt_int(nt, copy, "enum_copy_end", -1);
+    for (int j = copy; j < end && j < nt->count; j++) {
+      if (nt_kind(nt, j) != NK_CallNode || !nt_name_is(nt, j, SYM_EACH) || nt_str(nt, j, "enum_elems_of")) continue;
+      int r = nt_ref(nt, j, "receiver");
+      if (r < 0 || nt_kind(nt, r) != NK_CallNode) nt_node_set_str(nt, j, "enum_elems_of", qn);
+    }
+  }
+}
+
 typedef struct {
   struct { int id; int ans; char *qn; } *e;
   int n, cap, at, asked;
@@ -51982,6 +52006,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
     const char *cq = bec_orig_name(nt, id, name);
     ok = 1;
     if (!nt_int(nt, id, "cls_split", 0)) s->cls_arm = bec_cmethod_lookup(c, nt, cm, mt_pass, calls, ncalls, q, n0, chained, id, cq);
+    enum_copy_marks_elements(c, id, recv, cq);
   }
   if (!ok) return 0;
   /* (an Array or a Hash whose #each the program reopened walks its elements in a method of its own, Array#any?) */

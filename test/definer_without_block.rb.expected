@@ -1,0 +1,27 @@
+tried to create Proc object without a block
+tried to create Proc object without a block
+name
+tried to create Proc object without a block
+tried to create Proc object without a block
+tried to create Proc object without a block
+tried to create Proc object without a block
+false
+7
+:none
+2
+tried to create Proc object without a block
+tried to create Proc object without a block
+tried to create Proc object without a block
+false
+false
+false
+TypeError: no implicit conversion of FalseClass into Proc
+ArgumentError: tried to create Proc object without a block
+TypeError: no implicit conversion of FalseClass into Proc
+ArgumentError: tried to create Proc object without a block
+3
+4
+tried to create Proc object without a block
+no implicit conversion of FalseClass into Proc
+5
+5

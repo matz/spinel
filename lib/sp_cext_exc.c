@@ -129,14 +129,27 @@ const char *sp_poly_inspect(sp_RbVal);
  * followed by \v takes a VALUE and prints its to_s, or its inspect with the
  * + flag. Each conversion is formatted on its own, so the argument list is
  * read by the conversion's own type. */
-static void append(char **out, size_t *length, size_t *capacity, const char *text, size_t n) {
-    if (*length + n + 1 > *capacity) {
-        size_t next = (*length + n + 1) * 2;
-        char *grown = realloc(*out, next);
-        if (!grown) { free(*out); sp_raise_cls("NoMemoryError", "exception format allocation failed"); }
-        *out = grown; *capacity = next;
+/* The text so far is the collector's, so one that a raise leaves is freed: a VALUE's to_s may raise. */
+typedef struct { char *data; size_t length, capacity; } FormatText;
+static void format_text_fin(void *p) { free(((FormatText *)p)->data); }
+static void format_text_free(FormatText *out) {
+    free(out->data);
+    sp_gc_payload_resize(out, out->capacity, 0);
+    *out = (FormatText){NULL, 0, 0};
+}
+static void format_raise(FormatText *out, const char *cls, const char *message) {
+    format_text_free(out);
+    sp_raise_cls(cls, message);
+}
+static void append(FormatText *out, const char *text, size_t n) {
+    if (out->length + n + 1 > out->capacity) {
+        size_t next = (out->length + n + 1) * 2;
+        char *grown = realloc(out->data, next);
+        if (!grown) format_raise(out, "NoMemoryError", "exception format allocation failed");
+        sp_gc_payload_resize(out, out->capacity, next);
+        out->data = grown; out->capacity = next;
     }
-    memcpy(*out + *length, text, n); *length += n; (*out)[*length] = 0;
+    memcpy(out->data + out->length, text, n); out->length += n; out->data[out->length] = 0;
 }
 /* The encoding of a formatted String so far, the length it had before, whether
  * its text is ASCII up to `seen`, and CRuby's 7-bit mark: set where two encodings
@@ -172,24 +185,24 @@ extern int sp_snprintf_ruby_float(char *, size_t, const char *, sp_float);
 extern const char *sp_str_quote_unprintable(const char *, size_t, int);
 /* One directive's flags, width and precision (-1 for none). */
 typedef struct { int left, zero, plus, space, alt; long width, prec; } FormatField;
-static void append_fill(char **out, size_t *length, size_t *capacity, char ch, size_t n) {
+static void append_fill(FormatText *out, char ch, size_t n) {
     char fill[128];
     memset(fill, ch, sizeof fill);
     for (size_t part; n; n -= part) {
         part = n < sizeof fill ? n : sizeof fill;
-        append(out, length, capacity, fill, part);
+        append(out, fill, part);
     }
 }
-static void append_field(char **out, size_t *length, size_t *capacity, const FormatField *f, const char *sign, const char *text, size_t n) {
+static void append_field(FormatText *out, const FormatField *f, const char *sign, const char *text, size_t n) {
     size_t lead = strlen(sign), total = lead + n, pad = (size_t)f->width > total ? (size_t)f->width - total : 0;
-    if (pad && !f->left && !f->zero) append_fill(out, length, capacity, ' ', pad);
-    append(out, length, capacity, sign, lead);
-    if (pad && !f->left && f->zero) append_fill(out, length, capacity, '0', pad);
-    append(out, length, capacity, text, n);
-    if (pad && f->left) append_fill(out, length, capacity, ' ', pad);
+    if (pad && !f->left && !f->zero) append_fill(out, ' ', pad);
+    append(out, sign, lead);
+    if (pad && !f->left && f->zero) append_fill(out, '0', pad);
+    append(out, text, n);
+    if (pad && f->left) append_fill(out, ' ', pad);
 }
 /* A number: an integer by the C library, a finite Float as Kernel#format has it. */
-static void append_number(char **out, size_t *length, size_t *capacity, const FormatField *f, char conversion, unsigned long long whole, double real) {
+static void append_number(FormatText *out, const FormatField *f, char conversion, unsigned long long whole, double real) {
     char spec[64], piece[512], *text = piece, width[24] = "", prec[24] = "";
     int is_real = strchr("eEfgGaA", conversion) != NULL, is_signed = conversion == 'd';
     if (f->width) snprintf(width, sizeof width, "%ld", f->width);
@@ -200,20 +213,21 @@ static void append_number(char **out, size_t *length, size_t *capacity, const Fo
     int n = NUMBER(piece, sizeof piece);
     if (n >= (int)sizeof piece) {
         text = malloc((size_t)n + 1);
-        if (!text) { free(*out); rb_memerror(); }
+        if (!text) { format_text_free(out); rb_memerror(); }
         NUMBER(text, (size_t)n + 1);
     }
 #undef NUMBER
-    if (n < 0) { free(*out); sp_raise_cls("ArgumentError", "invalid exception format"); }
-    append(out, length, capacity, text, (size_t)n);
+    if (n < 0) format_raise(out, "ArgumentError", "invalid exception format");
+    append(out, text, (size_t)n);
     if (text != piece) free(text);
 }
 static const char *format_encoded(const char *fmt, va_list args, size_t *bytes, FormatEncoding *enc) {
-    char *out = NULL; size_t length = 0, capacity = 0;
-    append(&out, &length, &capacity, "", 0);
+    FormatText *out = sp_gc_alloc(sizeof *out, format_text_fin, NULL);
+    SP_GC_ROOT(out);
+    append(out, "", 0);
     for (const char *p = fmt; *p;) {
-        if (*p != '%') { const char *q = strchr(p, '%'); size_t n = q ? (size_t)(q - p) : strlen(p); append(&out, &length, &capacity, p, n); p += n; continue; }
-        if (p[1] == '%') { append(&out, &length, &capacity, "%", 1); p += 2; continue; }
+        if (*p != '%') { const char *q = strchr(p, '%'); size_t n = q ? (size_t)(q - p) : strlen(p); append(out, p, n); p += n; continue; }
+        if (p[1] == '%') { append(out, "%", 1); p += 2; continue; }
         const char *start = p++;
         FormatField field = {0, 0, 0, 0, 0, 0, -1};
         for (;; p++) {
@@ -232,10 +246,7 @@ static const char *format_encoded(const char *fmt, va_list args, size_t *bytes, 
             if (*p == '*') { field.prec = va_arg(args, int); p++; if (field.prec < 0) field.prec = -1; }
             else field.prec = *p >= '0' && *p <= '9' ? strtol(p, (char **)&p, 10) : 0;
         }
-        if (field.width > INT_MAX || field.prec > INT_MAX) {
-            free(out);
-            sp_raise_cls("ArgumentError", "format field too long");
-        }
+        if (field.width > INT_MAX || field.prec > INT_MAX) format_raise(out, "ArgumentError", "format field too long");
         const char *modifier = p;
         int longs = 0, size_t_arg = 0, short_arg = 0;
         for (;; p++) {
@@ -255,14 +266,14 @@ static const char *format_encoded(const char *fmt, va_list args, size_t *bytes, 
                               (m == 2 && (*modifier == 'l' || *modifier == 'h') && modifier[1] == *modifier))) &&
                 !(conversion == 'c' && m == 1 && *modifier == 'l') &&
                 !(real && m == 1 && (*modifier == 'L' || *modifier == 'l')))
-                sp_raise_cls("ArgumentError", "unsupported rb_sprintf length");
+                format_raise(out, "ArgumentError", "unsupported rb_sprintf length");
         }
-        if (!conversion) sp_raise_cls("ArgumentError", "invalid exception format");
+        if (!conversion) format_raise(out, "ArgumentError", "invalid exception format");
         p++;
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
             if (bytes && ((size_t)(p - 1 - modifier) != sizeof PRIiPTR - 1 || memcmp(modifier, PRIiPTR, sizeof PRIiPTR - 1)))
-                sp_raise_cls("ArgumentError", "unsupported VALUE format");
+                format_raise(out, "ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
             const char *text = field.plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
             if (bytes && field.space && !field.plus) { /* (escaped where it has an unprintable character) */
@@ -274,15 +285,12 @@ static const char *format_encoded(const char *fmt, va_list args, size_t *bytes, 
                 /* (the to_s of a number, true, false or a Symbol is US-ASCII) */
                 sp_RbVal from = sp_cext_rbval(value);
                 int mode = from.tag != SP_TAG_OBJ && !sp_rbval_is_string(from) && sp_str_ascii_only(text) ? SP_STR_US_ASCII : sp_str_encoding_mode_of(text);
-                text = encoded_value(enc, out, length, text, mode);
+                text = encoded_value(enc, out->data, out->length, text, mode);
             }
             size_t n = sp_str_byte_len(text);
-            if (bytes && memchr(text, 0, n)) {
-                free(out);
-                sp_raise_cls("ArgumentError", "string contains null byte");
-            }
+            if (bytes && memchr(text, 0, n)) format_raise(out, "ArgumentError", "string contains null byte");
             if (field.prec >= 0 && (size_t)field.prec < n) n = (size_t)field.prec;
-            append_field(&out, &length, &capacity, &field, "", text, n);
+            append_field(out, &field, "", text, n);
             continue;
         }
         switch (conversion) {
@@ -298,25 +306,25 @@ static const char *format_encoded(const char *fmt, va_list args, size_t *bytes, 
                 whole = size_t_arg ? va_arg(args, size_t) : longs >= 2 ? va_arg(args, unsigned long long) : longs ? va_arg(args, unsigned long) : va_arg(args, unsigned int);
                 if (short_arg) whole = (unsigned short)whole;
             }
-            if (conversion == 'o' && !whole && !field.prec) append_field(&out, &length, &capacity, &field, "", "", 0);
-            else append_number(&out, &length, &capacity, &field, is_signed ? 'd' : conversion, whole, 0);
+            if (conversion == 'o' && !whole && !field.prec) append_field(out, &field, "", "", 0);
+            else append_number(out, &field, is_signed ? 'd' : conversion, whole, 0);
             break;
         }
         case 'c': {
             char ch = (char)va_arg(args, int);
-            append_field(&out, &length, &capacity, &field, "", &ch, 1);
+            append_field(out, &field, "", &ch, 1);
             break;
         }
         case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A': {
             double v = longs >= 2 ? (double)va_arg(args, long double) : va_arg(args, double);
-            if (isfinite(v)) append_number(&out, &length, &capacity, &field, conversion == 'F' ? 'f' : conversion, 0, v);
-            else append_field(&out, &length, &capacity, &field, v < 0 ? "-" : field.plus ? "+" : field.space ? " " : "", isnan(v) ? "NaN" : "Inf", 3);
+            if (isfinite(v)) append_number(out, &field, conversion == 'F' ? 'f' : conversion, 0, v);
+            else append_field(out, &field, v < 0 ? "-" : field.plus ? "+" : field.space ? " " : "", isnan(v) ? "NaN" : "Inf", 3);
             break;
         }
         case 's': {
             const char *text = va_arg(args, const char *);
             if (!text) text = "(null)";
-            append_field(&out, &length, &capacity, &field, field.prec >= 0 ? "" : field.plus ? "+" : field.space ? " " : "", text,
+            append_field(out, &field, field.prec >= 0 ? "" : field.plus ? "+" : field.space ? " " : "", text,
                          field.prec >= 0 ? strnlen(text, (size_t)field.prec) : strlen(text));
             break;
         }
@@ -324,15 +332,16 @@ static const char *format_encoded(const char *fmt, va_list args, size_t *bytes, 
             char digits[2 * sizeof(void *) + 1];
             snprintf(digits, sizeof digits, "%0*" PRIxPTR, (int)(2 * sizeof(void *)), (uintptr_t)va_arg(args, void *));
             field.zero = 0;
-            append_field(&out, &length, &capacity, &field, "0x", digits, sizeof digits - 1);
+            append_field(out, &field, "0x", digits, sizeof digits - 1);
             break;
         }
-        default: free(out); sp_raise_cls("ArgumentError", "invalid exception format");
+        default: format_raise(out, "ArgumentError", "invalid exception format");
         }
     }
-    if (bytes) *bytes = length;
-    char *s = sp_str_alloc(length);
-    memcpy(s, out, length + 1); free(out);
+    if (bytes) *bytes = out->length;
+    char *s = sp_str_alloc(out->length);
+    memcpy(s, out->data, out->length + 1);
+    format_text_free(out);
     return s;
 }
 static const char *format(const char *fmt, va_list args, size_t *bytes) {

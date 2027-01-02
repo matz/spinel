@@ -75,6 +75,18 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     stressed = run(waiting_exe, env: {'SPINEL_WORKERS' => workers.to_s, 'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
     raise "GC stress changed callback output: #{stressed}" unless stressed == actual
   end
+  CextRecord.record(name: 'rootsave', init: 'Init_rootsave', libs: [],
+    sources: [File.join(ROOT, 'test/cext/threads/rootsave.c')],
+    output: File.join(tmp, 'rootsave.json'), declarations: File.join(tmp, 'rootsave.rb'),
+    object_archive: File.join(tmp, 'rootsave.a'))
+  source = File.join(tmp, 'rootsave_program.rb')
+  File.write(source, File.read(File.join(ROOT, 'test/cext/threads/rootsave.rb')))
+  root_exe = File.join(tmp, 'rootsave_program')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'rootsave.a'), '-o', root_exe)
+  [{}, {'SPINEL_GC_STRESS' => '1'}].each do |env|
+    actual = run(root_exe, env: env)
+    raise "a value saved by the main thread was lost: #{actual}" unless actual == "\"s!\"\n"
+  end
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))
   %w[program interrupt parked fork schednames waiting].each do |name|

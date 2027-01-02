@@ -9314,6 +9314,16 @@ static int iwcu_classify_push_like(Compiler *c, const NodeTable *nt, int id, Iwc
   return 1;
 }
 
+/* Is n a read of a parameter that holds the caller's Array: a method's,
+   by position or keyword, or a block's, with no write in the body? */
+static int replace_param_recv(Compiler *c, int n) {
+  Scope *sc = comp_scope_of(c, n);
+  if (unassigned_param_or_kwarg_read(c, sc, n) >= 0) return 1;
+  const char *nm = nt_kind(c->nt, n) == NK_LocalVariableReadNode ? nt_str(c->nt, n, "name") : NULL;
+  LocalVar *lv = sc && nm ? scope_local(sc, nm) : NULL;
+  return lv && lv->is_block_param && comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) < 0;
+}
+
 static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int an, const int *argv,
                                  IwcuStore *st, int *changed) {
   int recv = st->recv;
@@ -9336,7 +9346,7 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
     int target = store_recv_target(c, recv);
     int has_aw = rroot >= 0 ? 0 : recv_has_array_write(c, target);
     if (rroot >= 0 || has_aw ||
-        (ty_is_array(rrt) && unassigned_param_read(c, comp_scope_of(c, recv), target) >= 0)) {
+        (ty_is_array(rrt) && replace_param_recv(c, target))) {
       st->is_push = 1; st->vt = splice_incoming_elem(c, id, argv[0]);
       if (!has_aw && rroot < 0) { st->cat_argv = argv; st->cat_an = an; }
       return 1;
@@ -17414,7 +17424,7 @@ int cmr_opt_begin(Compiler *c) {
   g_cmr_opt = on;
   cl_stale_reset();
   cplan_new_initializers_drop();
-  psb_no_drop();
+  psb_no_begin();
   return on;
 }
 void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
@@ -17435,10 +17445,11 @@ void cmr_opt_drop_typed(Compiler *c) { container_memo_drop_typed(c); }
 int cmr_opt_exit(Compiler *c, int *opt) {
   if (!*opt) return 1;
   *opt = 0; g_cmr_opt = 0;
-  int inits = cplan_new_initializers_hold(c), ok = inits && psb_no_hold(c) && cl_stale_hold(c);
+  int inits = cplan_new_initializers_hold(c), noes = inits && psb_no_hold(c), ok = noes && cl_stale_hold(c);
   if (!inits && c->an_main) iai_memo_free(c->an_main);   /* (its answers came of the lists) */
   cplan_new_initializers_drop();
-  psb_no_drop();
+  if (noes) psb_no_carry();   /* (whatever else no longer holds) */
+  else psb_no_drop();
   cl_stale_reset();
   container_memo_drop_typed(c);
   /* (and what was inferred off an answer that no longer holds: the iteration afresh derives it again) */
@@ -18163,6 +18174,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     else {
       if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN) continue;
       if (!is_push && kt != TY_INT && kt != TY_POLY) continue;
+      /* (one built as an Array of objects: narrow_object_arrays decides it from the stores too, each round anew) */
+      if (ty_is_obj_array(lt) || (c->arr_want && l < c->node_cap && ty_is_obj_array(c->arr_want[l]))) continue;
       if (vt == TY_POLY) {
         if (boxed_st_how(c, bx) == BOXED_STORE_NONE) continue;
         /* (a value of the row's own kind fits it) */
@@ -30372,7 +30385,7 @@ static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, 
       t = ty_is_array(arr) && ty_array_elem(arr) != TY_NIL ? ty_array_elem(arr) : TY_POLY;
     }
     boxed = ak == NK_KeywordHashNode || t == TY_POLY;
-    if (t != TY_UNKNOWN) typed = 1;
+    if (t != TY_UNKNOWN || (val < 0 && is_empty_array_literal(nt, argv[k], c->node_cap))) typed = 1;
   }
   if (!boxed && !typed) return 0;
   if (*ncaps < 0) {
@@ -30430,6 +30443,10 @@ static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, 
           if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
         }
       }
+      /* (a `[]` has no type of its own: an Array all the same, to a parameter that holds none) */
+      if (at == TY_UNKNOWN && val < 0 && a >= 0 && p->type != TY_UNKNOWN && !ty_is_array(p->type) && !ty_is_ptr_array(p->type) &&
+          is_empty_array_literal(nt, a, c->node_cap))
+        at = TY_POLY_ARRAY;
       if (at == TY_UNKNOWN) continue;
       /* A typed argument of another kind than the parameter holds is a
          value the method takes, as from a call naming it: the parameter

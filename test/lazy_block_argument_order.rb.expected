@@ -1,0 +1,20 @@
+true
+"tried to call lazy map without a block"
+1
+"tried to call lazy select without a block"
+true
+"tried to call lazy map without a block"
+source
+[2, 3]
+source
+"tried to call lazy map without a block"
+source
+count
+[2]
+source
+count
+"tried to call lazy map without a block"
+"from the source"
+"from the source"
+source
+"tried to call lazy map without a block"

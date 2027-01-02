@@ -987,6 +987,7 @@ int capture_cells_shape(const NodeTable *nt, int id);
    methods', on self too where self is one class a class body or a class_eval block runs on, or a class method of a
    class (list_cmethod_class); 0 for any other */
 int list_cells_shape(Compiler *c, int id);
+void desugar_attr_flag(Compiler *c);
 /* The class whose own instance methods list id names (shape 2 of list_cells_shape): the class its receiver names, or
    for a receiverless list the class self is in a class body or a class_eval block; -1 for none (and for one in a
    class method, list_cmethod_class) */
@@ -1396,6 +1397,7 @@ int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
+int desugar_blockless_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_class_side_self_class_new(Compiler *c);
 int desugar_class_new_singletons(Compiler *c);
@@ -1783,8 +1785,11 @@ int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int ie_call_unknown(Compiler *c, int n);
+typedef struct { int *par, n; } LazyParents;   /* the parent of each node, while the table has n of them */
+int lazy_block_arg_one(Compiler *c, int id, LazyParents *m);
 int desugar_reduce_splat_args(Compiler *c);
 int desugar_zip_splat_args(Compiler *c);
+int desugar_zip_walk(Compiler *c);
 int zip_splat_splits(Compiler *c, int id);   /* is call id a zip(*a) { } that pass is to tell apart by its count? */
 int desugar_block_capture_wrap(Compiler *c);
 int desugar_user_not_match(Compiler *c);

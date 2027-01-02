@@ -21043,14 +21043,31 @@ static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, i
 enum { HO_NONE, HO_ELEM, HO_SAME, HO_NESTED };
 static int handed_on_recv(const NodeTable *nt, int v);
 static int elem_hand_on(Compiler *c, int v);
-/* The Hashes that are elements of container r (rk: under that Symbol key alone), by its literals and the stores into it */
+/* Records on ek, a method's `**opts`, a store of key kind hk and value kind hv into a Hash it holds, for the callers'
+   binding (widen_kwrest_arg_arrays) */
+static int note_kwrest_hash_store(LocalVar *ek, TyKind hk, TyKind hv) {
+  if (ek->rbs_seeded) return 0;
+  int ch = 0;
+  if (hk != TY_UNKNOWN) ch |= fold_store_kind(&ek->boxed_store_key, hk);
+  if (hv != TY_UNKNOWN) ch |= fold_store_kind(&ek->boxed_store_val, hv);
+  return ch;
+}
+/* The Hashes that are elements of container r (rk: under that Symbol key alone), by its literals and the stores into it;
+   of a method's `**opts`, its callers' too */
 static int widen_hash_elems_of(Compiler *c, int r, const char *rk, TyKind hk, TyKind hv, int depth) {
+  int noted = 0;
+  if (nt_kind(c->nt, r) == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, r);
+    const char *nm = nt_str(c->nt, r, "name");
+    LocalVar *ek = s && nm && s->kwrest_idx >= 0 && s->pnames[s->kwrest_idx] && sp_streq(s->pnames[s->kwrest_idx], nm) ? scope_local(s, nm) : NULL;
+    if (ek) noted = note_kwrest_hash_store(ek, hk, hv);
+  }
   ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
   container_literals(c, r, &lits, 0);
   int ch = widen_hash_elems_of_lits(c, &lits, rk, hk, hv, depth);
   ch |= widen_hash_elems_of_stores(c, r, hk, hv, depth);
   free_container_literals(&lits);
-  return ch;
+  return ch | noted;
 }
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
@@ -26679,8 +26696,16 @@ static int widen_rest_gathered_stores(Compiler *c, int call_id, Scope *m, const 
   }
   return ch;
 }
+/* The Hashes that `**h` hands a keyword kw of the callee (NULL: its own `**opts`), for the stores of another kind
+   recorded on its parameter p (boxed_store_key/val): each widens where it is built. A `**opts` of the caller's (ek for
+   an anonymous one), whose own callers build them, records the stores for those. */
+static int widen_splatted_hashes(Compiler *c, int h, LocalVar *ek, const char *kw, const LocalVar *p) {
+  if (p->boxed_store_key == TY_UNKNOWN && p->boxed_store_val == TY_UNKNOWN) return 0;
+  if (!ek) return h >= 0 ? widen_hash_elems_of(c, h, kw, p->boxed_store_key, p->boxed_store_val, 0) : 0;
+  return note_kwrest_hash_store(ek, p->boxed_store_key, p->boxed_store_val);
+}
 /* The Arrays that a keyword hash hands the callee's `**opts`, or a `**h` in it hands any keyword: each widens where it
-   is built for the stores recorded on the parameter (rest_elem_store, boxed_known_elem). */
+   is built for the stores recorded on the parameter (rest_elem_store, boxed_known_elem). Its Hashes too. */
 static int widen_kwrest_arg_arrays(Compiler *c, Scope *m, int kwh) {
   const NodeTable *nt = c->nt;
   if (g_infer_optimistic || kwh < 0) return 0;
@@ -26696,18 +26721,23 @@ static int widen_kwrest_arg_arrays(Compiler *c, Scope *m, int kwh) {
       LocalVar *ek = es && es->kwrest_idx >= 0 && es->pnames[es->kwrest_idx] ? scope_local(es, es->pnames[es->kwrest_idx]) : NULL;
       if (val < 0 && (!ek || ek->rbs_seeded)) continue;
       if (need != TY_UNKNOWN) ch |= ek ? fold_store_kind(&ek->rest_elem_store, need) : widen_boxed_elem_sources(c, val, need, 0);
+      if (rp && !rp->rbs_seeded) ch |= widen_splatted_hashes(c, val, ek, NULL, rp);
       for (int i = 0; i < m->nparams; i++) {
         LocalVar *p = i != m->kwrest_idx && i != m->rest_idx && m->pnames[i] && callee_has_kwarg(c, m, m->pnames[i])
                       ? scope_local(m, m->pnames[i]) : NULL;
         if (p && !p->rbs_seeded && p->type == TY_POLY && p->boxed_known_elem != TY_UNKNOWN)
           ch |= ek ? fold_store_kind(&ek->rest_elem_store, p->boxed_known_elem)
                    : widen_boxed_elem_sources(c, val, p->boxed_known_elem, 0);
+        if (p && !p->rbs_seeded && p->type == TY_POLY) ch |= widen_splatted_hashes(c, val, ek, m->pnames[i], p);
       }
       continue;
     }
     if (val < 0) continue;
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-    if (need != TY_UNKNOWN && !(kn && callee_has_kwarg(c, m, kn))) ch |= widen_boxed_array_sources(c, val, need, 0);
+    if (kn && callee_has_kwarg(c, m, kn)) continue;
+    if (need != TY_UNKNOWN) ch |= widen_boxed_array_sources(c, val, need, 0);
+    if (rp && !rp->rbs_seeded && (rp->boxed_store_key != TY_UNKNOWN || rp->boxed_store_val != TY_UNKNOWN))
+      ch |= widen_boxed_store_hash_sources(c, val, rp->boxed_store_key, rp->boxed_store_val, 0);
   }
   return ch;
 }

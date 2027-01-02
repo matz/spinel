@@ -1,0 +1,24 @@
+[NameError, "undefined method 'zip' for class '#<Class:A>'", :zip]
+[NameError, "undefined method 'push' for class '#<Class:A>'", :push]
+[NameError, "undefined method 'upcase' for class '#<Class:A>'", :upcase]
+[NameError, "undefined method '+' for class '#<Class:A>'", :+]
+[NameError, "undefined method 'now' for class '#<Class:A>'", :now]
+[NameError, "undefined method 'push' for class '#<Class:Walk>'", :push]
+1
+"A"
+true
+:zip
+:map
+:clamp
+:between?
+:try_convert
+:[]
+:puts
+:define_method
+:allocate
+:exception
+:exception
+:to_tty?
+:find
+:default_external
+:members

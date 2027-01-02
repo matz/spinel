@@ -22423,6 +22423,28 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
   /* (an extend a rescue may have skipped: its NameError is raised, by the likelier of the two names) */
   return made == ELAB_YES ? CP_ABSENT_SG : made == ELAB_NO || elab_begin_extend_brings(c, cls, name) ? CP_ABSENT_MODULE : CP_ABSENT_UNTOLD;
 }
+/* Is `name`, which some core class or module has (an Array's `zip`), no method of cls's class side? Not one a Class, a
+   Module or an object has, of any visibility, nor one a core module that the class side has brings. Not asked of a core
+   class or one below it, a Struct or a Data: no list holds all the singleton methods those have. */
+static int cm_core_name_absent(Compiler *c, int cls, const char *name) {
+  static const char *const mods[] = { "Math", "Process", "FileTest", "GC", "Marshal", "ObjectSpace", "Signal", "Warning", NULL };
+  static const int roots[] = { CORE_OBJECT, CORE_BASIC_OBJECT, CORE_KERNEL, CORE_MODULE, CORE_CLASS_REOPEN };
+  if (core_method_vis("Class", name, 1, NULL) > 0 || core_method_vis("Module", name, 1, NULL) > 0 || is_object_method_name(name) ||
+      builtin_object_method_known(name)) return 0;
+  int root = class_chain_root(c, cls), sup = root >= 0 ? class_def_super(c->nt, c->classes[root].def_node) : -1;
+  const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
+  if (c->classes[cls].core_slot >= 0 || (sup >= 0 && !(sn && sp_streq(sn, "Object"))) || class_struct_kind(c, cls)) return 0;
+  for (int i = 0; mods[i]; i++) if (core_method_vis(mods[i], name, 1, NULL) > 0) return 0;
+  int en = core_method_vis("Enumerable", name, 1, NULL) > 0, cm = core_method_vis("Comparable", name, 1, NULL) > 0;
+  if ((en && comp_class_singleton_has_enumerable(c, cls)) || (cm && comp_class_singleton_has_comparable(c, cls))) return 0;
+  for (int i = 0; (en || cm) && i < (int)(sizeof roots / sizeof roots[0]); i++) {
+    int k = comp_core_class(c, roots[i]);
+    if (k >= 0 && (comp_class_singleton_has_enumerable(c, k) || comp_class_singleton_has_comparable(c, k) ||
+                   c->classes[k].enum_inc_at || c->classes[k].cmp_inc_at || c->classes[k].enum_prepended || c->classes[k].cmp_prepended ||
+                   c->classes[k].nincluded_mods || c->classes[k].nprepended_mods)) return 0;
+  }
+  return 1;
+}
 /* Is a class method `name` of cls one that no def, alias or define_method
    of the program makes (no version of the name), where the record proves
    none is defined at capture id: no method_missing or respond_to_missing?,
@@ -22430,10 +22452,7 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
    versions.) */
 static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name) {
   if (!name || elab_method_versions(c, name)) return 0;
-  /* (a name any core class or module has, of any visibility, or a core
-     class's singleton method: the builtin lists cm_builtin_answers asks do
-     not hold them all) */
-  if (core_method_name_any(name) || bop_core_name(name)) return 0;
+  if ((core_method_name_any(name) || bop_core_name(name)) && !cm_core_name_absent(c, cls, name)) return 0;
   /* (a Symbol argument: CRuby names another side for a String's) */
   int ac = 0;
   const int *av = call_args(c->nt, id, &ac);
@@ -22441,7 +22460,7 @@ static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name)
   /* (a name the program can make nowhere is made nowhere, whenever the capture runs: a block's, which the record
      cannot place, too. Not a module's, whose NameError names its singleton class only once the record tells it is
      made: cplan_capture_names) */
-  if (!comp_class_is_module(c, &c->classes[cls]) && an_name_never_made(c, name)) return 1;
+  if (!comp_class_is_module(c, &c->classes[cls]) && an_name_unmade(c, name)) return 1;
   int framed = elab_plan_enter(c, id);
   int none = elab_call_method(c, id, cls, name, 1, 1) == ELAB_NO;
   if (framed) elab_plan_leave(c);

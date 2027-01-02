@@ -2030,6 +2030,12 @@ void desugar_const_set_splat(Compiler *c) {
       nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out, m);
       av = nt_call_args(nt, id, &an);
     }
+  }
+  /* (every literal list first: one of a later call may name the constant a receiver here reads) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (!nt_argv_has_splat(nt, av, an)) continue;
     if (own < 0) {
       par = nt_parents_pin(nt);

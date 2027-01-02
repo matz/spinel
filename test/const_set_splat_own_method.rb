@@ -30,3 +30,8 @@ end
 p Ns::A.const_set(*l), Os::A.const_set(*l)
 Ps::A.const_set(*["Via", 7].reverse.reverse)
 p A.const_get("V" + "ia")
+# ...set by a literal list written after the call that reads it
+module Qs; end
+def late(args) = Qs::A.const_set(*args)
+Qs.const_set(*[:A, Opts.new])
+p late(l)

@@ -1610,6 +1610,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    value's: the result is the value, boxed or of the value's scalar kind. */
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
 int poly_writer_block_to_dispatch(Compiler *c, int id, const char *nm);
+int poly_writer_value_stored(Compiler *c, int arg, TyKind held);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
                           int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, const char **wbase);
 /* empty_lit >= 0 names an empty `[]` / `{}` or bare Array.new / Hash.new

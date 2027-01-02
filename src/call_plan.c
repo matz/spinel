@@ -32845,12 +32845,10 @@ static void cpoly_user_arms(Compiler *c, int id, const char *name, int argc, con
     /* a class whose writer is an attr writer takes the field-write arm the
        dispatch writes after the user arms: no user arm for it */
     TyKind wret = repr_poly_result_slot(is_scalar_ret(ret) ? ret : TY_POLY);
-    int wr_empty = is_setter_val && kws.pos_argc == 1 && kws.splat_a < 0 &&
-                   (atmp_ty[0] == TY_POLY || atmp_ty[0] == TY_POLY_ARRAY || atmp_ty[0] == TY_POLY_POLY_HASH) &&
-                   an_bare_empty_container(c, argv[0]);
+    int wr_stored = is_setter_val && kws.pos_argc == 1 && kws.splat_a < 0 && poly_writer_value_stored(c, argv[0], atmp_ty[0]);
     attr_wr = poly_writer_attr_arms(c, id, name, argc, kws.pos_argc, kws.kwh, kws.splat_a, wret,
                                     kws.pos_argc == 1 ? poly_arg_temp_ty(c, name, kws.pos_argc, argv[0]) : TY_POLY,
-                                    is_setter_val && !wr_empty, &wbase);
+                                    is_setter_val && !wr_stored, &wbase);
   }
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   int nks = cpoly_arm_classes(c, id, name, ks);
@@ -49738,6 +49736,14 @@ int poly_writer_block_to_dispatch(Compiler *c, int id, const char *nm) {
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   return comp_name_answered(c, nm, 0);
+}
+
+/* Does the writer dispatch itself store the value of `o.x = v`, held as a `held`, in the fields of the classes whose
+   writer is an attribute, where the builtin default does elsewhere? A bare `[]` or `{}` (the default would build
+   another), and a nil with an effect (the default has no temporary of a nil to read). */
+int poly_writer_value_stored(Compiler *c, int arg, TyKind held) {
+  if (an_bare_empty_container(c, arg)) return held == TY_POLY || held == TY_POLY_ARRAY || held == TY_POLY_POLY_HASH;
+  return held == TY_POLY && nt_kind(c->nt, arg) != NK_NilNode && ty_is_nil_or_void(repr_as_ty(c, arg));
 }
 
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,

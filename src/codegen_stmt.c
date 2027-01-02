@@ -18058,8 +18058,10 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     buf_puts(b, ")); break;");
   }
   /* and a SizedQueue its max=, beside a program's `attr_accessor :max`; a
-     plain Queue's NoMethodError carries the receiver and the value */
-  if (sp_streq(base, "max") && box_tv >= 0) {
+     plain Queue's NoMethodError carries the receiver and the value (the
+     general dispatch writes its own for the one value: PCN_MAX_SET) */
+  if (sp_streq(base, "max") && box_tv >= 0 &&
+      !(attr_only && vnode >= 0 && nt_kind(c->nt, vnode) != NK_SplatNode)) {
     buf_printf(b, " case SP_BUILTIN_QUEUE: (void)sp_poly_queue_set_max(_t%d, ", box_tv);
     if (ty_is_untyped(at)) buf_puts(b, src);
     else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);

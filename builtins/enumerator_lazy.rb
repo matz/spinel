@@ -25,7 +25,7 @@ class Enumerator
         self
       end
 
-      def yield(*a) = a.size > 1 ? @sink.call(a, true) : @sink.call(a[0], false)
+      def yield(*a) = a.size > 1 ? @sink.call(a, true) : @sink.call(a[0], a.empty? ? nil : false)
       def to_proc = proc { |*a| self.yield(*a) }
     end
 
@@ -73,7 +73,7 @@ class Enumerator
       when ""
         src = @__sp_src
         # (a boxed Range up to Float::INFINITY has no walk of its own)
-        src = (src.begin..) if src.is_a?(Range) && src.end == Float::INFINITY && src.begin.is_a?(Integer)
+        src = (src.begin..) if src.instance_of?(Range) && src.end == Float::INFINITY && src.begin.is_a?(Integer)
         # (a subclass may have an each of its own)
         if src.instance_of?(Array) || src.instance_of?(Range) || src.instance_of?(Hash)
           src.each { |x| sink.call(x, false) }
@@ -84,9 +84,16 @@ class Enumerator
         y = SpinelYielder.new(sink)
         src = @__sp_src
         if Enumerable === src
-          Lazy.__sp_of(src).__sp_run(proc { |x, m| m == true ? fn.call(y, *x) : fn.call(y, x) })
+          # (the source's yield answers nil, whatever the block does)
+          Lazy.__sp_of(src).__sp_run(proc { |x, m|
+            m == true ? fn.call(y, *x) : m.nil? ? fn.call(y) : fn.call(y, x)
+            nil
+          })
         else
-          src.each { |*a| fn.call(y, *a) }
+          src.each { |*a|
+            fn.call(y, *a)
+            nil
+          }
         end
       when "map", "collect"
         up.__sp_run(proc { |x, m| sink.call(m ? fn.call(*x) : fn.call(x), false) })
@@ -462,7 +469,7 @@ class Enumerator
       return self unless b
       src = @__sp_src
       # (an endless Range among other values has no walk for a block handed on)
-      return src.each(&b) unless @__sp_up || @__sp_name == "new" || (src.is_a?(Range) && (src.end.nil? || src.end == Float::INFINITY))
+      return src.each(&b) unless @__sp_up || @__sp_name == "new" || (src.instance_of?(Range) && (src.end.nil? || src.end == Float::INFINITY))
       __sp_run(proc { |x, m| m == true ? b.call(*x) : m.nil? ? b.call : b.call(x) })
       __sp_walked
     end
@@ -474,7 +481,7 @@ class Enumerator
 
     def to_a
       r = []
-      __sp_run(proc { |x, m| r << x })
+      __sp_run(proc { |x, m| r << x; nil })   # (nil: what Lazy.new's block gets from y.yield)
       r
     end
 

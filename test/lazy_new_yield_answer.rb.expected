@@ -1,0 +1,11 @@
+[1, :fallback]
+[1, nil]
+nil
+[1, 2]
+6
+7
+NilClass
+nil
+nil
+nil
+true

@@ -1932,6 +1932,153 @@ static int qc_program_defines_class(const NodeTable *nt, const char *leaf) {
     }
   return 0;
 }
+/* const_set call id is given `(t = [<list>]; ::Kernel.raise(::ArgumentError, "...") if t.size != 2; t[0])` and `t[1]`
+   for its arguments; with lead 1, the call's first argument stays and t holds the value alone. */
+static int const_set_split_args(Compiler *c, int id, const int *list, int nl, int lead) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char t[64];
+  snprintf(t, sizeof t, "__cs%s", comp_node_tag(c, id));
+  Buf text; memset(&text, 0, sizeof text);
+  buf_printf(&text, "(%s = [nil]; ::Kernel.raise(::ArgumentError, \"wrong number of arguments (given #{%s.size%s}, expected 2)\") "
+                    "if %s.size != %d; %s[0])\n%s[1]\n", t, t, lead ? " + 1" : "", t, 2 - lead, t, t);
+  SnipFrame sf = { .line = 1, .site_line = nt_int(nt, id, "node_line", 0), .site_file = nt_int(nt, id, "node_file", 0) };
+  NodeTable *tmp = sp_parse_snippet_in(text.p, &sf);
+  free(text.p);
+  if (!tmp) return 0;
+  int tn = 0, before = nt->count;
+  const int *ts = nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &tn);
+  int args[2] = { -1, -1 };
+  if (tn == 2) {
+    args[0] = comp_import_subtree(c, tmp, ts[0]);
+    if (!lead) args[1] = comp_import_subtree(c, tmp, ts[1]);
+  }
+  nt_free(tmp);
+  if (args[0] < 0 || (!lead && args[1] < 0)) return 0;
+  for (int x = before, n1 = nt->count; x < n1; x++) {
+    if (nt_kind(nt, x) == NK_CallNode) nt_mark_builtin_call(nt, x);
+    if (nt_kind(nt, x) == NK_LocalVariableWriteNode) nt_node_set_arr(nt, nt_ref(nt, x, "value"), "elements", list, nl);
+  }
+  if (lead) { args[1] = args[0]; args[0] = nt_call_args(nt, id, &tn)[0]; }
+  nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", NULL, 0);
+  nt_node_set_ref(nt, id, "arguments", ast_args(nt, args, 2));
+  return 1;
+}
+/* const_set call id, a splat among its arguments that only the run counts, is given two:
+     M.const_set((t = [*a]; raise ArgumentError, "..." if t.size != 2; t[0]), t[1])
+     M.const_set(:N, (t = [*v]; raise ArgumentError, "..." if t.size != 1; t[0]))
+   The caller has made sure that the call is Module#const_set. */
+static int const_set_splat_split(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int an = 0, list[32]; const int *av = nt_call_args(nt, id, &an);
+  if (!nt_argv_has_splat(nt, av, an) || nt_ref(nt, id, "block") >= 0 || an > 32) return 0;
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode ? nt_ref(nt, av[i], "expression") < 0 : nt_is_nonpos_arg_kind(k)) return 0;
+    list[i] = av[i];
+  }
+  int lead = vis_arg_name(nt, av[0]) != NULL;
+  return const_set_split_args(c, id, list + lead, an - lead, lead);
+}
+/* Is self a class or a module where the receiverless node id runs: a class body, or a method of a class's own?
+   2 where a block stands between, which may run with another self. */
+static int const_set_self_is_module(const NodeTable *nt, const int *par, int id) {
+  int in_block = 0;
+  for (int p = id, q = par[id]; q >= 0; p = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_BlockNode || k == NK_LambdaNode) in_block = 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return p == nt_ref(nt, q, "body") ? 1 + in_block : 0;
+    if (k != NK_DefNode) continue;
+    int rv = nt_ref(nt, q, "receiver");
+    if (rv >= 0) return nt_kind(nt, rv) == NK_SelfNode ? 1 + in_block : 0;
+    for (q = par[q]; q >= 0 && nt_kind(nt, q) != NK_SingletonClassNode; q = par[q])
+      if (nt_kind(nt, q) == NK_DefNode || nt_is_class_or_mod_kind(nt_kind(nt, q))) return 0;
+    return q >= 0 && nt_kind(nt, nt_ref(nt, q, "expression")) == NK_SelfNode ? 1 + in_block : 0;
+  }
+  return 0;
+}
+/* Does the program give a constant of the name a value, which may be an object, beside the class that has it?
+   (`module Ns; A = Opts.new; end` beside `class A`: the type of `Ns::A` tells, desugar_class_value_const_set_splat) */
+static int const_set_name_has_value(const NodeTable *nt, const char *nm) {
+  if (iua_prog_has_const_write(nt, nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *w = an > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (w && sp_streq(w, nm)) return 1;
+  }
+  return 0;
+}
+/* `M.const_set(*[:N, v])` is `M.const_set(:N, v)`, and a splat whose length only the run knows is counted there
+   (const_set_splat_split), where the source shows the receiver to be a class or a module. Ahead of every pass that
+   reads what a const_set writes, so each sees the call as it would be written without the splat. Any other receiver
+   keeps a splat of the second kind: it may be an object, which answers by a const_set or a method_missing of its own
+   or raises NoMethodError whatever the count is. */
+void desugar_const_set_splat(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, own = -1, missing = 0;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0, out[64], m; const int *av = nt_call_args(nt, id, &an);
+    if (!nt_argv_has_splat(nt, av, an)) continue;
+    while ((m = literal_splat_spread(nt, av, an, out, 64)) >= 0) {
+      /* (the literal gives its elements up: a node held twice is read by its other parent) */
+      int at = 0;
+      while (nt_kind(nt, av[at]) != NK_SplatNode) at++;
+      nt_node_set_arr(nt, nt_ref(nt, av[at], "expression"), "elements", NULL, 0);
+      nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out, m);
+      av = nt_call_args(nt, id, &an);
+    }
+  }
+  /* (every literal list first: one of a later call may name the constant a receiver here reads) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (!nt_argv_has_splat(nt, av, an)) continue;
+    if (own < 0) {
+      par = nt_parents_pin(nt);
+      own = ct_method_defined_for_class_values(nt, par, "const_set");
+      NT_FOREACH_KIND(nt, NK_DefNode, d)
+        missing |= nt_str_is(nt, d, "name", METHOD_MISSING_NAME) || nt_str_is(nt, d, "name", "const_set");
+    }
+    if (own) continue;
+    int rv = nt_ref(nt, id, "receiver"), module = 0;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+      int in = const_set_self_is_module(nt, par, id);
+      module = in == 1 || (in == 2 && !missing);
+    } else if (nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      const char *nm = nt_str(nt, rv, "name");
+      module = nm && (is_object_base_name(nm) || qc_program_defines_class(nt, nm)) && !const_set_name_has_value(nt, nm);
+    }
+    if (module) const_set_splat_split(c, id);
+  }
+  if (par) nt_parents_unpin(nt);
+}
+/* The same for a receiver whose type says it is a class or a module (`k = Reg; k.const_set(*a)`) */
+int desugar_class_value_const_set_splat(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0, own = -1;
+  for (int id = an_calls_named_first(c, "const_set"); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0, rv = nt_ref(nt, id, "receiver"); const int *av = nt_call_args(nt, id, &an);
+    if (rv < 0 || !nt_argv_has_splat(nt, av, an) || infer_type(c, rv) != TY_CLASS) continue;
+    /* (beside a const_set of the program's, a class written as a constant is still taken for one: rtconst_call) */
+    if (c->rtc_own_def || an_user_defines_method(c, "const_set")) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+      if (own < 0) own = ct_method_defined_for_class_values(nt, comp_parent_map(c), "const_set");
+      if (own) continue;
+    }
+    int base = nt->count;
+    if (!const_set_splat_split(c, id)) continue;
+    comp_grow_node_arrays(c);
+    for (int x = base; x < nt->count; x++)
+      if (nt_kind(nt, x) == NK_LocalVariableWriteNode) scope_local_intern(comp_scope_of(c, id), nt_str(nt, x, "name"));
+    comp_stamp_nodes_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
 /* `M.const_set(:N, v)` with a literal name sets M's constant N and answers
    v, as `M::N = v` does; `const_set(:N, v)` or `self.const_set(:N, v)` in a
    class or module body sets the body's own, as `N = v` there does. Written
@@ -39086,6 +39233,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_kernel_method_block_arg, ANPF_NONE),  /* m(&method(:Integer)) -> m { |x| Integer(x) } */
   FP_TREE(desugar_empty_block_body),  /* m { } -> m { nil } */
   FP_MUT(desugar_hash_block_arg, ANPF_NONE),  /* m(&hash) -> m { |x| hash[x] } */
+  FP_MUT(desugar_class_value_const_set_splat, ANPF_NONE),  /* k.const_set(*a), k a class -> const_set((t = [*a]; ...; t[0]), t[1]) */
   FP_MUT(desugar_send_splat_name, ANPF_NONE),  /* r.send(*list, x) -> r.send((all = [*list, x])[0], *all.drop(1)) */
   FP_TREE(desugar_method_call_runtime_name),  /* method(var).call(a) -> send(var, a) */
   FP_MUT(desugar_method_missing_super, ANPF_NONE),  /* super in the one method_missing -> raise NoMethodError naming the call */
@@ -46323,6 +46471,7 @@ void analyze_program(Compiler *c) {
   g_an_nsh = 0;
   g_an_tree_nt = NULL;
   g_join_c = c;
+  desugar_const_set_splat(c);   /* M.const_set(*[:N, v]) -> M.const_set(:N, v), ahead of every reader of the names it sets */
   rtconst_note_reads(c);   /* (before a pass folds a const_defined? or binds a read) */
   drop_define_method_block_beside_body(c);
   /* Capture source IDs before a Symbol block becomes a named call. */

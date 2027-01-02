@@ -7459,6 +7459,17 @@ static int poly_reaches_struct_pairs(Compiler *c, int id, const char *name) {
    writers, callables, containers, and disagreeing builtin answers. */
 static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, const char *name,
                                     int recv, int argc, const int *argv, int nat_found, TyKind r) {
+  /* A Random behind the box draws by the argument's run-time kind, a Float among them: beside a program's own rand
+     the call is a box unless the argument is surely an Integer */
+  if (!an_builtin_only && recv >= 0 && argc <= 1 && r != TY_FLOAT && sp_streq(name, "rand") &&
+      cls_fact_may_hold_builtin(c, recv, CORE_RANDOM)) {
+    TyKind a0 = argc ? infer_type(c, argv[0]) : TY_NIL;
+    if (a0 != TY_INT && a0 != TY_BIGINT && a0 != TY_UNKNOWN) {
+      /* (and so is the builtin's arm, read before the argument settled) */
+      if (c->poly_builtin_ty && !an_pure_reads && id < c->node_cap) comp_set_poly_builtin_ty(c, id, TY_POLY);
+      return TY_POLY;
+    }
+  }
   if (!an_builtin_only) {
     if (is_new_name(name)) return TY_POLY;
     int ncc = 0;
@@ -7987,7 +7998,8 @@ static int infer_poly_count_or_store(Compiler *c, int id, const char *name, int 
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   if (argc < 1 || blk >= 0) return 0;
   if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
-  if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))
+  if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze") ||
+      sp_streq(name, "strip") || sp_streq(name, "lstrip") || sp_streq(name, "rstrip"))
     { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
   if (argc == 2 && sp_streq(name, "store")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* count(v): the value-equality count (sp_poly_count_val). A user

@@ -23739,6 +23739,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "key?", 1, 1, 0 }, { "has_key?", 1, 1, 0 }, { "include?", 1, 1, 0 },
     { "member?", 1, 1, 0 }, { "value?", 1, 1, 0 }, { "has_value?", 1, 1, 0 },
     { "index", 0, 2, 0 }, { "rindex", 0, 2, 0 }, { "count", 0, 8, 1 }, { "squeeze", 0, 8, 1 }, { "squeeze!", 0, 8, 1 },
+    { "strip", 0, 8, 2 }, { "lstrip", 0, 8, 2 }, { "rstrip", 0, 8, 2 },
     { "split", 0, 2, 0 }, { "join", 0, 1, 0 }, { "match", 1, 2, 0 }, { "match?", 1, 2, 0 },
     { "start_with?", 0, 8, 2 }, { "end_with?", 0, 8, 2 },
     { "tr", 2, 2, 0 }, { "tr_s", 2, 2, 0 },
@@ -23830,12 +23831,16 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
         other = to[k] >= 0 && (c->scopes[to[k]].entry != ENTRY_NONE || c->scopes[to[k]].nparams != h || l != h);
       if (!other) continue;
     }
-    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
-    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || kn > 0) return 1;
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, nkw = 0;
+    if (pn >= 0) nt_arr(nt, pn, "keywords", &nkw);
+    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkw > 0) return 1;
     int req = 0;
     for (int p = 0; p < s->nparams; p++) if (s->pdefault && s->pdefault[p] < 0) req++;
-    if (req != l || s->nparams != h) return 1;
+    if (req == l && s->nparams == h) continue;
+    /* (an instance method of a class of the program's own that takes some of the builtin's counts is reached by their
+       arms too, and refuses the others there; a builtin's reopened one is not) */
+    const char *kn = s->class_id >= 0 && !s->is_cmethod ? c->classes[s->class_id].name : NULL;
+    if (!kn || is_builtin_reopen(kn) || is_builtin_module_name(kn) || req < l || s->nparams > h) return 1;
   }
   return 0;
 }
@@ -28142,6 +28147,207 @@ static int bo_in_defined(const NodeTable *nt, int id) {
 static int bo_spreads_held(Compiler *c) {
   for (int s = an_scopes_named_first(c, "to_hash"); s >= 0; s = an_scopes_named_next(c, "to_hash", s))
     if (!c->scopes[s].is_cmethod && scope_always_raises(c, s)) return 0;
+  return 1;
+}
+/* Hold in temps, ahead of the `&expr` of stage id, what CRuby runs before it: the chain's source and the arguments of
+   the stages below, where they act and the expression, or the ArgumentError for a nil there, could tell. The statements go to st; their count is answered. */
+static int lazy_block_arg_ahead(Compiler *c, int id, int e, int nil, int *st, int cap) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  const char *local = nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+  int links[32], nl = 0, ns = 0;
+  for (int r = nt_ref(nt, id, "receiver"); r >= 0 && nt_kind(nt, r) == NK_CallNode && nl < 32; r = nt_ref(nt, r, "receiver")) {
+    links[nl++] = r;
+    if (is_lazy_name(nt_str(nt, r, "name"))) break;
+  }
+  for (int k = nl - 1; k >= 0; k--) {
+    int src = is_lazy_name(nt_str(nt, links[k], "name")) ? nt_ref(nt, links[k], "receiver") : -1, an = 0;
+    const int *av0 = nt_call_args(nt, links[k], &an);
+    int *av = sp_xmalloc(sizeof *av * (size_t)(an + 1)), held = 0;
+    for (int a = 0; a < an; a++) av[a] = av0[a];
+    for (int a = src >= 0 ? -1 : 0; a < an && ns < cap; a++) {
+      int v = a < 0 ? src : av[a], rd;
+      if (!bo_may_act(c, v) || (local && !nil && !rr_writes_var(nt, v, "LocalVariable", local))) continue;
+      if (nt_kind(nt, v) == NK_SplatNode || nt_kind(nt, v) == NK_KeywordHashNode) continue;
+      char tn[64];
+      snprintf(tn, sizeof tn, "__lzs%d_%s", ns, comp_node_tag(c, id));
+      st[ns++] = sbo_hold(nt, sc, tn, v, &rd);
+      if (a < 0) nt_node_set_ref(nt, links[k], "receiver", rd);
+      else { av[a] = rd; held = 1; }
+    }
+    if (held) nt_node_set_arr(nt, nt_ref(nt, links[k], "arguments"), "arguments", av, an);
+    free(av);
+  }
+  return ns;
+}
+static int lazy_nil_if(NodeTable *nt, int test, int then, int other) {
+  int f = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &other, 1));
+  nt_node_set_ref(nt, f, "predicate", test);
+  nt_node_set_ref(nt, f, "statements", ast_stmts(nt, &then, 1));
+  nt_node_set_ref(nt, f, "subsequent", el);
+  return f;
+}
+/* May the `&expr` be a nil, which gives no block? Not a lambda, a proc or a Method made there. */
+static int lazy_block_may_be_nil(const NodeTable *nt, int e) {
+  static const char *const makes[] = { "proc", "lambda", "method", NULL };
+  e = nt_paren_single(nt, e);
+  if (nt_kind(nt, e) == NK_LambdaNode) return 0;
+  return !(nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 && str_in(nt_str(nt, e, "name"), makes));
+}
+static NtWalkAction lazy_live_parent_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  int ch, *par = ud;
+  (void)depth;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) par[ch] = id;
+  return NT_WALK_CONTINUE;
+}
+/* (a call an earlier rewrite dropped still names its receiver: the parents of the live tree, made once for a pass) */
+static void lazy_parents_make(const NodeTable *nt, LazyParents *m) {
+  m->par = sp_xrealloc(m->par, sizeof *m->par * (size_t)nt->count);
+  m->n = nt->count;
+  for (int i = 0; i < m->n; i++) m->par[i] = -1;
+  for (int r = 0; r < nt_nroots(nt); r++) nt_walk_preorder(nt, nt_root(nt, r), lazy_live_parent_cb, m->par);
+}
+/* (...and after a rewrite that gave statement or parentheses `at` its children anew) */
+static void lazy_parents_renew(const NodeTable *nt, LazyParents *m, int up, int at, const int *st, int n) {
+  m->par = sp_xrealloc(m->par, sizeof *m->par * (size_t)nt->count);
+  for (int i = m->n; i < nt->count; i++) m->par[i] = -1;
+  m->n = nt->count;
+  if (at != up) { m->par[at] = up; lazy_live_parent_cb(nt, at, 0, m->par); at = nt_ref(nt, at, "body"); }
+  for (int i = 0; i < n; i++) { m->par[st[i]] = at; nt_walk_preorder(nt, st[i], lazy_live_parent_cb, m->par); }
+}
+static int lazy_runs_past(const char *nm) {
+  return sp_streq(nm, "include?") || sp_streq(nm, "member?") || sp_streq(nm, "find_index") || sp_streq(nm, "eager");
+}
+/* Is stage id, whose chain is used at top, left as it is? A chain of literal blocks runs on past the item include?, member?
+   or find_index finds and the ones eager's caller takes, one over self is collected first, and one with a flat_map has no
+   value a local may hold. So is one with an operand no temp can hold ahead of the nil's error. */
+static int lazy_block_arg_left(Compiler *c, int id, int top, int nil, const int *par) {
+  const NodeTable *nt = c->nt;
+  /* (a find_index with a block takes the chain as its argument by then) */
+  const char *on = nt_kind(nt, par[top]) == NK_ArgumentsNode ? nt_str(nt, par[par[top]], "name") : NULL;
+  if (on && strncmp(on, "__enum_find_index__", 19) == 0) return 1;
+  int chain = top, src = -1;
+  if (nt_kind(nt, top) == NK_LocalVariableWriteNode) {
+    const char *nm = nt_str(nt, top, "name");
+    chain = nt_ref(nt, top, "value");
+    for (int n = chain; nt_kind(nt, n) == NK_CallNode; n = nt_ref(nt, n, "receiver"))
+      if (sp_streq(nt_str(nt, n, "name"), "flat_map") || sp_streq(nt_str(nt, n, "name"), "collect_concat")) return 1;
+    int *calls, nc = an_calls_named_if(c, lazy_runs_past, nt->count, &calls), hit = 0;
+    for (int k = 0; k < nc && !hit; k++) {
+      int r = calls[k];
+      while (nt_kind(nt, r) == NK_CallNode) r = nt_ref(nt, r, "receiver");
+      hit = nt_kind(nt, r) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, r, "name"), nm);
+    }
+    free(calls);
+    if (hit) return 1;
+  }
+  for (int n = chain; n >= 0 && n != id && nt_kind(nt, n) == NK_CallNode; n = nt_ref(nt, n, "receiver"))
+    if (lazy_runs_past(nt_str(nt, n, "name"))) return 1;
+  for (int n = nt_ref(nt, id, "receiver"); nt_kind(nt, n) == NK_CallNode; n = nt_ref(nt, n, "receiver")) {
+    int an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    for (int a = 0; nil && a < an; a++)
+      if ((nt_kind(nt, av[a]) == NK_SplatNode || nt_kind(nt, av[a]) == NK_KeywordHashNode) && bo_may_act(c, av[a])) return 1;
+    if (is_lazy_name(nt_str(nt, n, "name"))) { src = nt_ref(nt, n, "receiver"); break; }
+  }
+  /* (an earlier pass wrote the collecting) */
+  if (nt_kind(nt, src) == NK_CallNode && sp_streq(nt_str(nt, src, "name"), "__enum_to_a")) src = nt_ref(nt, src, "receiver");
+  return src < 0 || nt_kind(nt, src) == NK_SelfNode;
+}
+/* `src.lazy.map(&b).first(2)` -> `(t = proc(&b); src.lazy.map { |*r| t.call(*r) }.first(2))`: a lazy chain is
+   fused into the call that forces it, a stage at a time from its literal block, and a Proc handed on is none. The Proc
+   is read where the chain is made: ahead of the calls on it, or of the write of a local that holds it. */
+int lazy_block_arg_one(Compiler *c, int id, LazyParents *m) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (m->n != nt->count) lazy_parents_make(nt, m);
+  const int *par = m->par;
+  int base = nt->count, top = id;
+  while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_CallNode && nt_ref(nt, par[top], "receiver") == top) top = par[top];
+  if (par[top] >= 0 && nt_kind(nt, par[top]) == NK_LocalVariableWriteNode) top = par[top];
+  int up = par[top], at = up;
+  Scope *sc = comp_scope_of(c, id);
+  if (up < 0 || !sc) return 0;
+  char tn[64], pn[64];
+  snprintf(tn, sizeof tn, "__lzb_%s", comp_node_tag(c, id));
+  snprintf(pn, sizeof pn, "__lzr_%s", comp_node_tag(c, id));
+  int barg = nt_ref(nt, id, "block"), e = nt_ref(nt, barg, "expression"), nil = lazy_block_may_be_nil(nt, e);
+  const char *nm = nt_str(nt, id, "name");
+  int uniq = sp_streq(nm, "uniq");
+  /* (a later pass finds the chain rewritten) */
+  if (nt_int(nt, id, "lazy_arg_left", 0) || lazy_block_arg_left(c, id, top, nil, par)) {
+    nt_node_set_int(nt, id, "lazy_arg_left", 1);
+    return 0;
+  }
+  int pr = nt_new_node(nt, "CallNode"), rd;
+  nt_node_set_str(nt, pr, "name", "proc");
+  nt_node_set_ref(nt, pr, "receiver", -1);
+  nt_node_set_ref(nt, pr, "arguments", -1);
+  nt_node_set_ref(nt, pr, "block", barg);
+  nt_mark_builtin_call(nt, pr);
+  int pre[20], np = lazy_block_arg_ahead(c, id, e, nil, pre, 16);
+  if (nil) {
+    char vn[64], msg[96];
+    int vr, none;
+    snprintf(vn, sizeof vn, "__lzv_%s", comp_node_tag(c, id));
+    pre[np++] = sbo_hold(nt, sc, vn, e, &vr);
+    nt_node_set_ref(nt, barg, "expression", ast_lvar_read(nt, vn));
+    if (uniq) none = nt_new_node(nt, "NilNode");
+    else {
+      snprintf(msg, sizeof msg, "tried to call lazy %s without a block",
+               sp_streq(nm, "collect") ? "map" : sp_streq(nm, "collect_concat") ? "flat_map" :
+               sp_streq(nm, "filter") || sp_streq(nm, "find_all") ? "select" : nm);
+      int ra[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, msg) };
+      none = ast_call(nt, -1, "raise", ast_args(nt, ra, 2));
+      nt_node_set_ref(nt, none, "block", -1);
+      nt_mark_builtin_call(nt, none);
+    }
+    int test = ast_call(nt, vr, "nil?", -1);
+    nt_node_set_ref(nt, test, "block", -1);
+    pr = lazy_nil_if(nt, test, none, pr);
+  }
+  pre[np++] = sbo_hold(nt, sc, tn, pr, &rd);
+  int rest = nt_new_node(nt, "RestParameterNode"), splat = nt_new_node(nt, "SplatNode");
+  nt_node_set_str(nt, rest, "name", pn);
+  nt_node_set_ref(nt, splat, "expression", ast_lvar_read(nt, pn));
+  int params = nt_new_node(nt, "ParametersNode"), bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, params, "rest", rest);
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int call = ast_call(nt, rd, "call", ast_args(nt, &splat, 1));
+  nt_node_set_ref(nt, call, "block", -1);
+  int bn = nt_new_node(nt, "BlockNode");
+  if (nil && uniq) {
+    /* (without a block uniq compares the item) */
+    int zero = ast_int(nt, 0), item = ast_call(nt, ast_lvar_read(nt, pn), "[]", ast_args(nt, &zero, 1));
+    int isnil = ast_call(nt, ast_lvar_read(nt, tn), "nil?", -1);
+    nt_node_set_ref(nt, isnil, "block", -1);
+    call = lazy_nil_if(nt, isnil, item, call);
+  }
+  nt_node_set_ref(nt, bn, "parameters", bparams);
+  nt_node_set_ref(nt, bn, "body", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, id, "block", bn);
+  int n = 0; const int *st = nt_kind(nt, up) == NK_StatementsNode ? nt_arr(nt, up, "body", &n) : NULL;
+  if (st) {
+    int *all = sp_xmalloc(sizeof *all * (size_t)(n + np)), w = 0;
+    for (int i = 0; i < n; i++) {
+      for (int k = 0; k < np && st[i] == top; k++) all[w++] = pre[k];
+      all[w++] = st[i];
+    }
+    nt_node_set_arr(nt, up, "body", all, w);
+    free(all);
+    pre[np++] = top;
+  }
+  else {
+    int wrap = at = nt_new_node(nt, "ParenthesesNode");
+    pre[np++] = top;
+    an_replace_child(c, up, top, wrap);
+    nt_node_set_ref(nt, wrap, "body", ast_stmts(nt, pre, np));
+  }
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, base, id);
+  LocalVar *lv = scope_local_intern(sc, pn);
+  if (lv) lv->is_block_param = 1;
+  lazy_parents_renew(nt, m, up, at, pre, np);
   return 1;
 }
 
@@ -38704,14 +38910,21 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   int backstop_ran = 0, bam_open_ran = 0;
   int fp_opt = cmr_opt_begin(c);
+  /* The passes settle once each has run with nothing changed since: a round in which nothing changed yet ends at the
+     pass that made the round before's last change (upto), for the ones past it ran after that change and made none.
+     A round after anything but a round (a turned mode, a step where the loop ends, a body taken back in) runs whole. */
+  const int npass = (int)(sizeof(an_fp_passes) / sizeof(an_fp_passes[0]));
+  int upto = npass - 1, woken = 0;
   for (int iter = 0; iter < rc.cap; iter++) {
-    cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     an_reach_live_update(c, g_fixpoint_total_rounds == 1);   /* (the methods this round infers: an_reach_skips) */
-    int ch = 0, mmch = 0;
-    for (size_t pi = 0; pi < sizeof(an_fp_passes) / sizeof(an_fp_passes[0]); pi++) {
+    if (an_reach_woken() != woken) upto = npass - 1;
+    woken = an_reach_woken();
+    if (upto == npass - 1) cmr_opt_iter(fp_opt);
+    int ch = 0, mmch = 0, last = npass - 1;
+    for (int pi = 0; pi < npass && (ch || pi <= upto); pi++) {
       const AnFixpointPass *p = &an_fp_passes[pi];
       int skip = (infer_only && (p->flags & ANPF_MUTATES_AST)) ||
                  ((p->flags & ANPF_SKIP_IF_GWP) && c->an.infer_getter_write_pending) ||
@@ -38720,7 +38933,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         if (p->flags & ANPF_VOID) {
           AN_PASS_V(p->name, p->vfn(c));
         } else {
-          int tree_slot = (p->flags & ANPF_TREE_ONLY) ? (int)pi : -1;
+          int tree_slot = (p->flags & ANPF_TREE_ONLY) ? pi : -1;
           AnPassFrame pf;
           int pe = an_pass_enter(c, p->name, tree_slot, &pf);
           int r = pe ? AN_STEP(p->name, p->fn(c)) : 0;
@@ -38736,6 +38949,11 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
                widest hash the way any yielding method's does */
             AN_PASS_V("mark_empty_literal_args", mark_empty_literal_args(c));
           }
+          if (r || an_reach_woken() != woken) {
+            last = pi;
+            woken = an_reach_woken();
+            cmr_opt_iter(fp_opt);   /* (what the loop's end checks was read since) */
+          }
         }
       }
       if (p->flags & ANPF_FLUSH_MM) {
@@ -38749,6 +38967,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       ch = 1;
       if (iter + 1 == rc.cap) rc.cap++;
     }
+    upto = ch ? last : npass - 1;
     if (!ch) {
       /* Converged with the ambiguous guesses held at bottom. Clear the flag
          and keep going: a slot whose evidence never arrived is genuinely
@@ -38780,6 +38999,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         ch = desugar_builtin_method_obj(c);
         c->an.bam_open_recv_boxed = 0;
       }
+      int settled = !ch;
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may
          need further rounds. Only programs that deferred a getter write
@@ -38790,7 +39010,9 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       }
       /* (a join whose value a settled type shows where the class facts do not) */
       if (!ch) ch |= AN_PASS("cls_fact_join_verify", cls_fact_join_verify(c));
-      if (!ch && (infer_only || !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c)))) {
+      /* (beside a change of the two above as well: the rounds it asks for are the ones theirs do) */
+      if (settled && !infer_only) ch |= AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c));
+      if (!ch) {
         if (cmr_opt_exit(c, &fp_opt)) break;
         if (iter + 1 == rc.cap) rc.cap++;
         continue;

@@ -510,7 +510,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       return 1;
     }
     /* flatten: the pairs, one level */
-    if (FX_IS("flatten")) { *out = sp_box_poly_array(sp_poly_flatten_d(sp_box_poly_array(fx_seq_array(r)), 1, 1)); return 1; }
+    if (FX_IS("flatten")) { *out = sp_box_poly_array(sp_poly_flatten(r)); return 1; }
     if (FX_IS("invert")) {
       sp_PolyPolyHash *o = sp_PolyPolyHash_new();
       SP_GC_ROOT(o);
@@ -593,10 +593,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   /* flatten(depth): the pairs, depth levels deep */
   if (argc == 1 && !blk && FX_IS("flatten")) {
-    sp_int d = sp_poly_arg_int_chk(argv[0]);
-    sp_PolyArray *pairs = fx_seq_array(r);
-    SP_GC_ROOT(pairs);
-    *out = d <= 0 ? sp_box_poly_array(pairs) : sp_box_poly_array(sp_poly_flatten_d(sp_box_poly_array(pairs), d, 1));
+    *out = sp_box_poly_array(sp_poly_flatten_d(r, sp_poly_arg_int_chk(argv[0]), 1));
     return 1;
   }
   /* assoc(key) and rassoc(value): the pair, or nil; find_index(pair) */

@@ -4,6 +4,17 @@
 # << on a frozen Array, and a bad index of []=.
 h = {a: 1, b: 2}
 p h.replace({c: 3}), h, h.assoc(:c), h.assoc(:zz), h.rassoc(3), h.flatten, {a: [1, [2]]}.flatten(2), {a: [1]}.flatten(0)
+nested = {x: [1, [2, [3]]], y: [4]}
+p nested.flatten, nested.flatten(0), nested.flatten(2)
+p nested.flatten(-1), nested.flatten(-3), nested
+looped = []
+looped << looped
+begin
+  {x: looped}.flatten(-1)
+rescue ArgumentError => e
+  p e.message
+end
+
 p h.find_index([:c, 3]), h.find_index([:zz, 1]), h.shift, h.shift, h
 h2 = Hash.new
 h2.default_proc = proc { |hh, k| hh[k] = k * 2 }

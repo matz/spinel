@@ -1,0 +1,3 @@
+[Frag, "<a/>", 1]
+[HFrag, "<b/>", 5, nil]
+[HFrag, "x", 7, "utf-8"]

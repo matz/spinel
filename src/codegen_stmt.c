@@ -19059,6 +19059,8 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   view_pop(c, vr);
   return handled;
 }
+/* Is the key k of a store into a boxed receiver a plain Integer? One that can be nil goes in boxed. */
+static int masgn_plain_int_key(Compiler *c, int k) { return repr_as_ty(c, k) == TY_INT && !poly_int_key_boxed(c, k); }
 /* The temps the targets' hoisted receivers and indexes live in, by target
    node (masgn_hoist_targets fills them; -1 where a target keeps its parts in
    place). One statement's, on the stack of emit_multi_write_stmt. */
@@ -19387,7 +19389,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       /* the receiver may be a Hash, keyed by any value (`h[[1]], x = ...`):
          a key that is no Integer goes in boxed, where read as an index it
          raised TypeError */
-      int pk = repr_as_ty(c, argv[0]) != TY_INT;
+      int pk = !masgn_plain_int_key(c, argv[0]);
       const char *set = pk ? "sp_poly_set_poly" : "sp_poly_arr_set";
       if (recv_tmp >= 0) buf_printf(b, "%s(_t%d, _t%d, ", set, recv_tmp, key_tmp);
       else {
@@ -20976,7 +20978,7 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     if (obj_ix) mt->key[i] = masgn_hoist_part_h(c, k, okt == TY_UNKNOWN ? repr_as_ty(c, k) : okt, okt == TY_UNKNOWN ? 0 : okt_h, hb);
     /* (a boxed receiver may be a Hash: a key that is no Integer is held boxed, for sp_poly_set_poly;
        a two-key target's start stays an Integer, for the splice) */
-    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r ? (k2 >= 0 || repr_as_ty(c, k) == TY_INT ? TY_INT : TY_POLY)
+    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r ? (k2 >= 0 || masgn_plain_int_key(c, k) ? TY_INT : TY_POLY)
                                                       : arr_ix ? TY_INT
                                                       : scalar ? TY_POLY : ty_hash_key(rt), hb);
     /* a Hash raises for two keys, so its second key is only evaluated */

@@ -76,6 +76,16 @@ jobs:
           bin/spinel smoke.rb -o smoke.exe
           test "$(./smoke.exe)" = "$(printf '12\nok-42\n{a: 1, b: 2}')"
 
+      # gcc -E ends its lines in CRLF here, which the splitters of the
+      # generated C read too. Without STRICT, a split that fails is compiled
+      # as one unit and the build still passes.
+      - name: Compile a program in parts, and with --incremental
+        run: |
+          SPINEL_SPLIT_STRICT=1 bin/spinel smoke.rb --jobs=2 -o smoke_jobs.exe
+          test "$(./smoke_jobs.exe)" = "$(printf '12\nok-42\n{a: 1, b: 2}')"
+          SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR="$PWD/inc_cache" bin/spinel smoke.rb --incremental -o smoke_inc.exe
+          test "$(./smoke_inc.exe)" = "$(printf '12\nok-42\n{a: 1, b: 2}')"
+
       # The roots of Windows paths (a drive's, a share's, "C:x"), as CRuby
       # answers them: the answers name the working directory, so the
       # program's output is compared with CRuby's of the same run.

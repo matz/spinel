@@ -832,6 +832,28 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
   return 0;
 }
 
+/* The preprocessed unit at path, malloc'd and NUL-terminated, its length in
+   *n; NULL when it cannot be read or is empty. MinGW's cc -E ends its lines
+   in CRLF: they are read as LF here, the one line end the lexer knows (the CR
+   counted as part of a declaration, and hid the last flag of a marker). */
+static char *cs_read(const char *path, size_t *n) {
+  FILE *in = fopen(path, "rb");
+  if (!in) return NULL;
+  fseek(in, 0, SEEK_END);
+  long fl = ftell(in);
+  fseek(in, 0, SEEK_SET);
+  if (fl <= 0) { fclose(in); return NULL; }
+  char *t = sp_xmalloc((size_t)fl + 1);
+  size_t len = fread(t, 1, (size_t)fl, in), w = 0;
+  fclose(in);
+  t[len] = 0;
+  for (size_t i = 0; i < len; i++)
+    if (t[i] != '\r' || t[i + 1] != '\n') t[w++] = t[i];
+  t[w] = 0;
+  *n = w;
+  return t;
+}
+
 typedef struct { size_t w; int idx; } FnWeight;
 static int cmp_fn_weight_desc(const void *a, const void *b) {
   const FnWeight *x = (const FnWeight *)a, *y = (const FnWeight *)b;
@@ -841,16 +863,9 @@ static int cmp_fn_weight_desc(const void *a, const void *b) {
 
 int c_split(const char *pre_path, const char *out_dir, int nparts,
             char (*part_paths)[4096], char *hdr_path, size_t hdr_sz) {
-  FILE *in = fopen(pre_path, "rb");
-  if (!in) return -1;
-  fseek(in, 0, SEEK_END);
-  long fl = ftell(in);
-  fseek(in, 0, SEEK_SET);
-  if (fl <= 0) { fclose(in); return -1; }
-  char *t = sp_xmalloc((size_t)fl + 1);
-  size_t n = fread(t, 1, (size_t)fl, in);
-  fclose(in);
-  t[n] = 0;
+  size_t n = 0;
+  char *t = cs_read(pre_path, &n);
+  if (!t) return -1;
 
   Item *it = NULL; int nit = 0;
   UnitPragma *up = NULL; int nup = 0;
@@ -2401,16 +2416,9 @@ static void cs_split_free(Split *S) {
 
 int c_split_units(const char *pre_path, const char *out_dir, const CSplitOpts *opts, CSplitResult *res) {
   memset(res, 0, sizeof *res);
-  FILE *in = fopen(pre_path, "rb");
-  if (!in) return -1;
-  fseek(in, 0, SEEK_END);
-  long fl = ftell(in);
-  fseek(in, 0, SEEK_SET);
-  if (fl <= 0) { fclose(in); return -1; }
-  char *raw = sp_xmalloc((size_t)fl + 1);
-  size_t n = fread(raw, 1, (size_t)fl, in);
-  fclose(in);
-  raw[n] = 0;
+  size_t n = 0;
+  char *raw = cs_read(pre_path, &n);
+  if (!raw) return -1;
   size_t tn = 0;
   char *t = cs_canon_markers(raw, n, &tn);
   free(raw);

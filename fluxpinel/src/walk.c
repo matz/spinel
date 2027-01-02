@@ -840,6 +840,24 @@ static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
 #undef FX_ELT
 }
 
+/* Simple parameters are visible to defaults. Destructuring (including
+   calls to to_ary) runs only after all defaults have finished. */
+static int fx_bind_requireds(FxFrame *f, const pm_node_list_t *list, int start, int argc,
+                             sp_RbVal *argv, int patterns) {
+  int pending = 0;
+  for (size_t i = 0; i < list->size; i++) {
+    const pm_node_t *p = list->nodes[i];
+    if (PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE) != patterns) {
+      pending = 1;
+      continue;
+    }
+    int at = start + (int)i;
+    fx_bind_target(f, p, at < argc ? argv[at] : sp_box_nil());
+    if (L.ctl != FX_CTL_NONE) break;
+  }
+  return pending;
+}
+
 static sp_RbVal fx_block_proc(const FxBlock *b);
 
 /* ": a, :b" for an ArgumentError message. */
@@ -1000,8 +1018,8 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     fx_arity_error_kw(argc, npre + npost, nopt, rest, fx_required_keywords(ps));
   /* a block drops the extra arguments from the end */
   if (loose && !rest && argc > npre + nopt + npost) argc = npre + nopt + npost;
-  int ai = 0;
-  for (int i = 0; i < npre; i++, ai++) fx_bind_target(f, ps->requireds.nodes[i], ai < argc ? argv[ai] : sp_box_nil());
+  int pre_patterns = fx_bind_requireds(f, &ps->requireds, 0, argc, argv, 0);
+  int ai = npre;
   int nfill = argc - npre - npost;
   int supplied = nfill < 0 ? 0 : nfill > nopt ? nopt : nfill;
   for (int i = 0; i < supplied; i++) {
@@ -1030,14 +1048,14 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     *(rn ? fx_local(f, ps->rest, rn, 0) : &f->anon[0]) = sp_box_poly_array(a);
   }
   if (ai < argc - npost) ai = argc - npost;
-  for (int i = 0; i < npost; i++, ai++) fx_bind_target(f, ps->posts.nodes[i], ai < argc ? argv[ai] : sp_box_nil());
+  int post_patterns = fx_bind_requireds(f, &ps->posts, ai, argc, argv, 0);
   if (ps->block) {
     pm_constant_id_t bn = ((const pm_block_parameter_node_t *)ps->block)->name;
     if (bn) *fx_local(f, (const pm_node_t *)ps->block, bn, 0) = call_blk ? fx_block_proc(call_blk) : sp_box_nil();
   }
   /* Check the call and bind the supplied arguments before running defaults.
      A default can move the slots, so find the destination after fx_eval. */
-  if (!haskw && supplied == nopt) return;
+  if (!haskw && supplied == nopt && !pre_patterns && !post_patterns) return;
   sp_PolyArray *later = haskw ? fx_bind_keywords(f, ps, kw) : NULL;
   SP_GC_ROOT(later);
   for (int i = supplied; i < nopt; i++) {
@@ -1054,6 +1072,8 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     if (L.ctl != FX_CTL_NONE) return;
     *fx_local(f, p, opt->name, 0) = v;
   }
+  if (pre_patterns) fx_bind_requireds(f, &ps->requireds, 0, argc, argv, 1);
+  if (post_patterns && L.ctl == FX_CTL_NONE) fx_bind_requireds(f, &ps->posts, ai, argc, argv, 1);
 }
 
 static int fx_method_slots(const pm_constant_id_list_t *names, const pm_parameters_node_t *ps) {

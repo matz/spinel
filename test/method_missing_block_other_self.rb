@@ -35,3 +35,11 @@ module Kit
   def self.build = Wrap.new(Builder).new { use 10; only self.class }.used
 end
 p Kit.build
+
+# an object that has a method and an instance variable of those names itself
+class Own
+  def initialize = @n = 3
+  def use(x) = p([:own, x])
+  def build = Wrap.new(Builder).new { use 11; use @n; only self.class }.used
+end
+p Own.new.build

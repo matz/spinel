@@ -2818,17 +2818,15 @@ static void ie_rself_mark_literals(Compiler *c) {
   free(esc);
 }
 
-/* Does the block of call id, whose body is body, call on its self a method the self it is written in has not, and some
-   class of the program's has? */
-static int ie_calls_another_self(Compiler *c, int id, int body) {
-  const Scope *s = comp_scope_of(c, id);
-  int own = s ? s->class_id : -1, side = s && s->is_cmethod ? CT_CMETHOD : 0;
-  if (own < 0 && c->node_cbody && id < c->node_cap && c->node_cbody[id] >= 0) { own = c->node_cbody[id]; side = CT_CMETHOD; }
-  const char *names[64];
-  int n = ie_self_call_names(c, body, names, NULL, 0, 64);
-  for (int i = 0; i < n; i++)
-    if (an_scopes_named_first(c, names[i]) >= 0 && call_target(c, id, -1, names[i], CT_TOP, NULL) < 0 &&
-        (own < 0 || !call_answers(c, -1, own, names[i], side, NULL))) return 1;
+/* Does a method some class of the program's has of the name that the method_missing call id is handed run its block by
+   instance_eval? (`new` runs an initialize: ie_forward_target) */
+static int ie_missed_name_evals(Compiler *c, int id) {
+  int an = 0, rb = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  const char *nm = an > 0 && nt_kind(c->nt, av[0]) == NK_SymbolNode ? nt_str(c->nt, av[0], "value") : NULL;
+  if (!nm || !ie_name_may_forward(c, nm)) return 0;
+  for (int k = 0; k < 2 * c->nclasses; k++)
+    if (ie_forward_target(c, id, k / 2, k % 2, nm, 0, &rb) != -1) return 1;
   return 0;
 }
 
@@ -2844,8 +2842,8 @@ void ie_rself_mark_mm_literals(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm || !sp_streq(nm, "method_missing") ||
         nt_int(nt, blk, "ie_rself_mm", 0)) continue;
-    /* (with no site that runs a block it cannot trace, only a block the self it is written in cannot run) */
-    if (!c->an.ie_rself_done && !ie_calls_another_self(c, id, nt_ref(nt, blk, "body"))) continue;
+    /* (with no site that runs a block it cannot trace, only a block that may run on another self than its maker's) */
+    if (!c->an.ie_rself_done && !ie_missed_name_evals(c, id)) continue;
     nt_node_set_int((NodeTable *)nt, blk, "ie_rself_mm", 1);
     if (nt_ref(nt, blk, "body") >= 0 && nt_int(nt, nt_ref(nt, blk, "body"), "ie_rself_lit", 0)) continue;
     ie_rself_literal(c, blk);

@@ -52118,9 +52118,12 @@ static void bec_cache_sync(Compiler *c, NodeTable *nt, int n0) {
         if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) continue;
         if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
         int er = nt_ref(nt, id, "receiver");
-        /* grep/grep_v return an Array blockless, never an Enumerator. */
+        /* These walks produce a collection without a block (as in
+           enum_walk_wanted). The outer iterator walks that collection,
+           so its block must not delay lowering the inner call. */
+        static const char *const eager[] = { "grep", "grep_v", "tally", "minmax", NULL };
         const char *ern = (er >= 0 && er < n0) ? nt_str(nt, er, "name") : NULL;
-        if (ern && (sp_streq(ern, "grep") || sp_streq(ern, "grep_v"))) continue;
+        if (ern && str_in(ern, eager)) continue;
         /* (min_by(n)'s Enumerator runs its counted walk with the block: no chain rule takes the count; a splat may give none) */
         int en = 0; const int *ev = ern ? nt_call_args(nt, er, &en) : NULL;
         if (ern && (sp_streq(ern, "min_by") || sp_streq(ern, "max_by")) && en == 1 && nt_kind(nt, ev[0]) != NK_SplatNode) continue;

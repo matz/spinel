@@ -3649,32 +3649,37 @@ static void alias_local_writes(Compiler *c, Scope *sc, const char *nm, const Ali
 /* The values of the jumps of `kind` (VJ_) that bind to the block whose body
    is `body`, added to out[n..]: a `break v` is a value of the block's call, a
    `next v` one of the method's `yield`. Answers the count, or -1 for a jump
-   with several values or more jumps than cap. */
-typedef struct { int *out, n, cap; } JumpValues;
+   with several values or more jumps than cap. With `part` a jump with several
+   values adds none. */
+typedef struct { int *out, n, cap, part; } JumpValues;
 static int jump_values_add(const NodeTable *nt, int jump, void *ud) {
   JumpValues *jv = ud;
   int an = 0;
   const int *av = nt_call_args(nt, jump, &an);
   if (an == 0) return 0;
-  if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || jv->n >= jv->cap) return 1;
+  if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode) return !jv->part;
+  if (jv->n >= jv->cap) return 1;
   jv->out[jv->n++] = av[0];
   return 0;
 }
-static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap) {
-  JumpValues jv = { out, n, cap };
+static int block_jump_values_ex(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap, int part) {
+  JumpValues jv = { out, n, cap, part };
   return vp_each_jump(nt, body, kind, jump_values_add, &jv) ? -1 : jv.n;
+}
+static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap) {
+  return block_jump_values_ex(nt, body, kind, out, n, cap, 0);
 }
 /* The values a literal block answers: its body's (value_leaves_ex), and what
    each `next v` leaves it with. A path no expression shows (a `return` of
-   several values) adds none, and the others stay. The caller frees the list. */
+   several values, a `next *x`) adds none, and the others stay. The caller frees the list. */
 static int *block_value_leaves(Compiler *c, int blk, int *count) {
   const NodeTable *nt = c->nt;
   int body = nt_ref(nt, blk, "body"), n = 0, cap = 16, big = nt->count + 1;
   int *out = sp_xcalloc((size_t)cap, sizeof *out), *nx = sp_xcalloc((size_t)cap, sizeof *nx);
-  int nn = body >= 0 ? block_jump_values(nt, body, VJ_NEXT, nx, 0, cap) : 0;
+  int nn = body >= 0 ? block_jump_values_ex(nt, body, VJ_NEXT, nx, 0, cap, 1) : 0;
   if (nn < 0) {
     nx = sp_xrealloc(nx, (size_t)big * sizeof *nx);
-    nn = block_jump_values(nt, body, VJ_NEXT, nx, 0, big);
+    nn = block_jump_values_ex(nt, body, VJ_NEXT, nx, 0, big, 1);
   }
   for (int i = -1; i < nn || i < 0; i++) {
     int v = i < 0 ? body : nx[i];

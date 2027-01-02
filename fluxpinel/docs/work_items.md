@@ -217,9 +217,15 @@ needs it.
   - A `require` of the package in code of the interpreter binds the
     methods, and the two work ([app_guide.md](app_guide.md), section
     3.16). That `require` answers `true`, where CRuby answers `false`.
-  - A package in Ruby is the reverse. `URI.parse` works in a loaded
-    file with no `require`, and raises `TypeError` after a
-    `require "uri"` there. The cause is open.
+  - For a package in Ruby (`uri`), each form has limits. `URI.parse`
+    works in a loaded file with no `require`. A `require "uri"` there
+    makes the interpreter run the source of the package over the
+    compiled classes. The methods that write an instance variable of a
+    URI, also of a copy, then raise `NotImplementedError` (`URI.join`,
+    `==`, `path=`).
+  - With no `require`, `URI.join` uses only its first argument
+    (matz/spinel#22041), and the methods `URI(...)` and `URI.split`
+    raise `NoMethodError`.
   - The candidate: the binary loads the copy of the interpreter for
     each package of the compiled part with a class in C. A package
     with C and Ruby (`openssl`, `zlib`) has no test of this. No target

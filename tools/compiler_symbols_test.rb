@@ -39,11 +39,16 @@ rejects(/unexpected nm type/) { read(gnu + "unusual Q 0 0\n") }
 rejects(/ambiguous symbol/) { read(gnu + "fn T 4 4\n") }
 rejects(/ambiguous symbol/) { read(weak + "fn W 4 4\n") }
 
+helpers = ".refptr.shared R 0 8\n__x86.get_pc_thunk.ax T 0 4\n"
+symbols = read("a.o:\n#{helpers}shared D 0 4\nb.o:\n#{helpers}shared U\n")
+raise "compiler helpers" unless symbols.definitions == { "shared" => "a.o" } &&
+  symbols.each_reference.to_a == [["b.o", "shared", "a.o"]]
+
 Dir.mktmpdir do |dir|
   a, b = %w[a.o b.o].map { |file| File.join(dir, file) }
   cc = Shellwords.split(ENV["CC"].to_s.empty? ? "cc" : ENV["CC"])
   nm = ENV["NM"].to_s.empty? ? "nm" : ENV["NM"]
-  { a => "int renamed(void) { return 1; }",
+  { a => 'const char marker[] = ".gnu.lto_payload"; int renamed(void) { return 1; }',
     b => "extern int renamed(void); int caller(void) { return renamed(); }" }.each do |obj, body|
     source = obj.sub(/\.o\z/, ".c")
     File.write(source, body)
@@ -61,7 +66,20 @@ Dir.mktmpdir do |dir|
   rejects(/unreadable file/) { CompilerSymbols.read([a], nm: fake) }
   File.write(fake, "#!/bin/sh\nexit 1\n")
   rejects(/failed/) { CompilerSymbols.read([a], nm: fake) }
-  ["BC\xc0\xde".b, "\xde\xc0\x17\x0b".b, "\x7fELF.gnu.lto_abc"].each do |signature|
+  # Same marker as the ordinary string above, now naming a section.
+  source = File.join(dir, "section.c")
+  File.write(source, <<~C)
+    #ifdef __APPLE__
+    #define SECTION "__DATA,.gnu.lto_payload"
+    #else
+    #define SECTION ".gnu.lto_payload"
+    #endif
+    int marker __attribute__((section(SECTION))) = 1;
+  C
+  _out, err, st = Open3.capture3(*cc, "-c", source, "-o", a)
+  raise err unless st.success?
+  rejects(/LTO/) { CompilerSymbols.read([a], nm: nm) }
+  ["BC\xc0\xde".b, "\xde\xc0\x17\x0b".b].each do |signature|
     File.binwrite(a, signature)
     rejects(/LTO/) { CompilerSymbols.read([a], nm: nm) }
   end

@@ -9,6 +9,18 @@ require "set"
 class CompilerSymbols
   attr_reader :definitions, :imports
 
+  # A source path in debug info or a string literal can contain the GCC
+  # marker. Only pay for a section listing on a possible match.
+  def self.lto?(path, bytes)
+    return true if bytes.start_with?("BC\xc0\xde".b, "\xde\xc0\x17\x0b".b)
+    return false unless bytes.include?(".gnu.lto_")
+
+    tool = ENV.fetch("OBJDUMP", "objdump")
+    out, err, status = Open3.capture3(tool, "-h", path, binmode: true)
+    raise "#{tool} -h #{path} failed: #{err.strip}" unless status.success?
+    out.match?(/^[ \t]*\d+[ \t]+\.gnu\.lto_/)
+  end
+
   def self.read(paths, nm: "nm")
     raise "empty object manifest" if paths.empty?
     names = paths.map { |path| File.basename(path) }
@@ -17,9 +29,7 @@ class CompilerSymbols
 
     formats = paths.map do |path|
       bytes = File.binread(path)
-      if bytes.start_with?("BC\xc0\xde".b, "\xde\xc0\x17\x0b".b) || bytes.include?(".gnu.lto_")
-        raise "#{path}: LTO object, rebuild without LTO"
-      end
+      raise "#{path}: LTO object, rebuild without LTO" if lto?(path, bytes)
       # Mach-O and i386 COFF add an underscore to C names. Determine
       # the ABI even in a subset without a particular entry point.
       %w[feedface feedfacf cefaedfe cffaedfe].include?(bytes.unpack1("H8")) ||
@@ -62,6 +72,9 @@ class CompilerSymbols
       when "U", "w", "v"
         @imports[current] << name
       when "T", "D", "B", "S", "C", "G", "R", "W", "V", "A"
+        # MinGW reference stubs and i386 PIC thunks are linker-coalesced
+        # helpers, not C providers owned by one translation unit.
+        next if name.start_with?(".refptr.", "__x86.get_pc_thunk.")
         other = @definitions[name]
         raise "ambiguous symbol #{name}: #{other} and #{current}" if other && other != current
         @definitions[name] = current

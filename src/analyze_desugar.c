@@ -39788,6 +39788,116 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
   free(calls);
   return changed;
 }
+/* Object's methods that take a few counts and no block, which a class overrides with a rest or `...` to call super */
+static const struct { const char *name; int lo, hi; } osc_methods[] = {
+  { "instance_variable_get", 1, 1 }, { "instance_variable_set", 2, 2 }, { "instance_variable_defined?", 1, 1 },
+  { "is_a?", 1, 1 }, { "kind_of?", 1, 1 }, { "instance_of?", 1, 1 }, { "respond_to?", 1, 2 },
+  { "==", 1, 1 }, { "===", 1, 1 }, { "equal?", 1, 1 }, { "eql?", 1, 1 }, { "method", 1, 1 },
+  { "to_s", 0, 0 }, { "inspect", 0, 0 }, { "hash", 0, 0 }, { "dup", 0, 0 }, { "freeze", 0, 0 }, { "frozen?", 0, 0 },
+};
+/* The supers of def that hand on exactly its rest (named rest, NULL for an anonymous one or a `...`), into *out (the
+   caller frees it); -1 where the def hands it on elsewhere, or a block has a parameter of its name. */
+static int osc_supers(const NodeTable *nt, int def, const char *rest, int **out) {
+  char copy[256];   /* (the local a body that assigns the rest reads it from: zsuper_rest_local) */
+  if (rest) rest_param_copy_name(copy, sizeof copy, rest);
+  int nsub = 0, n = 0, ok = 1;
+  int *sub = nt_subtree_ids((NodeTable *)nt, &def, 1, &nsub), *at = sp_xmalloc(sizeof *at * (size_t)(nsub + 1));
+  int own = nt_ref(nt, nt_ref(nt, def, "parameters"), "rest"), taken = 0, seen = 0;
+  for (int i = 0; i < nsub && ok; i++) {
+    int id = sub[i], ac = 0;
+    NodeKind k = nt_kind(nt, id);
+    if (id == def || id == own) continue;
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) ok = 0;
+    else if (k == NK_ForwardingSuperNode) { if (nt_ref(nt, id, "block") >= 0) ok = 0; else at[n++] = id; }
+    else if (k == NK_SuperNode) {
+      const int *av = nt_call_args(nt, id, &ac);
+      int e = ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode ? nt_ref(nt, av[0], "expression") : -1;
+      int all = ac == 1 && (nt_kind(nt, av[0]) == NK_ForwardingArgumentsNode ||
+                            (nt_kind(nt, av[0]) == NK_SplatNode &&
+                             (rest ? e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode &&
+                                     (nt_str_is(nt, e, "name", rest) || nt_str_is(nt, e, "name", copy)) : e < 0)));
+      /* (the methods take no block: one the def's own caller passed is dropped as CRuby drops it) */
+      int blk = nt_ref(nt, id, "block"), be = blk >= 0 ? nt_ref(nt, blk, "expression") : -1;
+      if (blk >= 0 && (nt_kind(nt, blk) != NK_BlockArgumentNode || (be >= 0 && nt_kind(nt, be) != NK_LocalVariableReadNode))) all = 0;
+      if (all) { at[n++] = id; taken++; }
+    }
+    /* (an anonymous rest or a `...` handed on by another call has no name to read) */
+    else if (k == NK_ForwardingArgumentsNode || (!rest && k == NK_SplatNode && nt_ref(nt, id, "expression") < 0)) seen++;
+    else if (rest && nt_is_param_kind(k) && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), rest)) ok = 0;
+  }
+  free(sub);
+  if (!ok || !n || seen > taken) { free(at); return -1; }
+  *out = at;
+  return n;
+}
+static int osc_rest_len(NodeTable *nt, const char *rest) {
+  int len = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", rest), "length", -1);
+  nt_mark_builtin_call(nt, len);
+  return len;
+}
+/* `def is_a?(...) = super` -> `def is_a?(*a) = a.length == 1 ? super(a[0]) : raise(ArgumentError, ..)`, where the super
+   reaches Object's own method: its emitters read each argument where it is written, not out of a spread. */
+static int desugar_object_super_counts(Compiler *c, LowerCtx *lc, FwdCtx *fx) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  const int *par = NULL;   /* (of the nodes as they were: a super keeps its place) */
+  for (int def = 0; def < n0; def++) {
+    if (nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) continue;
+    const char *dname = nt_str(nt, def, "name");
+    int pn = nt_ref(nt, def, "parameters"), m = -1, cnt = 0;
+    if (!dname || pn < 0) continue;
+    for (int i = 0; i < (int)(sizeof osc_methods / sizeof *osc_methods) && m < 0; i++)
+      if (sp_streq(dname, osc_methods[i].name)) m = i;
+    if (m < 0) continue;
+    static const char *const lists[] = { "requireds", "optionals", "posts", "keywords", NULL };
+    for (int i = 0, one; lists[i]; i++) { one = 0; nt_arr(nt, pn, lists[i], &one); cnt += one; }
+    int rp = nt_ref(nt, pn, "rest"), kr = nt_ref(nt, pn, "keyword_rest");
+    int dots = kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode;
+    if (cnt || (dots ? rp >= 0 : kr >= 0 || rp < 0 || nt_kind(nt, rp) != NK_RestParameterNode)) continue;
+    const char *rest = dots ? NULL : nt_str(nt, rp, "name");
+    int *at = NULL, n = osc_supers(nt, def, rest, &at);
+    if (n < 0) continue;
+    if (!fwd_super_only_builtin(fx, def, dname)) { free(at); continue; }
+    int base = nt->count, lo = osc_methods[m].lo, hi = osc_methods[m].hi;
+    char copy[256], lname[256], exp[32];
+    if (!par) par = lower_parents(c, lc);
+    snprintf(exp, sizeof exp, lo == hi ? "%d" : "%d..%d", lo, hi);
+    if (dots) {
+      nt_node_set_int(nt, def, "fwd_params", 1);
+      nt_node_set_ref(nt, pn, "rest", fwd_new_node_like(nt, pn, "RestParameterNode"));
+      nt_node_set_ref(nt, pn, "keyword_rest", -1);
+      comp_stamp_new_nodes(c, base, elab_def_scope_of(c, def), c->node_cbody[def]);
+    }
+    for (int s = 0; s < n; s++) {
+      const char *rd = rest ? rest : "__anon_rest";
+      if (rest && nt_kind(nt, at[s]) == NK_ForwardingSuperNode) rd = zsuper_rest_local(c, par, at[s], rest, copy, sizeof copy);
+      else if (rest) rd = nt_str(nt, nt_ref(nt, nt_call_args(nt, at[s], &cnt)[0], "expression"), "name");
+      snprintf(lname, sizeof lname, "%s", rd);
+      int cbase = nt->count, els = disp_raise_arity_text(c, osc_rest_len(nt, lname), exp);
+      for (int k = hi; k >= lo; k--) {
+        int sup = fwd_new_node_like(nt, at[s], "SuperNode"), av[2];
+        for (int i = 0; i < k; i++) {
+          av[i] = fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", lname), "[]", nt_new_int(nt, i));
+        }
+        int args = nt_new_node(nt, "ArgumentsNode");
+        nt_node_set_arr(nt, args, "arguments", av, k);
+        nt_node_set_ref(nt, sup, "arguments", k ? args : -1);
+        nt_node_set_ref(nt, sup, "block", -1);
+        int iff = k == lo ? at[s] : nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+        if (k == lo) nt_node_reset_keep_loc(nt, iff, "IfNode");
+        nt_node_set_ref(nt, iff, "predicate", fwd_builtin_call(nt, osc_rest_len(nt, lname), "==", nt_new_int(nt, k)));
+        nt_node_set_ref(nt, iff, "statements", cdef_stmts(nt, sup));
+        nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, els));
+        nt_node_set_ref(nt, iff, "subsequent", el);
+        els = iff;
+      }
+      comp_stamp_nodes_from(c, cbase, at[s]);
+    }
+    free(at);
+    changed = 1;
+  }
+  return changed;
+}
 /* A forwarder takes the shape of the method it forwards to, and a `...`
    forwarder has none until it is rewritten: `def top(...) = mid(...)`
    written above `def mid(...) = leaf(...)` kept the __fwd_N model while mid
@@ -39797,9 +39907,13 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
    waits on one that stays in the __fwd_N model (a cycle, a target that
    yields), and is read as before, from the defs that do say. */
 int desugar_forwarding_to_rest_callee_at(Compiler *c, LowerCtx *lc, int id) {
-  int changed = 0;
   FwdCtx fx;
   fwd_ctx_init(&fx, c);
+  int changed = desugar_object_super_counts(c, lc, &fx);
+  if (changed) {   /* (the shapes it read are of the defs as they were) */
+    fwd_ctx_free(&fx);
+    fwd_ctx_init(&fx, c);
+  }
   while (fwd_rest_callee_pass(c, &fx, 1)) changed = 1;
   while (fwd_rest_callee_pass(c, &fx, 0)) changed = 1;
   fwd_ctx_free(&fx);

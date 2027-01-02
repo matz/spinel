@@ -99400,6 +99400,7 @@ buf_puts(&t, ")");
       }
       nt_node_set_arr(nt, an, "arguments", nb, ac);
       free(nb);
+      nt_node_set_int(nt, id, "feat_ck_wrapped", 1);   /* (feat_ck_unwrap_literal takes no other apart) */
     }
     comp_grow_node_arrays(c);
     comp_stamp_scope_from(c, base, id);
@@ -99435,7 +99436,8 @@ buf_puts(&t, ")");
 static int feat_ck_unwrap_literal(Compiler *c, int id, int args) {
   NodeTable *nt = (NodeTable *)c->nt;
   int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
-  if (argc < 1 || nt_kind(nt, argv[0]) != NK_ParenthesesNode) return 0;
+  /* (marked by the writer: a program's own parentheses may spell the same names) */
+  if (!nt_int(nt, id, "feat_ck_wrapped", 0) || argc < 1 || nt_kind(nt, argv[0]) != NK_ParenthesesNode) return 0;
   int body = nt_ref(nt, argv[0], "body"), n = 0;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   if (n < 3 || nt_kind(nt, st[n - 1]) != NK_LocalVariableReadNode || nt_kind(nt, st[n - 2]) != NK_IfNode) return 0;

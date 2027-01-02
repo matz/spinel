@@ -29121,8 +29121,12 @@ int cplan_runtime_text_eval(Compiler *c, int id) {
   int self = r < 0 || nt_kind(nt, r) == NK_SelfNode;
   /* (`&.` skips a nil receiver, and CRuby rejects these arguments itself) */
   if (comp_safe_nav(c, id) || argc > 3 || (argc > 1 && comp_ntype(c, argv[1]) != TY_STRING)) return 0;
-  /* class_eval is Module's: any other receiver raises NoMethodError */
+  /* class_eval is Module's: any other receiver raises NoMethodError. On self it is taken in a class method that only
+     guesses reach (comp_scope_only_sent): the calls of it the program writes have their text grafted or are refused,
+     so the method's own body runs for a computed name alone */
+  int sc = id < c->node_cap ? c->nscope[id] : -1;
   if (!sp_streq(name, "instance_eval") &&
+      !(self && sc > 0 && c->scopes[sc].is_cmethod && comp_scope_only_sent(c, sc)) &&
       (self || (comp_ntype(c, r) != TY_CLASS &&
                 !(nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_index(c, r) >= 0))))
     return 0;

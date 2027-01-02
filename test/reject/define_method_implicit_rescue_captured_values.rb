@@ -1,25 +1,11 @@
 # The clauses of a define_method block with an implicit rescue are moved
 # into a def, with the macro's locals replaced by their values. A constant
 # would be looked up from where the def lands, not from where the block was
-# written. The expansion is refused there. (A String parameter the call
-# made is written once in the class body instead, and expands:
+# written. The expansion is refused there, unless the program writes a constant
+# of that name only once (test/class_macro_own_scope_constant.rb). (A String
+# parameter the call made is written once in the class body instead, and
+# expands:
 # test/define_method_implicit_rescue_string_parameter.rb.)
-module Ext
-  class MyErr < StandardError; end
-
-  def guarded(name)
-    define_method("#{name}_g") do
-      raise MyErr, "m"
-    rescue MyErr => e
-      [e.class.name, name]
-    end
-  end
-end
-
-class Bar
-  extend Ext
-  guarded :b
-end
 
 # a constant the program defines, read from a class reopened under another
 # nesting: CRuby finds A::V from the block, the def would find the top V
@@ -61,4 +47,4 @@ class Circle
   pi :d
 end
 
-p Bar.new.b_g, A::Baz.new.c_v, Circle.new.d_pi
+p A::Baz.new.c_v, Circle.new.d_pi

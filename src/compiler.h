@@ -1943,6 +1943,8 @@ typedef struct {
     int *next;          /* [count] next write id sharing the bucket */
     int nbuckets, count;
     unsigned version;   /* nt->lvw_ver the index was built for */
+    unsigned edit_ver;  /* nt->lvw_edit_ver then: while it stands, the writes appended since are added */
+    int nwrites;        /* the writes in the chains */
     NtStamp stamp;
     int built;
   } lvw;
@@ -1953,8 +1955,12 @@ typedef struct {
     int *next;          /* [count] next write id sharing the bucket */
     int nbuckets, count;
     unsigned version;   /* nt->lvw_ver the index was built for */
+    unsigned edit_ver;  /* nt->lvw_edit_ver then: while it stands, the writes appended since are added */
+    int nwrites;        /* the writes in the chains */
     NtStamp stamp;
     unsigned rewrites;  /* (nscope_rewrites when it was built) */
+    int *ws, *ws_sc;    /* the writes in the chains, each with the scope it was bucketed under (lvws_resettle) */
+    int nws, ws_cap;
     int built;
   } lvws;
 

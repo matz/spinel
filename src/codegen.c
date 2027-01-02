@@ -14054,6 +14054,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
   /* (the block of a call split by class, handed to a class's own
      instance_exec: it reads its self at run time, ie_own_split_blocks) */
   int own_proc = nt_kind(nt, create) == NK_BlockNode && nt_int(nt, create, "ie_own_proc", 0);
+  /* (so does one run on several classes whose body was marked to read its self so, ie_rself_literal) */
+  if (ie_mark < -1 && body >= 0 && nt_int(nt, body, "ie_rself_lit", 0) == 1) own_proc = 1;
   if (own_proc) ie_mark = -1;
   if (ie_mark < -1) unsupported(c, create, "proc run by instance_eval on more than one class");
   int ie_cls = ie_mark >= 0 && proc_uses_self(c, create, body, ie_mark) ? ie_mark : -1;

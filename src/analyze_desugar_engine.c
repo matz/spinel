@@ -2932,11 +2932,6 @@ static int pick_full_name(NodeTable *nt, const PickTree *t, int id, char *out, s
   return snprintf(out, cap, "%s%s%s", head, *head ? "::" : "", own) < (int)cap;
 }
 
-static const char *pick_leaf(const char *full) {
-  const char *p = strrchr(full, ':');
-  return p ? p + 1 : full;
-}
-
 static void pick_put(PickTree *t, const char *name, PickKind kind, const char *arg, int node, int ord) {
   if (!name || !arg) return;
   SP_VEC_ENSURE(t->ent, t->cent, t->nent + 1, 64);
@@ -3004,7 +2999,7 @@ static int pick_only_module(NodeTable *nt, const PickTree *t, const char *leaf, 
 static int pick_resolve(NodeTable *nt, const PickTree *t, int recv, char *out, size_t cap) {
   char ref[256], want[600];
   int rooted = 0;
-  if (!nt_const_path_text(nt, recv, ref, sizeof ref, 0, &rooted) || !pick_only_module(nt, t, pick_leaf(ref), out, cap)) return 0;
+  if (!nt_const_path_text(nt, recv, ref, sizeof ref, 0, &rooted) || !pick_only_module(nt, t, path_leaf(ref), out, cap)) return 0;
   if (sp_streq(out, ref)) return 1;
   if (rooted) return 0;
   for (int up = t->par[recv]; up >= 0; up = t->par[up]) {
@@ -3185,7 +3180,7 @@ static int pick_ran(const PickTree *t, const char *leaf, PickKind kind, const ch
 /* The one `def meth` that M.meth runs where node `use` stands, M the module of full name `full`, or -1
    when the program could mean or make another. */
 static int pick_predicate_def(NodeTable *nt, const PickTree *t, const char *full, const char *meth, int use) {
-  const char *mod = pick_leaf(full);
+  const char *mod = path_leaf(full);
   int at = pick_first(t, meth, PICK_DEF, "", -1);
   /* (the one def of the name) */
   if (at < 0 || (at + 1 < t->nent && t->ent[at + 1].kind == PICK_DEF && sp_streq(t->ent[at + 1].name, meth)) || t->any_unnamed || pick_has(t, meth, PICK_UNNAMED) || t->any_reached || pick_has(t, mod, PICK_REACHED))
@@ -3306,7 +3301,7 @@ static int pick_method_guard(Compiler *c, NodeTable *nt, PickTree *t, int pred, 
   if (!t->ord) pick_make(nt, t);
   char full[256];
   if (t->any_unnamed || t->any_reached || pick_has(t, name, PICK_UNNAMED) ||
-      !pick_resolve(nt, t, recv, full, sizeof full) || pick_has(t, pick_leaf(full), PICK_REACHED)) return 0;
+      !pick_resolve(nt, t, recv, full, sizeof full) || pick_has(t, path_leaf(full), PICK_REACHED)) return 0;
   for (int at = pick_first(t, name, PICK_DEF, "", -1); at >= 0 && at < t->nent; at++) {
     const PickEnt *e = &t->ent[at];
     if (e->kind != PICK_DEF || !sp_streq(e->name, name)) break;
@@ -3480,7 +3475,7 @@ static int pick_ref_inherits(const PickKin *k, int ref, const char *cls, int dep
     }
     if (!pick_full_name(k->nt, k->t, e, full, sizeof full)) return 1;
     if (sp_streq(full, cls) || !pick_ref_is(k, ref, full)) continue;
-    if (sp_streq(k->exact ? full : pick_leaf(full), k->owner) || pick_may_inherit(k, full, depth + 1)) return 1;
+    if (sp_streq(k->exact ? full : path_leaf(full), k->owner) || pick_may_inherit(k, full, depth + 1)) return 1;
   }
   return 0;
 }
@@ -3489,7 +3484,7 @@ static int pick_may_inherit(const PickKin *k, const char *cls, int depth) {
   NodeTable *nt = k->nt;
   const PickTree *t = k->t;
   const EngineAbsIx *ix = k->ix;
-  const char *leaf = pick_leaf(cls);
+  const char *leaf = path_leaf(cls);
   char full[256];
   if (depth > 8) return 1;
   for (int at = pick_first(t, leaf, PICK_SCOPE, "", -1); at >= 0 && at < t->nent; at++) {
@@ -3597,7 +3592,7 @@ static int pick_other_write(NodeTable *nt, const PickTree *t, const EngineAbsIx 
     if (!cut && (rooted || own < 0)) continue;
     char owner[256];
     int exact = !cut && pick_full_name(nt, t, own, owner, sizeof owner);
-    PickKin k = { nt, t, ix, cut ? pick_leaf(text) : exact ? owner : class_def_name(nt, own), exact };
+    PickKin k = { nt, t, ix, cut ? path_leaf(text) : exact ? owner : class_def_name(nt, own), exact };
     if (!k.owner || !pick_full_name(nt, t, in, scope, sizeof scope) || pick_may_inherit(&k, scope, 0)) return 1;
   }
   return 0;
@@ -3616,7 +3611,7 @@ static int pick_way_changes(NodeTable *nt, const PickTree *t, const EngineAbsIx 
     if (n >= sizeof part) return 1;
     memcpy(part, path, n);
     part[n] = '\0';
-    const char *leaf = pick_leaf(part);
+    const char *leaf = path_leaf(part);
     if (pick_is_const_set(ix, leaf) || pick_other_write(nt, t, ix, id, use, leaf, part, -1, n == head)) return 1;
   }
   return 0;

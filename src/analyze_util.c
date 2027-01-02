@@ -2795,10 +2795,6 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   return wrap;
 }
 
-static int an_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* The names of the index that `pred` accepts, by their places in it, each name asked once. NULL where more predicates ask
    than are kept. */
 typedef struct { int (*pred)(const char *); unsigned gen; int asked, n, cap, *at; } CnAccepted;
@@ -2837,7 +2833,7 @@ static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const c
       ids[n++] = id;
     }
   }
-  qsort(ids, (size_t)n, sizeof(int), an_int_cmp);
+  qsort(ids, (size_t)n, sizeof(int), sp_int_cmp);
   int m = 0;
   for (int i = 0; i < n; i++) if (m == 0 || ids[m - 1] != ids[i]) ids[m++] = ids[i];
   *out = ids;
@@ -2869,7 +2865,7 @@ int an_calls_with_block_arg(Compiler *c, int n0, int **out) {
         }
       }
       if (!multi && au->ba.n > 1) {
-        qsort(au->ba.ids, (size_t)au->ba.n, sizeof(int), an_int_cmp);
+        qsort(au->ba.ids, (size_t)au->ba.n, sizeof(int), sp_int_cmp);
         int u = 0;
         for (int i = 0; i < au->ba.n; i++) if (u == 0 || au->ba.ids[u - 1] != au->ba.ids[i]) au->ba.ids[u++] = au->ba.ids[i];
         au->ba.n = u;
@@ -3123,6 +3119,19 @@ int is_eq_op(const char *op) {
 int local_write_binds_value(NodeKind k) {
   return k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode ||
          k == NK_LocalVariableAndWriteNode;
+}
+
+int classes_share_slots(Compiler *c, int k, int cls) {
+  return k == cls || is_descendant(c, k, cls) || is_descendant(c, cls, k);
+}
+
+TyKind settled_node_type(Compiler *c, int id) {
+  return c->repr_sealed ? comp_ntype(c, id) : infer_type(c, id);
+}
+
+void int_push(int **v, int *n, int *cap, int x) {
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 4);
+  (*v)[(*n)++] = x;
 }
 /* A local variable that statically holds exactly one user class (every write
    in its scope assigns the same class constant) resolves to that class index;
@@ -10739,11 +10748,6 @@ static int g_ino_open;
    container search runs. */
 static ANameHash g_ino_clean, g_ino_clean_now;
 static int g_ino_searching;
-static void ino_names_free(ANameHash *h) {
-  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
-  anh_free(h);
-  memset(h, 0, sizeof *h);
-}
 static void ino_clean_fresh(Compiler *c) {
   static const NodeTable *nt;
   static int count, nclasses;
@@ -10752,7 +10756,7 @@ static void ino_clean_fresh(Compiler *c) {
   if (nt == c->nt && count == c->nt->count && nclasses == c->nclasses && scopes == c->scope_edit_gen &&
       nt_stamp_holds(nt, st)) return;
   nt = c->nt; count = nt->count; nclasses = c->nclasses; scopes = c->scope_edit_gen; st = nt_stamp(nt);
-  ino_names_free(&g_ino_clean);
+  anh_free_owned(&g_ino_clean);
 }
 /* (seen from this depth or a shallower one, whose reach was as long; seen only from deeper, where the depth cap cut
    the walk short: again, from here) */
@@ -11193,7 +11197,7 @@ static int container_read_holds_computed(Compiler *c, int arg) {
   int held = g_ino_searching++;
   int res = container_read_holds_computed_at(c, arg, 0);
   g_ino_searching = held;
-  if (!held) ino_names_free(&g_ino_clean_now);
+  if (!held) anh_free_owned(&g_ino_clean_now);
   g_crh_seen_reset();
   return res;
 }
@@ -13658,14 +13662,6 @@ int ext_method_exported(Compiler *c, int class_id, int si, int typed) {
   return 1;
 }
 
-/* The last name of a constant reference (`Base`, `ExtSub::Base`); NULL for
-   another expression. */
-static const char *ext_const_leaf(const NodeTable *nt, int id) {
-  if (id < 0) return NULL;
-  NodeKind k = nt_kind(nt, id);
-  return nt_is_const_ref_kind(k) ? nt_str(nt, id, "name") : NULL;
-}
-
 /* The class definition of the source whose constant name is `name`; -1
    for none. */
 static int ext_class_def_named(const NodeTable *nt, const char *name) {
@@ -13687,12 +13683,12 @@ static int ext_listed_descendant(Compiler *c, const char *name) {
   NT_FOREACH_KIND(nt, NK_ClassNode, d) {
     const char *cn = found ? NULL : class_def_key(c, d);
     if (!cn || sp_streq(cn, name) || !ext_name_listed(cn)) continue;
-    const char *sup = ext_const_leaf(nt, class_def_super(nt, d));
+    const char *sup = nt_const_leaf(nt, class_def_super(nt, d));
     for (int h = 0; sup && !found && h < 64; h++) {
       if (sp_streq(sup, name)) found = 1;
       else {
         int next = ext_class_def_named(nt, sup);
-        sup = next >= 0 ? ext_const_leaf(nt, class_def_super(nt, next)) : NULL;
+        sup = next >= 0 ? nt_const_leaf(nt, class_def_super(nt, next)) : NULL;
       }
     }
   }
@@ -13740,7 +13736,7 @@ static int ext_mixin_in_body(Compiler *c, ExtMixinSeen *seen, int body, int owne
     int args = nt_ref(nt, st[k], "arguments"), na = 0, mixes = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &na) : NULL;
     for (int a = 0; a < na && !mixes; a++) {
-      const char *al = ext_const_leaf(nt, av[a]);
+      const char *al = nt_const_leaf(nt, av[a]);
       mixes = al && sp_streq(al, leaf);
     }
     if (!mixes) continue;
@@ -13749,13 +13745,13 @@ static int ext_mixin_in_body(Compiler *c, ExtMixinSeen *seen, int body, int owne
       if (owner >= 0 && ext_mixin_taken_by(c, seen, owner)) return 1;
       continue;
     }
-    const char *rl = ext_const_leaf(nt, recv);
+    const char *rl = nt_const_leaf(nt, recv);
     if (!rl) continue;
     static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
     for (int w = 0; w < 2; w++) {
       int found = 0;
       NT_FOREACH_KIND(nt, kinds[w], e) {
-        const char *el = found ? NULL : ext_const_leaf(nt, class_def_path(nt, e));
+        const char *el = found ? NULL : nt_const_leaf(nt, class_def_path(nt, e));
         if (el && sp_streq(el, rl)) found = ext_mixin_taken_by(c, seen, e);
       }
       if (found) return 1;
@@ -13780,7 +13776,7 @@ int ext_mixin_def_wanted(Compiler *c, int def) {
   int found = 0;
   if (ext_mixin_taken_by(c, &seen, def)) return 1;   /* wanted itself */
   for (int i = 0; i < seen.n && !found; i++) {
-    const char *leaf = ext_const_leaf(nt, class_def_path(nt, seen.defs[i]));
+    const char *leaf = nt_const_leaf(nt, class_def_path(nt, seen.defs[i]));
     if (!leaf) continue;
     static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
     for (int w = 0; w < 2 && !found; w++) {
@@ -14134,12 +14130,6 @@ static int md_interp_send_may_hit(const NodeTable *nt, int arg0, const int *rest
   return 0;
 }
 
-/* The last segment of a class name (`Net::Protocol` is `Protocol`). */
-static const char *md_leaf(const char *n) {
-  const char *s = n ? strrchr(n, ':') : NULL;
-  return s ? s + 1 : n;
-}
-
 static int md_core_name(const char *n) {
   return core_class_ancestors(n) || is_builtin_reopen_name(n);
 }
@@ -14291,7 +14281,7 @@ static int md_header_super(const NodeTable *nt, const char *cur, const char **ne
    builtin class (md_const_rebound_for). */
 static int md_class_may_be_super(const NodeTable *nt, const char *tname,
                                  const char *cname, int core) {
-  const char *cur = md_leaf(tname);
+  const char *cur = path_leaf(tname);
   for (int depth = 0; cur && depth < 64; depth++) {
     if (sp_streq(cur, cname)) return 1;
     const char *next;
@@ -15895,15 +15885,9 @@ int class_mixin_set(Compiler *c, int cid, int **out, int *cap) {
   return n;
 }
 /* See compiler.h. */
-int mixin_set_has(const int *v, int n, int x) {
-  for (int i = 0; i < n; i++)
-    if (v[i] == x) return 1;
-  return 0;
-}
-/* See compiler.h. */
 int class_mixes_in(Compiler *c, int cid, int mod, int depth) {
   (void)depth;
-  int *v = NULL, cap = 0, n = class_mixin_set(c, cid, &v, &cap), r = mixin_set_has(v, n, mod);
+  int *v = NULL, cap = 0, n = class_mixin_set(c, cid, &v, &cap), r = int_in(v, n, mod);
   free(v);
   return r;
 }

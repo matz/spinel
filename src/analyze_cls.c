@@ -697,10 +697,6 @@ static inline int cf_mark_adj(CF *f, int a, int b, int kind, const int *list, in
   }
   return cf_mark(f, CF_KEY(a, b, kind));
 }
-static void cf_push_int(int **v, int *n, int *cap, int x) {
-  SP_VEC_ENSURE(*v, *cap, *n + 1, 4);
-  (*v)[(*n)++] = x;
-}
 static void cf_drain(CF *f);
 static void cf_add_set_at(CF *f, int x, int pidx, int line);
 static int cf_new_el(CF *f);
@@ -762,7 +758,7 @@ static void cf_pts_add(CF *f, int x, int o) {
     while (lo < hi) { int m = (lo + hi) >> 1; if (p[m] < o) lo = m + 1; else hi = m; }
     if (lo < f->npts[x] && p[lo] == o) return;
   }
-  cf_push_int(&f->pts[x], &f->npts[x], &f->cpts[x], o);
+  int_push(&f->pts[x], &f->npts[x], &f->cpts[x], o);
   if (lo < f->npts[x] - 1) {
     memmove(&f->pts[x][lo + 1], &f->pts[x][lo], sizeof(int) * (size_t)(f->npts[x] - 1 - lo));
     f->pts[x][lo] = o;
@@ -775,7 +771,7 @@ static void cf_pts_add(CF *f, int x, int o) {
   for (int i = 0; i < f->nst[x]; i++) cf_obj_edge(f, f->st[x][i], o, 1);
   if (f->esc[x] && f->rtc >= 0) { cf_edge(f, f->rtc, k); cf_edge(f, k, f->rtc); }
   if (x == f->rvis) cf_edge(f, k, f->rvis);   /* (the runtime reads what an object it sees holds) */
-  cf_push_int(&f->pdel[x], &f->npdel[x], &f->cpdel[x], o);
+  int_push(&f->pdel[x], &f->npdel[x], &f->cpdel[x], o);
   cf_wl_push(f, x);
 }
 static void cf_escape(CF *f, int e) {
@@ -966,10 +962,10 @@ static void cf_edge(CF *f, int src, int dst) {
   } else if (!cf_mark_adj(f, src, dst, 0, f->succ[src], f->nsucc[src])) {
     return;
   }
-  cf_push_int(&f->succ[src], &f->nsucc[src], &f->csucc[src], dst);
+  int_push(&f->succ[src], &f->nsucc[src], &f->csucc[src], dst);
   f->st_edges++;
   f->changed = 1;
-  if (f->npts[src]) { cf_push_int(&f->fs, &f->nfs, &f->cfs, src); cf_push_int(&f->fs, &f->nfs, &f->cfs, dst); }
+  if (f->npts[src]) { int_push(&f->fs, &f->nfs, &f->cfs, src); int_push(&f->fs, &f->nfs, &f->cfs, dst); }
   /* the set src has goes along the new edge now (the drain sends a set on
      only when it changed) */
   int u = cf_union(f, f->set[dst], f->set[src]);
@@ -1077,7 +1073,7 @@ static void cf_store_at(CF *f, int c, int e, int line) {
   if (f->directed) {
     (void)line; if (c < 0 || e < 0) return;
     if (!cf_mark_adj(f, c, e, 2, f->st[c], f->nst[c])) return;
-    cf_push_int(&f->st[c], &f->nst[c], &f->cst[c], e);
+    int_push(&f->st[c], &f->nst[c], &f->cst[c], e);
     f->changed = 1;
     for (int i = 0; i < f->npts[c]; i++) if (!f->obj_str[f->pts[c][i]]) cf_obj_edge(f, e, f->pts[c][i], 1);
     if (f->ptop[c]) cf_escape(f, e);
@@ -1092,7 +1088,7 @@ static void cf_load_at(CF *f, int c, int v, int line) {
   if (f->directed) {
     (void)line; if (c < 0 || v < 0) return;
     if (!cf_mark_adj(f, c, v, 3, f->ld[c], f->nld[c])) return;
-    cf_push_int(&f->ld[c], &f->nld[c], &f->cld[c], v);
+    int_push(&f->ld[c], &f->nld[c], &f->cld[c], v);
     f->changed = 1;
     for (int i = 0; i < f->npts[c]; i++) {
       if (f->obj_str[f->pts[c][i]]) cf_add_set_at(f, v, cf_bv_set(f), line);   /* a String's slice is a String */
@@ -2747,7 +2743,7 @@ static void cf_bind_block(CF *f, int mi, int blk) {
   if (nt_kind(nt, blk) != NK_BlockNode) return;
   if (f->yval_used[mi]) cf_flow(f, blk, f->yval_el[mi]);
   else if (f->cur_site >= 0 && (!f->nysite[mi] || f->ysite[mi][f->nysite[mi] - 1] != f->cur_site))
-    cf_push_int(&f->ysite[mi], &f->nysite[mi], &f->cysite[mi], f->cur_site);
+    int_push(&f->ysite[mi], &f->nysite[mi], &f->cysite[mi], f->cur_site);
   int body = nt_ref(nt, blk, "body");
   const char *names[CF_YARGS];
   int plain = 1;
@@ -5738,10 +5734,6 @@ static int cf_enum_copy_bind(CF *f, int mi) {
    (eval, a computed send, catch). Its arguments are handed to the runtime
    and to what a dynamic call hands on (a method of an opaque name takes
    them, cf_solve), and its block's parameters take them too. */
-static int cf_name_in(const char *nm, const char *const *names) {
-  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
-  return 0;
-}
 /* every Class object, and the builtin ones: what a class reflection the
    walk cannot follow hands out */
 static int cf_every_class(CF *f) {
@@ -6056,8 +6048,8 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
      (a user `superclass`, an object's own `bind`): its value too */
   cf_byname_values(f, nm, v, argc == 0, blk);
   int every = cf_every_class(f);
-  if (cf_name_in(nm, classes)) { cf_class_reflection_answer(f, v, every); return; }
-  if (cf_name_in(nm, reports)) {
+  if (str_in(nm, classes)) { cf_class_reflection_answer(f, v, every); return; }
+  if (str_in(nm, reports)) {
     /* a Method (method, public_method, singleton_method, bind) is called
        by its `[]` as a Proc is: the Proc set, whose `pr` the typing of a
        boxed `[]` reads */
@@ -6116,7 +6108,7 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
           (!lit || sp_streq(f->ent[i].name, lit))) cf_flow(f, f->ent[i].el, v);
     return;
   }
-  if (cf_name_in(nm, execs)) {
+  if (str_in(nm, execs)) {
     if (has_blk) { cf_flow(f, blk, v); return; }
     /* `instance_exec(&pr)`: the proc's value (a proc's element stands for
        it, as a yield's to `&pr` does) */
@@ -7748,7 +7740,7 @@ static void cf_collect_dyn(CF *f) {
     if (!any && !sp_streq(cn, "respond_to?") && !sp_streq(cn, "method_defined?")) {
       /* (directed) a send, or a Method it makes, reaches the methods its
          receiver's classes have: one with no receiver, its self's */
-      if ((is_send || sp_streq(cn, "method") || sp_streq(cn, "public_method")) && f->directed) cf_push_int(&f->dsend, &f->ndsend, &f->cdsend, id);
+      if ((is_send || sp_streq(cn, "method") || sp_streq(cn, "public_method")) && f->directed) int_push(&f->dsend, &f->ndsend, &f->cdsend, id);
       else f->dyn_all = 1;
     }
   }
@@ -8360,20 +8352,20 @@ static void cf_shared_init(Compiler *c, CFShared *sh) {
   int caref = 0, cexc = 0, cmm = 0, cnat = 0, cpois = 0, cdata = 0, cstruct = 0, ceach = 0, copen = 0;
   for (int k = 0; k < ncl; k++) {
     const ClassInfo *ci = &c->classes[k];
-    if (cf_open_self_cls(c, k)) cf_push_int(&sh->open, &sh->nopen, &copen, k);
-    if (comp_class_builds_by_aref(c, k)) cf_push_int(&sh->aref_cls, &sh->naref_cls, &caref, k);
+    if (cf_open_self_cls(c, k)) int_push(&sh->open, &sh->nopen, &copen, k);
+    if (comp_class_builds_by_aref(c, k)) int_push(&sh->aref_cls, &sh->naref_cls, &caref, k);
     if (class_is_exc_subclass(c, k) || (ci->name && is_builtin_reopen(ci->name) && is_builtin_exception_name(ci->name)))
-      cf_push_int(&sh->exc_cls, &sh->nexc_cls, &cexc, k);
+      int_push(&sh->exc_cls, &sh->nexc_cls, &cexc, k);
     int mm_k = comp_method_in_chain(c, k, "method_missing", NULL);
     sh->mm_mi[k] = mm_k;
-    if (!sh->mod[k] && mm_k >= 0) cf_push_int(&sh->mm_cls, &sh->nmm_cls, &cmm, k);
-    if (sh->has_native[k] || ci->is_native_class) cf_push_int(&sh->nat_cls, &sh->nnat_cls, &cnat, k);
-    if (ci->name && cf_poison_const(ci->name)) { sh->poison[k] = 1; cf_push_int(&sh->poison_cls, &sh->npoison_cls, &cpois, k); }
-    if (!sh->mod[k] && ci->is_data) cf_push_int(&sh->data_cls, &sh->ndata_cls, &cdata, k);
-    if (!sh->mod[k] && ci->is_struct) cf_push_int(&sh->struct_cls, &sh->nstruct_cls, &cstruct, k);
+    if (!sh->mod[k] && mm_k >= 0) int_push(&sh->mm_cls, &sh->nmm_cls, &cmm, k);
+    if (sh->has_native[k] || ci->is_native_class) int_push(&sh->nat_cls, &sh->nnat_cls, &cnat, k);
+    if (ci->name && cf_poison_const(ci->name)) { sh->poison[k] = 1; int_push(&sh->poison_cls, &sh->npoison_cls, &cpois, k); }
+    if (!sh->mod[k] && ci->is_data) int_push(&sh->data_cls, &sh->ndata_cls, &cdata, k);
+    if (!sh->mod[k] && ci->is_struct) int_push(&sh->struct_cls, &sh->nstruct_cls, &cstruct, k);
     int em = !sh->mod[k] ? comp_method_in_chain(c, k, "each", NULL) : -1;
     sh->each_mi[k] = em;
-    if (em >= 0) cf_push_int(&sh->each_cls, &sh->neach_cls, &ceach, k);
+    if (em >= 0) int_push(&sh->each_cls, &sh->neach_cls, &ceach, k);
     for (int u = 0; u < ci->nundefs; u++) sp_strset_add_ref(&sh->ver_names, ci->undefs[u], 64);
     for (int u = 0; u < ci->nremoves; u++) sp_strset_add_ref(&sh->ver_names, ci->removes[u], 64);
     for (int u = 0; u < ci->nvis; u++) sp_strset_add_ref(&sh->ver_names, ci->vis_names[u], 64);
@@ -8792,7 +8784,7 @@ static void cf_seed_scope_params(CF *f) {
         if (pe >= 0) cf_add_set(f, pe, cf_classvals_of(f, f->desc[s->class_id]));
         for (int i = 1; i < s->nparams; i++) cf_all(f, cf_param_el(f, mi, i));
         if (s->blk_param && s->blk_param[0]) cf_all(f, cf_lv_in(f, mi, s->blk_param));
-        if (cf_dyn_by_send(f, s->name)) cf_push_int(&f->dsend_pend, &f->ndsend_pend, &f->cdsend_pend, mi);
+        if (cf_dyn_by_send(f, s->name)) int_push(&f->dsend_pend, &f->ndsend_pend, &f->cdsend_pend, mi);
         continue;
       }
       /* a copy's initialize_copy / initialize_dup / initialize_clone takes
@@ -8827,11 +8819,11 @@ static void cf_seed_scope_params(CF *f) {
            once it has seen an object the method answers for (cf_proto_wake).
            A Method object of it (`o.method(:call)`) or a send of a computed
            name calls it with what those hand on, seen or not */
-        cf_push_int(&f->proto_pend, &f->nproto_pend, &f->cproto_pend, mi);
-        if (f->dynarg >= 0 && cf_dyn_by_send(f, s->name)) cf_push_int(&f->dsend_pend, &f->ndsend_pend, &f->cdsend_pend, mi);
+        int_push(&f->proto_pend, &f->nproto_pend, &f->cproto_pend, mi);
+        if (f->dynarg >= 0 && cf_dyn_by_send(f, s->name)) int_push(&f->dsend_pend, &f->ndsend_pend, &f->cdsend_pend, mi);
         else if (f->dynarg >= 0 && cf_is_dyn(f, s->name)) cf_dyn_takes(f, mi);
       } else if (why == 90004 && f->dynarg >= 0 && cf_dyn_by_send(f, s->name)) {
-        cf_push_int(&f->dsend_pend, &f->ndsend_pend, &f->cdsend_pend, mi);
+        int_push(&f->dsend_pend, &f->ndsend_pend, &f->cdsend_pend, mi);
       } else if (why == 90004 && f->dynarg >= 0 && (!cf_opaque_name(s->name) || CF_CLOSED(f))) {
         cf_dyn_takes(f, mi);
       } else if (sd_host && why == 90006) {
@@ -8893,7 +8885,7 @@ static void cf_run_fixpoint(CF *f) {
         if (f->dead[cf_scope_of(f, v)]) continue;
         NodeKind vk = nt_kind(nt, v);
         if (vk == NK_CallNode) {
-          if (cf_call(f, v)) cf_push_int(&dyn_nodes, &ndyn, &cdyn, v);
+          if (cf_call(f, v)) int_push(&dyn_nodes, &ndyn, &cdyn, v);
           continue;
         }
         if (vk == NK_CallOrWriteNode || vk == NK_CallAndWriteNode ||
@@ -8903,7 +8895,7 @@ static void cf_run_fixpoint(CF *f) {
             ((vk == NK_ArrayNode || vk == NK_YieldNode) && cf_has_splat(nt, v)) ||
             (vk == NK_SplatNode && cf_splat_spreads(nt, v)) ||
             (vk == NK_SelfNode && (cf_in_exec_block(f, v) || nt_int(nt, v, "ie_rself", 0))))
-          cf_push_int(&dyn_nodes, &ndyn, &cdyn, v);
+          int_push(&dyn_nodes, &ndyn, &cdyn, v);
         cf_node(f, v);
       }
     } else

@@ -1722,11 +1722,6 @@ static void lr_climb(Compiler *c, LoadRecord *r, int from) {
   r->n = n; r->up = up; r->kd = kd; r->nup = n;
 }
 
-static int lr_int_in(const int *v, int n, int x) {
-  for (int i = 0; i < n; i++) if (v[i] == x) return 1;
-  return 0;
-}
-
 /* Recompute r->kd[blk] for a block directly owned by node `call`, if present. */
 static void lr_refresh_call_block_kd(Compiler *c, LoadRecord *r, int call) {
   if (call < 0 || call >= r->nup || call >= r->n) return;
@@ -1810,7 +1805,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
     if (par[id] < 0) {
       if (pnref[id] != 0) return 0;
       if (r->up[id] >= 0 && r->up[id] < n && nt_int(nt, r->up[id], "struct_parent_node", -1) == id) return 0;
-      if (lr_int_in(det, ndet, id)) continue;
+      if (int_in(det, ndet, id)) continue;
       if (ndet >= LR_DET_MAX) return 0;
       int head = ndet;
       det[ndet++] = id;
@@ -1828,7 +1823,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
             if (par[ch] != u) continue;
             if (r->at[ch] < 0 || !(r->bits[ch] & LR_BODY)) return 0;
             if (nt_int(nt, ch, "struct_parent_node", -1) >= 0) return 0;
-            if (lr_int_in(det, ndet, ch)) continue;
+            if (int_in(det, ndet, ch)) continue;
             if (ndet >= LR_DET_MAX) return 0;
             det[ndet++] = ch;
           }
@@ -1840,7 +1835,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
     if (id >= nt->par_cap || pnref[id] > 1) return 0;
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
-    if (unr[i] || par[id] < 0 || lr_int_in(det, ndet, id)) continue;
+    if (unr[i] || par[id] < 0 || int_in(det, ndet, id)) continue;
     if (pnref[id] != 1) return 0;
     int prev = id, a = par[id], steps = 0;
     while (a >= start && a < n && ++steps <= 256) {
@@ -1848,7 +1843,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
       prev = a;
       a = par[a];
     }
-    if (a < 0 || a >= start || a >= r->n || r->at[a] != r->at[id] || lr_int_in(det, ndet, a)) return 0;
+    if (a < 0 || a >= start || a >= r->n || r->at[a] != r->at[id] || int_in(det, ndet, a)) return 0;
     if (!(r->bits[a] & LR_BODY)) {
       /* A DefNode's own bits lack LR_BODY; only edits under its body (never its
          receiver, which elab_load_declares inspects) stay invisible to elab_walk. */
@@ -2947,10 +2942,6 @@ typedef struct LrChain {
 } LrChain;
 
 static const LrStmt *lr_stmt_of(const LoadRecord *r, int node);
-static int lr_chain_bi_has(const int *arr, int n, int id) {
-  for (int i = 0; i < n; i++) if (arr[i] == id) return 1;
-  return 0;
-}
 typedef struct { LrChainEnt *data; int n, cap, *at, *len, nb, cb, bi[16], nbi; } LrChainBuf;
 static void lr_cbuf_push(LrChainBuf *b, LrChainEnt ent) {
   b->data = lr_grow(b->data, &b->cap, b->n, sizeof *b->data);
@@ -3201,7 +3192,7 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
       int ec = sch->entries[j].cls;
       if (sch->entries[j].sg) continue;
       if (ec >= LR_MAIN) r->chain_mark[ec + 1] = sup_mk;
-      else if (!lr_chain_bi_has(sup_bi, nsup_bi, ec)) {
+      else if (!int_in(sup_bi, nsup_bi, ec)) {
         if (nsup_bi >= 16) { ok = 0; break; }
         sup_bi[nsup_bi++] = ec;
       }
@@ -3224,8 +3215,8 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
     int dup = mc >= LR_MAIN
       ? (is_pre ? r->chain_mark[mc + 1] == pre_mk
                 : (r->chain_mark[mc + 1] == inc_mk || r->chain_mark[mc + 1] == pre_mk || r->chain_mark[mc + 1] == sup_mk))
-      : (is_pre ? lr_chain_bi_has(pre.bi, pre.nbi, mc)
-                : (lr_chain_bi_has(inc.bi, inc.nbi, mc) || lr_chain_bi_has(pre.bi, pre.nbi, mc) || lr_chain_bi_has(sup_bi, nsup_bi, mc)));
+      : (is_pre ? int_in(pre.bi, pre.nbi, mc)
+                : (int_in(inc.bi, inc.nbi, mc) || int_in(pre.bi, pre.nbi, mc) || int_in(sup_bi, nsup_bi, mc)));
     int before_here = seen_all_r0 && mix_r0[i] && m_all_r0 && mix_mseq[i] < mix_seq[i] &&
       mix_seq[i] > seen_sub_max_seq &&
       (mix_seq[i] > seen_own_max_seq || (mix_seq[i] == seen_own_max_seq && m->node == prev_node));
@@ -3238,8 +3229,8 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
         int hit = ec >= LR_MAIN
           ? (is_pre ? r->chain_mark[ec + 1] == pre_mk
                     : (r->chain_mark[ec + 1] == inc_mk || r->chain_mark[ec + 1] == pre_mk || r->chain_mark[ec + 1] == sup_mk))
-          : (is_pre ? lr_chain_bi_has(pre.bi, pre.nbi, ec)
-                    : (lr_chain_bi_has(inc.bi, inc.nbi, ec) || lr_chain_bi_has(pre.bi, pre.nbi, ec) || lr_chain_bi_has(sup_bi, nsup_bi, ec)));
+          : (is_pre ? int_in(pre.bi, pre.nbi, ec)
+                    : (int_in(inc.bi, inc.nbi, ec) || int_in(pre.bi, pre.nbi, ec) || int_in(sup_bi, nsup_bi, ec)));
         if (hit) { ok = 0; break; }
       }
       if (!ok) break;
@@ -3256,9 +3247,9 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
     int saw_dst_dup = 0, need_splice = 0;
     for (int j = 0; j < nent; j++) {
       int ec = ents[j].cls;
-      int in_dst = ec >= LR_MAIN ? (r->chain_mark[ec + 1] == mk) : lr_chain_bi_has(dst->bi, dst->nbi, ec);
+      int in_dst = ec >= LR_MAIN ? (r->chain_mark[ec + 1] == mk) : int_in(dst->bi, dst->nbi, ec);
       int skip = in_dst || (!is_pre && (ec >= LR_MAIN ? (r->chain_mark[ec + 1] == pre_mk || r->chain_mark[ec + 1] == sup_mk)
-                                                      : (lr_chain_bi_has(pre.bi, pre.nbi, ec) || lr_chain_bi_has(sup_bi, nsup_bi, ec))));
+                                                      : (int_in(pre.bi, pre.nbi, ec) || int_in(sup_bi, nsup_bi, ec))));
       if (in_dst) saw_dst_dup = 1;
       else if (!skip && saw_dst_dup) { need_splice = 1; break; }
     }
@@ -3269,7 +3260,7 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
       for (int j = 0; j < nent; j++) {
         NT_WORK();
         int ec = ents[j].cls;
-        int in_dst = ec >= LR_MAIN ? (r->chain_mark[ec + 1] == mk) : lr_chain_bi_has(dst->bi, dst->nbi, ec);
+        int in_dst = ec >= LR_MAIN ? (r->chain_mark[ec + 1] == mk) : int_in(dst->bi, dst->nbi, ec);
         if (in_dst) {
           for (int p = cursor; p < dst->n; p++) {
             NT_WORK();
@@ -3278,7 +3269,7 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
           continue;
         }
         if (!is_pre && (ec >= LR_MAIN ? (r->chain_mark[ec + 1] == pre_mk || r->chain_mark[ec + 1] == sup_mk)
-                                      : (lr_chain_bi_has(pre.bi, pre.nbi, ec) || lr_chain_bi_has(sup_bi, nsup_bi, ec))))
+                                      : (int_in(pre.bi, pre.nbi, ec) || int_in(sup_bi, nsup_bi, ec))))
           continue;
         if (ec >= LR_MAIN) r->chain_mark[ec + 1] = mk;
         else {
@@ -3298,7 +3289,7 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
           r->chain_mark[ec + 1] = mk;
         }
         else {
-          if (lr_chain_bi_has(pre.bi, pre.nbi, ec) || (!is_pre && (lr_chain_bi_has(inc.bi, inc.nbi, ec) || lr_chain_bi_has(sup_bi, nsup_bi, ec)))) continue;
+          if (int_in(pre.bi, pre.nbi, ec) || (!is_pre && (int_in(inc.bi, inc.nbi, ec) || int_in(sup_bi, nsup_bi, ec)))) continue;
           if (dst->nbi >= 16) { ok = 0; break; }
           dst->bi[dst->nbi++] = ec;
         }
@@ -20199,7 +20190,6 @@ static int lr_ran_once_before(Compiler *c, int node, LoadPoint p) {
   return at.region >= 0 && !elab_point_may(c, node) && !elab_point_partial(c, node) && elab_cmp(at, p) == PROG_BEFORE &&
          !lr_in_rerun(c, nt_kind(c->nt, node) == NK_DefNode ? elab_node_parents(c, &(int){ 0 })[node] : node);
 }
-static int lr_vis_word_name(const char *n) { return visibility_of_name(n) || class_method_vis_of_name(n) || is_send_family(n); }
 /* Has each definition and visibility word of `name` in the program certainly run before p? */
 static int lr_name_settled_before(Compiler *c, const char *name, LoadPoint p) {
   const NodeTable *nt = c->nt;
@@ -20211,7 +20201,7 @@ static int lr_name_settled_before(Compiler *c, const char *name, LoadPoint p) {
     const LrSite *s = lr_name_range(sv[k], nv[k], sizeof *sv[k], name, &ns);
     for (int i = 0; i < ns; i++) if (!lr_ran_once_before(c, s[i].node, p)) return 0;
   }
-  int *words = NULL, n = an_calls_named_if(c, lr_vis_word_name, nt->count, &words), ok = 1;
+  int *words = NULL, n = an_calls_named_if(c, lr_vis_word_call_name, nt->count, &words), ok = 1;
   for (int k = 0; k < n && ok; k++) {
     int skip = 0, ac, hit = 0;
     if (is_send_family(nt_str(nt, words[k], "name"))) {
@@ -30545,17 +30535,6 @@ static int lr_feat_ivr_first(Compiler *c, const char *iv) {
   unsigned h = (iv ? sp_strhash(iv) : 2166136261u) & (unsigned)(r->ivr.hcap - 1);
   return r->ivr.head[h];
 }
-/* literal String or Symbol text (NULL for any other expression) */
-static const char *lr_feat_lit_name(const NodeTable *nt, int arg) {
-  if (arg < 0) return NULL;
-  NodeKind ak = nt_kind(nt, arg);
-  if (ak == NK_SymbolNode) return nt_str(nt, arg, "value");
-  if (ak == NK_StringNode) {
-    const char *u = nt_str(nt, arg, "unescaped");
-    return u ? u : nt_str(nt, arg, "content");
-  }
-  return NULL;
-}
 static int lr_feat_call_on(Compiler *c, int id, int mod);
 static int lr_feat_outer_callable(const NodeTable *nt, const int *par, int id);
 static int lr_feat_node_after(Compiler *c, const int *par, int id, LoadPoint p);
@@ -30683,7 +30662,7 @@ static void lr_feat_scan_add(Compiler *c, struct LrFeatScan *s, int id) {
   if (fam < 0) return;
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
-  const char *lit = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
+  const char *lit = ac >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
   if (lit) {
     if (fam == LRF_SEND_OTHER && ac >= 2 && nt_kind(nt, av[1]) != NK_NilNode && nt_is_const_ref_kind(nt_kind(nt, av[1])))
       fam = LRF_SEND_CONST2;
@@ -30834,7 +30813,7 @@ static int lr_feat_name_barred(const NodeTable *nt, int arg, const char *name) {
   const int *ps = nt_arr(nt, arg, "parts", &n);
   size_t len = strlen(name), sum = 0;
   for (int i = 0; i < n; i++) {
-    const char *t = nt_kind(nt, ps[i]) == NK_StringNode ? lr_feat_lit_name(nt, ps[i]) : NULL;
+    const char *t = nt_kind(nt, ps[i]) == NK_StringNode ? sym_or_str_literal(nt, ps[i]) : NULL;
     if (!t) continue;
     size_t tn = strlen(t);
     if ((sum += tn) > len || !strstr(name, t) || (i == 0 && strncmp(name, t, tn)) ||
@@ -31450,7 +31429,7 @@ static const char *lr_feat_lit_call(const NodeTable *nt, int node, const char *n
   if (!cn || !sp_streq(cn, name) || ac != 1) return NULL;
   if (param ? (rc < 0 || nt_kind(nt, rc) != NK_LocalVariableReadNode || !nt_str(nt, rc, "name") || !sp_streq(nt_str(nt, rc, "name"), param))
             : (rc >= 0 && nt_kind(nt, rc) != NK_SelfNode)) return NULL;
-  return lr_feat_lit_name(nt, av[0]);
+  return sym_or_str_literal(nt, av[0]);
 }
 /* Is node `<param>.instance_variable_get(:@iv) << self` (or `.unshift(self)`)? */
 static int lr_feat_dep_append(const NodeTable *nt, int node, const char *param,
@@ -32293,7 +32272,7 @@ static int lr_feat_const(Compiler *c, int mod, const char *name, LoadPoint p, in
     if (!nt_in_program_tree(nt, par, id)) continue;
     int ac = 0;
     const int *av = nt_call_args(nt, id, &ac);
-    const char *s = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
+    const char *s = ac >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
     if (s && !sp_streq(s, name)) continue;
     int d = par[id];
     while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
@@ -32308,7 +32287,7 @@ static int lr_feat_const(Compiler *c, int mod, const char *name, LoadPoint p, in
     if (!nt_in_program_tree(nt, par, id)) continue;
     int ac = 0;
     const int *av = nt_call_args(nt, id, &ac);
-    const char *s = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
+    const char *s = ac >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
     if (!s || sp_streq(s, name)) return 0;
   }
   const LrDef *d = NULL;
@@ -32671,7 +32650,7 @@ static const char *lr_cmod_def_read(const NodeTable *nt, int d, const char **eva
   const int *av = pr >= 0 && nt_kind(nt, pr) == NK_CallNode ? nt_call_args(nt, pr, &ac) : NULL;
   if (!av || ac != 2 || !nt_name_is(nt, pr, SYM_CONST_DEFINED_P) || nt_ref(nt, pr, "block") >= 0 ||
       (prc >= 0 && nt_kind(nt, prc) != NK_SelfNode) || nt_kind(nt, av[1]) != NK_FalseNode) return NULL;
-  const char *name = lr_feat_lit_name(nt, av[0]);
+  const char *name = sym_or_str_literal(nt, av[0]);
   if (!name || name[0] < 'A' || name[0] > 'Z') return NULL;
   for (const char *q = name + 1; *q; q++)
     if (!((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') || *q == '_')) return NULL;
@@ -32693,7 +32672,7 @@ static const char *lr_cmod_def_read(const NodeTable *nt, int d, const char **eva
       nt_ref(nt, ev[0], "block") >= 0) return NULL;
   int sr = nt_ref(nt, ev[0], "receiver");
   av = nt_call_args(nt, ev[0], &ac);
-  const char *sname = ac == 2 ? lr_feat_lit_name(nt, av[0]) : NULL;
+  const char *sname = ac == 2 ? sym_or_str_literal(nt, av[0]) : NULL;
   if ((sr >= 0 && nt_kind(nt, sr) != NK_SelfNode) || ac != 2 || !sname || !sp_streq(sname, name)) return NULL;
   int mn = av[1], mr = nt_kind(nt, mn) == NK_CallNode ? nt_ref(nt, mn, "receiver") : -1;
   NodeKind mrk = mr >= 0 ? nt_kind(nt, mr) : NK_NONE;
@@ -33282,7 +33261,7 @@ static int lr_cmod_const_set_uncalled(Compiler *c, const int *par, int cl, LoadP
       if (outer < 0 || lr_feat_node_after(c, par, outer, p)) continue;
       int ac = 0;
       const int *av = nt_call_args(nt, call, &ac);
-      const char *s = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
+      const char *s = ac >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
       if (!s || sp_streq(s, fn)) return 0;
     }
   static const char *const meths[] = {
@@ -33295,7 +33274,7 @@ static int lr_cmod_const_set_uncalled(Compiler *c, const int *par, int cl, LoadP
       if (lr_feat_node_after(c, par, outer >= 0 ? outer : call, p)) continue;
       int ac = 0;
       const int *av = nt_call_args(nt, call, &ac);
-      const char *s = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
+      const char *s = ac >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
       if (!s || sp_streq(s, fn)) return 0;
     }
   for (int call = an_calls_named_first(c, "alias_method"); call >= 0; call = an_calls_named_next(call)) {
@@ -33304,7 +33283,7 @@ static int lr_cmod_const_set_uncalled(Compiler *c, const int *par, int cl, LoadP
     if (lr_feat_node_after(c, par, outer >= 0 ? outer : call, p)) continue;
     int ac = 0;
     const int *av = nt_call_args(nt, call, &ac);
-    const char *s = ac >= 2 ? lr_feat_lit_name(nt, av[1]) : NULL;
+    const char *s = ac >= 2 ? sym_or_str_literal(nt, av[1]) : NULL;
     if (!s || sp_streq(s, fn)) return 0;
   }
   int na = 0;
@@ -33313,7 +33292,7 @@ static int lr_cmod_const_set_uncalled(Compiler *c, const int *par, int cl, LoadP
     if (!nt_in_program_tree(nt, par, al[i])) continue;
     int outer = lr_feat_outer_callable(nt, par, al[i]);
     if (lr_feat_node_after(c, par, outer >= 0 ? outer : al[i], p)) continue;
-    const char *s = lr_feat_lit_name(nt, nt_ref(nt, al[i], "old_name"));
+    const char *s = sym_or_str_literal(nt, nt_ref(nt, al[i], "old_name"));
     if (!s || sp_streq(s, fn)) return 0;
   }
   int nb = 0;
@@ -33373,7 +33352,7 @@ static int lr_feat_mod_const_may_change(Compiler *c, int mod, const int *deps, i
       if (outer < 0 || lr_feat_node_after(c, par, outer, p)) continue;
       int ac = 0;
       const int *av = nt_call_args(nt, cl, &ac);
-      const char *s = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
+      const char *s = ac >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
       if (s && !sp_streq(s, "include") && !sp_streq(s, "prepend") &&
           !sp_streq(s, "const_set") && !sp_streq(s, "remove_const"))
         continue;
@@ -35592,7 +35571,7 @@ static int lr_feat_hook_acts_walk(Compiler *c, int node, const ANameHash *mixed)
       for (int id = an_calls_named_first(c, "const_set"); id >= 0; id = an_calls_named_next(id)) {
         int ac = 0, d = par[id];
         const int *av = nt_call_args(nt, id, &ac);
-        const char *s = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
+        const char *s = ac >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
         if (s && !sp_streq(s, k)) continue;
         while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
         if (d < 0 || lr_feat_fn_called(c, nt_str(nt, d, "name"), 0, mixed)) return 1;

@@ -48,6 +48,9 @@ int sp_int_cmp(const void *a, const void *b);
 int sp_str_ptr_cmp(const void *a, const void *b);
 /* 1 if string s equals any entry of NULL-terminated list set (types.c). */
 int str_in(const char *s, const char *const *set);
+int int_in(const int *v, int n, int x);
+const char *path_leaf(const char *path);   /* the last segment of a constant's path (`Net::Protocol` is `Protocol`) */
+int uf_root(int *up, int k);               /* k's root in the union-find forest up, whose path is shortened */
 
 /* ---- The boxed-receiver face table ----
 

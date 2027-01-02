@@ -2821,14 +2821,6 @@ static int push_widens_arrays(const NodeTable *nt, int call, TyKind t) {
 
 static int flows_container(Compiler *c, int node, int counts);
 
-/* The tail value of a statements list, which is what a body evaluates to. */
-static int stmts_tail(const NodeTable *nt, int stmts) {
-  if (stmts < 0) return -1;
-  int n = 0;
-  const int *b = nt_arr(nt, stmts, "body", &n);
-  return (b && n > 0) ? b[n - 1] : -1;
-}
-
 /* Resolve a call to the user scope it lands in, or -1. */
 static int call_target_scope(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -3130,7 +3122,7 @@ int infer_container_flow(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (sc->ret_poly_ctr) continue;
-    if (flows_container(c, stmts_tail(nt, sc->body), 1)) { sc->ret_poly_ctr = 1; comp_touch_scope(s); changed = 1; }
+    if (flows_container(c, nt_stmts_last(nt, sc->body), 1)) { sc->ret_poly_ctr = 1; comp_touch_scope(s); changed = 1; }
   }
   return changed;
 }
@@ -4083,7 +4075,6 @@ static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const Alia
    another type cannot hold it (the walk's sets are wider than the types).
    The groups are made again every round, from the types of that round. */
 static TyKind ctr_join_kind(TyKind a, TyKind b) { return a == b ? a : TY_POLY; }
-static int ctr_uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
 /* Can a local of kind lt hold a container of kind st? Not a table and
    one of its rows: an Array of rows is never one of its own rows. */
 static int ctr_kind_fits(TyKind lt, TyKind st) {
@@ -4158,17 +4149,17 @@ static int join_container_alias_groups(Compiler *c) {
       if (lv->nctr_sites < 2 || !CTR_JOINS_LV(lv)) continue;
       int f0 = CTR_FIRST(lv);
       if (f0 < 0) continue;
-      int r0 = ctr_uf_find(par, f0);
+      int r0 = uf_root(par, f0);
       for (int j = 0; j < lv->nctr_sites; j++) {
         if (!CTR_SITE_OK(lv, lv->ctr_sites[j])) continue;
-        int r = ctr_uf_find(par, lv->ctr_sites[j]); if (r != r0) par[r] = r0;
+        int r = uf_root(par, lv->ctr_sites[j]); if (r != r0) par[r] = r0;
       }
     }
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
       if (!lv->nctr_sites || !CTR_JOINS_LV(lv) || CTR_FIRST(lv) < 0) continue;
-      int g = ctr_uf_find(par, CTR_FIRST(lv));
+      int g = uf_root(par, CTR_FIRST(lv));
       if (fam[g] == 3) continue;
       TyKind t = lv->type;
       int f = ty_is_array(t) ? 1 : 2;
@@ -4218,7 +4209,7 @@ static int join_container_alias_groups(Compiler *c) {
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
       if (!lv->nctr_sites || !CTR_JOINS_LV(lv) || CTR_FIRST(lv) < 0) continue;
-      int g = ctr_uf_find(par, CTR_FIRST(lv));
+      int g = uf_root(par, CTR_FIRST(lv));
       if (wantg[g] != TY_UNKNOWN && wantg[g] != lv->type) fam[g] |= 4;
       if (wantg[g] == lv->type && ty_degraded(lv->type) && gwn[g] != -2) {
         int wn = lv->why.reason ? -2 : lv->why.node;
@@ -4231,7 +4222,7 @@ static int join_container_alias_groups(Compiler *c) {
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
       if (!lv->nctr_sites || !CTR_JOINS_LV(lv) || CTR_FIRST(lv) < 0) continue;
-      TyKind want = wantg[ctr_uf_find(par, CTR_FIRST(lv))];
+      TyKind want = wantg[uf_root(par, CTR_FIRST(lv))];
       if (want == TY_UNKNOWN) continue;
       if (want != lv->type) lv_set_type(lv, want);
       if (want != lv->ctr_join) { lv->ctr_join = want; changed = 1; }
@@ -4239,7 +4230,7 @@ static int join_container_alias_groups(Compiler *c) {
   /* and every site allocates its group's kind (none: its own) */
   for (int x = 0; x < n; x++) {
     if (excl[x]) continue;
-    int g = ctr_uf_find(par, x);
+    int g = uf_root(par, x);
     TyKind want = wantg[g];
     int node = c->ctr_site_node[x];
     if (!(fam[g] & 4) && c->ctr_site_kind[x] == TY_UNKNOWN) continue;
@@ -4330,11 +4321,6 @@ static struct {
   int *sc_root, *sc_comp_off, *sc_comp_list;
   int sc_cap, w_idx_cap, mw_idx_cap;
 } g_alias_idx;
-
-static int alias_sc_uf_find(int *p, int x) {
-  while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; }
-  return x;
-}
 
 static void alias_idx_ensure(Compiler *c) {
   static const NodeKind alias_writes[] = {
@@ -4464,14 +4450,14 @@ static void alias_idx_ensure(Compiler *c) {
   for (int s = 0; s < ns; s++) g_alias_idx.sc_root[s] = s;
   for (int s = 0; s < ns; s++) {
     if (c->scopes[s].env_host > 0 && c->scopes[s].env_host - 1 < ns) {
-      int a = alias_sc_uf_find(g_alias_idx.sc_root, s);
-      int b = alias_sc_uf_find(g_alias_idx.sc_root, c->scopes[s].env_host - 1);
+      int a = uf_root(g_alias_idx.sc_root, s);
+      int b = uf_root(g_alias_idx.sc_root, c->scopes[s].env_host - 1);
       if (a != b) g_alias_idx.sc_root[b] = a;
     }
   }
   memset(g_alias_idx.sc_comp_off, 0, sizeof(int) * (size_t)(ns + 1));
   for (int s = 0; s < ns; s++) {
-    int rt = alias_sc_uf_find(g_alias_idx.sc_root, s);
+    int rt = uf_root(g_alias_idx.sc_root, s);
     g_alias_idx.sc_root[s] = rt;
     g_alias_idx.sc_comp_off[rt + 1]++;
   }
@@ -5147,7 +5133,7 @@ static int returns_are_ivars(const NodeTable *nt, int node, const char **names, 
 int getter_exit_ivars(Compiler *c, int mi, const char **names, int max) {
   const NodeTable *nt = c->nt;
   int body = c->scopes[mi].body;
-  const char *tail = exit_ivar_name(nt, stmts_tail(nt, body));
+  const char *tail = exit_ivar_name(nt, nt_stmts_last(nt, body));
   if (!tail || max < 1) return 0;
   int n = 0;
   names[n++] = tail;
@@ -11956,7 +11942,7 @@ static const Compiler *g_iwt_st_c;
 static unsigned long g_iwt_st_edits;
 static unsigned long g_iwt_rejoin_gen;
 
-static uint64_t iwt_mix(uint64_t h, uint64_t v) {
+static uint64_t memo_mix(uint64_t h, uint64_t v) {
   h = (h ^ v) * UINT64_C(1099511628211);
   return h ^ (h >> 33);
 }
@@ -11964,50 +11950,50 @@ static uint64_t iwt_mix(uint64_t h, uint64_t v) {
 static uint64_t iwt_skip_key(Compiler *c, int has_any_tramp) {
   const NodeTable *nt = c->nt;
   uint64_t h = UINT64_C(1469598103934665603);
-  h = iwt_mix(h, (uint64_t)(uintptr_t)nt);
-  h = iwt_mix(h, (uint64_t)nt->count);
-  h = iwt_mix(h, (uint64_t)nt->version);
-  h = iwt_mix(h, (uint64_t)an_nt_net_edits(nt));
-  h = iwt_mix(h, (uint64_t)c->node_cap);
-  h = iwt_mix(h, (uint64_t)c->nscopes);
-  h = iwt_mix(h, (uint64_t)c->nclasses);
-  h = iwt_mix(h, (uint64_t)c->scope_edit_gen);
-  h = iwt_mix(h, (uint64_t)c->nscope_rewrites);
-  h = iwt_mix(h, (uint64_t)comp_locals_gen());
-  h = iwt_mix(h, (uint64_t)comp_scope_index_gen());
-  h = iwt_mix(h, (uint64_t)comp_class_shape_gen());
-  h = iwt_mix(h, (uint64_t)c->mixin_gen);
-  h = iwt_mix(h, (uint64_t)comp_table_gen);
-  h = iwt_mix(h, (uint64_t)comp_vis_gen);
-  h = iwt_mix(h, (uint64_t)comp_instantiated_gen);
-  h = iwt_mix(h, (uint64_t)g_infer_optimistic);
-  h = iwt_mix(h, (uint64_t)c->an.ret_no_new_poly);
-  h = iwt_mix(h, (uint64_t)c->an.infer_ignore_brk);
-  h = iwt_mix(h, (uint64_t)c->an.final_bind_pass);
-  h = iwt_mix(h, (uint64_t)c->an.seed_box_settled);
-  h = iwt_mix(h, (uint64_t)g_enum_late);
-  h = iwt_mix(h, (uint64_t)(an_ie_class_id + 1));
-  h = iwt_mix(h, (uint64_t)c->ie_map.rb_ver);
-  h = iwt_mix(h, (uint64_t)g_scopes_settled);
-  h = iwt_mix(h, (uint64_t)c->range_unheld);
-  h = iwt_mix(h, (uint64_t)g_wrap_mode);
-  h = iwt_mix(h, (uint64_t)g_no_bigint);
-  h = iwt_mix(h, (uint64_t)g_promote_mode);
-  h = iwt_mix(h, (uint64_t)has_any_tramp);
-  h = iwt_mix(h, (uint64_t)g_iwt_rejoin_gen);
+  h = memo_mix(h, (uint64_t)(uintptr_t)nt);
+  h = memo_mix(h, (uint64_t)nt->count);
+  h = memo_mix(h, (uint64_t)nt->version);
+  h = memo_mix(h, (uint64_t)an_nt_net_edits(nt));
+  h = memo_mix(h, (uint64_t)c->node_cap);
+  h = memo_mix(h, (uint64_t)c->nscopes);
+  h = memo_mix(h, (uint64_t)c->nclasses);
+  h = memo_mix(h, (uint64_t)c->scope_edit_gen);
+  h = memo_mix(h, (uint64_t)c->nscope_rewrites);
+  h = memo_mix(h, (uint64_t)comp_locals_gen());
+  h = memo_mix(h, (uint64_t)comp_scope_index_gen());
+  h = memo_mix(h, (uint64_t)comp_class_shape_gen());
+  h = memo_mix(h, (uint64_t)c->mixin_gen);
+  h = memo_mix(h, (uint64_t)comp_table_gen);
+  h = memo_mix(h, (uint64_t)comp_vis_gen);
+  h = memo_mix(h, (uint64_t)comp_instantiated_gen);
+  h = memo_mix(h, (uint64_t)g_infer_optimistic);
+  h = memo_mix(h, (uint64_t)c->an.ret_no_new_poly);
+  h = memo_mix(h, (uint64_t)c->an.infer_ignore_brk);
+  h = memo_mix(h, (uint64_t)c->an.final_bind_pass);
+  h = memo_mix(h, (uint64_t)c->an.seed_box_settled);
+  h = memo_mix(h, (uint64_t)g_enum_late);
+  h = memo_mix(h, (uint64_t)(an_ie_class_id + 1));
+  h = memo_mix(h, (uint64_t)c->ie_map.rb_ver);
+  h = memo_mix(h, (uint64_t)g_scopes_settled);
+  h = memo_mix(h, (uint64_t)c->range_unheld);
+  h = memo_mix(h, (uint64_t)g_wrap_mode);
+  h = memo_mix(h, (uint64_t)g_no_bigint);
+  h = memo_mix(h, (uint64_t)g_promote_mode);
+  h = memo_mix(h, (uint64_t)has_any_tramp);
+  h = memo_mix(h, (uint64_t)g_iwt_rejoin_gen);
   return h;
 }
 
 static uint64_t iwt_scope_locals_sig(const Scope *sc) {
   uint64_t h = UINT64_C(1469598103934665603);
-  h = iwt_mix(h, (uint64_t)sc->nlocals);
-  h = iwt_mix(h, (uint64_t)(sc->class_id + 1));
+  h = memo_mix(h, (uint64_t)sc->nlocals);
+  h = memo_mix(h, (uint64_t)(sc->class_id + 1));
   uint64_t sf = ((uint64_t)(!!sc->is_cmethod)) | ((uint64_t)(!!sc->has_env_child) << 1) |
                 ((uint64_t)(sc->env_host > 0) << 2) | ((uint64_t)(!!sc->ret_rbs_seeded) << 3) |
                 ((uint64_t)(!!sc->yields) << 4) | ((uint64_t)(sc->blk_param != NULL) << 5) |
                 ((uint64_t)(!!sc->ret_range) << 6) | ((uint64_t)(!!sc->ret_poly_ctr) << 7) |
                 ((uint64_t)(!!sc->is_lowered_yield) << 8) | ((uint64_t)(!!sc->is_proc_form) << 9);
-  h = iwt_mix(h, sf | ((uint64_t)(uint32_t)sc->ret << 32));
+  h = memo_mix(h, sf | ((uint64_t)(uint32_t)sc->ret << 32));
   for (int i = 0; i < sc->nlocals; i++) {
     const LocalVar *lv = &sc->locals[i];
     uint64_t f = ((uint64_t)(!!lv->is_param)) | ((uint64_t)(!!lv->is_block_param) << 1) |
@@ -12017,10 +12003,10 @@ static uint64_t iwt_scope_locals_sig(const Scope *sc) {
                  ((uint64_t)(!!lv->nullable_int) << 8) | ((uint64_t)(!!lv->nil_only) << 9) |
                  ((uint64_t)(!!lv->nil_default_boxed) << 10) | ((uint64_t)(lv->why.reason != NULL) << 11) |
                  ((uint64_t)(!!lv->poly_ctr) << 12);
-    h = iwt_mix(h, ((uint64_t)(uint32_t)lv->type) | ((uint64_t)(uint32_t)lv->proc_ret << 32));
-    h = iwt_mix(h, ((uint64_t)(uint32_t)lv->body_write) | ((uint64_t)(uint32_t)lv->oa_pin << 32));
-    h = iwt_mix(h, ((uint64_t)(uint32_t)lv->rbs_type) | ((uint64_t)(uint32_t)(lv->owner + 1) << 32));
-    h = iwt_mix(h, f);
+    h = memo_mix(h, ((uint64_t)(uint32_t)lv->type) | ((uint64_t)(uint32_t)lv->proc_ret << 32));
+    h = memo_mix(h, ((uint64_t)(uint32_t)lv->body_write) | ((uint64_t)(uint32_t)lv->oa_pin << 32));
+    h = memo_mix(h, ((uint64_t)(uint32_t)lv->rbs_type) | ((uint64_t)(uint32_t)(lv->owner + 1) << 32));
+    h = memo_mix(h, f);
   }
   return h;
 }
@@ -13209,7 +13195,7 @@ int infer_write_types(Compiler *c) {
     uint64_t f = ((uint64_t)(!!sc->has_env_child)) | ((uint64_t)(sc->env_host > 0) << 1) |
                  ((uint64_t)(!!sc->yields) << 2) | ((uint64_t)(sc->blk_param != NULL) << 3) |
                  ((uint64_t)(!!sc->is_lowered_yield) << 4) | ((uint64_t)(!!sc->is_proc_form) << 5);
-    if (f) sc_flags_sig = iwt_mix(sc_flags_sig, f | ((uint64_t)(uint32_t)s << 8));
+    if (f) sc_flags_sig = memo_mix(sc_flags_sig, f | ((uint64_t)(uint32_t)s << 8));
   }
   int has_any_tramp = 0;
   iwt_ensure_caches(c, iwt_nl, sc_flags_sig, &has_any_tramp);
@@ -22525,14 +22511,10 @@ static int array_preserves_recv_kind(Compiler *c, const char *nm, const int *av,
   return array_answers_receiver_name(nm) || sp_streq(nm, "clear") || sp_streq(nm, "uniq!") ||
          sp_streq(nm, "compact!") || sp_streq(nm, "flatten!");
 }
-/* Is class k this class cls or one it shares a slot with? */
-static int class_related(Compiler *c, int k, int cls) {
-  return k == cls || is_descendant(c, k, cls) || is_descendant(c, cls, k);
-}
 /* The constructions of classes (`new` and `[]` calls) by receiver,
    resolved once a round: a constant naming a class, or self in one, under
    the topmost class above it (a class reads only the ones on classes it
-   shares a slot with, class_related); a receiver new_recv_classes names
+   shares a slot with, classes_share_slots); a receiver new_recv_classes names
    classes for, or a class value no analysis names (whose class-value facts
    a class then asks, cls_fact_excludes_class_value), on the loose list
    every class reads; an object's own `new`, an index read on a value, and a
@@ -22600,10 +22582,10 @@ static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
   for (int pass = 0; pass < 2; pass++)
     for (int x = pass ? sma_index.loose : (rt >= 0 ? sma_index.head[rt] : -1); x >= 0; x = sma_index.e[x].next) {
       const SmaCall *e = &sma_index.e[x];
-      if (e->rc >= 0 && !class_related(c, e->rc, cls)) continue;
+      if (e->rc >= 0 && !classes_share_slots(c, e->rc, cls)) continue;
       if (e->nk > 0) {
         int rel = 0;
-        for (int i = 0; i < e->nk && !rel; i++) rel = class_related(c, e->ks[i], cls);
+        for (int i = 0; i < e->nk && !rel; i++) rel = classes_share_slots(c, e->ks[i], cls);
         if (!rel) continue;
       }
       /* (a class value no analysis names: one whose facts rule out every
@@ -22611,7 +22593,7 @@ static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
       else if (e->recv >= 0) {
         int may = 0;
         for (int k = 0; k < c->nclasses && !may; k++)
-          may = class_related(c, k, cls) && !cls_fact_excludes_class_value(c, e->recv, k);
+          may = classes_share_slots(c, k, cls) && !cls_fact_excludes_class_value(c, e->recv, k);
         if (!may) continue;
       }
       int an = 0, kh = -1;
@@ -42435,25 +42417,21 @@ int isa_guard_class(Compiler *c, int id, int *ret) {
    answered no change is kept, so the state it saw is the state it left.
    SPINEL_SKIP_CHECK=1 derives a skipped scope anyway and aborts if that moves
    anything; SPINEL_IRT_SKIP=0 skips nothing. */
-static uint64_t irt_mix(uint64_t h, uint64_t v) {
-  h = (h ^ v) * UINT64_C(1099511628211);
-  return h ^ (h >> 33);
-}
 static uint64_t irt_skip_key(Compiler *c) {
   const NodeTable *nt = c->nt;
   uint64_t h = UINT64_C(14695981039346656037);
-  h = irt_mix(h, (uint64_t)(uintptr_t)nt);
-  h = irt_mix(h, (uint64_t)(unsigned)nt->count); h = irt_mix(h, (uint64_t)nt->version); h = irt_mix(h, (uint64_t)an_nt_net_edits(nt));
-  h = irt_mix(h, (uint64_t)(unsigned)c->nscopes); h = irt_mix(h, (uint64_t)(unsigned)c->nclasses);
-  h = irt_mix(h, (uint64_t)c->scope_edit_gen); h = irt_mix(h, (uint64_t)comp_scope_index_gen()); h = irt_mix(h, (uint64_t)comp_table_gen);
-  h = irt_mix(h, (uint64_t)comp_vis_gen); h = irt_mix(h, (uint64_t)comp_instantiated_gen);
-  h = irt_mix(h, (uint64_t)(unsigned)g_infer_optimistic);
-  h = irt_mix(h, (uint64_t)(unsigned)c->an.ret_no_new_poly); h = irt_mix(h, (uint64_t)(unsigned)c->an.infer_ignore_brk);
-  h = irt_mix(h, (uint64_t)(unsigned)c->an.final_bind_pass); h = irt_mix(h, (uint64_t)(unsigned)c->an.yield_ret_boxed);
+  h = memo_mix(h, (uint64_t)(uintptr_t)nt);
+  h = memo_mix(h, (uint64_t)(unsigned)nt->count); h = memo_mix(h, (uint64_t)nt->version); h = memo_mix(h, (uint64_t)an_nt_net_edits(nt));
+  h = memo_mix(h, (uint64_t)(unsigned)c->nscopes); h = memo_mix(h, (uint64_t)(unsigned)c->nclasses);
+  h = memo_mix(h, (uint64_t)c->scope_edit_gen); h = memo_mix(h, (uint64_t)comp_scope_index_gen()); h = memo_mix(h, (uint64_t)comp_table_gen);
+  h = memo_mix(h, (uint64_t)comp_vis_gen); h = memo_mix(h, (uint64_t)comp_instantiated_gen);
+  h = memo_mix(h, (uint64_t)(unsigned)g_infer_optimistic);
+  h = memo_mix(h, (uint64_t)(unsigned)c->an.ret_no_new_poly); h = memo_mix(h, (uint64_t)(unsigned)c->an.infer_ignore_brk);
+  h = memo_mix(h, (uint64_t)(unsigned)c->an.final_bind_pass); h = memo_mix(h, (uint64_t)(unsigned)c->an.yield_ret_boxed);
   /* (the modes ret_seed_holds and the inferences read) */
-  h = irt_mix(h, (uint64_t)(unsigned)c->an.seed_box_settled); h = irt_mix(h, (uint64_t)(unsigned)g_infer_write_round);
-  h = irt_mix(h, (uint64_t)(unsigned)g_enum_late); h = irt_mix(h, (uint64_t)(unsigned)(an_ie_class_id + 1));
-  h = irt_mix(h, (uint64_t)(unsigned)g_scopes_settled); h = irt_mix(h, (uint64_t)(unsigned)c->range_unheld);
+  h = memo_mix(h, (uint64_t)(unsigned)c->an.seed_box_settled); h = memo_mix(h, (uint64_t)(unsigned)g_infer_write_round);
+  h = memo_mix(h, (uint64_t)(unsigned)g_enum_late); h = memo_mix(h, (uint64_t)(unsigned)(an_ie_class_id + 1));
+  h = memo_mix(h, (uint64_t)(unsigned)g_scopes_settled); h = memo_mix(h, (uint64_t)(unsigned)c->range_unheld);
   return h;
 }
 static uint64_t irt_narrow_sig(Compiler *c, const IrtCtx *x, int s) {
@@ -42461,7 +42439,7 @@ static uint64_t irt_narrow_sig(Compiler *c, const IrtCtx *x, int s) {
   const Scope *sc = &c->scopes[s];
   for (int r = comp_ret_first(c, s); r >= 0; r = comp_ret_next(c, r)) {
     if (irt_is_noblk_ret(x, sc, r)) continue;
-    h = irt_mix(irt_mix(h, (uint64_t)(unsigned)r), (uint64_t)(unsigned)irt_narrow_get(&x->narrow, r));
+    h = memo_mix(memo_mix(h, (uint64_t)(unsigned)r), (uint64_t)(unsigned)irt_narrow_get(&x->narrow, r));
   }
   return h;
 }
@@ -42491,9 +42469,9 @@ static uint64_t irt_scope_sig(const Scope *s) {
   for (; i + sizeof(uint64_t) <= sizeof a; i += sizeof(uint64_t)) {
     uint64_t w;
     memcpy(&w, p + i, sizeof w);
-    h = irt_mix(h, w);
+    h = memo_mix(h, w);
   }
-  for (; i < sizeof a; i++) h = irt_mix(h, (uint64_t)p[i]);
+  for (; i < sizeof a; i++) h = memo_mix(h, (uint64_t)p[i]);
   return h;
 }
 static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, uint64_t key) {

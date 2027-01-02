@@ -2546,7 +2546,6 @@ static void dmu_inline_kwsplats(NodeTable *nt, int node) {
 /* (kept for one run of dmu_unroll_loops: each loop with an own local asks, and a walk per loop grew as the
    loops times the program. The one name a run can add is a copy's folded one, dmu_fold_names) */
 static int dmu_runs_code = -1;
-static int dmu_hook_name(const char *n) { return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added")); }
 /* A define_method or const_set in an unrolled copy whose name is now a
    literal written in pieces (`"on_#{:red}"`, `"#{"Load"}Error"`): the name as
    one Symbol, as a literal name is */
@@ -2567,7 +2566,7 @@ static void dmu_fold_names(Compiler *c, int node) {
           nt_node_set_int(nt, sym, "node_line", nt_int(nt, av[0], "node_line", 0));
           nt_node_set_int(nt, sym, "node_file", nt_int(nt, av[0], "node_file", 0));
           nt_replace_child(nt, args, av[0], sym);
-          if (dmu_hook_name(nm)) dmu_runs_code = 1;
+          if (is_method_added_hook(nm)) dmu_runs_code = 1;
           comp_grow_node_arrays(c);
         }
         free(nm);
@@ -2603,7 +2602,7 @@ static void dmu_fold_names(Compiler *c, int node) {
         nt_node_set_int(nt, sym, "node_line", nt_int(nt, av[i], "node_line", 0));
         nt_node_set_int(nt, sym, "node_file", nt_int(nt, av[i], "node_file", 0));
         nt_replace_child(nt, args, av[i], sym);
-        if (dmu_hook_name(nm)) dmu_runs_code = 1;
+        if (is_method_added_hook(nm)) dmu_runs_code = 1;
         comp_grow_node_arrays(c);
       }
       free(nm);
@@ -3565,7 +3564,7 @@ static int dmu_define_runs_code(const NodeTable *nt) {
   for (int q = 0; q < 3; q++)
     NT_FOREACH_KIND(nt, K[q], id) {
       const char *n = nt_str(nt, id, KEY[q]);
-      if (dmu_hook_name(n) || (!q && n && sp_streq(n, "define_method"))) return dmu_runs_code = 1;
+      if (is_method_added_hook(n) || (!q && n && sp_streq(n, "define_method"))) return dmu_runs_code = 1;
     }
   return dmu_runs_code = 0;
 }
@@ -6083,10 +6082,6 @@ static int sce_names_string_class(const NodeTable *nt, int cp) {
   g_sce_idx.stamp++;
   return n && sce_const_may_be_string(nt, n);
 }
-static int sce_name_in(const char *n, const char *const *list) {
-  for (int j = 0; n && list[j]; j++) if (sp_streq(n, list[j])) return 1;
-  return 0;
-}
 /* The name of cp where it is a top-level constant as written (`Module`, `::Class`), else NULL */
 static const char *sce_meta_name(const NodeTable *nt, int cp) {
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NilNode;
@@ -6212,7 +6207,7 @@ static int sce_self_may_be_string(const NodeTable *nt, int i, const int *par) {
       int rcv = nt_ref(nt, d, "receiver");
       if (rcv >= 0 && nt_kind(nt, rcv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rcv, "name"), "Module")) return 1;
     }
-    if (k == NK_CallNode && sce_name_in(nt_str(nt, d, "name"), sce_eval_family)) {
+    if (k == NK_CallNode && str_in(nt_str(nt, d, "name"), sce_eval_family)) {
       int rcv = nt_ref(nt, d, "receiver");
       if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) return !sce_names_own_class(nt, rcv, par);
     }
@@ -6331,7 +6326,7 @@ static int sce_string_untouched(const NodeTable *nt, const int *par) {
     }
     else if (k == NK_DefNode) {
       /* (a String asks these of each ancestor) */
-      if (nt_ref(nt, i, "receiver") < 0 && sce_name_in(nt_str(nt, i, "name"), answers) && sce_self_may_be_string(nt, i, par))
+      if (nt_ref(nt, i, "receiver") < 0 && str_in(nt_str(nt, i, "name"), answers) && sce_self_may_be_string(nt, i, par))
         return 0;
     }
     else if (k == NK_UndefNode) {
@@ -6370,20 +6365,20 @@ static int sce_string_untouched(const NodeTable *nt, const int *par) {
         NodeKind ak = nt_kind(nt, av[sent]);
         if ((ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) || sce_names_string_class(nt, av[sent])) return 0;
       }
-      if (sce_name_in(cn, getters) && an > sent) {
+      if (str_in(cn, getters) && an > sent) {
         NodeKind ak = nt_kind(nt, av[sent]);
         const char *of = ak == NK_SymbolNode ? nt_str(nt, av[sent], "value")
                          : ak == NK_StringNode ? nt_str(nt, av[sent], "content") : NULL;
-        if (of && (sce_name_in(of, unknown) || sce_name_in(of, more))) return 0;
+        if (of && (str_in(of, unknown) || str_in(of, more))) return 0;
       }
       /* (an eval of a String or a passed block on a receiver that may hold String; a literal block is read where
          it stands) */
-      if (sce_name_in(cn, sce_eval_family) && !self_rcv && !sce_names_own_class(nt, rcv, par) &&
+      if (str_in(cn, sce_eval_family) && !self_rcv && !sce_names_own_class(nt, rcv, par) &&
           !sce_own_instance(nt, rcv, par)) {
         int blk = nt_ref(nt, i, "block");
         if (on_string || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
       }
-      if (!sce_name_in(cn, unknown) && !sce_name_in(cn, more)) continue;
+      if (!str_in(cn, unknown) && !str_in(cn, more)) continue;
       if (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend")) {
         /* a module named by a constant is read where it is written (sce_mixed_into_string); any other is not */
         int named = 1;
@@ -6411,7 +6406,7 @@ static int sce_string_untouched(const NodeTable *nt, const int *par) {
       if (self_rcv) {
         if (sce_self_may_be_string(nt, i, par)) return 0;
       }
-      else if (on_string || (sce_name_in(cn, unknown) && !sce_names_own_class(nt, rcv, par))) return 0;
+      else if (on_string || (str_in(cn, unknown) && !sce_names_own_class(nt, rcv, par))) return 0;
     }
   }
   return 1;

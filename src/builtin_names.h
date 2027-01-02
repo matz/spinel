@@ -1212,6 +1212,7 @@ static inline int is_enum_item_helper(const char *n) { return n && sp_streq(n, "
 int is_load_effect_call(const char *n);    /* a method body's call that defines, writes, loads or runs code the load record cannot follow */
 static inline int is_using_name(const char *n) { return n && sp_streq(n, "using"); }          /* using */
 static inline int is_remove_const_name(const char *n) { return n && sp_streq(n, "remove_const"); }   /* remove_const */
+static inline int is_method_added_hook(const char *n) { return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added")); }   /* run for each def */
 int is_const_visibility_name(const char *n);   /* private_constant public_constant deprecate_constant */
 static inline int is_cvar_write_name(const char *n) { return n && (sp_streq(n, "class_variable_set") || sp_streq(n, "remove_class_variable")); }     /* class_variable_set remove_class_variable */
 static inline int is_cvar_set_name(const char *n) { return n && sp_streq(n, "class_variable_set"); }       /* class_variable_set */

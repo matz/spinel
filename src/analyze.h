@@ -2935,6 +2935,7 @@ const char *root_receiver_class(TyKind t);
 int anh_has(const ANameHash *st, const char *nm);
 int anh_find(const ANameHash *st, const char *nm);   /* insertion index, or -1 */
 void anh_add(ANameHash *st, const char *nm);
+void anh_put(ANameHash *st, const char *nm);   /* anh_add, once: a NULL or known name is left */
 void anh_free(ANameHash *st);
 void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
 void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */

@@ -3533,7 +3533,6 @@ void positional_arity(Compiler *c, Scope *m, int *required, int *total);
    inside a module is recorded on the module alone. */
 int class_mixes_in(Compiler *c, int cid, int mod, int depth);
 int class_mixin_set(Compiler *c, int cid, int **out, int *cap);
-int mixin_set_has(const int *v, int n, int x);
 int class_isa_user(Compiler *c, int k, int cid);
 int seeded_array_kind_mismatch(TyKind slot, TyKind vt);
 const char *conv_wrong_cls_name(TyKind t);

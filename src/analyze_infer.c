@@ -18137,12 +18137,6 @@ static int lr_sole_prior_write(Compiler *c, int id, Scope *s, const char *nm) {
   }
   return -1;
 }
-static int stmts_last_node(const NodeTable *nt, int st) {
-  if (st < 0) return -1;
-  int n = 0;
-  const int *b = nt_arr(nt, st, "body", &n);
-  return (b && n > 0) ? b[n - 1] : -1;
-}
 
 static inline int has_ctr_site_override(const Compiler *c, int id) {
   return id < c->ctr_site_cap && c->ctr_site_kind_of &&
@@ -18777,7 +18771,7 @@ static TyKind infer_begin_node(Compiler *c, const NodeTable *nt, int id) {
   int vsrc = else_st >= 0 ? else_st : body;
   TyKind r = vsrc >= 0 ? infer_type(c, vsrc) : TY_NIL;
   if (else_c >= 0 && else_st < 0) r = TY_NIL;   /* an empty else is the value: nil */
-  int last = stmts_last_node(nt, vsrc);
+  int last = nt_stmts_last(nt, vsrc);
   /* a value source whose last statement is a `return` leaves the method:
      the begin has no value of its own (not a method's own body). */
   if (last >= 0 && !begin_is_def_body(c, id) && nt_kind(nt, last) == NK_ReturnNode)
@@ -18806,7 +18800,7 @@ static TyKind infer_begin_node(Compiler *c, const NodeTable *nt, int id) {
     TyKind at = st >= 0 ? infer_type(c, st) : TY_NIL;
     /* the same on the handler side: an empty container arm carries a value */
     if (at == TY_UNKNOWN) {
-      int hlast = stmts_last_node(nt, st);
+      int hlast = nt_stmts_last(nt, st);
       if (hlast >= 0 && an_empty_container_kind(c, hlast)) at = TY_POLY;
     }
     if (ty_is_unknown_or_void(at)) continue;  /* this arm diverges too */
@@ -18941,7 +18935,7 @@ TyKind infer_uncached(Compiler *c, int id) {
   }
   case NK_ParenthesesNode:      return an_paren_ty(c, id);
   case NK_StatementsNode: {
-    int last = stmts_last_node(nt, id);
+    int last = nt_stmts_last(nt, id);
     return last >= 0 ? infer_type(c, last) : TY_NIL;
   }
   case NK_CaseNode:             return infer_case_node(c, nt, id, 0);

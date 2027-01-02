@@ -1447,7 +1447,7 @@ int num_arg_cannot_coerce(Compiler *c, int id, int arg);
 int visible_cls_id(Compiler *c, int k);
 int iof_skip_has(const char *skip, int k);
 int visible_as_target(Compiler *c, int k, int target);
-/* class_mixes_in, class_mixin_set, and mixin_set_has are declared in compiler.h. */
+/* class_mixes_in and class_mixin_set are declared in compiler.h. */
 /* The call id of name on recv, typed as object class rt, dispatched on the class recv has at run time: 1 where only a
    subclass answers the name (cplan_subclass_dispatch); 0, with nothing written, where none does or it is dispatched so
    already */

@@ -2133,6 +2133,8 @@ static TyKind pm_object_deconstruct_array(Compiler *c, int pat, TyKind scrut) {
   if (!ty_is_object(scrut)) return TY_UNKNOWN;
   int cid = ty_object_class(scrut);
   if (cid < 0 || cid >= c->nclasses) return TY_UNKNOWN;
+  /* (one that may hide the method is matched boxed, pm_subject_may_hide) */
+  if (cplan_pattern_may_hide(c, cid, "deconstruct")) return TY_POLY_ARRAY;
   int mi = cplan_implied_target(c, pat, NTI_MATCHED, cid, "deconstruct", 0, NULL);
   if (mi < 0)   /* (an Array subclass's instance is the Array: its elements come boxed) */
     return cplan_conv_mm_helper(c, cid, "deconstruct").mi >= 0 || comp_ary_is_array_proper(c, cid) ? TY_POLY_ARRAY : TY_UNKNOWN;

@@ -1510,6 +1510,10 @@ int class_body_starts_to(Compiler *c, int cls, int stmt);
    or any earlier statement can run program code; or one of a module the
    class, or a superclass, takes in there. */
 int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
+/* The k-th entry (a def, a visibility word, an undef, ...) of class cls's own instance-side history of name, in the
+   record's order, or NULL past the last one; *made, where there is one: does it run for certain, once and ahead of
+   every object of the class, as what the body that makes the class does? */
+const LrDef *elab_own_entry(Compiler *c, int cls, const char *name, int k, int *made);
 int elab_capture_undef(Compiler *c, const ElabVersion *ev);
 /* Did the record read a send of a spelled name, or an alias of a class method, on class cls as the call it makes? */
 int elab_class_followed(Compiler *c, int cls);

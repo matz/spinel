@@ -12644,7 +12644,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
                                int anon, const OrderRun *run, int holder, Buf *b);
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b) {
   Buf wb; memset(&wb, 0, sizeof wb);
-  int n = emit_vis_cell_write(c, id, &wb), r = emit_vis_word_absent_x(c, id, n ? wb.p : "", decl, -1, b);
+  /* (a pattern's cells are written operand by operand, emit_vis_word_absent_for) */
+  int n = emit_vis_cell_writes(c, id, -2, &wb), r = emit_vis_word_absent_x(c, id, n ? wb.p : "", decl, -1, b);
   free(wb.p);
   return r;
 }
@@ -12660,6 +12661,11 @@ static const char *body_self_cls(Compiler *c, int id, char *buf, size_t cap) {
     return buf;
   }
   return "_sp_cls";
+}
+/* See codegen_internal.h. */
+void emit_word_self_key(Compiler *c, int id, Buf *b) {
+  char scb[48];
+  emit_class_value_key(c, -1, body_self_cls(c, id, scb, sizeof scb), b);
 }
 static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int mod, int arr, int ta,
                                     const char *cw, const char *cs, const char *ct, int van, const int *vav,
@@ -12677,7 +12683,12 @@ static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int m
                  " { %s%ssp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); } }",
                  te, ta, vi, te, te, cw, ct, te);
     }
-    if (!mn) continue;
+    if (!mn) {
+      Buf dw = {0};
+      if (emit_vis_cell_writes(c, id, vi, &dw)) buf_printf(&seq, "%s%s", seq.len ? ", " : "", dw.p);
+      free(dw.p);
+      continue;
+    }
     CplanPresArm pa;
     cplan_word_elem_presence(c, id, vi, vcid, mn, g_cg.self.class_body_id >= 0 || arr, decl, &pa);
     if (pa.ans == PRA_NO) {
@@ -12846,19 +12857,20 @@ static void emit_word_missing(Compiler *c, const char *mn, int cm, int mod, int 
   buf_puts(b, cm ? ">'\")" : "'\")");
 }
 /* ...the writes of the visibility cells of word id: those of element elem (a name the word changes only where its names ahead
-   are present, written as the word passes it), or elem < 0, the others (see codegen_call_arms.h) */
+   are present, written as the word passes it), or elem < 0, the others (-2: but for a pattern's) (see codegen_call_arms.h) */
 static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b) {
   const LocalVar *g;
   int v = 0, n = 0, only, we;
   for (int k = 0; cplan_vis_cell_after(c, id, k, &g, &v, &only, &we); k++) {
-    if (!g || we != elem) continue;
+    if (!g || we != (elem < 0 ? -1 : elem)) continue;
     if (n++) buf_puts(b, ", ");
     /* (the class the include ran on) */
     if (only >= 0) { char scb[48]; emit_class_value_key(c, -1, body_self_cls(c, id, scb, sizeof scb), b); buf_printf(b, " == %d ? (void)(", only); }
     buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "gv_%s = sp_box_int(%dLL)" : "gv_%s = %dLL", g->name, v);
     if (only >= 0) buf_puts(b, ") : (void)0");
   }
-  return n > 0;
+  /* (and the cells a pattern reads, whether a deconstruct is public) */
+  return (elem != -2 && emit_pattern_cell_write(c, id, elem, n, b)) || n > 0;
 }
 int emit_vis_cell_write(Compiler *c, int id, Buf *b) { return emit_vis_cell_writes(c, id, -1, b); }
 static void emit_method_string_name(Compiler *c, int string_name, const char *cell, Buf *b) {

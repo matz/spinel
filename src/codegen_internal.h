@@ -2592,6 +2592,14 @@ int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_callable(Compiler *c, int mi);
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b);
 int comp_obj_deconstruct_pm(Compiler *c);
+/* The visibility of `name`, deconstruct or deconstruct_keys, on an instance of class cls, as a C expression that reads the
+   cells its words keep (cplan_pattern_cell) */
+void emit_pattern_vis(Compiler *c, int cls, const char *name, Buf *b);
+/* The writes of the cells visibility word id keeps for a pattern, those of its operand elem alone (-1: of every one), as C
+   expressions behind n others; 1 where there are any */
+int emit_pattern_cell_write(Compiler *c, int id, int elem, int n, Buf *b);
+/* The class the visibility word id runs on, one of several, as an index */
+void emit_word_self_key(Compiler *c, int id, Buf *b);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */
 #define MC_MAX 240   /* mc's longest result, the same way */

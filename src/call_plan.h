@@ -4079,6 +4079,27 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
    1 and *out where the method can be absent, including before the first to_str definition. The bridge tests
    these cells at the conversion. 0 where the method needs no guard. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out);
+/* A pattern asks its subject respond_to?(:deconstruct) or respond_to?(:deconstruct_keys) and matches none that answers
+   no: a private or a protected method is no answer, nor is a Struct's that an undef takes away. Does an instance of
+   class cls hide `name` (one of the two) so? CPH_NO; CPH_YES, wherever a pattern meets one; CPH_RUN, where a visibility
+   word that names it may run after an object of the class is made, or not run: the words' cells tell
+   (cplan_pattern_cell). CPH_NO too where a respond_to? or a respond_to_missing? of the program has the say. */
+enum { CPH_NO, CPH_YES, CPH_RUN };
+int cplan_pattern_hides(Compiler *c, int cls, const char *name);
+/* ...may one held as class cls, of it or of a class below it? */
+int cplan_pattern_may_hide(Compiler *c, int cls, const char *name);
+/* ...the next class or module, from cls up, whose words of `name` keep a cell, for CPH_RUN: a C int that holds the
+   visibility the last word that ran gave, plus 1, or 0 before any has (*init, what it starts as). *next: where to ask on
+   from (-1: nowhere, and the visibility where every cell is 0 is public). -1 past the last one, with *vis that
+   visibility; -2 where a later def, undef or remove changes what no cell tells (CPH_NO). */
+int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *vis, int *next);
+/* ...does class or module cls keep a cell of its own? */
+int cplan_pattern_own_cell(Compiler *c, int cls, const char *name, int *init);
+/* ...the k-th cell visibility word node writes as it runs, by its operand elem alone (-1: by any): the class and the
+   name, and the visibility; *one 0 where the word runs on several classes, each of which writes its own. 0 for none */
+int cplan_pattern_cell_write(Compiler *c, int node, int elem, int k, int *cls, const char **name, int *vis, int *one);
+/* Does the program have a pattern that calls `name`? */
+int cplan_pattern_calls(Compiler *c, const char *name);
 /* May an instance of class cls be without the implicit conversion method `name` its chain has a def of: one a later
    statement makes, or an undef or a remove takes away? */
 int cplan_conv_may_be_gone(Compiler *c, int cls, const char *name);

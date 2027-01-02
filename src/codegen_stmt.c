@@ -4761,6 +4761,7 @@ typedef struct {
   Buf *stmt, *decl;
   int indent, replay;
   int array_subject, array_cache;  /* lazy #deconstruct result for this case subject */
+  int array_boxed;                 /* ...an arm's box of the subject, which shares it (0: none) */
   struct { PmCheck *v; int n, cap; } checks;
 } PmCx;
 #define PM_SUBJ_FRESH (-2)
@@ -5027,6 +5028,27 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
 
 static int emit_pm_subcond_expr(Compiler *c, PmCx *px, int spat, const char *elem, Buf *b);
 
+/* Ahead of the call a pattern makes of `name` (deconstruct, deconstruct_keys) on the boxed value _t<t>: nil in its place,
+   which no array and no hash pattern matches, for an object that hides the method (cplan_pattern_hides) */
+static void emit_pm_hidden(Compiler *c, const char *name, int t, Buf *b) {
+  int n = 0;
+  for (int k = 0; elab_method_may_be_hidden(c, name, 0) && k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    int h = ci->instantiated ? cplan_pattern_hides(c, k, name) : CPH_NO;
+    if (h == CPH_NO) continue;
+    buf_puts(b, n++ ? " || " : "if (");
+    if (ci->ary_root > 0) buf_printf(b, "(sp_bsub_cls_of(_t%d) == %d", t, k);
+    else buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", t, t, k);
+    if (h == CPH_RUN) {
+      buf_puts(b, " && ");
+      emit_pattern_vis(c, k, name, b);
+      buf_printf(b, " != %d", SP_VIS_PUBLIC);
+    }
+    buf_puts(b, ")");
+  }
+  if (n) buf_printf(b, ") _t%d = sp_box_nil(); ", t);
+}
+
 /* The boxed value `v` as array pattern pat reads it: a user object (a Struct,
    a Data, a class with its own #deconstruct) as what its #deconstruct
    answers, a MatchData as its captures (a no-match one is nil, and no array),
@@ -5041,6 +5063,7 @@ static int emit_pm_subcond_expr(Compiler *c, PmCx *px, int spat, const char *ele
 static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = %s; ", t, v);
+  emit_pm_hidden(c, "deconstruct", t, b);
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   int n = cplan_boxed_implied_arms(c, pat, NTI_MATCHED, "deconstruct", ks, mis, c->nclasses + 1);
   char tv[24]; snprintf(tv, sizeof tv, "_t%d", t);
@@ -5224,6 +5247,15 @@ static void emit_pm_keys_raise(const char *msg, Buf *b) {
 static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   int n = cplan_boxed_implied_arms(c, pat, NTI_MATCHED, "deconstruct_keys", ks, mis, c->nclasses + 1), t = -1;
+  Buf hid = {0};
+  int ht = g_tmp + 1;
+  emit_pm_hidden(c, "deconstruct_keys", ht, &hid);
+  if (hid.len) {
+    t = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_rbval(b, t, v, " ");
+    buf_puts(b, hid.p);
+  }
+  free(hid.p);
   for (int i = 0; i < n; i++) {
     const ClassInfo *k = &c->classes[ks[i]];
     if (!k->instantiated || k->is_native_class || comp_class_is_module(c, k)) continue;
@@ -6599,6 +6631,12 @@ static int emit_pm_qual_false(Compiler *c, PmCx *px, const NodeTable *nt, int pa
   return 1;
 }
 
+/* May the object subject of type pt hide the method array or hash pattern pat calls (cplan_pattern_hides)? It is then
+   matched boxed, as one whose class only the run time tells: that asks each class. */
+static int pm_subject_may_hide(Compiler *c, int pat, TyKind pt) {
+  return ty_is_object(pt) &&
+         cplan_pattern_may_hide(c, ty_object_class(pt), nt_kind(c->nt, pat) == NK_HashPatternNode ? "deconstruct_keys" : "deconstruct");
+}
 static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pat, int t, TyKind pt, int subj, Buf *b) {
   int apn = 0;
   const int *reqs = nt_arr(nt, pat, "requireds", &apn);
@@ -6614,8 +6652,17 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
       emit_boxed_text(c, pt, arr, &boxed);
     }
     emit_pm_array_cond(c, px, pat, boxed.p ? boxed.p : arr, subj != PM_SUBJ_FRESH, pt == TY_POLY,
-                       pt == TY_POLY && t == px->array_subject ? px->array_cache : -1, b);
+                       pt == TY_POLY && (t == px->array_subject || t == px->array_boxed) ? px->array_cache : -1, b);
     free(boxed.p);
+    return 1;
+  }
+  if (pm_subject_may_hide(c, pat, pt)) {
+    char ho[24]; snprintf(ho, sizeof ho, "_t%d", t);
+    Buf hb = {0};
+    emit_boxed_text(c, pt, ho, &hb);
+    emit_pm_array_cond(c, px, pat, hb.p ? hb.p : "sp_box_nil()", subj != PM_SUBJ_FRESH, 1,
+                       px && t == px->array_subject ? px->array_cache : -1, b);
+    free(hb.p);
     return 1;
   }
   if (ty_is_object(pt)) {
@@ -6796,7 +6843,7 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
 static int emit_pm_cond_hash_obj(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b) {
   int ddef = -1;
   int dm = comp_deconstruct_keys_method(c, pat, ty_object_class(pt), &ddef);
-  if (dm >= 0 && ddef >= 0 && c->scopes[dm].ret != TY_UNKNOWN) {
+  if (dm >= 0 && ddef >= 0 && c->scopes[dm].ret != TY_UNKNOWN && !pm_subject_may_hide(c, pat, pt)) {
     Buf call = {0};
     int ok = emit_pm_typed_keys_call(c, pat, dm, ddef, t, pt, &call);
     TyKind rrt = ok ? (TyKind)c->scopes[dm].ret : TY_SYM_POLY_HASH;
@@ -7890,8 +7937,10 @@ static void emit_pm_diag(Compiler *c, PmCx *px, int pat, const char *v, PmDiag *
   else if (k >= 0) emit_pm_diag(c, px, k, v, d, ind, b);
   /* (a hash pattern whose match kept the object's #deconstruct_keys answer
      reads that, calling nothing: a key it lacks is CRuby's
-     NoMatchingPatternKeyError) */
-  if (!(is_hash && shape.array)) emit_pm_diag_bail_obj(d, v, ind, b);
+     NoMatchingPatternKeyError; so does an array pattern where an object may
+     hide the method) */
+  int kept = shape.array && (is_hash || elab_method_may_be_hidden(c, "deconstruct", 0));
+  if (!kept) emit_pm_diag_bail_obj(d, v, ind, b);
   if (is_hash) {
     int th = ++g_tmp;
     emit_indent(b, ind);
@@ -8066,8 +8115,9 @@ static void emit_pm_nomatch_raise(Compiler *c, PmCx *px, int pred, int pat, int 
      hashes; an object, a MatchData or a Time is not. */
   int walk = pat >= 0 && pm_diag_ok(c, pat) &&
              (!pm_diag_deconstructs(c, pat) || !pm_subject_deconstructs_apart(c, pat, pt) ||
-              /* (an object's hash pattern whose match kept its answer) */
-              (ty_is_object(pt) && nt_kind(c->nt, pat) == NK_HashPatternNode && pm_check_of(px, pat).array));
+              /* (an object's hash pattern whose match kept its answer, or the array pattern of one that may hide the method) */
+              (ty_is_object(pt) && (nt_kind(c->nt, pat) == NK_HashPatternNode || pm_subject_may_hide(c, pat, pt)) &&
+               pm_check_of(px, pat).array));
   /* The pattern is one value or class (the last of its alternatives): the arm
      asked its === and the answer was no, so the message is known without a
      second call, which may run the program's == or === */
@@ -8181,8 +8231,10 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
   if (pt != TY_POLY) {
     int ddef = -1;
     int dm = comp_deconstruct_method(c, first, ty_object_class(pt), &ddef);
-    if (!(dm < 0 && comp_deconstruct_missing(c, ty_object_class(pt))) && (dm < 0 || ddef < 0 || c->scopes[dm].ret == TY_UNKNOWN)) return -1;
-    rt = pm_array_type(c, dm);
+    /* (one that may hide the method is matched boxed, and so is its answer) */
+    int hide = pm_subject_may_hide(c, first, pt);
+    if (!hide && !(dm < 0 && comp_deconstruct_missing(c, ty_object_class(pt))) && (dm < 0 || ddef < 0 || c->scopes[dm].ret == TY_UNKNOWN)) return -1;
+    if (!hide) rt = pm_array_type(c, dm);
   }
   int t = ++g_tmp;
   emit_indent(b, indent); emit_ctype(c, rt, b);
@@ -8261,10 +8313,12 @@ static void emit_pm_struct_inline_deconstruct(Compiler *c, TyKind pt, int t, int
    #deconstruct or #deconstruct_keys is the container itself: the arm matches
    it boxed, as it does one whose class only the run time tells. The match then
    asks the pattern's constant ahead of its values, and a class below that has
-   a method of its own answers with it. */
+   a method of its own answers with it. So is an object that may hide the method
+   (pm_subject_may_hide). */
 static int pm_bsub_subject(Compiler *c, int pat, NodeKind pk, TyKind pt) {
   if (!ty_is_object(pt)) return 0;
   int cid = ty_object_class(pt), dc = -1;
+  if ((pk == NK_ArrayPatternNode || pk == NK_HashPatternNode) && pm_subject_may_hide(c, pat, pt)) return 1;
   if (pk == NK_ArrayPatternNode)
     return comp_ary_is_array_proper(c, cid) && comp_deconstruct_method(c, pat, cid, &dc) < 0 && !comp_deconstruct_missing(c, cid);
   return pk == NK_HashPatternNode && comp_ary_is_hash(c, cid) && comp_deconstruct_keys_method(c, pat, cid, &dc) < 0;
@@ -8415,7 +8469,7 @@ static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind
       const char *ccn = nt_str(nt, cnode, "name");
       if (ccn) ccid = const_node_class_index(c, cnode);
     }
-    if (ccid >= 0 && c->classes[ccid].is_struct) {
+    if (ccid >= 0 && c->classes[ccid].is_struct && !pm_subject_may_hide(c, pat, ty_object(ccid))) {
       ClassInfo *sc = &c->classes[ccid];
       char subj[24]; snprintf(subj, sizeof subj, "_t%d", t);
       arm->poly_class_guard = ++g_tmp;
@@ -8679,6 +8733,7 @@ static void emit_pm_arm(Compiler *c, PmCx *px, int id, int pred, int cond_node,
   emit_indent(b, indent); buf_puts(b, "{\n");
   PmArm arm = { .arm_t = t, .poly_class_guard = -1, .live_subject = -1, .arm_pt = pt };
   emit_pm_deconstruct_subject(c, px, pat, pk, t, pt, array_cache, indent, &arm, b);
+  px->array_boxed = pk == NK_ArrayPatternNode && arm.whole && array_cache >= 0 ? arm.arm_t : 0;
 
   Buf cond_buf = {0};
   int has_cond;
@@ -24299,7 +24354,11 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
             int absent = emit_vis_word_absent_on(c, ws[k], rci, &eb);
             if (absent) { emit_indent(b, indent); buf_printf(b, "%s;\n", eb.p); }
             free(eb.p);
-            if (absent) break;
+            /* (...and writes the cells a pattern reads, which the word's operands did where it emitted any; a raise among
+               them leaves the rest unrun) */
+            if (absent) continue;
+            Buf pb = {0};
+            emit_buf_stmt(b, indent, NULL, &pb, emit_pattern_cell_write(c, ws[k], -1, 0, &pb));
           }
         }
         return;

@@ -1,0 +1,32 @@
+NoMatchingPatternError
+NoMatchingPatternError
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[NoMatchingPatternError, [:hash, 1], [:b, 2], [false, true, true, false, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[[:array, 1, 2], [:hash, 1], [:rest, 1, [2]], [true, true, true, true, false]]
+[[:array, 1, 2], NoMatchingPatternError, [:rest, 1, [2]], [true, false, true, true, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[[:array, 1, 2], [:hash, 1], [:rest, 1, [2]], [true, true, true, true, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+[[:array, 1, 2], NoMatchingPatternError, [:rest, 1, [2]], [true, false, true, true, false]]
+[NoMatchingPatternError, [:hash, 1], [:b, 2], [false, true, true, false, false]]
+[NoMatchingPatternError, NoMatchingPatternError, :none, [false, false, false, false, false]]
+:s
+[:q, 3, 4]
+:other
+[:keys, 3, 4]
+:hidden
+[5, 6]
+7
+:none
+[2, 1]
+[4, 1, 9]
+[3, 1, 2, 9]
+#<struct S a=1, b=2>: #<struct S a=1, b=2> does not respond to #deconstruct
+#<struct S a=1, b=2>: #<struct S a=1, b=2> does not respond to #deconstruct_keys
+[:key, 4]

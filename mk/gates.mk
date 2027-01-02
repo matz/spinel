@@ -427,6 +427,7 @@ frontend-include-check:
 # tools/frontend_link.allow (catches raw extern prototypes without #include).
 FRONTEND_LINK_OBJS = $(filter %.o,$(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(INLINE_RBS_LIBS) $(PLATFORM_OBJ))
 frontend-link-check: $(FRONTEND_LINK_OBJS)
+	@CC="$(CC)" NM="$(NM)" ruby tools/compiler_symbols_test.rb
 	@NM="$(NM)" ruby tools/frontend_link_check.rb -- $(FRONTEND_LINK_OBJS)
 	@CC="$(CC)" NM="$(NM)" ruby tools/frontend_link_check_test.rb >/dev/null
 

@@ -3861,6 +3861,7 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
        with a block, the method reads that block's arity and parameters off it */
     nt_node_set_str(nt, inner_blk, "enum_tramp", "1");
     int mcall = te_call(nt, -1, dname, fargs, inner_blk);
+    nt_set_ignore_visibility(nt, mcall, 1);   /* (as a written call on self: the method may be private) */
     /* Enumerator.new { |__ey| <mcall> } */
     int eyreq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, eyreq, "name", "__ey");
     int outer_params = nt_new_node(nt, "ParametersNode"); nt_node_set_arr(nt, outer_params, "requireds", &eyreq, 1);

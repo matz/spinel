@@ -34000,7 +34000,7 @@ static int cmethod_visible_as(Compiler *c, int id, int ci, int owner, int vis) {
   if (vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, owner)) return 1;
   if (vis != SP_VIS_PUBLIC && !nt_vis_enforce(c->nt, id) &&
       (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode || nt_int(c->nt, id, "self_call", 0)) &&
-      cplan_has_method_missing(c, id, ci, 1)) return 1;
+      (nt_ignore_visibility(c->nt, id) || cplan_has_method_missing(c, id, ci, 1))) return 1;
   return vis == SP_VIS_PUBLIC;
 }
 
@@ -44768,11 +44768,13 @@ int g_prot_rself_open = -1;   /* a call written as the open arm of its runtime t
 static int cplan_caller_vis(Compiler *c, int id, int vcid, const char *vnm, int pub_only, int *guard) {
   int owner = -1;
   int vis = cplan_method_vis(c, id, vcid, vnm, 0, &owner);
-  if (pub_only || vis != SP_VIS_PROTECTED) return vis;
+  if (pub_only || vis == SP_VIS_PUBLIC) return vis;
+  /* A self receiver is the caller, including inside a rebound block. A written `self.m`, or one a lowering marked the
+     same way, reaches a private method too; `(self).m` does not. */
+  if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode && !nt_vis_enforce(c->nt, id) &&
+      (vis == SP_VIS_PROTECTED || nt_ignore_visibility(c->nt, id))) return SP_VIS_PUBLIC;
+  if (vis != SP_VIS_PROTECTED) return vis;
   if (g_prot_rself_open == id) return SP_VIS_PUBLIC;
-  /* A self receiver is the caller, including inside a rebound block. */
-  if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode &&
-      !nt_vis_enforce(c->nt, id)) return SP_VIS_PUBLIC;
   /* the caller's self must be an instance of the declaring class: that
      class itself or a descendant; in a block that may run with another
      self, that self (cplan_protected_caller). Where nothing tells, the

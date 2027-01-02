@@ -1521,6 +1521,10 @@ enum {
   LW__COUNT
 };
 
+/* Compact growable per-node bitset for single-pass transient marks (avoids
+   allocating SpNode.i entries and bumping NodeTable.edits). */
+typedef struct { uint64_t *w; int nwords; } SpBitset;
+
 typedef struct LowerCtx {
   int check;                /* SPINEL_LOWER_CHECK=1: the rows are checked and the compile stops */
   int findings;             /* what the check reported */
@@ -1531,6 +1535,7 @@ typedef struct LowerCtx {
   int scope;                /* LF_SCOPE: the node whose tag names the scope being visited (the owner, or a splice's first statement) */
   const int *scope_stmts;   /* ... and the scope's statements: the owner's body, or the splice's statements */
   int scope_n;
+  SpBitset splice_scopes;   /* LF_SCOPE: declarations bound by a splice rather than its enclosing body */
   /* scratch of the running row, zero at each run */
   int serial;               /* the fresh-name counter of a run */
   int *ids;                 /* node ids a row's gate collected for its visits */
@@ -2560,9 +2565,6 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
-/* Compact growable per-node bitset for single-pass transient marks (avoids
-   allocating SpNode.i entries and bumping NodeTable.edits). */
-typedef struct { uint64_t *w; int nwords; } SpBitset;
 static inline int sp_bits_test(const SpBitset *b, int id) {
   if (id < 0) return 0;
   int wi = (int)((unsigned)id >> 6);

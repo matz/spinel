@@ -438,6 +438,7 @@ static int lower_stmts(Compiler *c, LowerCtx *lc, const Lowering *w, int owner, 
    the statements sv[0..sn), which `scope` names */
 static int lower_scope(Compiler *c, LowerCtx *lc, const Lowering *w, int owner, int scope, const int *sv, int sn,
                        int ask, int *first) {
+  if (scope != owner) sp_bits_set(&lc->splice_scopes, scope);
   lc->scope = scope;
   lc->scope_stmts = sv;
   lc->scope_n = sn;
@@ -979,6 +980,7 @@ static void lower_release(LowerCtx *lc) {
   lc->span = NULL;
   lower_scratch_reset(lc);
   free(lc->parent);
+  sp_bits_free(&lc->splice_scopes);
   free(lc->later);
 }
 

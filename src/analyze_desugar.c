@@ -36973,7 +36973,7 @@ static void dmc_walk(NodeTable *nt, int id, int lvl, int in_dm, const char *cls,
    that is the new home, the name written kept as `wname`. A def's body spliced into a class body (a hook's) holds
    the plain names of a frame root, which main's frame would share with every other body's. A local a pass named
    for itself (`P_B1_5_x`) keeps its name. */
-static void bls_walk(NodeTable *nt, int id, int lvl, int scope, const char *tag) {
+static void bls_walk(NodeTable *nt, int id, int lvl, int scope, const char *tag, const SpBitset *splices) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
   if (nt_is_scope_owner_kind(k)) return;
@@ -36981,7 +36981,10 @@ static void bls_walk(NodeTable *nt, int id, int lvl, int scope, const char *tag)
   /* `depth`, not `decl`: the statements are a def's body (or a hook's) with no scope node of their own to name, and
      `decl` of their locals is the def they were written in, which is no scope here; the body's own locals are the
      ones Prism counted `lvl` scopes out from where they are read */
-  if (nm && nt_int(nt, id, "depth", 0) == lvl) {
+  /* Once a splice has bound a local, walking the enclosing body again
+     must not move that local into the body's own slot. */
+  if (nm && nt_int(nt, id, "depth", 0) == lvl &&
+      !(splices && sp_bits_test(splices, nt_int(nt, id, "decl", -1)))) {
     const char *w = nt_wname(nt, id);
     int ruled = sp_streq(nm, w) || nt_slot_minted(nt, nm);
     const char *now = ruled ? nt_slot_name(nt, w, tag) : NULL;
@@ -36991,7 +36994,7 @@ static void bls_walk(NodeTable *nt, int id, int lvl, int scope, const char *tag)
     }
   }
   if (nt_is_block_kind(k)) lvl++;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bls_walk(nt, _ch, lvl, scope, tag); }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bls_walk(nt, _ch, lvl, scope, tag, splices); }
 }
 
 static int cdef_arity(const NodeTable *nt, int def);
@@ -37092,7 +37095,8 @@ int desugar_builder_block_param_at(Compiler *c, LowerCtx *lc, int id) {
 int desugar_body_local_scopes_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   char *tag = sp_xstrdup(comp_node_tag(c, lc->scope));
-  for (int i = 0; i < lc->scope_n; i++) bls_walk(nt, lc->scope_stmts[i], 0, lc->scope, tag);
+  const SpBitset *splices = lc->scope == id ? &lc->splice_scopes : NULL;
+  for (int i = 0; i < lc->scope_n; i++) bls_walk(nt, lc->scope_stmts[i], 0, lc->scope, tag, splices);
   free(tag);
   return 1;
 }
@@ -39059,7 +39063,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     if (copy < 0) copy = dmo_copy_module_def(nt, id, cn, src, blk);
     if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, lc->owner, id, cn, src, blk)) >= 0;
     if (copy >= 0) {
-      nt_arr_replace(nt, body, "body", i, copy);
+      lower_replace_stmt(nt, lc, i, copy);
       /* the replaced call, its `Kernel.instance_method(:x)` and that name are no calls or literals any more:
          the walks over every call in the table (desugar_builtin_method_obj, which would lower the
          instance_method call again, and value_block_name_free once per one the new defs read) leave them out */
@@ -39316,7 +39320,7 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
   else {
     /* (main's define_method defines a public method, where a top-level def is private; a `def self.` is main's own) */
     int rep = ck == NK_ProgramNode && !single ? ast_call_args(nt, -1, "public", &def, 1) : def;
-    nt_arr_replace(nt, body, "body", i, rep);
+    lower_replace_stmt(nt, lc, i, rep);
   }
   /* the parameters and body are the def's alone now: passes that scan
      every block or call must not reach them through the old nodes */

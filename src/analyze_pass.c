@@ -18163,6 +18163,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     else {
       if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN) continue;
       if (!is_push && kt != TY_INT && kt != TY_POLY) continue;
+      /* (one built as an Array of objects: narrow_object_arrays decides it from the stores too, each round anew) */
+      if (ty_is_obj_array(lt) || (c->arr_want && l < c->node_cap && ty_is_obj_array(c->arr_want[l]))) continue;
       if (vt == TY_POLY) {
         if (boxed_st_how(c, bx) == BOXED_STORE_NONE) continue;
         /* (a value of the row's own kind fits it) */

@@ -3917,7 +3917,7 @@ static int dmu_hash_side(const NodeTable *nt, const char *nm, int *r) {
 }
 /* A loop over a list its receiver computes (`STATES.values.flat_map(&:keys).uniq.each { |ev| .. }`): the constants it reads
    are resolved as a table's own, and what one holds must be what its write gave it when the loop runs. */
-typedef struct { Compiler *c; DmuConsts *dc; DmuWide *wx; const ANameHash *wn; const int *wv, *recv_of; int n0, body, st, blk; } DmuList;
+typedef struct { Compiler *c; DmuConsts *dc; DmuWide *wx; const ANameHash *wn; const int *wv, *recv_of; int n0, body, st, blk, strs; } DmuList;   /* strs: one of them holds a String that is not frozen */
 /* The levels of objects in v that may change, v's own aside: 0 for a leaf, one more for each Array or Hash, and for a String
    that is not frozen */
 static int dmu_levels(Mv v) {
@@ -3950,6 +3950,20 @@ static int dmu_core_equality(const NodeTable *nt, int id) {
   }
   return k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode;
 }
+/* Does the program redefine the equality of a core class a literal may be of? */
+static int dmu_equality_redefined(const NodeTable *nt) {
+  static const char *const on[] = { "Array", "Hash", "String", "Symbol", "Integer", "Float", "NilClass", "TrueClass", "FalseClass", NULL };
+  static const char *const eq[] = { "==", "eql?", "hash", NULL };
+  for (int i = 0; on[i]; i++)
+    for (int j = 0; eq[j]; j++) if (core_method_redefined(nt, on[i], eq[j])) return 1;
+  return 0;
+}
+/* Does v hold a String that is not frozen? */
+static int dmu_loose_str(Mv v) {
+  if (v.k == MV_STR) return !v.frozen;
+  for (int i = 0; (v.k == MV_ARR || v.k == MV_HASH) && i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) if (dmu_loose_str(v.a[i])) return 1;
+  return 0;
+}
 /* Has a Hash in v an Array or a Hash for a key? */
 static int dmu_box_keys(Mv v) {
   if (v.k != MV_ARR && v.k != MV_HASH) return 0;
@@ -3972,7 +3986,8 @@ static int dmu_use_keeps(const NodeTable *nt, DmuConsts *x, const int *par, int 
     int box_keys = dmu_box_keys(v);
     for (int i = 0; i < an; i++)
       if (nt_kind(nt, av[i]) == NK_SplatNode ||
-          (((levels > 1 && str_in(nm, (const char *const[]){ "include?", "member?", NULL })) || box_keys) && !dmu_core_equality(nt, av[i]))) return 0;
+          (((levels > 1 && str_in(nm, (const char *const[]){ "include?", "member?", NULL })) || box_keys) &&
+           (!dmu_core_equality(nt, av[i]) || dmu_equality_redefined(nt)))) return 0;
     if (str_in(nm, NONE)) return 1;
     if (sp_streq(nm, "dig")) levels -= an - 1;
     else if (an != 1 || !(sp_streq(nm, "[]") || sp_streq(nm, "fetch"))) return 0;
@@ -4003,6 +4018,7 @@ static int dmu_list_const(void *host, int node, Mv *out) {
           !dmu_use_keeps(nt, l->dc, par, id, v)) return 0;
     }
   }
+  l->strs |= dmu_loose_str(v);
   *out = v;
   return 1;
 }
@@ -4026,7 +4042,7 @@ static int dmu_hash_const(const NodeTable *nt, int id) {
     const char *wn = k == NK_NONE || k == NK_ConstantReadNode || k == NK_CallNode ? NULL : nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, nm)) continue;
     int v = k == NK_ConstantWriteNode ? nt_ref(nt, w, "value") : -1;
-    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_FREEZE)) v = nt_ref(nt, v, "receiver");
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_FREEZE) && !core_method_redefined(nt, "Hash", "freeze")) v = nt_ref(nt, v, "receiver");
     if (v < 0 || nt_kind(nt, v) != NK_HashNode) return 0;
     n++;
   }
@@ -4195,7 +4211,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     NodeKind lk = nt_kind(nt, listed);
     if (tv < 0 && dropped && (lk == NK_CallNode || lk == NK_ParenthesesNode) && (sp_streq(nm, "each") || windex) &&
         dmu_defines(nt, nt_ref(nt, blk, "body"), want) > 0) {
-      DmuList l = { c, dc, wx, wn, wv, recv_of, n0, body, st, blk };
+      DmuList l = { c, dc, wx, wn, wv, recv_of, n0, body, st, blk, 0 };
       tv = ct_pure_list(nt, comp_parent_map(c), listed, dmu_list_const, &l);
       comp_grow_node_arrays(c);
       tuple = side = 0;
@@ -4206,7 +4222,8 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
       for (int i = 0; i < en; i++) made |= nt_kind(nt, ev[i]) == NK_StringNode && !nt_int(nt, ev[i], "fzl", 0);
       int vp = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters"), vn = 0;
       const int *vq = vp >= 0 ? nt_arr(nt, vp, "requireds", &vn) : NULL;
-      if (made && vn && dmu_strings_told_apart(nt) && !dmu_str_only_read(nt, comp_parent_map(c), nt_ref(nt, blk, "body"), nt_str(nt, vq[0], "name"))) return 0;
+      /* (one a constant holds as well may change there after the loop) */
+      if (made && vn && dmu_strings_told_apart(nt) && (l.strs || !dmu_str_only_read(nt, comp_parent_map(c), nt_ref(nt, blk, "body"), nt_str(nt, vq[0], "name")))) return 0;
       computed = tv >= 0;
     }
   }

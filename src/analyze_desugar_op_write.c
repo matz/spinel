@@ -244,7 +244,9 @@ int desugar_index_assign_user_recv(Compiler *c) {
    The receiver is typed as such a class, or is a box that can hold one,
    or names a class whose own `self.[]=` the call reaches. A key list with
    a block or keywords is left alone, and so is a reopened
-   builtin's `[]=`. */
+   builtin's `[]=`.
+   `r.x = v` through a writer that a reopened builtin defines is rewritten
+   the same way, and `r&.x = v` with the held receiver asked for nil. */
 static int ixa_literal(const NodeTable *nt, int n) {
   switch (nt_kind(nt, n)) {
     case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode: case NK_StringNode:
@@ -274,13 +276,40 @@ static int ixa_hold(NodeTable *nt, const char *name, int value) {
   nt_node_set_ref(nt, w, "value", value);
   return w;
 }
+/* Does a builtin's reopening, or a module one can include, define a writer `x=`? */
+static int ixa_reopen_writer(Compiler *c) {
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->class_id >= 0 && !s->is_cmethod && s->name && name_is_plain_setter(s->name) &&
+        (comp_class_is_module(c, &c->classes[s->class_id]) || is_builtin_reopen(c->classes[s->class_id].name))) return 1;
+  }
+  return 0;
+}
+/* `held` only for a receiver that is not nil: __ixr.nil? ? nil : held */
+static int ixa_unless_nil(NodeTable *nt, const char *rname, int held) {
+  int nq = nt_new_node(nt, "CallNode"), nl = nt_new_node(nt, "NilNode"), ts = nt_new_node(nt, "StatementsNode");
+  int es = nt_new_node(nt, "StatementsNode"), el = nt_new_node(nt, "ElseNode"), f = nt_new_node(nt, "IfNode");
+  int rd = ixw_read(nt, rname);
+  if (nq < 0 || nl < 0 || ts < 0 || es < 0 || el < 0 || f < 0 || rd < 0) return -1;
+  nt_node_set_str(nt, nq, "name", "nil?");
+  nt_node_set_ref(nt, nq, "receiver", rd);
+  nt_node_set_ref(nt, nq, "arguments", -1); nt_node_set_ref(nt, nq, "block", -1);
+  nt_node_set_arr(nt, ts, "body", &nl, 1);
+  nt_node_set_arr(nt, es, "body", &held, 1);
+  nt_node_set_ref(nt, el, "statements", es);
+  nt_node_set_ref(nt, f, "predicate", nq);
+  nt_node_set_ref(nt, f, "statements", ts);
+  nt_node_set_ref(nt, f, "subsequent", el);
+  return f;
+}
 int desugar_index_assign_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int n_inst_aset = -1, n_cm_aset = -1;
   const int *inst_aset = comp_name_responders_nodep(c, "[]=", 0, &n_inst_aset);
   comp_name_responders_nodep(c, "[]=", 1, &n_cm_aset);
-  if (n_inst_aset == 0 && n_cm_aset == 0) return 0;
+  const int writers = ixa_reopen_writer(c);
+  if (n_inst_aset == 0 && n_cm_aset == 0 && !writers) return 0;
   /* Snapshot ascending `[]=` call ids before rewrites grow/edit nt. */
   int ccap = 0, cn = 0, *cids = NULL;
   for (int id = an_calls_named_first(c, "[]="); id >= 0; id = an_calls_named_next(id)) {
@@ -289,12 +318,19 @@ int desugar_index_assign_value(Compiler *c) {
     SP_VEC_ENSURE(cids, ccap, cn + 1, 32);
     cids[cn++] = id;
   }
+  for (int id = 0; writers && id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id) || !name_is_plain_setter(nt_str(nt, id, "name"))) continue;
+    SP_VEC_ENSURE(cids, ccap, cn + 1, 32);
+    cids[cn++] = id;
+  }
   if (cn == 0) return 0;
   MtabMark mt_pass = mtab_mark(c);
   for (int ci2 = 0; ci2 < cn; ci2++) {
     int id = cids[ci2];
     mtab_pop(c, mt_pass);
-    if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id) || nt_safe_nav(nt, id)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id)) continue;
+    int safe = nt_safe_nav(nt, id);
+    if (safe && !name_is_plain_setter(nt_str(nt, id, "name"))) continue;
     /* Most `h[k] = v` calls are statements whose return value is dropped;
        check parent/value-dropped before calling infer_type or call_target. */
     const int *parent = nt_parents_pin(nt);
@@ -303,13 +339,22 @@ int desugar_index_assign_value(Compiler *c) {
     if (skip) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_index_assign(nm) || nt_ref(nt, id, "block") >= 0) continue;
+    int writer = name_is_plain_setter(nm);
+    if (!nm || (!writer && !is_index_assign(nm)) || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");
     int an; const int *av = nt_call_args(nt, id, &an);
-    if (!av || an < 2) continue;
+    if (!av || (writer ? an != 1 || recv < 0 || nt_kind(nt, av[0]) == NK_SplatNode : an < 2)) continue;
     if (nt_argv_has(nt, av, an, NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     int user = 0;
-    if (recv < 0) {
+    if (writer) {
+      TyKind wt = infer_type(c, recv);
+      /* (the dispatch of a boxed receiver gives the value itself) */
+      if (ty_is_object(wt) || ty_is_untyped(wt) || wt == TY_POLY || wt == TY_CLASS) continue;
+      const CallPlan p = cplan_user_fresh(c, id);
+      if (p.mi < 0 || c->scopes[p.mi].is_cmethod) continue;
+      user = 1;
+    }
+    else if (recv < 0) {
       /* `self[k] = v` in a class method (the receiver left as self's
          call) of a class whose class-level `[]=` is the program's */
       Scope *rs = comp_scope_of(c, id);
@@ -317,8 +362,8 @@ int desugar_index_assign_value(Compiler *c) {
              call_target(c, id, rs->class_id, "[]=", CT_CMETHOD, NULL) >= 0;
       if (!user) continue;
     }
-    TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
-    if (recv >= 0 && !ty_is_object(rt)) rt = infer_type(c, recv);   /* a local's type lives in its scope slot */
+    TyKind rt = recv >= 0 && !user ? comp_ntype(c, recv) : TY_UNKNOWN;
+    if (recv >= 0 && !user && !ty_is_object(rt)) rt = infer_type(c, recv);   /* a local's type lives in its scope slot */
     if (!user && ty_is_object(rt)) {
       int cid = ty_object_class(rt);
       user = (cid >= 0 && cid < c->nclasses && call_target(c, id, cid, "[]=", CT_METHODS, NULL) >= 0) ||
@@ -362,6 +407,7 @@ int desugar_index_assign_value(Compiler *c) {
     for (int i = 0; i < an; i++) keys[i] = av[i];
     int val = keys[nkeys];
     int may_private = nt_ignore_visibility(nt, id);
+    char *mname = sp_xstrdup(nm);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     char tag[128]; snprintf(tag, sizeof tag, "%s", comp_node_tag(c, id));
     char rname[128], vname[128], kname[128];
@@ -370,8 +416,8 @@ int desugar_index_assign_value(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     int base = nt->count, nb = 0, ok = 1;
     /* self and a constant read the same object twice */
-    int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode ||
-                    (ixa_const_chain(nt, recv) && ixa_immediate(nt, val));
+    int self_recv = recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !safe) ||
+                    (!safe && ixa_const_chain(nt, recv) && ixa_immediate(nt, val));
     int recv2 = recv;
     if (!self_recv) {
       int rw = ixa_hold(nt, rname, recv);
@@ -403,7 +449,7 @@ int desugar_index_assign_value(Compiler *c) {
     if (set >= 0) {
       keys[nkeys] = vr;
       nt_node_set_arr(nt, sa, "arguments", keys, nkeys + 1);
-      nt_node_set_str(nt, set, "name", "[]=");
+      nt_node_set_str(nt, set, "name", mname);
       nt_node_set_ref(nt, set, "receiver", recv2);
       nt_node_set_ref(nt, set, "arguments", sa);
       nt_set_ignore_visibility(nt, set, may_private);
@@ -413,6 +459,12 @@ int desugar_index_assign_value(Compiler *c) {
     /* the holds first, then (v = value; r[k] = v; v), or r[k] = imm; imm */
     int held = set < 0 ? -1 : imm ? ix_store_call(nt, set) : ix_held_store(nt, vname, val, set, -1);
     int ans = held >= 0 && imm ? nt_clone_subtree(nt, val) : -1;
+    if (safe && held >= 0) {
+      int both[2] = { held, ans }, in = imm ? nt_new_node(nt, "StatementsNode") : held, pn = imm ? nt_new_node(nt, "ParenthesesNode") : held;
+      if (imm && in >= 0 && pn >= 0 && ans >= 0) { nt_node_set_arr(nt, in, "body", both, 2); nt_node_set_ref(nt, pn, "body", in); }
+      held = pn < 0 || in < 0 ? -1 : ixa_unless_nil(nt, rname, pn);
+      imm = 0;
+    }
     int st = held >= 0 && (!imm || ans >= 0) ? nt_new_node(nt, "StatementsNode") : -1;
     if (st >= 0) {
       body[nb++] = held;
@@ -423,7 +475,7 @@ int desugar_index_assign_value(Compiler *c) {
       if (!imm) scope_local_intern(sc, vname);
       changed = 1;
     }
-    free(keys); free(body);
+    free(keys); free(body); free(mname);
     comp_stamp_nodes_from(c, base, id);
   }
   mtab_pop(c, mt_pass);

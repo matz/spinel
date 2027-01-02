@@ -24636,6 +24636,7 @@ static int spliced_rest_join(Compiler *c, int call_id, int mi, const int *argv, 
     NodeKind ak = nt_kind(nt, argv[s]);
     if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ForwardingArgumentsNode) { j = TY_POLY; break; }
     TyKind t = infer_type(c, argv[s]);
+    if (t == TY_UNKNOWN && node_is_empty_container(c, argv[s])) t = TY_POLY;
     if (t == TY_UNKNOWN) continue;
     if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING) || value_may_be_range(c, argv[s])) { j = TY_POLY; break; }
     j = j == TY_UNKNOWN || j == t ? t : TY_POLY;
@@ -39408,6 +39409,17 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     Scope *ds = comp_scope_of(c, block);
     LocalVar *dv = ds ? scope_local(ds, p0) : NULL;
     if (dv && dv->type == TY_UNKNOWN && bp_widen(ds, p0, TY_POLY)) changed = 1;
+  }
+  /* (so for `h.each_with_index.map { |x, i| yield x, i }` over a Hash: left untyped, its pair reached the caller's
+     block as the kind another yield passes) */
+  else if (rt == TY_ENUMERATOR && p0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
+           nt_str_is(nt, recv, "name", "each_with_index") && ty_is_hash(infer_type(c, nt_ref(nt, recv, "receiver")))) {
+    Scope *hs = comp_scope_of(c, block);
+    for (int pj = 0; pj < 2; pj++) {
+      const char *pn = block_param_name(c, block, pj);
+      LocalVar *pv = pn ? scope_local(hs, pn) : NULL;
+      if (pv && pv->type == TY_UNKNOWN && bp_widen(hs, pn, TY_POLY)) changed = 1;
+    }
   }
   return changed;
 }

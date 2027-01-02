@@ -560,8 +560,8 @@ static const char *fx_env_key(sp_RbVal k) {
 }
 
 static sp_RbVal fx_env_get(const char *k) {
-  const char *v = getenv(k);
-  return v ? fx_box_str_frozen(sp_env_str(v)) : sp_box_nil();
+  const char *v = sp_env_get(k);
+  return v ? fx_box_str_frozen(v) : sp_box_nil();
 }
 
 /* A Hash of the environment, in the order of environ. */
@@ -586,7 +586,7 @@ static void fx_env_update(sp_RbVal hv, int replace) {
   sp_StrStrHash *s = sp_env_to_h();
   SP_GC_ROOT(s);
   for (sp_int i = 0; i < s->len; i++)
-    if (!sp_PolyPolyHash_has_key(h, sp_box_str_fresh(s->order[i]))) unsetenv(s->order[i]);
+    if (!sp_PolyPolyHash_has_key(h, sp_box_str_fresh(s->order[i]))) sp_env_put(s->order[i], NULL);
 }
 
 static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -608,7 +608,7 @@ static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 1 && (FX_IS("key?") || FX_IS("has_key?") || FX_IS("include?") || FX_IS("member?"))) {
-    *out = sp_box_bool(getenv(fx_env_key(argv[0])) != NULL);
+    *out = sp_box_bool(sp_env_has(fx_env_key(argv[0])));
     return 1;
   }
   if (argc == 1 && FX_IS("delete")) {
@@ -619,7 +619,7 @@ static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (blk) *out = fx_yield(blk, 1, argv);
       return 1;
     }
-    unsetenv(k);
+    sp_env_put(k, NULL);
     return 1;
   }
   if (argc == 1 && !blk && fx_is_hash(argv[0]) &&
@@ -1068,7 +1068,8 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
       sp_RbVal k = sp_box_sym(sp_sym_intern("freeze"));
       freeze = sp_PolyPolyHash_has_key(h, k) && sp_poly_truthy(sp_PolyPolyHash_get(h, k));
     }
-    sp_File *nf = sp_File_dup(io, 0);
+    sp_File *nf = NULL;
+    FX_UNLOCKED_ROOT(nf = sp_File_dup(io, 0), SP_GC_ROOT(nf));
     if (freeze) nf->frozen = 1;
     *out = sp_box_obj(nf, SP_BUILTIN_IO);
     return 1;
@@ -1490,7 +1491,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     return 1;
   }
   if (FX_IS("sync=") && argc == 1) {
-    sp_File_set_sync(io, sp_poly_truthy(argv[0]));
+    FX_UNLOCKED(sp_File_set_sync(io, sp_poly_truthy(argv[0])));
     *out = argv[0];
     return 1;
   }

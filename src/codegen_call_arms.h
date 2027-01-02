@@ -170,6 +170,7 @@ int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
 TyKind ie_splice_value_ty_flags(Compiler *c, int node, unsigned flags);
 /* basicobject_own_method is declared in builtin_names.h. */
+void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b);
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b);
 void emit_poly_cmp_ordered(Compiler *c, const char *fn, int recv, int arg, Buf *b);
 void emit_handle_inspect(Compiler *c, int recv, TyKind rt, Buf *b);

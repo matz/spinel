@@ -1318,7 +1318,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     return 1;
   }
   if (FX_IS("each_grapheme_cluster")) {
-    sp_RbVal a = fx_re_graphemes(sp_poly_recv_s(r, name));
+    sp_RbVal a = sp_box_poly_array(sp_str_gclusters_poly(sp_poly_recv_s(r, name)));
     SP_GC_ROOT_RBVAL(a);
     const sp_PolyArray *pa = (const sp_PolyArray *)a.v.p;
     for (sp_int i = 0; i < pa->len; i++) {
@@ -3447,7 +3447,7 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   fx_flagged_kw = NULL;   /* (as in CRuby, kept keywords do not go through a Method) */
-  L.kwnone = NULL;        /* (nor does an empty `**h`) */
+  L.kwnone = NULL;        /* (nor does the class of an empty `**h`) */
   if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
   const char *mn = sp_sym_to_s(mv->name);
   /* respond_to_missing? of Kernel, false for each receiver: a call by name

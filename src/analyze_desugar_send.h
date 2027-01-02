@@ -24,6 +24,7 @@ int fwd_stable_operand(Compiler *c, int e);
 int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
 int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 int mm_path_node(NodeTable *nt, int like, const char *qn);
+int program_defines_name(const NodeTable *nt, int n0, const char *name);
 int program_defines_name_off_class(const NodeTable *nt, int n0, const char *name, int recv);
 int socket_send_boxed(Compiler *c, const NodeTable *nt, int id, TyKind recv_ty);
 int socket_send_untyped(const NodeTable *nt, int id, TyKind recv_ty);

@@ -153,6 +153,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_body_mixin_each_at, desugar_body_mixin_each_left, "`LIST.each { |m| include m }` in a class body: a list of modules the program writes once" },
   [LW_BODY_SEND_DECL] = { "desugar_body_send_decl", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_body_send_decl_at, desugar_body_send_decl_left, "`send(:attr_accessor, :v)`: a declaration sent by a literal name in a class body" },
+  [LW_DEF_SEND_DECL] = { "desugar_def_send_decl", 0, { NK_CallNode },
+    desugar_def_send_decl_at, desugar_def_send_decl_left, "`send(:attr_accessor, n)`: a declaration sent by a literal name in a def" },
   [LW_BODY_CLASS_EXEC_ARGS] = { "desugar_body_class_exec_args", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_body_class_exec_args_at, desugar_body_class_exec_args_left, "`class_exec(a) { |p| .. }` in a class body" },
   [LW_BUILTIN_REOPEN_SELF_CALLS] = { "desugar_builtin_reopen_self_calls", LF_STMT | LF_FRAMES, { NK_NONE },

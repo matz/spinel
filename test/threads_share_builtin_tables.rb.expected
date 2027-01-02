@@ -1,0 +1,12 @@
+{ok: 8}
+{ok: 8}
+{ok: 8}
+0
+true
+false
+0
+true
+wrong argument type Integer (expected VM/thread)
+[:Default]
+[:ConditionVariable]
+0

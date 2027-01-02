@@ -3023,6 +3023,10 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   /* (the helper sends with __send__, which one of the receivers may answer itself where the site's `send` is Kernel's) */
   if (any && !sp_streq(sn, "public_send") && dtb_dunder_send_defined(c)) return 0;
   if (!any && (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv))) return 0;
+  /* (nor an Array of one element type that an instance variable or a call gives: the helper's receiver is a general
+     Array, and a copy made for it would take a push in the Array's place, refuse_copied_array_arg. A local is widened) */
+  if (!any && (rt == TY_INT_ARRAY || rt == TY_STR_ARRAY || rt == TY_FLOAT_ARRAY) &&
+      nt_kind(nt, recv) != NK_LocalVariableReadNode && nt_kind(nt, recv) != NK_ArrayNode) return 0;
   /* (not a name the program defines where a builtin value finds it: a top-level def, a method of a builtin class or
      module it reopens, whose arm on the receiver the helper's send does not make as the site's does) */
   for (int k = 0; k < nuse && !any; k++)
@@ -3977,11 +3981,29 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
 }
 
 /* Rewrite `recv.send(*args[, **kw])` into `recv.send(args[0], *args.drop(1)[, **kw])`, which holds its operands as any
-   other send does. Its list stays st->splat_src, read back from the name when the calls are made again */
-static void dsend_rewrite_splat_name(NodeTable *nt, DsendSite *st) {
-  int name = fwd_new_call(nt, nt_clone_subtree(nt, st->splat_src), "[]", ast_int(nt, 0));
+   other send does. Its list stays st->splat_src, read back from the name when the calls are made again. A value that
+   may be no Array (`send(*@m)` of a Symbol) is made one first, once: `recv.send((all = [*args])[0], *all.drop(1))` */
+static void dsend_rewrite_splat_name(Compiler *c, DsendSite *st) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt_clone_subtree(nt, st->splat_src), again;
+  if (ty_is_array(infer_type(c, st->splat_src))) again = nt_clone_subtree(nt, st->splat_src);
+  else {
+    char all[40];
+    snprintf(all, sizeof all, "__send_all%d", st->id);
+    scope_local_intern(comp_scope_of(c, st->id), all);
+    int el = nt_new_node(nt, "SplatNode"), list = nt_new_node(nt, "ArrayNode"), w = nt_new_node(nt, "LocalVariableWriteNode");
+    nt_node_set_ref(nt, el, "expression", first);
+    nt_node_set_arr(nt, list, "elements", &el, 1);
+    nt_node_set_str(nt, w, "name", all);
+    nt_node_set_int(nt, w, "depth", 0);
+    nt_node_set_ref(nt, w, "value", list);
+    first = w;
+    again = cdef_local(nt, "LocalVariableReadNode", all);
+    nt_copy_loc(nt, again, st->id);
+  }
+  int name = fwd_new_call(nt, first, "[]", ast_int(nt, 0));
   int sp = nt_new_node(nt, "SplatNode");
-  nt_node_set_ref(nt, sp, "expression", fwd_new_call(nt, nt_clone_subtree(nt, st->splat_src), "drop", ast_int(nt, 1)));
+  nt_node_set_ref(nt, sp, "expression", fwd_new_call(nt, again, "drop", ast_int(nt, 1)));
   int av[3] = { name, sp, st->splat_kwh };
   st->nrest = st->splat_kwh >= 0 ? 2 : 1;
   for (int k = 0; k < st->nrest; k++) st->rest[k] = av[k + 1];
@@ -4492,6 +4514,64 @@ int desugar_send_block_slots(Compiler *c) {
     }
   return changed;
 }
+/* Is argument i of a receiverless call of cn only a text, `t("send")` with `def t(label) = puts("#{label}: ...")`: does
+   the one def of the name, at the top level, read the parameter in an interpolation or as what puts prints alone? */
+static int dsend_label_arg(Compiler *c, const int *par, const char *cn, int i) {
+  const NodeTable *nt = c->nt;
+  int si = an_scopes_named_first(c, cn);
+  if (si < 0 || an_scopes_named_next(c, cn, si) >= 0) return 0;
+  const Scope *sc = &c->scopes[si];
+  if (sc->class_id >= 0 || sc->is_cmethod || i >= sc->nparams || (sc->rest_idx >= 0 && i >= sc->rest_idx) || !sc->pnames[i]) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, rd) {
+    if (c->nscope[rd] != si || !sp_streq(nt_str(nt, rd, "name"), sc->pnames[i])) continue;
+    int p = par[rd], g = p >= 0 ? par[p] : -1;
+    if (p >= 0 && nt_kind(nt, p) == NK_InterpolatedStringNode) continue;
+    if (g >= 0 && nt_kind(nt, p) == NK_StatementsNode && nt_kind(nt, g) == NK_EmbeddedStatementsNode) continue;
+    if (g >= 0 && nt_kind(nt, p) == NK_ArgumentsNode && nt_kind(nt, g) == NK_CallNode && nt_ref(nt, g, "receiver") < 0 &&
+        sp_streq(nt_str(nt, g, "name"), "puts")) continue;
+    return 0;
+  }
+  return 1;
+}
+/* Is literal id no value a send by a run-time name may get: the name a call or an alias is written with,
+   `o.send(:send, :m)`, `alias s send`, an argument of a call since rewritten, a label, or what `==` compares? */
+static int dsend_name_written(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int args = par[id], n = 0;
+  if (args >= 0 && nt_kind(nt, args) == NK_AliasMethodNode) return 1;
+  if (args >= 0 && nt_kind(nt, args) == NK_CallNode && nt_ref(nt, args, "receiver") == id && nt_name_is(nt, args, SYM_EQ)) return 1;
+  if (args < 0 || nt_kind(nt, args) != NK_ArgumentsNode) return 0;
+  int call = par[args];
+  if (call < 0) return 1;
+  const char *cn = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  if (!cn) return 0;
+  const int *av = nt_call_args(nt, call, &n);
+  int at = 0;
+  while (at < n && av[at] != id && nt_kind(nt, av[at]) != NK_SplatNode) at++;
+  if (at < n && av[at] == id && nt_ref(nt, call, "receiver") < 0 && dsend_label_arg(c, par, cn, at)) return 1;
+  /* (`o.send(:send, :send, :m)`: each is the name of the send before it) */
+  for (int k = 0; is_send_family(cn) && k < n; k++) {
+    if (av[k] == id) return 1;
+    const char *v = an_literal_name(nt, av[k]);
+    if (!v || !is_send_family(v)) break;
+  }
+  return (n > 0 && av[0] == id && (is_bound_method_maker(cn) || sp_streq(cn, "respond_to?") || sp_streq(cn, "attach_function"))) ||
+         sp_streq(cn, "==") || sp_streq(cn, "alias_method") || sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method");
+}
+/* Which of send's own names may a send be given, `o.__send__(n, :m)` with n :send: those the program spells as a
+   literal, a bit for each of names. */
+static int dsend_spells_send(Compiler *c, char *const *names, int n) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind lit[] = { NK_SymbolNode, NK_StringNode };
+  int set = 0;
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, lit[k], id) {
+      const char *v = nt_str(nt, id, k ? "content" : "value");
+      for (int i = 0; v && i < n; i++) if (names[i] && sp_streq(v, names[i]) && !dsend_name_written(c, id)) set |= 1 << i;
+    }
+  return set;
+}
 
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -4507,6 +4587,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
   char **lits = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
   DsendMmBlocks mm_blocks = {0};
   const char *held[16]; int nheld = -1;
+  char send_nm[] = "send", usend_nm[] = "__send__", psend_nm[] = "public_send";
+  char *again_use[] = { NULL, send_nm, usend_nm, psend_nm };
+  /* (ahead of the arms, whose nodes have no scope until they are stamped) */
+  const int spells_send = dsend_spells_send(c, again_use, 4);
 
   for (int qi = 0; qi < nscalls; qi++) {
     int id = scalls[qi];
@@ -4628,12 +4712,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     if (!sock && !st.sock_name && !st.fwd_name && st.splat_src < 0 && st.nmmk == 0 && st.cmmk < 0 && inner < 0)
       top_h = dtb_top_route(c, id, recv, nm, argv, argc, &st.use, &st.nuse, &kept);
     int base = nt->count;
-    if (st.splat_src >= 0 && !nt_int(nt, id, "dsend_splat_name", 0)) dsend_rewrite_splat_name(nt, &st);
+    if (st.splat_src >= 0 && !nt_int(nt, id, "dsend_splat_name", 0)) dsend_rewrite_splat_name(c, &st);
     for (int k = 0; k < st.nrest; k++) {
       NodeKind rk = nt_kind(nt, st.rest[k]);
       if (rk == NK_SplatNode || rk == NK_KeywordHashNode) st.rest_variadic = 1;
     }
-    int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(st.nuse + 1));
+    int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(st.nuse + 4));
     int narm = 0, nreused = 0;
     char *noblk_was = nt_str(nt, id, "dsend_noblk_names") ? sp_xstrdup(nt_str(nt, id, "dsend_noblk_names")) : NULL;
     Buf noblk = {0}, amiss = {0};
@@ -4647,6 +4731,20 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           recv >= 0 && nt_kind(nt, recv) == NK_SelfNode) {
         st.self_any_side = 1; k = -1; amiss.len = 0;
       }
+    }
+    /* (an arm that sends again, with the arguments left; that send has no such arm of its own) */
+    if (spells_send && !sock && !st.sock_name && recv >= 0 && st.nrest > 0 && !sp_streq(nm, "method") &&
+        (!st.own || mm_blocks.known || st.computed) && !nt_int(nt, id, "dsend_again", 0)) {
+      DsendSite again = st;
+      again.use = again_use; again.nuse = 4; again.nprog = -1;
+      for (int k = 1; k < 4; k++)
+        if (spells_send & 1 << k &&
+            dsend_build_arm(c, nt, &again, k, arg0, &mm_blocks, noblk_was, &open, nscopes,
+                            &kwdefs, &kwdefs_made, &kwl, &noblk, &amiss, arms, &narm, &nreused) > 0) {
+          nt_node_set_int(nt, arms[narm - 1], "dsend_again", 1);
+          /* (`public_send(:send, :m)` reaches a private m, and refuses a private send of the program's) */
+          if (k < 3 && !program_defines_name(nt, nt->count, again_use[k]) && !elab_method_versions(c, again_use[k])) nt_set_vis_enforce(nt, arms[narm - 1], 0);
+        }
     }
     int mm_tests[16], nmm_tests = 0;
     if (st.nmmk > 0 || st.cmmk >= 0)

@@ -5505,6 +5505,8 @@ sp_int sp_poly_to_i_cold(sp_RbVal v) {
   }
   /* a Time read out of a container: its to_i is the epoch second (#3699) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) return (sp_int)((sp_Time *)v.v.p)->tv_sec;
+  /* a boxed Process::Status: the raw wait status, as the typed one answers */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROCESS_STATUS && v.v.p) return ((sp_ProcessStatus *)v.v.p)->status;
   /* A USER object (builtin-backed ones carry a negative cls_id and are handled
      above) converts through CRuby's implicit conversion protocol: its class's
      compiled #to_int, or a TypeError. It reads as a plain 0 nowhere -- that

@@ -1774,7 +1774,7 @@ int sn_guard_pending(Compiler *c, int id) {
       ty_is_array(rt) || ty_is_hash(rt) || rt == TY_BIGINT ||
       rt == TY_PROC || rt == TY_CURRY || rt == TY_METHOD || rt == TY_IO ||
       rt == TY_TIME || rt == TY_FIBER || rt == TY_MATCHDATA ||
-      rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM || (rt == TY_CLASS && node_may_be_null_nil(c, recv)))
+      rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM || rt == TY_PROCESS_STATUS || (rt == TY_CLASS && node_may_be_null_nil(c, recv)))
     return 1;
   /* a link after a pending one (`v&.each_with_index&.to_a`): a chain
      emitter fusing from this terminal would read past the inner guard;

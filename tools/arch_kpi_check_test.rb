@@ -5,6 +5,7 @@ require "fileutils"
 require "open3"
 require "rbconfig"
 require "tmpdir"
+require_relative "arch_kpi_check"
 
 SCRIPT = File.expand_path("arch_kpi_check.rb", __dir__)
 $failed = false
@@ -55,7 +56,7 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   end
 
   out, err, st = run_kpi("--root", dir)
-  ok(st.success? && out.include?("pass (17 KPIs within ceiling, 3 report-only)"), "passes when all gated KPIs match baseline (#{err})")
+  ok(st.success? && out.match?(/pass \(\d+ KPIs within ceiling, 3 report-only\)/), "passes when all gated KPIs match baseline (#{err})")
 
   # Regress cg_comp_ntype by adding one more call
   File.binwrite(File.join(dir, "src/codegen_sample.c"),
@@ -259,6 +260,229 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
      out.match?(/^cg_globals\s+2\s+2\s+0\s+codegen_internal\.h:2$/) &&
      out.match?(/^src_big_funcs\s+2\s+2\s+0\s+/),
      "--rev HEAD --report reports exact counts across codegen and non-codegen files (#{err})")
+
+  # Behavioral cg_text_passes detection: plain emitters do not count, while
+  # nonmatching-name Buf* rewriters and split-signature buffer swaps do.
+  File.binwrite(File.join(dir, "src/codegen.c"), <<~C)
+    static void emit_plain(Buf *b) {
+      buf_puts(b, "hello");
+    }
+  C
+  _, err, st = run_kpi("--root", dir)
+  ok(st.success? && !err.include?("cg_text_passes"), "plain Buf* emitter does not trip cg_text_passes (#{err})")
+
+  cg_src = <<~C
+    static void new_text_cleanup(Buf *body) {
+      buf_erase(body, 0, 1);
+    }
+    static int
+    rebuild_output(
+      Buf *body
+    )
+    {
+      Buf out = {0};
+      *body = out;
+      return 1;
+    }
+    __attribute__((noinline)) static void attr_trim(Buf *body) { body->len -= 1; }
+    struct Res struct_shift(Buf *body) { memmove((char *)body->p, body->p + 1, body->len); return (struct Res){0}; }
+    static int helper_decl; static void after_semi(Buf *body)
+    { --body->len; } static void after_brace(Buf *body) { memset(body->p, ' ', 1); }
+    static void alias_buf(Buf *b) { Buf *c = b; c->len = 0; }
+    static void alias_buf_comma(Buf *b) { Buf *c, *d; c = b; d = c; d->len = 0; }
+    static void alias_ptr(Buf *b) { char *p = b->p; p[0] = 120; }
+    static void alias_ptr_comma(Buf *b) { char *p, *q; p = b->p; q = p; q[0] = 0; }
+    static void alias_ptr_after_cast(Buf *b) { char *p = b->p; (void)(char *)p, *p = 0; }
+    static void alias_buf_write_before_reassign(Buf *b) { Buf tmp = {0}; Buf *out = b; out->len = 0; out = &tmp; }
+    static void alias_buf_cond_reassign(Buf *b, int c) { Buf tmp = {0}; Buf *out = b; if (c) { out = &tmp; } out->len = 0; }
+    static void alias_buf_chained(Buf *b) { Buf *c = NULL, *d = NULL; c = d = b; d->len = 0; }
+    static void alias_ptr_chained(Buf *b) { char *p = NULL, *q = NULL; p = q = b->p; q[0] = 0; }
+    static void alias_buf_comma_assign(Buf *b) { Buf tmp = {0}; Buf *out = &tmp, *other = &tmp; other = &tmp, out = b; out->len = 0; }
+    static void alias_buf_loop_backedge(Buf *b) { Buf tmp = {0}; Buf *out = &tmp; for (int i = 0; i < 2; i++) { out->len = 0; out = b; } }
+    static void alias_buf_for_step_kill(Buf *b) { Buf tmp = {0}; Buf *out = b; for (int i = 0; i < 2; out = &tmp) { out->len = 0; } }
+    static void alias_buf_cond_comma_kill(Buf *b, int flag) { Buf tmp = {0}; Buf *out = b; if (flag) (void)0, out = &tmp; out->len = 0; }
+    static void alias_buf_comma_write_then_kill(Buf *b) { Buf tmp = {0}; Buf *out = b; out->len = 0, out = &tmp; }
+    static void alias_ptr_comma_write_then_kill(Buf *b) { char scratch[16]; char *p = b->p; p[0] = 0, p = scratch; }
+    static void alias_buf_goto_backedge(Buf *b, int n) { Buf tmp = {0}; Buf *out = &tmp; again: out->len = 0; out = b; if (--n > 0) goto again; }
+    static void alias_buf_for_header_cycle(Buf *b) { Buf tmp = {0}; Buf *out = &tmp, *next = &tmp; for (int i = 0; i < 2; out = next, ++i) { out->len = 0; next = b; } }
+    static void alias_buf_for_decl_header_cycle(Buf *b) { Buf tmp = {0}; Buf *next = &tmp; for (Buf *out = &tmp; 1; out = next) { out->len = 0; next = b; } }
+    static void alias_ptr_for_init_then_body_reacquire(Buf *b) { char scratch[16]; char *out = b->p; for (out = scratch; out != NULL; ) { out[0] = 'x'; out = b->p; } }
+    static void alias_buf_in_decl_init(Buf *b) { Buf tmp = {0}; Buf *out = &tmp; char *p = (out = b)->p; (void)p; out->len = 0; }
+    static void alias_ptr_in_decl_init(Buf *b) { char scratch[16]; char *p = scratch; Buf *out = (p = b->p, b); (void)out; p[0] = 0; }
+    static void alias_nested_for_step(Buf *b, int flag) { Buf tmp = {0}; Buf *out = &tmp, *next = &tmp; if (flag) { for (int i = 0; i < 2; out = next) { out->len = 0; next = b; } } }
+    static void alias_goto_and_for_step(Buf *b) { Buf tmp = {0}; Buf *out = &tmp; for (int i = 0; i < 2; out = b) { out->len = 0; } if (0) goto done; done:; }
+    static void alias_goto_braceless_for(Buf *b, int n) { Buf tmp = {0}; Buf *out = &tmp; again:; for (int i = 0; i < 1; i++) out->len = 0; out = b; if (--n > 0) goto again; }
+    static void alias_buf_ifdef_kill(Buf *b) {
+      Buf tmp = {0}; Buf *out = b;
+    #ifdef FOO
+      out = &tmp;
+    #endif
+      out->len = 0;
+    }
+    static void alias_buf_goto_kill(Buf *b, int c) {
+      Buf tmp = {0}; Buf *out = b;
+      if (c) goto skip;
+      out = &tmp;
+    skip:
+      out->len = 0;
+    }
+    static void readonly_for_init_scratch(Buf *b) {
+      char scratch[16];
+      char *out = b->p;
+      for (out = scratch; out == scratch; ) { out[0] = 'x'; break; }
+    }
+    static void alias_for_shadow_buf(Buf *b) {
+      Buf tmp = {0};
+      for (Buf *b = &tmp; b->len;) { break; }
+      b->len = 0;
+    }
+    static void alias_for_shadow_ptr(Buf *b) {
+      char scratch[16];
+      char *p = b->p;
+      for (char *p = scratch; *p; p++) { *p = 'x'; }
+      p[0] = 'y';
+    }
+    static void alias_for_shadow_braceless(Buf *b) {
+      Buf tmp = {0};
+      for (Buf *b = &tmp; b->len;) ;
+      b->len = 0;
+    }
+    static void alias_ternary_comma_embed(Buf *b, int choose) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      (void)(out = choose ? (void)0, b : &tmp);
+      out->len = 0;
+    }
+    static void alias_ternary_plain_embed(Buf *b, int choose) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      (void)(out = choose ? b : &tmp);
+      out->len = 0;
+    }
+    static void alias_subscript_comma_ptr(Buf *b) {
+      char *p = 0;
+      (p = &b->p[(void)0, 0]);
+      p[0] = 0;
+    }
+    static void alias_subscript_paren_comma_ptr(Buf *b) {
+      char *p = 0;
+      (p = &b->p[((void)0, 0)]);
+      p[0] = 0;
+    }
+    static void readonly_embed_assign_boundary(Buf *b) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      char *p = (out = &tmp, b->p);
+      (void)p;
+      out->len = 0;
+    }
+    static void readonly_embed_ptr_boundary(Buf *b) {
+      char scratch[16];
+      char *p = scratch;
+      Buf *out = (p = scratch, b);
+      (void)out;
+      p[0] = 0;
+    }
+    static void readonly_comma_discarded_buf_p(Buf *b) {
+      char scratch[16];
+      Buf tmp = {.p = scratch};
+      char *p = ((void)b, &tmp)->p;
+      p[0] = 0;
+    }
+    static void readonly_subscript_index_decl(Buf *b) {
+      char scratch[256];
+      char *p = &scratch[(unsigned char)b->p[0]];
+      p[0] = 0;
+    }
+    static void readonly_subscript_index_assign(Buf *b) {
+      char scratch[256];
+      char *p = 0;
+      p = &scratch[(unsigned char)b->p[0]];
+      p[0] = 0;
+    }
+    static void readonly_subscript_comma_decl(Buf *b) {
+      char scratch[16];
+      char *p = &scratch[(void)b->p, 0];
+      p[0] = 0;
+    }
+    static void readonly_subscript_comma_assign(Buf *b) {
+      char scratch[16];
+      char *p = 0;
+      p = &scratch[(void)b->p, 0];
+      p[0] = 0;
+    }
+    static void readonly_for_shadow_outer_tmp(Buf *b) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      for (Buf *out = b; out->len;) { break; }
+      out->len = 0;
+    }
+    static void readonly_reassigned_aliases(Buf *b) {
+      Buf tmp = {0};
+      Buf *out = b;
+      out = &tmp;
+      out->len = 0;
+      char scratch[16];
+      char *p = b->p;
+      p = scratch;
+      p[0] = 0;
+    }
+    static void readonly_aliases(Buf *b) {
+      Buf *hb = NULL, *ob = hb ? hb : b;
+      const char *p = ob->p;
+      const  char *p2 = b->p;
+      const unsigned char *u = (const unsigned char *)b->p;
+      if (p && p2 && u && *p == 120) buf_puts(ob, "ok");
+    }
+    static void readonly_scan_loop(Buf *b) { char *p = b->p; int n = 0; while (p && *p) { if (*p++ == '\\n') n++; } }
+    static void readonly_cmp_and_copy(Buf *b) {
+      Buf tmp = {0}; Buf *c = &tmp;
+      if (c == b) return;
+      c->len = 0;
+      char scratch[16]; char *p = scratch;
+      if (p == b->p) return;
+      p[0] = 0;
+      char *copy = sp_xstrdup(b->p);
+      copy[0] = 'A';
+    }
+  C
+  File.binwrite(File.join(dir, "src/codegen.c"), cg_src)
+  expected_passes = %w[
+    new_text_cleanup rebuild_output attr_trim struct_shift after_semi after_brace
+    alias_buf alias_buf_comma alias_ptr alias_ptr_comma alias_ptr_after_cast
+    alias_buf_write_before_reassign alias_buf_cond_reassign alias_buf_chained
+    alias_ptr_chained alias_buf_comma_assign alias_buf_loop_backedge
+    alias_buf_for_step_kill alias_buf_cond_comma_kill
+    alias_buf_comma_write_then_kill alias_ptr_comma_write_then_kill
+    alias_buf_goto_backedge alias_buf_for_header_cycle
+    alias_buf_for_decl_header_cycle alias_ptr_for_init_then_body_reacquire
+    alias_buf_in_decl_init alias_ptr_in_decl_init alias_nested_for_step
+    alias_goto_and_for_step alias_goto_braceless_for alias_buf_ifdef_kill
+    alias_buf_goto_kill alias_for_shadow_buf alias_for_shadow_ptr
+    alias_for_shadow_braceless alias_ternary_comma_embed
+    alias_ternary_plain_embed alias_subscript_comma_ptr
+    alias_subscript_paren_comma_ptr
+  ].sort
+  got_passes = find_text_rewrite_passes(strip_c(splice_c(cg_src))).sort
+  ok(got_passes == expected_passes,
+     "find_text_rewrite_passes classifies every fixture by identity (missing=#{expected_passes - got_passes}, extra=#{got_passes - expected_passes})")
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("cg_text_passes: #{expected_passes.size} > ceiling 0"),
+     "cg_text_passes detects all #{expected_passes.size} rewrite fixtures while ignoring read-only fixtures (#{err})")
+
+  # Conditional brace layouts that leave unbalanced braces must fail cleanly rather than returning 0.
+  File.binwrite(File.join(dir, "src/codegen.c"), <<~C)
+    #if FEATURE
+    static void review_take_back(Buf *body) {
+    #else
+    static void review_take_back(Buf *body) {
+    #endif
+      body->len = 0;
+    }
+  C
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("FAIL cg_text_passes: cannot parse src/codegen.c"),
+     "cg_text_passes fails explicitly on unbalanced conditional brace layouts (#{err})")
 end
 
 # --base: only what the change adds is judged, and over a ceiling only.

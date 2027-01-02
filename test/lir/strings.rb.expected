@@ -1,0 +1,19 @@
+"one"
+"many"
+"a\"\\\n\u0000%d é\xFF"
+"x"
+"many"
+11
+false
+#<Encoding:UTF-8>
+"held"
+"zero"
+"odd"
+"some"
+nil
+"right"
+"left"
+true
+true
+true
+"can't modify frozen String: \"x\""

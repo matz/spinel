@@ -1,0 +1,48 @@
+true
+false
+1
+10
+5
+2
+5
+3
+111
+78
+-1
+true
+false
+true
+true
+true
+false
+false
+false
+"t"
+"s"
+nil
+"t"
+nil
+"pos"
+"zero"
+"neg"
+-5.96484375
+3
+-4
+2
+-5
+17971
+"divided by 0"
+"test/lir/values.rb:70:in 'Integer#/'"
+"divided by 0"
+"divided by 0"
+2432902008176640000
+nil
+nil
+15
+19999900000
+3
+-5
+false
+true
+test/lir/values.rb:139: warning: lir-uplevel-check
+7

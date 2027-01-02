@@ -31528,12 +31528,13 @@ static void an_phase_class_structure(Compiler *c) {
   refuse_load_path_alias(c);
   inherit_members(c);
   reject_dynamic_mixin_args(c);
-  register_alias_methods(c, 1);   /* ...a module's, before the includes copy its methods */
+  register_alias_methods(c, 1, 0);   /* ...a module's, before the includes copy its methods */
   AN_STEP_V("register_includes", register_includes(c));
   register_include_attrs(c);
   AN_STEP_V("register_extends", register_extends(c));
   register_sg_civ_after_extends(c);
   register_builtin_bare_new(c);
+  register_alias_methods(c, 0, 1);   /* alias initialize set: a method the prepends stand in front of */
   AN_STEP_V("register_prepends", register_prepends(c));
   refuse_cond_core_mixins(c);   /* ...once the classes' chains are known */
   mark_overtaken_class_vars(c);   /* ...and the mixins a class variable is looked up through */
@@ -31548,7 +31549,7 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("desugar_reader_index_write", desugar_reader_index_write(c));  /* all[k] = v through a reader of @all -> (all; @all[k] = v) */
   /* again, now that modules have put their methods in: an alias can take an
      inherited method an ancestor got from one */
-  register_alias_methods(c, 0);   /* alias nw od, od an ancestor class's def -> the class's own method nw */
+  register_alias_methods(c, 0, 0);   /* alias nw od, od an ancestor class's def -> the class's own method nw */
   resolve_inherited_aliases(c);
   mark_captured_init_values(c);   /* a Method of initialize answers its value */
   settle_object_builtin_aliases(c);   /* alias original_dup dup: the builtin's, or an ancestor's */
@@ -36310,6 +36311,7 @@ static void an_phase_procs(Compiler *c) {
      drop `case` arms for classes that are never instantiated (the referenced
      method then DCEs as an unreferenced static). */
   compute_instantiated(c, 0);
+  mark_classes_never_made(c);
 
   /* Lower self-recursive yield methods: methods that use `yield` AND call
      themselves recursively. Their implicit block is forwarded as a proc
@@ -38934,6 +38936,9 @@ static void an_phase_value_types(Compiler *c) {
   an_presence_supers(c);
   for (int k = 0; c->pres.removes_unbounded && k < c->nclasses; k++)
     if (c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
+  /* a listing of a box no class bounds may list an object whose names a computed instance_variable_set adds to */
+  for (int k = 0; c->pres.list_any && k < c->nclasses; k++)
+    if (c->classes[k].computed_ivar_set && c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
   ivar_order_forget(c);
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);

@@ -3047,6 +3047,20 @@ int const_initial_ok(const char *n) {
 int ivar_compiler_private(const char *n) {
   return n && n[0] == '@' && (unsigned char)n[1] == SP_IVAR_PRIVATE_MARK;
 }
+/* The module among those cid includes, or that they include in turn, that declares name (name NULL: that is module
+   `only`), the most recent include first. -1 for none. */
+static int cvar_included_owner(const Compiler *c, int cid, const char *name, int only, int depth) {
+  const ClassInfo *ci = &c->classes[cid];
+  for (int i = ci->nincluded_mods - 1; i >= 0 && depth < 64; i--) {
+    int m = ci->included_mods[i];
+    if (m < 0 || m >= c->nclasses) continue;
+    if (name ? comp_cvar_index(&c->classes[m], name) >= 0 : m == only) return m;
+    int r = cvar_included_owner(c, m, name, only, depth + 1);
+    if (r >= 0) return r;
+  }
+  return -1;
+}
+int comp_includes_module(const Compiler *c, int cid, int m) { return cvar_included_owner(c, cid, NULL, m, 0) >= 0; }
 int comp_cvar_owner(const Compiler *c, int cid, const char *name) {
   int owner = cid;
   if (cid < 0 || !name) return cid;
@@ -3059,11 +3073,8 @@ int comp_cvar_owner(const Compiler *c, int cid, const char *name) {
      which the copy's own class does not name (the most recent include
      first, as Ruby's ancestors run) */
   for (int p = cid; p >= 0; p = c->classes[p].parent) {
-    const ClassInfo *ci = &c->classes[p];
-    for (int i = ci->nincluded_mods - 1; i >= 0; i--) {
-      int m = ci->included_mods[i];
-      if (m >= 0 && m < c->nclasses && comp_cvar_index(&c->classes[m], name) >= 0) return m;
-    }
+    int m = cvar_included_owner(c, p, name, -1, 0);
+    if (m >= 0) return m;
   }
   /* A module it extends gives the class none of its variables. Under a
      prepended module, which is not looked up here, the extended one's is
@@ -4572,6 +4583,13 @@ const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n) {
   CompCaches *cc = comp_caches(c);
   return comp_own_sub_classes(c, name, 0, 0, &cc->bsub_own.ks, &cc->bsub_own.cap, n);
 }
+/* Is call id an `each` of a builtin Enumerable copy made for a method the builtin above class cid defines itself
+   (enum_copy_marks_elements): `find` on a boxed value, which walks an Array's own elements whatever #each a subclass
+   of Array has? */
+static int comp_arysub_walks_elements(Compiler *c, int id, int cid) {
+  const char *of = nt_str(c->nt, id, "enum_elems_of");
+  return of && !comp_ary_is_range(c, cid) && an_builtin_sub_own_each(c, cid, of);
+}
 /* Whether a call named n on an instance of Array subclass cid is Array's:
    no method, reader or writer of the class chain takes the name (as
    call_target and call_attr_target answer call id, an accessor where an
@@ -4580,6 +4598,7 @@ const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n) {
    has it. */
 int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   if (comp_ary_root(c, cid) < 0 || !n) return 0;
+  if (id >= 0 && comp_arysub_walks_elements(c, id, cid)) return 1;
   /* (an undef of the name in the class or between it and the builtin
      leaves the class without the builtin's method, from where it runs) */
   if (cplan_undefined(c, cid, 0, n) && (id < 0 || cplan_undef_at(c, id, cid, n) != 0)) return 0;
@@ -9050,6 +9069,11 @@ const char *comp_super_shadow(Compiler *c, const Scope *s) {
   char key[320];
   snprintf(key, sizeof key, "%s%s", m->is_cmethod ? "self." : "", m->name);
   const char *t = comp_prep_chain_target(c, m->class_id, key);
+  /* (the class's own def of a name it defines again is behind the prepends too, whose links lead to the later def) */
+  while (t && m->shadow == SHADOW_NONE && !m->origin_module_ci && m->def_node >= 0 && m->entry == ENTRY_NONE && comp_name_is_shadow_copy(c, t, SHADOW_PREP)) {
+    snprintf(key, sizeof key, "%s%s", m->is_cmethod ? "self." : "", t);
+    t = comp_prep_chain_target(c, m->class_id, key);
+  }
   if (m == s || !t) return t;
   int k = call_target(c, -1, m->class_id, t, CT_OWN | (m->is_cmethod ? CT_CMETHOD : 0), NULL);
   if (k < 0) return NULL;

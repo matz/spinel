@@ -6977,6 +6977,9 @@ static int ct_def_version(Compiler *c, int rcls, const char *name, int sg, const
   int cls = rcls;
   while (d) {
     if (ct_def_by_node(d)) return comp_method_version(c, rcls, name, sg, d->node, dc);
+    /* (an alias's copy behind a prepend's has the node of the def it copies, which is another method: as for a def there,
+       no version of the name) */
+    if (d->kind == LR_ALIAS && d->scope > 0 && c->scopes[d->scope].shadow == SHADOW_PREP) return -1;
     if ((d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS) && d->scope > 0)
       return comp_method_version(c, rcls, name, sg, c->scopes[d->scope].def_node, dc);
     /* a module_function copy: the module's singleton method made of the def
@@ -31868,7 +31871,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
       TyKind crt = crecv >= 0 ? comp_ntype(c, crecv) : TY_UNKNOWN;
       /* (a top-level one that runs the program's own definer is a call
          like any other there, and is refused as one: emit_stmt) */
-      int handled = an_dsm_call_runs_own_on_main(c, id) || dsm_value_read(c, id) ? 0 :
+      int handled = an_dsm_call_runs_own(c, id) || dsm_value_read(c, id) ? 0 :
                     crecv < 0 || crk == NK_SelfNode ||
                     nt_is_static_const_ref(c->nt, crecv) ||
                     (crt == TY_CLASS && crk != NK_ConstantPathNode) ||
@@ -42463,6 +42466,20 @@ int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, 
   for (int n = first; n < nt->count; n++) c->nscope[n] = c->nscope[at];
   ver_list_put(nt, list, at, 1, conditional);
   return g;
+}
+/* Statement st of list `list` runs where cell `unless_cell` is unset (0) alone */
+void ver_cell_unless(Compiler *c, int list, int st, const char *unless_cell) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, n = 0;
+  DispArm unset = { unless_cell, 0, NULL, 0 };
+  int conditional = disp_cell_guard(nt, &unset, 1, st);
+  comp_grow_node_arrays(c);
+  for (int k = first; k < nt->count; k++) c->nscope[k] = c->nscope[st];
+  const int *was = nt_arr(nt, list, "body", &n);
+  int *body = sp_xmalloc(sizeof *body * (size_t)(n > 0 ? n : 1));
+  for (int i = 0; i < n; i++) body[i] = was[i] == st ? conditional : was[i];
+  nt_node_set_arr(nt, list, "body", body, n);
+  free(body);
 }
 /* `cell = v` where cell `if_cell` is set (1), put after statement `at` of list `list`: an include whose copy of a
    module's guarded copy stands only where the module's own include ran too */

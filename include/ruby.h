@@ -177,6 +177,7 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 }
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
+#define RB_FIX2LONG FIX2LONG
 #define FIX2INT(v) ((int)FIX2LONG(v))
 #define RB_INT2FIX INT2FIX
 #define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
@@ -363,6 +364,9 @@ void *sp_cext_allocv(volatile VALUE *, size_t, size_t);
 #define RB_ALLOCV(handle,size) rb_alloc_tmp_buffer(&(handle),(long)(size))
 #define RB_ALLOCV_END(handle) rb_free_tmp_buffer(&(handle))
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
+#define ALLOCV RB_ALLOCV
+#define ALLOCV_N RB_ALLOCV_N
+#define ALLOCV_END RB_ALLOCV_END
 /* CRuby's value_type.h numbers */
 #define RUBY_T_MASK 0x1f
 #define T_MASK RUBY_T_MASK
@@ -456,6 +460,10 @@ VALUE rb_path_to_class(VALUE);
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
+/* CRuby's reading of a Range over a sequence of `len`: Qfalse when the
+   argument is no Range, Qnil when the Range is out of it (err 0) and Qtrue
+   with its start and length otherwise */
+VALUE rb_range_beg_len(VALUE, long *, long *, long, int);
 
 void rb_gc_adjust_memory_usage(ssize_t);
 int rb_during_gc(void);
@@ -738,6 +746,9 @@ void rb_memerror(void) SP_CEXT_NORETURN;
 void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
 void rb_name_error(ID, const char *, ...) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
+/* super from a C method, reaching the method of its name an ancestor class
+   the same extension defined in C */
+VALUE rb_call_super(int, const VALUE *);
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)
 void rb_check_arity(int, int, int);

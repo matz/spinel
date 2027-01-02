@@ -244,6 +244,7 @@ void sp_exc_ctx_save(void *p);
 void sp_exc_ctx_load(void *p);
 void sp_exc_ctx_keep_cext(void *p);
 void *sp_re_slot_new(void);   /* sp_re.c: a fiber's own `$~` */
+int sp_re_slot_needed(void);  /* sp_re.c: do the registers hold a match to keep */
 void sp_re_slot_free(void *p);
 void sp_re_slot_save(void *p);
 void sp_re_slot_load(const void *p);
@@ -1195,8 +1196,10 @@ void sp_fiber_release_stack(sp_Fiber *f) {
   f->stack_released = 1;   /* the pointer stays: a NULL stack means the root fiber elsewhere */
   sp_stack_cache_give(f->stack, f->stack_size);
 }
+void sp_sig_fiber_gone(sp_Fiber *f);   /* lib/sp_cold.c: the trap procs left open on f */
 static void sp_Fiber_fin(void *p) {
   sp_Fiber *f = (sp_Fiber *)p;
+  sp_sig_fiber_gone(f);
   if (f->stack && !f->stack_released) sp_stack_cache_give(f->stack, f->stack_size);
   if (f->saved_roots) free(f->saved_roots);
   if (f->exc_ctx) sp_exc_ctx_free(f->exc_ctx);
@@ -1612,18 +1615,28 @@ static sp_Fiber*sp_fiber_re_eff(sp_Fiber*f){return f->re_shared&&f->re_owner?f->
 /* The fiber whose registers are live: an Enumerator's generator records it
    when it is made (sp_Enumerator_new_gen), and runs in it */
 sp_Fiber*sp_fiber_re_home(void){return sp_fiber_current?sp_fiber_re_eff(sp_fiber_current):NULL;}
+/* lib/sp_cold.c: the count of trap procs open on fibers, whose signals'
+   claims go with their fiber at a switch */
+extern int sp_sig_nopen;
+void sp_sig_fiber_switch(sp_Fiber*from,sp_Fiber*to);
 static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter){
+  if(SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_nopen,__ATOMIC_RELAXED)))sp_sig_fiber_switch(from,to);
   sp_Fiber*ef=sp_fiber_re_eff(from);
   /* (the trap thread's runs in the one that entered it; an Enumerator's
      bound to no fiber yet, in the first one that enters it) */
   if(enter&&to->re_shared&&(to->re_shared==1||!to->re_owner)&&to!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
   sp_Fiber*et=sp_fiber_re_eff(to);
   if(ef==et)return;
-  if(!ef->re_slot)ef->re_slot=sp_re_slot_new();
-  /* (the slot is ef's, whose scan marks its strings: remembered, as ef may
-     be neither of the two whose roots the switch saves) */
-  sp_gc_wb((void*)ef);
-  sp_re_slot_save(ef->re_slot);
+  /* A fiber that has no slot and no match leaves it NULL: loading NULL is
+     loading no match. Made at every first switch, it was a 512-byte calloc
+     per fiber in a program that never matched a regexp. */
+  if(ef->re_slot||sp_re_slot_needed()){
+    if(!ef->re_slot)ef->re_slot=sp_re_slot_new();
+    /* (the slot is ef's, whose scan marks its strings: remembered, as ef may
+       be neither of the two whose roots the switch saves) */
+    sp_gc_wb((void*)ef);
+    sp_re_slot_save(ef->re_slot);
+  }
   sp_re_slot_load(et->re_slot);
 }
 /* A fiber belongs to the thread that made it (CRuby's rule). */

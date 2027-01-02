@@ -1,0 +1,20 @@
+#<Each
+#<Belo
+true
+false
+true
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 0)
+false
+#<Alone
+wrong number of arguments (given 1, expected 0)
+true
+false
+wrong number of arguments (given 2, expected 1)
+true
+false
+call frozen?
+false
+Copied
+false

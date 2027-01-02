@@ -49428,6 +49428,21 @@ static void spl_forward_optional_keywords(Compiler *c, int id, TyKind rt, const 
   }
   comp_stamp_nodes_from(c, base, id);
 }
+/* See analyze_internal.h. */
+void spl_part_root_keywords(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  const char *kwn = spl_kwsplat_local(nt, av[an - 1]);
+  int base = nt->count, *nv = sp_xmalloc(sizeof *nv * (size_t)an);
+  memcpy(nv, av, sizeof *nv * (size_t)an);
+  nv[an - 1] = hwi_lread(nt, kwn);
+  nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", nv, an);
+  free(nv);
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, base, id);
+  spl_forward_optional_keywords(c, id, infer_type(c, nt_ref(nt, id, "receiver")), kwn);
+}
 /* A dynamic send's arm `t.m(*args, **kw)` of a builtin's name that takes no keywords, kw a local that may be empty:
    parted on it, the arm's marks on the branch (the send finds it by them). 1 when made. */
 int spl_part_empty_keywords(Compiler *c, int id) {
@@ -49723,7 +49738,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int boxed = !cls && !tnew && blk >= 0 && rt == TY_POLY && !g_infer_optimistic && !nt_int(nt, id, "spl_boxed_kept", 0);
     if (boxed && nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
     boxed = boxed && spl_boxed_counts(c, id, recv, nm, held, nheld, &lo, &hi, bcls, &nbcls);
-    int mm_kw = kwn && (kw_full || nt_int(nt, id, "fwd_mm_builtin", 0));
+    int mm_kw = kwn && (kw_full || nt_int(nt, id, "fwd_mm_builtin", 0) || nt_int(nt, id, "root_rest", 0));
     if (!mm_kw && ((!cls && !tnew && !boxed) || (kwn && !boxed))) {
       /* (a dynamic send's arm of a name no method of which takes keywords:
          the list its send held, spread as any splat call's) */

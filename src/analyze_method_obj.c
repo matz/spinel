@@ -3884,6 +3884,16 @@ static int bam_captures_root(Compiler *c, int cap, const char *sym, int ci) {
   return p.region >= 0 && !elab_in_kept_block(c, cap) && elab_method_at(c, k, sym, 0, p, &d) == ELAB_NO &&
          !(d && d->kind == LR_UNDEF) && !bam_object_mixin(c, cap, k, sym);
 }
+/* Is node a the keyword operand `**kw` of a call in id's method, kw the method's own keyword rest and all of it? */
+static int bam_own_kwrest(Compiler *c, int id, int a) {
+  const NodeTable *nt = c->nt;
+  const Scope *s = comp_scope_of(c, id);
+  int en = 0;
+  const int *el = nt_kind(nt, a) == NK_KeywordHashNode ? nt_arr(nt, a, "elements", &en) : NULL;
+  int v = en == 1 && nt_kind(nt, el[0]) == NK_AssocSplatNode ? nt_ref(nt, el[0], "value") : -1;
+  return v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && s && s->pnames && s->kwrest_idx >= 0 && s->kwrest_idx < s->nparams &&
+         s->pnames[s->kwrest_idx] && sp_streq(s->pnames[s->kwrest_idx], nt_str(nt, v, "name"));
+}
 /* `um.bind_call(self, x)` or `um.bind(self).call(x)`, um a method of Kernel, Object or BasicObject that the program
    leaves as it is (`Kernel.instance_method(:inspect)`, or one a class of the program's still has), self
    an instance of a class of the program's: the builtin's own method of self, `self.inspect` marked so. The wrapper's receiver is boxed, and a boxed `inspect` or `==` runs
@@ -3903,9 +3913,10 @@ static int bam_self_root_call(Compiler *c, int id) {
   if (self < 0 || nt_kind(nt, self) != NK_SelfNode) return 0;
   /* (the method's own rest parameter alone, `um.bind_call(self, *args)`: laid out by Object's counts,
      desugar_builtin_splat_forward) */
-  int sx = an == direct + 1 && nt_kind(nt, av[direct]) == NK_SplatNode ? nt_ref(nt, av[direct], "expression") : -1;
+  int kw = an > direct && bam_own_kwrest(c, id, av[an - 1]);   /* (and its own `**kw`, after that or alone) */
+  int sx = an == direct + 1 + kw && nt_kind(nt, av[direct]) == NK_SplatNode ? nt_ref(nt, av[direct], "expression") : -1;
   int rest = sx >= 0 && nt_kind(nt, sx) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, sx, "name"));
-  for (int i = direct; i < an && !rest; i++)
+  for (int i = direct; i < an - kw && !rest; i++)
     if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
   /* (self takes the receiver's place: only one that is the capture, or reads a variable, runs nothing of its own) */
   um = nt_paren_single(nt, um);
@@ -3923,7 +3934,8 @@ static int bam_self_root_call(Compiler *c, int id) {
   int ci = ty_is_object(st) ? ty_object_class(st) : -1;
   int named = kn && (is_object_base_name(kn) || sp_streq(kn, "Kernel"));
   if (!sym || ci < 0 || is_builtin_reopen(c->classes[ci].name) || (!named && !bam_captures_root(c, cap, sym, ci)) ||
-      class_builtin_parent(c, ci) != -116 || !builtin_object_method_known(sym) || cplan_root_method(c, id, "Object", sym, NULL) >= 0) return 0;
+      class_builtin_parent(c, ci) != -116 || !builtin_object_method_known(sym) || cplan_root_method(c, id, "Object", sym, NULL) >= 0 ||
+      (kw && builtin_kw_positional("Object", sym, 0) != 1)) return 0;
   int args = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, args, "arguments", av + direct, an - direct);
   nt_node_set_str(nt, id, "name", sym);
@@ -3933,6 +3945,7 @@ static int bam_self_root_call(Compiler *c, int id) {
   nt_mark_builtin_call(nt, id);
   if (rest) nt_node_set_int(nt, id, "root_rest", 1);
   comp_grow_node_arrays(c);
+  if (kw && !rest) spl_part_root_keywords(c, id);
   return 1;
 }
 /* `pr.method(:call).call(x)`, pr a Proc, and `K.method(:at).call(x)`, K a constant naming a builtin class or module, or a

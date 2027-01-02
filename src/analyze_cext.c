@@ -620,9 +620,15 @@ void desugar_cext_decls(Compiler *c) {
         } else if (kind == 0) {
           /* Forwarding &nil hides a private Kernel fallback on a boxed receiver. */
           int kernel = kernel_private_method(key);
-          /* A Symbol from C: its Proc sends the name, which the program spells. */
+          /* A Symbol from C: its Proc sends the name, which the program spells.
+             A BasicObject has __send__ alone, which calls a private method too. */
           if (!argc && sp_streq(key, "to_proc") && !an_user_defines_method(c, key))
-            buf_puts(&b, "r.is_a?(::Symbol) ? lambda { |x, *a, &k| x.public_send(r, *a, &k) } : ");
+            buf_puts(&b, "r.is_a?(::Symbol) ? lambda { |x, *a, **o, &k|\n"
+                         "if ::Object === x then x.public_send(r, *a, **o, &k)\n"
+                         "else\nc = ::Kernel.instance_method(:class).bind_call(x)\n"
+                         "w = c.private_method_defined?(r) ? \"private\" : c.protected_method_defined?(r) ? \"protected\" : nil\n"
+                         "::Kernel.raise(::NoMethodError, \"#{w} method '#{r}' called for an instance of #{c}\") if w\n"
+                         "x.__send__(r, *a, **o, &k)\nend } : ");
           /* initialize answers nothing a caller reads (rb_obj_call_init
              drops it): the stub answers nil after it */
           int init = sp_streq(key, "initialize");

@@ -169,3 +169,44 @@ class Taken
   remove_method :gone
 end
 p CheckCall.plain(Taken.new, :gone), CheckCall.plain(self, :absent)
+
+# a respond_to? of a BasicObject: its own error goes on, and one of the object itself is asked
+class Refuses < BasicObject
+  def respond_to?(name, all = false)
+    ::Kernel.raise ::ArgumentError, "wrong number of arguments (given 2, expected 1)" if all
+    true
+  end
+  def double(x) = x * 2
+end
+class Three < BasicObject
+  def respond_to?(a, b, c) = true
+end
+[Refuses.new, Three.new].each do |x|
+  p CheckCall.check(x, :double, 4)
+rescue ArgumentError => e
+  puts e.message
+end
+class Hush < BasicObject
+  def double(x) = x * 2
+end
+hush = Hush.new
+def hush.respond_to?(*) = false
+p CheckCall.check(hush, :double, 4), CheckCall.check(Hush.new, :double, 4)
+
+# the Proc of a Symbol passes keywords on, and calls a method of a BasicObject
+class Keys
+  def ok(*a, k: 0) = [a, k]
+  private def hidden = 1
+end
+class Own < BasicObject
+  def public_send(*) = :own
+  def ok(*a) = [:bare, a]
+  private def hidden = 1
+end
+ok = CheckCall.proc_of(:ok)
+p ok.call(Keys.new, 1, k: 2), ok.call(Keys.new, {k: 2}), ok.call(Own.new, 1)
+[Keys.new, Own.new].each do |x|
+  CheckCall.proc_of(:hidden).call(x)
+rescue NoMethodError => e
+  puts e.message
+end

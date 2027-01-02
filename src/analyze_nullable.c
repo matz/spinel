@@ -198,6 +198,9 @@ int new_recv_classes(Compiler *c, int recv, int *out, int cap) {
   /* `self.class` in a method of a class none inherits from */
   int own = self_class_static_ci(c, recv);
   if (own >= 0) { out[0] = own; return 1; }
+  /* `Struct.new(:a).new(v)` */
+  int made = rk == NK_CallNode ? class_var_static_ci(c, recv) : -1;
+  if (made >= 0) { out[0] = made; return 1; }
   /* `[A, B][i]`: every element of the literal */
   if (rk == NK_CallNode && nt_name_is(nt, recv, SYM_AREF)) {
     int ar = nt_ref(nt, recv, "receiver");
@@ -5672,6 +5675,15 @@ static int mark_array_param(Compiler *c, LocalVar *p, int a) {
     changed |= mark_elem_slot(c, a, nie_alias_bits(p->nullable_int_elem));
   return changed;
 }
+/* Can a splat among the arguments av[0..an) put a nil of an Integer or Float Array in a parameter? `plain`: a nil
+   argument that is no splat counts too. */
+static int args_spread_nil(Compiler *c, const int *av, int an, int plain) {
+  for (int i = 0; i < an; i++) {
+    int e = nt_kind(c->nt, av[i]) == NK_SplatNode ? nt_ref(c->nt, av[i], "expression") : -1;
+    if (e >= 0 ? ty_is_num_array(infer_type(c, e)) && elem_nil_reach_expr(c, e) : plain && nullable_int_value(c, av[i])) return 1;
+  }
+  return 0;
+}
 
 int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
   const NodeTable *nt = c->nt;
@@ -5681,8 +5693,11 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
   call_layout(c, m, av, an, &L);
   for (int k = 0; k < m->nparams; k++) {
     int a = layout_plain_arg(c, m, av, &L, k);
-    LocalVar *p = a >= 0 && m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
-    if (!p) continue;
+    LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+    /* an element of a splat (`m(*a)`), or of all the arguments gathered: a nil one of them can hold is the parameter's */
+    if (a < 0 && p && ty_is_int_or_float(p->type) && !p->nullable_int && (L.from[k] == ARG_ELEM || L.from[k] == ARG_GATHERED) &&
+        args_spread_nil(c, av, L.pos_argc, L.gather) && !param_strict(c, mi, k, NULL, NULL)) { p->nullable_int = 1; changed = 1; }
+    if (a < 0 || !p) continue;
     /* an object parameter handed nil, or handed one that was (#5088) */
     if (ty_is_object(p->type) && !p->obj_nilable && obj_nil_arg(c, a)) { p->obj_nilable = 1; changed = 1; }
     /* ...or a box, which may hold nil, for a parameter an RBS signature
@@ -5751,6 +5766,7 @@ static int nil_arg_value(Compiler *c, int a) {
 static int call_has_nil_arg(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int an; const int *av = nt_call_args(nt, id, &an);
+  if (args_spread_nil(c, av, an, 0)) return 1;
   for (int i = 0; i < an; i++) {
     if (nil_arg_value(c, av[i])) return 1;
     if (nt_kind(nt, av[i]) != NK_KeywordHashNode) continue;
@@ -6252,8 +6268,76 @@ typedef struct { Compiler *c; unsigned char *mseen; struct { const LocalVar *lv;
 } NilKeyWalk;
 enum { NIL_KEY_VP = VPS_ALL | VP_AND_LEFT | VP_WRITES };
 static int nil_key_leaf(const VpLeaf *leaf, void *ud);
+/* May Array v, whose elements a splat or a block takes apart, hold a nil? Asked before the nil marks settle, so a
+   value that is no literal of values without one, or a local of such, may: a Hash keyed by the element is boxed. */
+typedef struct { Compiler *c; int depth; } SpreadNil;
+static int spread_may_hold_nil(Compiler *c, int v, int depth);
+/* ...and may a plain value, an element of such a literal or an argument beside a splat, be one? Not a number, what
+   arithmetic and the counts answer, or a local of such alone. */
+static int plain_may_be_nil(Compiler *c, int v, int depth);
+static int plain_nil_leaf(const VpLeaf *leaf, void *ud) {
+  static const char *const num_answers[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "~", "-@", "+@", "to_i", "to_f",
+                                             "size", "length", "count", "abs", "succ", "pred", "ord", "hash", "object_id", NULL };
+  const SpreadNil *s = ud;
+  Compiler *c = s->c;
+  const NodeTable *nt = c->nt;
+  if (leaf->kind != VPK_EXPR || leaf->node < 0) return leaf->kind == VPK_NIL;
+  int v = leaf->node;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_IntegerNode || k == NK_FloatNode) return 0;
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, v, "receiver");
+    const char *nm = nt_str(nt, v, "name");
+    if (r < 0 || !nm || nt_safe_nav(nt, v) || ty_is_object(infer_type(c, r)) || wnh_call_target(c, v) >= 0) return 1;
+    for (int i = 0; num_answers[i]; i++) if (sp_streq(nm, num_answers[i])) return 0;
+    return 1;
+  }
+  if (k != NK_LocalVariableReadNode || s->depth > 3) return 1;
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = comp_scope_of(c, v);
+  LocalVar *lv = nm ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param) return 1;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_sc(c, w))
+    if (comp_scope_of(c, w) == sc && sp_streq(nt_str(nt, w, "name"), nm) && nt_kind(nt, w) != NK_LocalVariableOperatorWriteNode &&
+        (nt_kind(nt, w) != NK_LocalVariableWriteNode || plain_may_be_nil(c, nt_ref(nt, w, "value"), s->depth + 1))) return 1;
+  return 0;
+}
+static int plain_may_be_nil(Compiler *c, int v, int depth) {
+  SpreadNil s = { c, depth };
+  return v >= 0 && for_each_value_position(c->nt, v, VPS_ALL, plain_nil_leaf, &s);
+}
+static int spread_nil_leaf(const VpLeaf *leaf, void *ud) {
+  const SpreadNil *s = ud;
+  Compiler *c = s->c;
+  const NodeTable *nt = c->nt;
+  if (leaf->kind != VPK_EXPR || leaf->node < 0) return 0;
+  int v = leaf->node;
+  if (nt_kind(nt, v) == NK_ArrayNode) {
+    int n = 0; const int *ev = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++) if (nt_kind(nt, ev[i]) == NK_SplatNode || plain_may_be_nil(c, ev[i], s->depth + 1)) return 1;
+    return elem_nil_reach_expr(c, v);
+  }
+  if (nt_kind(nt, v) != NK_LocalVariableReadNode || s->depth > 3) return 1;
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = comp_scope_of(c, v);
+  LocalVar *lv = nm ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param) return 1;
+  /* (each read of it only spreads it: no store through the name or another one) */
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+    if (sp_streq(nt_str(nt, r, "name"), nm) && comp_scope_of(c, r) == sc && nt_kind(nt, par[r]) != NK_SplatNode) return 1;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_sc(c, w))
+    if (comp_scope_of(c, w) == sc && sp_streq(nt_str(nt, w, "name"), nm) &&
+        (nt_kind(nt, w) != NK_LocalVariableWriteNode || spread_may_hold_nil(c, nt_ref(nt, w, "value"), s->depth + 1))) return 1;
+  return 0;
+}
+static int spread_may_hold_nil(Compiler *c, int v, int depth) {
+  SpreadNil s = { c, depth };
+  return v >= 0 && ty_is_num_array(infer_type(c, v)) && for_each_value_position(c->nt, v, VPS_ALL, spread_nil_leaf, &s);
+}
 /* A value a yield, a block's call or a Proc's binds a block parameter to. */
 static int nil_key_bound(Compiler *c, int v, int how, void *ctx) {
+  if (how == BV_ELEM) return spread_may_hold_nil(c, v, 0);
   return how == BV_WHOLE && v >= 0 && for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, ctx);
 }
 /* ...or an element of Array v: one its literal lists, or the answer of a map's block */
@@ -6306,7 +6390,7 @@ static int nil_key_method(NilKeyWalk *k, int mi) {
 }
 /* What a call gives parameter pi of method m, as its layout binds it: the
    argument, or the parameter's default where the call leaves it out. -1 where
-   a splat or a `**` hides it: what a splatted Array holds is not followed. */
+   a splat or a `**` hides it (nil_key_splat_gives). */
 static int nil_key_call_arg(Compiler *c, int call, Scope *m, int pi) {
   const NodeTable *nt = c->nt;
   int an; const int *av = nt_call_args(nt, call, &an);
@@ -6327,6 +6411,20 @@ static int nil_key_call_arg(Compiler *c, int call, Scope *m, int pi) {
   }
   arg_layout_free(&L);
   return a;
+}
+/* Is parameter pi of method m an element of a splat of the call that can be nil, or, where the call gathers its
+   arguments, may it be a plain one that can (mark_nullable_params_of_args)? */
+static int nil_key_splat_gives(Compiler *c, int call, Scope *m, int pi) {
+  int an; const int *av = nt_call_args(c->nt, call, &an);
+  ArgLayout L;
+  call_layout(c, m, av, an, &L);
+  ArgFrom from = pi < L.n ? L.from[pi] : ARG_REST;
+  int gives = 0;
+  for (int i = 0; i < an && !gives && (from == ARG_ELEM || from == ARG_GATHERED); i++)
+    gives = nt_kind(c->nt, av[i]) == NK_SplatNode ? spread_may_hold_nil(c, nt_ref(c->nt, av[i], "expression"), 0)
+            : L.gather && i < L.pos_argc && plain_may_be_nil(c, av[i], 0);
+  arg_layout_free(&L);
+  return gives;
 }
 static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv);
 /* Does the bare super su hand parameter pi of method m such a nil: the
@@ -6350,7 +6448,35 @@ static int nil_key_call_gives(NilKeyWalk *k, int call, Scope *m, int pi) {
   for (int q = 0; q < n; q++) hit |= targets[q] == (int)(m - k->c->scopes);
   if (hit && nt_kind(k->c->nt, call) == NK_ForwardingSuperNode) return nil_key_zsuper_gives(k, call, m, pi);
   int a = hit ? nil_key_call_arg(k->c, call, m, pi) : -1;
+  if (hit && a < 0 && nil_key_splat_gives(k->c, call, m, pi)) return 1;
   return a >= 0 && for_each_value_position(k->c->nt, a, NIL_KEY_VP, nil_key_leaf, k);
+}
+/* Does a call of a Method or a Proc made from one (`method(:m).call(v)`) hand parameter pi of its method m such a nil? */
+static int nil_key_method_obj_gives(NilKeyWalk *k, Scope *m, int pi) {
+  Compiler *c = k->c;
+  const NodeTable *nt = c->nt;
+  static const char *const takes[] = { "method", "instance_method", "public_method", "public_instance_method" };
+  int mi = (int)(m - c->scopes), gives = 0, held = 0;
+  for (size_t i = 0; i < sizeof takes / sizeof takes[0] && !held; i++)
+    for (int mn = an_calls_named_first(c, takes[i]); mn >= 0 && !held; mn = an_calls_named_next(mn))
+      held = is_method_obj_call(c, mn) && method_obj_target_mi(c, mn) == mi && !method_call_param_shift(c, mn, mi);
+  if (!held) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    int recv = nt_ref(nt, call, "receiver");
+    const char *nm = nt_str(nt, call, "name");
+    if (recv < 0 || !nm || !is_proc_invoke(nm) || nt_ref(nt, call, "arguments") < 0) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_METHOD && rt != TY_PROC && rt != TY_POLY) continue;
+    int *mns = NULL, hit = 0;
+    int n = rt == TY_METHOD ? method_recv_nodes(c, recv, &mns) : rt == TY_PROC ? proc_to_proc_method_nodes(c, recv, &mns) : 0;
+    for (int i = 0; i < n && !hit; i++) hit = method_obj_target_mi(c, mns[i]) == mi;
+    if (!n) hit = (rt != TY_PROC || !sb_proc_only_literal(c, recv, 0)) && method_takes_call_args(c, m, call);
+    free(mns);
+    if (!hit) continue;
+    int a = nil_key_call_arg(c, call, m, pi);
+    if ((gives = a >= 0 ? for_each_value_position(nt, a, NIL_KEY_VP, nil_key_leaf, k) : nil_key_splat_gives(c, call, m, pi))) break;
+  }
+  return gives;
 }
 static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv) {
   Compiler *c = k->c;
@@ -6374,6 +6500,7 @@ static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv) 
   const char *by = sp_streq(s->name, "initialize") ? "new" : s->name;
   for (int call = an_calls_named_first(c, by); call >= 0; call = an_calls_named_next(call))
     if (nt_kind(nt, call) == NK_CallNode && nil_key_call_gives(k, call, s, pi)) return 1;
+  if (an_program_builds_methods(c) && nil_key_method_obj_gives(k, s, pi)) return 1;
   NT_FOREACH_KIND(nt, NK_SuperNode, su)
     if (nil_key_call_gives(k, su, s, pi)) return 1;
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, zs)
@@ -6458,6 +6585,25 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   if (!lv || nn_read_nonnil(c, v)) return 0;   /* (one a guard cleared) */
   return nil_key_local(k, s, nm, lv);
 }
+/* Is v a Hash literal, or a local given one, with a key that can be such a nil (`h.merge!({ k => 1 })`)? */
+static int nil_keyed_literal(NilKeyWalk *k, int v, int depth) {
+  Compiler *c = k->c;
+  const NodeTable *nt = c->nt;
+  NodeKind kind = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+  if (kind == NK_HashNode || kind == NK_KeywordHashNode) {
+    int en = 0; const int *ev = nt_arr(nt, v, "elements", &en);
+    for (int i = 0; i < en; i++)
+      if (nt_kind(nt, ev[i]) == NK_AssocNode && for_each_value_position(nt, nt_ref(nt, ev[i], "key"), NIL_KEY_VP, nil_key_leaf, k)) return 1;
+    return 0;
+  }
+  if (kind != NK_LocalVariableReadNode || depth > 2) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = comp_scope_of(c, v);
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_sc(c, w))
+    if (comp_scope_of(c, w) == sc && sp_streq(nt_str(nt, w, "name"), nm) && nt_kind(nt, w) == NK_LocalVariableWriteNode &&
+        nil_keyed_literal(k, nt_ref(nt, w, "value"), depth + 1)) return 1;
+  return 0;
+}
 /* A store whose Integer, Float or String key can be a nil the program writes, into a
    Hash typed by that key: the Hash is one that holds a nil key, wherever it is
    built. widen_nullable_keyed_hash_literals does this for a local that stays
@@ -6466,23 +6612,28 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
    Returns 1 if a Hash changed. */
 int widen_nil_keyed_stores(Compiler *c) {
   const NodeTable *nt = c->nt;
-  static const NodeKind sk[] = { NK_CallNode, NK_IndexOperatorWriteNode, NK_IndexOrWriteNode, NK_IndexAndWriteNode };
+  static const NodeKind sk[] = { NK_CallNode, NK_IndexOperatorWriteNode, NK_IndexOrWriteNode, NK_IndexAndWriteNode,
+                                 NK_IndexTargetNode };   /* (`h[k], x = pair`) */
   NilKeyWalk k = { c, sp_xcalloc((size_t)c->nscopes, 1), NULL, 0, 0, NULL, 0, 0, 0 };
   int changed = 0;
   nn_unmarked = 1; nn_nzs = 0;
   nn_inference_round(c);
   for (size_t q = 0; q < sizeof sk / sizeof sk[0]; q++)
     NT_FOREACH_KIND(nt, sk[q], id) {
+      int merges = 0;
       if (q == 0) {
         const char *nm = nt_str(nt, id, "name");
-        if (!nm || !(sp_streq(nm, "[]=") || sp_streq(nm, "store"))) continue;
+        merges = nm && (sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "replace"));
+        if (!nm || !(merges || sp_streq(nm, "[]=") || sp_streq(nm, "store"))) continue;
       }
       int r = nt_ref(nt, id, "receiver");
       TyKind ht = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
       if (!ty_is_hash(ht) || (!ty_is_int_or_float(ty_hash_key(ht)) && ty_hash_key(ht) != TY_STRING)) continue;
       int an; const int *av = nt_call_args(nt, id, &an);
-      if (an != (q == 0 ? 2 : 1)) continue;
-      if (!for_each_value_position(nt, av[0], NIL_KEY_VP, nil_key_leaf, &k)) continue;
+      if (!merges && an != (q == 0 ? 2 : 1)) continue;
+      int nil = 0;
+      for (int i = 0; i < an && merges && !nil; i++) nil = nil_keyed_literal(&k, av[i], 0);
+      if (!nil && (merges || !for_each_value_position(nt, av[0], NIL_KEY_VP, nil_key_leaf, &k))) continue;
       memset(k.mseen, 0, (size_t)c->nscopes);
       k.nl = k.ni = 0;
       changed |= widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN);
@@ -7278,6 +7429,16 @@ static int mark_block_param_arrays(Compiler *c) {
       int blk = nt_ref(nt, sites[si], "block");
       if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
       Scope *bsc = comp_scope_of(c, blk);
+      /* a lone Array spread over the block, or a splat: its nil is an optional's or a trailing parameter's too, and a
+         leading one's (block_settle_types marks those for a missing value, which a literal of known length has not) */
+      if (args_spread_nil(c, yav, yan, 0) || (yan == 1 && ty_is_num_array(infer_type(c, yav[0])) && elem_nil_reach_expr(c, yav[0])))
+        for (int q = 0; q < 3; q++)
+          for (int k = 0; ; k++) {
+            const char *pn = q == 2 ? block_param_name(c, blk, k) : q ? block_post_name(c, blk, k) : block_opt_name(c, blk, k);
+            if (!pn) break;
+            LocalVar *pl = bsc ? scope_local(bsc, pn) : NULL;
+            if (pl && ty_is_int_or_float(pl->type) && !pl->nullable_int) { pl->nullable_int = 1; changed = 1; }
+          }
       /* past a splat (`yield(*xs, a)`) a parameter can be bound to any of
          the arguments from it on */
       int sp = -1;
@@ -8122,8 +8283,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
     }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
-    int mi = recv < 0 ? comp_self_call_mi(c, id, nt_str(nt, id, "name"))
-                      : call_target(c, id, -1, nt_str(nt, id, "name"), CT_TOP, NULL);
+    int mi = recv < 0 ? comp_self_call_mi(c, id, nt_str(nt, id, "name")) : -1;
     /* a bare `new(...)` in a class method or a class body builds an
        instance of that class: initialize's parameters take the nil, as
        `W.new(k)`'s do below (#8572) */
@@ -8182,6 +8342,10 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         if (nmi >= 0 && nmi != mi) changed |= mark_nullable_params_of_call(c, id, nmi);
       }
     }
+    /* (a top-level method of the name, where the receiver's class has none or is not known) */
+    int top = recv >= 0 ? call_target(c, id, -1, nt_str(nt, id, "name"), CT_TOP, NULL) : -1;
+    if (top >= 0 && mi < 0 && infer_type(c, recv) != TY_POLY) mi = top;
+    else if (top >= 0 && top != mi) changed |= mark_nullable_params_of_call(c, id, top);
     /* `m.call(v)` on a Method, or on the Proc its to_proc made, is the only
        site of a method reached that way: it binds each method the receiver
        may hold (method_recv_nodes). A bound builtin's wrapper carries its

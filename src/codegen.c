@@ -3,6 +3,7 @@
 #define SP_CODEGEN_ALLOW_CALL_TARGET
 #define SP_CODEGEN_ALLOW_SETTLED
 #define SP_CODEGEN_ALLOW_UNSUPPORTED
+#include "cdrop.h"
 #include "codegen_internal.h"
 #include "emit_types.h"
 #include "order_plan.h"
@@ -33321,6 +33322,8 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_size_dispatch(c, body);
   emit_obj_with_dispatch(c, body);
 }
+/* where the procs and the method bodies begin, until drop_unused_functions takes it out (no C text holds the byte) */
+static const char bodies_mark[] = "\x07\n";
 /* The program after its header region: the procs' prototypes, the
    poly-dispatch prototypes, the conversion hooks, the procs and method
    bodies, then the poly-dispatch
@@ -33332,6 +33335,7 @@ static void emit_program_tail(Buf *b, Buf *body, const Buf *hooks) {
   unit_pragma_reset(b);   /* g_pd_protos carries no pragma of its own */
   if (g_pbuf.pd_protos.len) { buf_puts(b, g_pbuf.pd_protos.p); buf_puts(b, "\n"); }
   if (hooks->len) buf_puts(b, hooks->p);
+  buf_puts(b, bodies_mark);
   if (g_pbuf.procs.len) { buf_puts(b, g_pbuf.procs.p); buf_puts(b, "\n"); }
   buf_puts(b, body->p ? body->p : "");
   unit_pragma_reset(b);
@@ -34697,6 +34701,16 @@ static void assemble_program(Compiler *c, Buf *b, Buf *body, ProgramHeader *head
   if (g_pool_fwd) memset(g_pool_fwd, 0, (size_t)g_pool_fwd_n);
 }
 
+/* The procs, methods and dispatch helpers no code of the finished text calls (cdrop.c). A unit of the --incremental
+   cache keeps its own: what another unit calls would change it. */
+static void drop_unused_functions(Buf *b) {
+  const char *at = strstr(b->p, bodies_mark);
+  if (!at) return;
+  size_t from = (size_t)(at - b->p);
+  buf_erase(b, from, sizeof bodies_mark - 1);
+  if (!g_incremental) c_drop_unused(b, from);
+}
+
 static void finish_program_text(Buf *b, size_t literals_at) {
   if (g_repr_check) repr_check_frozen_handles(b->p);
   Buf defs = {0};
@@ -34711,6 +34725,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
   refl_tables_emit(&defs);
   buf_insert_at(b, literals_at, defs.p);
   free(defs.p);
+  drop_unused_functions(b);
   if (g_debug) bt_block_table(b);
   if (g_line_map) line_map_reanchor(b);
 }

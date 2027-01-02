@@ -1293,6 +1293,11 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     if (value_oint) { emit_oint_expr(c, lastv, TY_INT, &vb); bret = TY_INT; }
     else if (box_result || oset_v) { emit_boxed(c, lastv, &vb); bret = TY_POLY; }
     else if (hold_v && !ty_is_untyped(bret)) emit_strbuf_handle_of(c, bb[bn - 1], &vb);
+    /* (a `break` or a `return` gives no key, and renders as 0, which a Symbol key's slot takes) */
+    else if (keys && dr.key != TY_SYMBOL && (nt_kind(nt, an_paren_tail(nt, lastv)) == NK_BreakNode || nt_kind(nt, an_paren_tail(nt, lastv)) == NK_ReturnNode)) {
+      buf_puts(&vb, "((void)("); emit_expr(c, lastv, &vb); buf_puts(&vb, "), sp_box_nil())");
+      bret = TY_POLY;
+    }
     else emit_expr(c, bb[bn - 1], &vb);
     g_indent = save;
   }
@@ -9403,11 +9408,11 @@ void emit_rest_from_splat_and_argv(int tmp, TyKind at, int from_idx,
   /* elements from the splatted array starting at from_idx */
   switch (at) {
   case TY_INT_ARRAY:
-    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_box_int(_t%d->data[_t%d->start+_si]));", tmp, from_idx, tmp, t, tmp, tmp); break;
+    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_IntArray_box_elem(_t%d, _si));", tmp, from_idx, tmp, t, tmp); break;
   case TY_STR_ARRAY:
     buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, %s_t%d->data[_si]));", tmp, from_idx, tmp, t, ONE_SA_BOXO, tmp); break;
   case TY_FLOAT_ARRAY:
-    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_box_float(_t%d->data[_si]));", tmp, from_idx, tmp, t, tmp); break;
+    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_FloatArray_box_elem(_t%d, _si));", tmp, from_idx, tmp, t, tmp); break;
   case TY_POLY_ARRAY:
     buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, _t%d->data[_si]);", tmp, from_idx, tmp, t, tmp); break;
   default: break;
@@ -9424,7 +9429,7 @@ void emit_rest_from_splat_and_argv(int tmp, TyKind at, int from_idx,
       if (ar2.elem == TY_INT || ar2.elem == TY_POLY) emit_expr(c, inner2, &arr2);
       const char *ap2 = arr2.p ? arr2.p : "NULL";
       if (ar2.elem == TY_INT)
-        buf_printf(b, " { sp_IntArray *_sa = %s; for (sp_int _si = 0; _si < _sa->len; _si++) sp_PolyArray_push(_t%d, sp_box_int(_sa->data[_sa->start+_si])); }", ap2, t);
+        buf_printf(b, " { sp_IntArray *_sa = %s; for (sp_int _si = 0; _si < _sa->len; _si++) sp_PolyArray_push(_t%d, sp_IntArray_box_elem(_sa, _si)); }", ap2, t);
       else if (ar2.elem == TY_POLY)
         buf_printf(b, " { sp_PolyArray *_sa = %s; for (sp_int _si = 0; _si < _sa->len; _si++) sp_PolyArray_push(_t%d, _sa->data[_si]); }", ap2, t);
       /* a boxed operand is an array only at run time, and nil spreads to

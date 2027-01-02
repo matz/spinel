@@ -1322,7 +1322,7 @@ static int literal_truth(NodeTable *nt, int e) {
     return t < 0 ? -1 : !t;
   }
   if (ac != 1 || engine_eval_cmp_op(op, 0, 1) < 0) return -1;
-  int eq = sp_streq(op, "==") || sp_streq(op, "!=");
+  int eq = is_eq_or_ne(op);
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), op)) return -1;
   NodeKind lk = nt_kind(nt, recv), rk = nt_kind(nt, av[0]);
@@ -1518,7 +1518,7 @@ static int core_edit_sites(NodeTable *nt, const char *m) {
   int n = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     const char *nm = nt_str(nt, k, "name");
-    if (!nm || !(sp_streq(nm, "remove_method") || sp_streq(nm, "undef_method"))) continue;
+    if (!is_method_removal_name(nm)) continue;
     int ac = 0;
     const int *av = nt_call_args(nt, k, &ac);
     for (int i = 0; i < ac; i++) { const char *v = engine_sym_or_str(nt, av[i]); n += v && sp_streq(v, m); }
@@ -1903,7 +1903,7 @@ static int pre_nt_eval_call(NodeTable *nt, int id, const PreNtCtx *ctx, int allo
     }
   }
   if (ctx->core_mixed && op && !sp_streq(op, "==") &&
-      (ctx->affix_written || !(sp_streq(op, "start_with?") || sp_streq(op, "end_with?")))) return 0;
+      (ctx->affix_written || !is_affix_query(op))) return 0;
   if (!op || recv < 0) return 0;
   if (ctx->allow_words && !snav && ac == 1 && sp_streq(op, "include?") && nt_kind(nt, recv) == NK_ArrayNode &&
       nt_is_const_ref_kind(nt_kind(nt, av[0]))) {
@@ -1966,7 +1966,7 @@ static int pre_nt_eval_call(NodeTable *nt, int id, const PreNtCtx *ctx, int allo
     *used_const |= rc;
     return 1;
   }
-  if (sp_streq(op, "start_with?") || sp_streq(op, "end_with?")) {
+  if (is_affix_query(op)) {
     if (ac > 16) return 0;
     Mv avals[16];
     int auc = rc;
@@ -2308,7 +2308,7 @@ static int pre_nt_own_proc_maker(NodeTable *nt) {
                              sp_streq(cn, "define_singleton_method")))
         mn = vis_arg_name(nt, av[via]);
     }
-    if (mn && (sp_streq(mn, "lambda") || sp_streq(mn, "proc"))) return 1;
+    if (is_proc_constructor(mn)) return 1;
   }
   return 0;
 }
@@ -2320,7 +2320,7 @@ static int pre_nt_is_proc_call(NodeTable *nt, int val) {
   const char *cn = nt_str(nt, val, "name");
   if (!cn || block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
   const char *rn = recv >= 0 ? pre_nt_const_name(nt, recv, 1) : NULL;
-  if (sp_streq(cn, "lambda") || sp_streq(cn, "proc")) return recv < 0 || (rn && sp_streq(rn, "Kernel"));
+  if (is_proc_constructor(cn)) return recv < 0 || (rn && sp_streq(rn, "Kernel"));
   return sp_streq(cn, "new") && rn && sp_streq(rn, "Proc");
 }
 
@@ -2709,7 +2709,7 @@ static void pre_nt_scan_call(NodeTable *nt, int id, PreNtCtx *ctx, int ndefs, co
     int mutator = pre_nt_is_method_mutator(nm);
     int evals = is_eval_exec_family(nm);
     /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
-    int blk = evals && owner && ac == 0 && (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) ? nt_ref(nt, id, "block") : -1;
+    int blk = evals && owner && ac == 0 && is_class_eval_text_name(nm) ? nt_ref(nt, id, "block") : -1;
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && pre_nt_body_only_defs(nt, nt_ref(nt, blk, "body"))) {
       if (pre_nt_body_redefines_op(nt, nt_ref(nt, blk, "body"), 0)) ctx->core_ops_reopened = 1;
     }
@@ -3949,7 +3949,7 @@ static int engine_fold_version_calls(NodeTable *nt, int n0, const unsigned char 
     int llit, rlit;
     if (ver && !pctx->core_mixed && engine_eval_cmp_op(op, 0, 1) >= 0 && engine_version_number(nt, recv, &ln, &llit) &&
         engine_version_number(nt, av[0], &rn, &rlit) && llit != rlit &&
-        !(pctx->eq_of_string && (sp_streq(op, "==") || sp_streq(op, "!="))) && !engine_float_ops_written(nt)) {
+        !(pctx->eq_of_string && is_eq_or_ne(op)) && !engine_float_ops_written(nt)) {
       engine_settle(nt, id, engine_eval_cmp_op(op, ln < rn ? -1 : ln > rn, 1));
       changed = 1;
       continue;

@@ -1225,7 +1225,7 @@ int desugar_own_methods_list_gate(Compiler *c, LowerCtx *lc) {
       NodeKind ak = nt_kind(nt, av[i]);
       const char *v = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
       if (own_methods_name(v)) return 0;
-      if (!sp_streq(cn, "attr_reader") && !sp_streq(cn, "attr_accessor")) break;
+      if (!is_attr_reader_family(cn)) break;
     }
   }
   return any;
@@ -1631,7 +1631,7 @@ static int send_decl_bindings(const NodeTable *nt, const char *nm) {
     int an = 0;
     const int *av = nt_call_args(nt, cl, &an);
     /* (a send of a binder by a literal name binds as the binder does: `__send__(:alias_method, :send, :__send__)`) */
-    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) && an >= 1 &&
+    if (is_send_family(cn) && an >= 1 &&
         (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode))
       cn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content"), av++, an--;
     int b = 0;
@@ -1644,10 +1644,6 @@ static int send_decl_bindings(const NodeTable *nt, const char *nm) {
     }
   }
   return n;
-}
-/* Is the send-family name cn one of Kernel's own? */
-static int send_decl_send_family(const char *cn) {
-  return cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__"));
 }
 /* Is the method body or parameter list n (of a def or block whose rest parameter is named rest) surely quiet: it
    can't hand the call on to Kernel's send or run a declaration? Only a short list of shapes counts, since Ruby also
@@ -1792,8 +1788,8 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
     const char *cn = nt_str(nt, cl, "name");
     int an = 0;
     const int *av = nt_call_args(nt, cl, &an);
-    if (send_decl_send_family(cn) && (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
-    if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
+    if (is_send_family(cn) && (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
+    if (!is_method_removal_name(cn)) continue;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
       if ((ak != NK_SymbolNode && ak != NK_StringNode) || sp_streq(nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content"), nm))
@@ -1814,8 +1810,7 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
         if (send_decl_bindings(nt, cn)) continue;   /* (the program's own class_eval or define_method may not run the block) */
         if (sp_streq(cn, "define_method") && send_decl_define_method_gives(nt, x, nm)) return 1;
         int bl = nt_ref(nt, x, "block");
-        if ((sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "class_exec") ||
-             sp_streq(cn, "module_exec")) && bl >= 0 && nt_kind(nt, bl) == NK_BlockNode)
+        if (is_class_eval_family(cn) && bl >= 0 && nt_kind(nt, bl) == NK_BlockNode)
           body = nt_ref(nt, bl, "body");
       } else if (send_decl_gives(nt, x, nm, at)) return 1;
       if (body < 0) continue;
@@ -2296,7 +2291,7 @@ static void ml_index(MixList *m) {
       else if (nt_kind(nt, av[0]) == NK_StringNode) { cn = nt_str(nt, av[0], "content"); at = 1; }
     }
     /* (text evaluated may write a constant) */
-    if (cn && (sp_streq(cn, "eval") || sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval")) && an > at)
+    if (is_code_eval_name(cn) && an > at)
       m->any_rewritten = 1;
     if (!cn || !(sp_streq(cn, "const_set") || sp_streq(cn, "remove_const") || sp_streq(cn, "autoload")) || an <= at) continue;
     const char *w = nt_kind(nt, av[at]) == NK_SymbolNode ? nt_str(nt, av[at], "value") :
@@ -2515,7 +2510,7 @@ static const char *ml_call_name(const NodeTable *nt, int call, int *first) {
   const char *nm = nt_str(nt, call, "name");
   int an = 0; const int *av = nt_call_args(nt, call, &an);
   *first = 0;
-  if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) && an >= 1) {
+  if (is_send_family(nm) && an >= 1) {
     *first = 1;
     return an_literal_name(nt, av[0]);
   }
@@ -2631,8 +2626,7 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     }
     int an = 0; const int *av = nt_call_args(nt, k, &an);
     int r = nt_ref(nt, k, "receiver");
-    if (sp_streq(nm, "eval") || sp_streq(nm, "class_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_eval") ||
-        sp_streq(nm, "instance_eval")) {
+    if (is_code_eval_name(nm) || is_class_exec_name(nm)) {
       if (an > first) return 1;
       continue;
     }
@@ -2643,7 +2637,7 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     for (int i = first; i < an && !hit; i++) {
       const char *w = an_literal_name(nt, av[i]);
       hit = w ? sp_streq(w, op) : definer;
-      if (definer && !sp_streq(nm, "undef_method") && !sp_streq(nm, "remove_method")) break;
+      if (definer && !is_method_removal_name(nm)) break;
     }
     if (hit && ml_def_takes(nt, par, k, r, op)) return 1;
   }
@@ -2676,10 +2670,6 @@ static int ml_redefined(const NodeTable *nt, const int *par) {
         (sp_streq(rn, "Module") || sp_streq(rn, "Class") || sp_streq(rn, "Object") || sp_streq(rn, "Kernel"))) return 1;
   }
   return ml_taken(nt, par, "freeze");
-}
-static int ml_hook_name(const char *n) {
-  return n && (sp_streq(n, "included") || sp_streq(n, "extended") || sp_streq(n, "prepended") ||
-               sp_streq(n, "append_features") || sp_streq(n, "prepend_features") || sp_streq(n, "extend_object"));
 }
 /* Can `node` run ahead of the list's later modules without seeing whether
    they are there? Accepted: method definitions, attr_* and define_method of
@@ -2780,7 +2770,7 @@ static void ml_hooks(MixList *m) {
   const NodeTable *nt = m->nt;
   m->hooks_made = 1;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    if (!ml_hook_name(nt_str(nt, d, "name"))) continue;
+    if (!is_mixin_hook_name(nt_str(nt, d, "name"))) continue;
     const char *on = NULL;
     int r = nt_ref(nt, d, "receiver"), own = mixin_each_encl(nt, m->par, d);
     if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) on = nt_str(nt, r, "name");
@@ -2796,7 +2786,7 @@ static void ml_hooks(MixList *m) {
     int an = 0; const int *av = nt_call_args(nt, k, &an);
     const char *made = an < 1 ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
       : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (ml_hook_name(made) || (an >= 1 && !made && sp_streq(nm, "define_singleton_method"))) m->hooks_loud = 1;
+    if (is_mixin_hook_name(made) || (an >= 1 && !made && sp_streq(nm, "define_singleton_method"))) m->hooks_loud = 1;
   }
 }
 /* Is every hook that mixing in the module at `path` runs quiet? Its own

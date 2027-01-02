@@ -945,7 +945,7 @@ static int cx_native_may_call(const Cx *x) {
   for (int i = 0; i < x->ndefs; i++) {
     if (x->defs[i].hidden != x->cur->num) continue;
     const char *of = nt_str(x->nt, x->defs[i].node, "core_extend_of");
-    if (of && !sp_streq(of, "method_missing") && !sp_streq(of, "respond_to_missing?") &&
+    if (of && !is_method_missing_name(of) &&
         (!strncmp(of, "to_", 3) || !strncmp(of, "as_", 3) || cx_builtin_answers(x->cur->cls, of))) return 1;
   }
   return 0;
@@ -1148,7 +1148,7 @@ static void cx_receiver(Cx *x, int call) {
     const char *q = an_literal_name(nt, av[0]);
     if (!q || argc > 2) { cx_stop(x, call, "is asked respond_to? for a name known only when it runs", NULL); return; }
     int m = cx_hidden(x, x->cur, "respond_to_missing?", &callee);
-    if (cx_hidden(x, x->cur, q, NULL) >= 0 && !sp_streq(q, "method_missing") && !sp_streq(q, "respond_to_missing?"))
+    if (cx_hidden(x, x->cur, q, NULL) >= 0 && !is_method_missing_name(q))
       cx_site(x, call, CXS_TRUE, NULL, -1);
     else if (m >= 0 && !cx_builtin_answers(cls, q)) cx_site(x, call, CXS_ASK_MISSING, callee, m);
     return;

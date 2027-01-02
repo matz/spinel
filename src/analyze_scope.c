@@ -2067,9 +2067,6 @@ int class_reopen_own_cmethod(Compiler *c, int si) {
   return call_target(c, -1, k, c->scopes[si].name, CT_OWN | CT_CMETHOD, NULL) == si;
 }
 
-static int is_class_eval_name(const char *nm) {
-  return nm && is_class_eval_family(nm);
-}
 
 /* Statement s of the top level, or of an if/unless/else there (`unless
    $loaded; class Class; ...; end; end`, as a flattened program guards a
@@ -2109,7 +2106,7 @@ static void class_reopen_stmt(Compiler *c, int s, int depth) {
     nt_node_set_str(nt, cp, "name", CLASS_REOPEN_NAME);
     return;
   }
-  if (sk != NK_CallNode || !is_class_eval_name(nt_str(nt, s, "name"))) return;
+  if (sk != NK_CallNode || !is_class_eval_family(nt_str(nt, s, "name"))) return;
   int recv = nt_ref(nt, s, "receiver"), blk = nt_ref(nt, s, "block");
   if (!is_class_const(nt, recv)) return;
   /* top-level already: what is not supported is the shape, so say that
@@ -2163,7 +2160,7 @@ void desugar_class_reopen(Compiler *c) {
   for (int i = 0; i < nt_nroots(nt); i++) class_reopen_misplaced(c, prog_root_stmts(c, i), 0);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (!is_class_eval_name(nm) || !is_class_const(nt, nt_ref(nt, id, "receiver"))) continue;
+    if (!is_class_eval_family(nm) || !is_class_const(nt, nt_ref(nt, id, "receiver"))) continue;
     char msg[256];
     snprintf(msg, sizeof msg, "Class.%s is not supported here: methods are added to Class only "
                               "by a top-level `class Class` or `Class.class_eval { ... }`", nm);

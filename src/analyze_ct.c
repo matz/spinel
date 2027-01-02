@@ -2770,7 +2770,7 @@ static int ct_core_class_says(const NodeTable *nt, const struct CtMacroFacts *f,
       return w && sp_streq(w, n);
     }
     if (!m || !(is_extend_name(m) || is_define_singleton_method_name(m) || is_send_family(m) || sp_streq(m, "singleton_class") ||
-                sp_streq(m, "instance_eval") || sp_streq(m, "instance_exec") || sp_streq(m, "class_eval") || sp_streq(m, "class_exec"))) return 0;
+                is_eval_exec_family(m))) return 0;
   }
   if (k != NK_DefNode && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) return ct_in_body_of(nt, f, id, n) ? 2 : 0;
   if (r < 0) return 0;

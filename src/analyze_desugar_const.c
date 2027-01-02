@@ -747,8 +747,7 @@ static int scg_unlisted_names(const NodeTable *nt, const int *parent, int n0, Sp
       int an = 0;
       const int *av = nt_call_args(nt, id, &an);
       /* (nor after an eval of a String, whose writes are read later) */
-      int evals = sp_streq(nm, "eval") || sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") ||
-                  sp_streq(nm, "instance_eval");
+      int evals = is_code_eval_name(nm);
       all = sp_streq(nm, "const_set") || sp_streq(nm, "autoload") || (evals && an);
       if (sp_streq(nm, "include") || sp_streq(nm, "prepend"))
         for (int i = 0; i < an; i++)
@@ -938,11 +937,11 @@ static void scg_note_mix(const NodeTable *nt, const int *parent, const ScgQual *
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   if (!sent) {
     /* (a computed name sent a module could be either) */
-    if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")))
+    if (is_send_family(nm))
       for (int a = 1; a < an; a++) f->mixes_unseen |= nt_is_const_ref_kind(nt_kind(nt, av[a]));
     return;
   }
-  if (nm && (sp_streq(nm, "method") || sp_streq(nm, "public_method"))) {
+  if (is_bound_method_maker(nm)) {
     const char *v = an > via ? sym_or_str_literal(nt, av[via]) : NULL;
     if (v && (sp_streq(v, "include") || sp_streq(v, "prepend"))) f->mixes_unseen = 1;
     return;

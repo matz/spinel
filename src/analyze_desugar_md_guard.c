@@ -508,7 +508,7 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
         if (dc->unknown_order || dum_precedes(dc, n)) dc->region_uncertain = 1;
         return;
       }
-      if (cn && nt_ref(nt, n, "block") < 0 && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) {
+      if (cn && nt_ref(nt, n, "block") < 0 && is_method_removal_name(cn)) {
         int an = 0; const int *av = nt_call_args(nt, n, &an);
         int match = 0;
         for (int q = 0; q < an; q++) {
@@ -681,7 +681,7 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
       }
       const char *cn = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode ? nt_str(nt, n, "name") : NULL;
       if (cn) {
-        int is_ur = nt_ref(nt, n, "block") < 0 && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"));
+        int is_ur = nt_ref(nt, n, "block") < 0 && is_method_removal_name(cn);
         int ev_vis = nt_ref(nt, n, "block") < 0 ? visibility_of_name(cn) : 0;
         if (ev_vis == BVIS_MODULE_FUNCTION) ev_vis = BVIS_PRIVATE;
         int is_mix = sp_streq(cn, "include") || sp_streq(cn, "prepend");

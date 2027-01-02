@@ -3645,6 +3645,7 @@ void sp_sched_trap_enter(void);   /* lib/sp_sched.c: Mutex#lock raises inside a 
 void sp_sched_trap_leave(void);
 void sp_sig_proc_done(int no);   /* lib/sp_cold.c: unblocks the signal; a delivery that waited for the proc runs next */
 void sp_sig_claims_drop(void);   /* lib/sp_cold.c */
+void sp_sig_after_wait(void);
 /* The depth check of sp_trap_call, for sp_sig_run_pending to make before it
    claims the signal, and whether it would pass, for sp_sig_hold_end_run
    (sp_exc_check_depth is this file's) */
@@ -3679,6 +3680,7 @@ void sp_trap_call(sp_Proc *p, int no) {
      keep the unwind state in registers across a direct call */
   sp_sig_proc_done(no);
   sp_sig_claims_drop();
+  sp_sig_after_wait();   /* (a signal that waited for this proc runs ahead of the rescue, as in CRuby) */
   sp_unwind_restore(&state);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
   sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg);

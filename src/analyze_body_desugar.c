@@ -2510,7 +2510,12 @@ static const char *ml_call_name(const NodeTable *nt, int call, int *first) {
   const char *nm = nt_str(nt, call, "name");
   int an = 0; const int *av = nt_call_args(nt, call, &an);
   *first = 0;
-  while (is_send_family(nm) && *first < an) nm = an_literal_name(nt, av[(*first)++]);
+  while (is_send_family(nm) && *first < an) {
+    /* A splat supplying the selector can also supply the arguments.
+       Leave it in the argument range when the name is unknown. */
+    if (nt_kind(nt, av[*first]) == NK_SplatNode) return NULL;
+    nm = an_literal_name(nt, av[(*first)++]);
+  }
   return nm;
 }
 /* An exec block can use a value passed to it as the mixin target, even
@@ -2555,20 +2560,51 @@ static int ml_self_may_be(const NodeTable *nt, const int *par, int call, const c
   const char *owner = in >= 0 && nt_kind(nt, in) == NK_ModuleNode ? class_def_name(nt, in) : NULL;
   return !owner || sp_streq(owner, mn);
 }
-/* A send whose name is computed can take either role below. Consider
-   arbitrary expressions as aliases of this module only inside its own
-   body and helpers, including a reopening. */
-static int ml_in_module(const NodeTable *nt, const int *par, int call, const char *mn) {
-  int in = mixin_each_encl(nt, par, call);
-  const char *owner = in >= 0 && nt_kind(nt, in) == NK_ModuleNode ? class_def_name(nt, in) : NULL;
-  return owner && sp_streq(owner, mn);
+/* A module's singleton methods can come from an extend, then from
+   includes and prepends of the extended modules. Follow those names
+   across reopenings. The worklist also breaks cycles (extend self).
+   Return 0 when an assigned name prevents identifying the helper. */
+static int ml_helper_sources(const NodeTable *nt, const int *par, const char *mn, SpNameList *helpers) {
+  for (int i = -1; i < helpers->n; i++) {
+    const char *into = i < 0 ? mn : helpers->v[i];
+    NT_FOREACH_KIND(nt, NK_CallNode, c) {
+      int first;
+      const char *name = ml_call_name(nt, c, &first);
+      if (!name || !is_mixin_call(name)) continue;
+      int r = nt_ref(nt, c, "receiver"), singleton = 0;
+      if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+        r = ml_definee(nt, par, c);
+        if (r >= 0 && nt_kind(nt, r) == NK_SingletonClassNode) {
+          singleton = 1;
+          int expr = nt_ref(nt, r, "expression");
+          r = expr >= 0 && nt_kind(nt, expr) == NK_SelfNode ? ml_definee(nt, par, r) : expr;
+        }
+      }
+      if ((i < 0) != (singleton || is_extend_name(name))) continue;
+      /* An unknown receiver (for example self in an exec block) can
+         still be the target. Exclude only a known different owner. */
+      const char *target = NULL;
+      if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) target = nt_str(nt, r, "name");
+      else if (r >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, r))) target = class_def_name(nt, r);
+      if (target && !sp_streq(target, into) && !ml_const_assigned(nt, target)) continue;
+      int an = 0; const int *av = nt_call_args(nt, c, &an);
+      for (int a = first; a < an; a++) {
+        NodeKind k = nt_kind(nt, av[a]);
+        if (k == NK_SelfNode) sp_namelist_add(helpers, into, 4);
+        else if (nt_is_const_ref_kind(k)) {
+          const char *helper = nt_str(nt, av[a], "name");
+          if (!helper || ml_const_assigned(nt, helper)) return 0;
+          sp_namelist_add(helpers, helper, 4);
+        }
+      }
+    }
+  }
+  return 1;
 }
-/* May module `mod`, which defines a list method, be prepended to what the compiler cannot name? It may where the
-   program mixes in a module an expression names, or uses the module's own name other than as a mixin of another
-   class or module (and then of that one, the same way) */
-static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int depth) {
-  const char *mn = class_def_name(nt, mod);
-  if (!mn || depth > 8 || is_builtin_module_name(mn) || ml_const_assigned(nt, mn)) return 1;
+/* A computed send can take either mixin role. Only treat arbitrary
+   expressions as aliases of the module in code that can run on it. */
+static int ml_indirect_escape(const NodeTable *nt, const int *par, const char *mn, SpNameList *helpers) {
+  int scanned = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, c) {
     int first;
     const char *nm = ml_call_name(nt, c, &first);
@@ -2578,7 +2614,19 @@ static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int d
     /* The module is the argument of target.prepend(mod), but the
        receiver of mod.prepend_features(target). A local or a call
        such as itself can carry the module in either position. */
-    int local_send = !nm && ml_in_module(nt, par, c, mn);
+    int local_send = 0;
+    if (!nm) {
+      int in = mixin_each_encl(nt, par, c);
+      const char *owner = in >= 0 && nt_kind(nt, in) == NK_ModuleNode ? class_def_name(nt, in) : NULL;
+      if (owner && ml_self_may_be(nt, par, c, mn)) {
+        if (sp_streq(owner, mn)) local_send = 1;
+        else {
+          if (!scanned && !ml_helper_sources(nt, par, mn, helpers)) return 1;
+          scanned = 1;
+          local_send = sp_namelist_has(helpers, owner);
+        }
+      }
+    }
     int on_self = r < 0 || nt_kind(nt, r) == NK_SelfNode;
     int hook = nm && is_hook_protocol_name(nm);
     if ((hook || local_send) && an > first && (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) &&
@@ -2595,6 +2643,18 @@ static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int d
       else if ((nm || local_send) && !nt_is_const_ref_kind(k)) return 1;
     }
   }
+  return 0;
+}
+/* May module `mod`, which defines a list method, be prepended to what the compiler cannot name? It may where the
+   program mixes in a module an expression names, or uses the module's own name other than as a mixin of another
+   class or module (and then of that one, the same way) */
+static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int depth) {
+  const char *mn = class_def_name(nt, mod);
+  if (!mn || depth > 8 || is_builtin_module_name(mn) || ml_const_assigned(nt, mn)) return 1;
+  SpNameList helpers = {0};
+  int escapes = ml_indirect_escape(nt, par, mn, &helpers);
+  sp_namelist_free(&helpers);
+  if (escapes) return 1;
   for (int u = 0; u < nt->count; u++) {
     if (!nt_is_const_ref_kind(nt_kind(nt, u))) continue;
     const char *un = nt_str(nt, u, "name");

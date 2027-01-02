@@ -152,8 +152,15 @@ int a_proc_body(Compiler *c, int create) {
 }
 static int a_call_forwards_blk_param(const NodeTable *nt, int nid, const Scope *m) {
   int blk = nt_call_block_arg(nt, nid);
-  if (blk < 0) return 0;
-  int fwd = nt_ref(nt, blk, "expression");
+  /* Lowering &b to a forwarding block keeps the original local read
+     in fwd_shape. The dispatch still materializes the caller's block. */
+  int fwd;
+  if (blk < 0) {
+    blk = nt_ref(nt, nid, "block");
+    if (nt_kind(nt, blk) != NK_BlockNode || !nt_int(nt, blk, "fwd_made", 0)) return 0;
+    fwd = nt_ref(nt, blk, "fwd_shape");
+    if (fwd < 0) return 0;
+  } else fwd = nt_ref(nt, blk, "expression");
   if (fwd >= 0) {   /* named `&blk`: only THIS method's block param counts */
     NodeKind fk = nt_kind(nt, fwd);
     const char *fn = fk == NK_LocalVariableReadNode ? nt_str(nt, fwd, "name") : NULL;

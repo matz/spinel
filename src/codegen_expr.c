@@ -319,7 +319,8 @@ static int interp_format_value(Compiler *c, int expr, TyKind t, const char *iv,
     }
     return 1;
   }
-  if (t == TY_UNKNOWN && nt_kind(nt, expr) == NK_CallNode && call_names_only_void_methods(c, expr)) {
+  if (t == TY_UNKNOWN && ((nt_kind(nt, expr) == NK_CallNode && call_names_only_void_methods(c, expr)) ||
+                          (nt_is_super_kind(nt_kind(nt, expr)) && call_answers_no_value(c, expr)))) {
     buf_printf(conv, "((void)(%s), sp_str_empty)", iv);
     return 1;
   }

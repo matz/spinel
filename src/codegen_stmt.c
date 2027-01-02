@@ -87,6 +87,14 @@ static int operand_raises(Compiler *c, int node, int nav) {
   }
   return 0;
 }
+/* A call or super of no type into a method that answers nothing, `def w = super + 1` with no parent: `puts w`,
+   and a `return w` through an ensure, run it and read no value. (Not a condition's question: a respond_to? that
+   reaches such a respond_to_missing? stays refused there.) */
+int operand_has_no_value(Compiler *c, int node) {
+  node = nt_paren_single(c->nt, node);
+  return node >= 0 && repr_as_ty(c, node) == TY_UNKNOWN &&
+         (nt_kind(c->nt, node) == NK_CallNode || nt_is_super_kind(nt_kind(c->nt, node))) && call_answers_no_value(c, node);
+}
 int operand_only_raises(Compiler *c, int node) { return operand_raises(c, node, 1); }
 int operand_always_raises(Compiler *c, int node) { return operand_raises(c, node, 0); }
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
@@ -385,7 +393,7 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* a yield no block gives a value to (each raises, `try { M.nope }`): it runs, and raises before the line */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
-  else if (operand_always_raises(c, arg)) {
+  else if (operand_always_raises(c, arg) || operand_has_no_value(c, arg)) {
     /* a call no method answers (`puts a.zork`, `puts 1 + a.zork`): it raises NoMethodError before the line, as CRuby's does */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
@@ -526,7 +534,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
       buf_puts(b, "(void)("); emit_expr_for_effect(c, unresolved_const_root(c, arg), b); buf_puts(b, ");\n");
       return;
     }
-    if (operand_always_raises(c, arg)) {
+    if (operand_always_raises(c, arg) || operand_has_no_value(c, arg)) {
       /* (a call no method answers: it raises NoMethodError, emit_puts_one) */
       buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, ");\n");
       return;
@@ -15146,10 +15154,12 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
   /* (and a tap or then on a receiver that never answers, a method with a
      throw or an exit at its end: the receiver runs as a statement, and
      nothing after it does) */
-  if (g_cg.fn.ret_type != TY_UNKNOWN && nt_kind(c->nt, node) == NK_CallNode &&
-      repr_of(c, node).as_ty == TY_UNKNOWN &&
-      (call_names_only_void_methods(c, node) || call_misses_self_method(c, node) || call_misses_enum_each(c, node) ||
-       tap_recv_answers_no_value(c, node))) {
+  /* (and a super whose target can only raise, `return super` into it) */
+  if (g_cg.fn.ret_type != TY_UNKNOWN && repr_of(c, node).as_ty == TY_UNKNOWN &&
+      ((nt_kind(c->nt, node) == NK_CallNode &&
+        (call_names_only_void_methods(c, node) || call_misses_self_method(c, node) || call_misses_enum_each(c, node) ||
+         tap_recv_answers_no_value(c, node))) ||
+       (nt_is_super_kind(nt_kind(c->nt, node)) && call_answers_no_value(c, node)))) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
     emit_ret_nil(c, g_cg.fn.ret_type, b); buf_puts(b, ")");
     return;

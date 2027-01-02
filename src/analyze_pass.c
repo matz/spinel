@@ -35823,9 +35823,7 @@ static void ds_rebuild_cache(Compiler *c, int n0, unsigned shape, unsigned cpgen
     for (int r = an_calls_named_first(c, ds_env_muts[ei]); r >= 0 && r < n0; r = an_calls_named_next(r)) {
       if (nt_kind(nt, r) != NK_CallNode) continue;
       int mrecv = nt_ref(nt, r, "receiver");
-      if (mrecv < 0 || nt_kind(nt, mrecv) != NK_ConstantReadNode) continue;
-      const char *mrn = key_name(c, mrecv);
-      if (!mrn || !sp_streq(mrn, "ENV")) continue;
+      if (!const_reads_env(c, mrecv)) continue;
       if (!par) par = comp_parent_map(c);
       int p = (par && r < nt->count) ? par[r] : -1;
       if (p >= 0 && p < n0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == r) {
@@ -35852,9 +35850,8 @@ static void ds_rebuild_cache(Compiler *c, int n0, unsigned shape, unsigned cpgen
 static int ds_desugar_env_chain(Compiler *c, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mrecv = nt_ref(nt, recv, "receiver");
-  const char *mrn = (mrecv >= 0 && nt_kind(nt, mrecv) == NK_ConstantReadNode) ? key_name(c, mrecv) : NULL;
   const char *mnm = nt_str(nt, recv, "name");
-  if (!mrn || !mnm || !sp_streq(mrn, "ENV") || !ds_is_env_mutator(mnm)) return 0;
+  if (!mnm || !const_reads_env(c, mrecv) || !ds_is_env_mutator(mnm)) return 0;
   int base = nt->count;
   int envc = nt_new_node(nt, "ConstantReadNode");
   int outer = nt_new_node(nt, "CallNode");

@@ -885,6 +885,12 @@ LocalVar *comp_const_at(Compiler *c, int node) {
   const char *k = node >= 0 ? const_key_at(c, node) : NULL;
   return k ? comp_const(c, k) : NULL;
 }
+/* Is node a bare ENV that means the environment, not a constant of the
+   program's by that name (`module M; ENV = {}; end`, read in M)? */
+int const_reads_env(Compiler *c, int node) {
+  return node >= 0 && nt_kind(c->nt, node) == NK_ConstantReadNode && is_env_const(nt_str(c->nt, node, "name")) &&
+         !comp_const_at(c, node);
+}
 
 int const_recv_is_value(Compiler *c, int recv) {
   return nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&

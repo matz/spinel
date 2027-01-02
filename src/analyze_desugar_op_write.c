@@ -158,7 +158,7 @@ int desugar_index_assign_user_recv(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     /* ENV's own [] and []= (no program constant named ENV): a key with
        effects is held in a local, read for both calls */
-    int env = rk == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ENV) && !comp_const(c, "ENV");
+    int env = const_reads_env(c, recv);
     if (env && nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     if (!ix_pure(nt, recv) || (!env && !ix_pure(nt, av[0]))) continue;
     const char *get = "[]";

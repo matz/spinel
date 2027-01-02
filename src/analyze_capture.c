@@ -1764,8 +1764,7 @@ void mark_proc_captures(Compiler *c) {
     {
       const char *cnm2 = nt_str(nt, id, "name");
       int crecv2 = nt_ref(nt, id, "receiver");
-      if (cnm2 && crecv2 >= 0 && nt_kind(nt, crecv2) == NK_ConstantReadNode &&
-          nt_name_is(nt, crecv2, SYM_ENV)) {
+      if (cnm2 && const_reads_env(c, crecv2)) {
         int ern = 0; const int *ereqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &ern) : NULL;
         Scope *epbs = comp_scope_of(c, id);
         for (int ek = 0; ek < ern && ek < 2 && epbs; ek++) {

@@ -1668,7 +1668,7 @@ static int prog_decl_quiet(const NodeTable *nt, int st, const DeclIndex *x, int 
       return !x->definer && place == PROG_IN_BODY && prog_define_method_literal(nt, st) != NULL;
     if (nt_ref(nt, st, "block") >= 0) return 0;
     av = nt_call_args(nt, st, &ac);
-    /* (an include of Comparable or Enumerable, in a program with no include of its own, and no hook: x->mixer) */
+    /* (an include of Comparable or Enumerable, in a program with no include, no hook and no constant of the name of its own: x->mixer) */
     if (nm && sp_streq(nm, "include"))
       return !x->mixer && place == PROG_IN_BODY && ac == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode &&
              (sp_streq(nt_str(nt, av[0], "name"), "Comparable") || sp_streq(nt_str(nt, av[0], "name"), "Enumerable"));
@@ -1707,14 +1707,26 @@ static int prog_own_definer(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_StringNode, t) { const char *n = vis_arg_name(nt, t); if (n && sp_streq(n, "define_method")) return 1; }
   return 0;
 }
-/* ...may an include be, or run a method of the program's? */
+/* ...may an include be, or run a method of the program's, or name something of the program's: a constant Comparable or
+   Enumerable of its own, which may be no module, in any class or module? (A reopened `module Comparable` too.) */
 static int prog_mixer_name(const char *n) {
   return n && (sp_streq(n, "include") || sp_streq(n, "included") || sp_streq(n, "append_features"));
 }
+static int prog_core_mixin_name(const char *n) { return n && (sp_streq(n, "Comparable") || sp_streq(n, "Enumerable")); }
 static int prog_own_mixer(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (prog_mixer_name(nt_str(nt, d, "name"))) return 1;
-  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (prog_mixer_name(nt_str(nt, y, "value"))) return 1;
-  NT_FOREACH_KIND(nt, NK_StringNode, t) if (prog_mixer_name(vis_arg_name(nt, t))) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (prog_mixer_name(nt_str(nt, y, "value")) || prog_core_mixin_name(nt_str(nt, y, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, t) if (prog_mixer_name(vis_arg_name(nt, t)) || prog_core_mixin_name(vis_arg_name(nt, t))) return 1;
+  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
+                                 NK_ConstantTargetNode, NK_ConstantPathTargetNode };
+  for (size_t q = 0; q < sizeof wk / sizeof wk[0]; q++)
+    NT_FOREACH_KIND(nt, wk[q], w) if (prog_core_mixin_name(nt_str(nt, w, "name"))) return 1;
+  static const NodeKind pk[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantPathWriteNode };
+  for (size_t q = 0; q < sizeof pk / sizeof pk[0]; q++)
+    NT_FOREACH_KIND(nt, pk[q], d) {
+      int t = nt_ref(nt, d, q < 2 ? "constant_path" : "target");
+      if (t >= 0 && !ext_def_in_builtins(nt, d) && prog_core_mixin_name(nt_str(nt, t, "name"))) return 1;
+    }
   return 0;
 }
 /* May code of the program's run at a declaration, or may one raise for a frozen class (alias_unsure)? A definition

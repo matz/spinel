@@ -11173,6 +11173,11 @@ int desugar_lister_flag_arg(Compiler *c) {
        another self, whose arms are no lister the emitters answer) */
     int recv = nt_ref(nt, id, "receiver");
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+    for (int p = recv; rk == NK_ConstantPathNode; ) {   /* (`N::C` is such a read too, `make::C` is not) */
+      p = nt_ref(nt, p, "parent");
+      if (p < 0 || nt_kind(nt, p) == NK_ConstantReadNode) rk = NK_ConstantReadNode;
+      else if (nt_kind(nt, p) != NK_ConstantPathNode) break;
+    }
     Scope *in = rk == NK_SelfNode ? comp_scope_of(c, id) : NULL;
     if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_ConstantReadNode &&
         !(in && in->is_cmethod && in->class_id >= 0 && in->def_node >= 0 && nt_kind(nt, in->def_node) == NK_DefNode &&
@@ -35631,6 +35636,62 @@ void desugar_attr_flag(Compiler *c) {
     nt_node_set_str(nt, id, "name", k == NK_TrueNode ? "attr_accessor" : "attr_reader");
     nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &name, 1);
   }
+}
+
+/* Does the source name a method nm of its own: a def, or a Symbol or a String, which may name a define_method, an
+   attr_reader or an alias? (Read off the tree: no method is registered yet.) */
+static int source_names_method(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (nt_str_is(nt, y, "value", nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (nt_str_is(nt, y, "content", nm)) return 1;
+  return 0;
+}
+/* `C.private_instance_methods(*a)`, whose count only the run tells: the list takes one flag, so the call is given the
+   one the splat holds, true where it holds none:
+     C.private_instance_methods((t = [*a]; ::Kernel.raise(::ArgumentError, "...") if t.size > 1; t.empty? || !!t[0]))
+   A name the program defines itself keeps its call: one a def has, or one written as a Symbol or a String, which may
+   name a define_method or an alias. So does a constant where the program has a method_missing, as it may hold
+   an object that answers by it, `k&.`, whose arguments a nil k leaves unread, and a class held in a value, whose
+   call counts the splat as it runs. */
+void desugar_method_list_splat(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !is_instance_method_list(nm) || nt_ref(nt, id, "block") >= 0) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (!nt_argv_has_splat(nt, av, an) || nt_safe_nav(nt, id)) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && !nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+    if (source_names_method(nt, nm) || (rv >= 0 && source_names_method(nt, METHOD_MISSING_NAME))) continue;
+    char t[64];
+    snprintf(t, sizeof t, "__ml%s", comp_node_tag(c, id));
+    Buf text; memset(&text, 0, sizeof text);
+    buf_printf(&text, "(%s = [nil]; ::Kernel.raise(::ArgumentError, \"wrong number of arguments (given #{%s.size}, expected 0..1)\") "
+                      "if %s.size > 1; %s.empty? || !!%s[0])\n", t, t, t, t, t);
+    SnipFrame sf = { .line = 1, .site_line = nt_int(nt, id, "node_line", 0), .site_file = nt_int(nt, id, "node_file", 0) };
+    NodeTable *tmp = sp_parse_snippet_in(text.p, &sf);
+    free(text.p);
+    if (!tmp) continue;
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+    int before = nt->count, flag = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    nt_free(tmp);
+    if (flag < 0) continue;
+    for (int x = before; x < nt->count; x++) {
+      if (nt_kind(nt, x) == NK_CallNode) nt_mark_builtin_call(nt, x);
+      if (nt_kind(nt, x) != NK_LocalVariableWriteNode) continue;
+      av = nt_call_args(nt, id, &an);
+      int *el = sp_xmalloc(sizeof *el * (size_t)an);
+      memcpy(el, av, sizeof *el * (size_t)an);
+      nt_node_set_arr(nt, nt_ref(nt, x, "value"), "elements", el, an);
+      free(el);
+    }
+    nt_node_set_ref(nt, id, "arguments", ast_args(nt, &flag, 1));
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
 }
 
 /* `include Math` in a class or module body makes Math's module functions

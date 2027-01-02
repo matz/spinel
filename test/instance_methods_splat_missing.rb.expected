@@ -1,0 +1,4 @@
+[:instance_methods, [1, 2]]
+[:public_instance_methods, []]
+[:private_instance_methods, []]
+[:instance_methods, [nil, 3]]

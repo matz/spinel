@@ -988,6 +988,7 @@ int capture_cells_shape(const NodeTable *nt, int id);
    class (list_cmethod_class); 0 for any other */
 int list_cells_shape(Compiler *c, int id);
 void desugar_attr_flag(Compiler *c);
+void desugar_method_list_splat(Compiler *c);
 /* The class whose own instance methods list id names (shape 2 of list_cells_shape): the class its receiver names, or
    for a receiverless list the class self is in a class body or a class_eval block; -1 for none (and for one in a
    class method, list_cmethod_class) */

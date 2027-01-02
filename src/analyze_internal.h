@@ -1789,6 +1789,7 @@ typedef struct { int *par, n; } LazyParents;   /* the parent of each node, while
 int lazy_block_arg_one(Compiler *c, int id, LazyParents *m);
 int desugar_reduce_splat_args(Compiler *c);
 int desugar_zip_splat_args(Compiler *c);
+int desugar_zip_walk(Compiler *c);
 int zip_splat_splits(Compiler *c, int id);   /* is call id a zip(*a) { } that pass is to tell apart by its count? */
 int desugar_block_capture_wrap(Compiler *c);
 int desugar_user_not_match(Compiler *c);

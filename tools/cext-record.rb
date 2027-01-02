@@ -105,9 +105,11 @@ module CextRecord
                rb_eval_string_protect
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_obj_dup rb_obj_clone
+               rb_hash
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_str_to_str rb_String
                rb_str_format
+               rb_str_scrub
                rb_to_symbol
                rb_range_values
                rb_to_int rb_check_to_int
@@ -190,6 +192,7 @@ module CextRecord
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
     rb_extract_keywords rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_hash
     rb_range_new rb_range_values
     rb_get_kwargs
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
@@ -210,6 +213,7 @@ module CextRecord
     rb_make_backtrace
     rb_name_error
     rb_nogvl
+    rb_notimplement
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_obj_dup rb_obj_clone
@@ -233,6 +237,7 @@ module CextRecord
     rb_str_format
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
     rb_struct_alloc
+    rb_str_scrub
     rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
@@ -323,6 +328,9 @@ module CextRecord
       when "rb_str_format"   # (its format converts as rb_str_to_str does, its arguments as String#%'s)
         names.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
         arities.concat([0, 1, 2])
+      when "rb_str_scrub"
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
         count = Integer(args[0].join, 10)
@@ -380,6 +388,9 @@ module CextRecord
         # The compiler retains initialize_dup and initialize_clone for these sends.
         names << (t == "rb_obj_dup" ? "dup" : "clone")
         arities << 0
+      when "rb_hash"
+        names.concat(%w[hash respond_to? to_int message method_defined? private_method_defined? method arity])
+        arities.concat([0, 1, 2])
       when "rb_apply"
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3

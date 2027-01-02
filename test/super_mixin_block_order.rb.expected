@@ -1,0 +1,51 @@
+to_a one
+to_hash key
+pick
+default
+[1, 3, 5, [:p, [1]]]
+arg
+pick
+default
+[[:q, [4]], [:q, [3]]]
+to_a one
+pick
+[1, [:r, [8]]]
+to_a two
+pick
+[1, 2]
+to_hash key
+pick
+[[], 5]
+to_a none
+pick
+wrong number of arguments (given 0, expected 1..2)
+to_a one
+to_hash key
+pick
+default
+[1, 3, 5, [:p, [1]]]
+arg
+pick
+default
+[[:q, [4]], [:q, [3]]]
+to_a one
+pick
+[1, [:r, [8]]]
+to_a two
+pick
+[1, 2]
+to_hash key
+pick
+[[], 5]
+to_a none
+pick
+wrong number of arguments (given 0, expected 1..2)
+arg
+pick
+NoMethodError
+five
+no implicit conversion of Integer into Proc
+five
+no implicit conversion of Integer into Proc
+five
+no implicit conversion of Integer into Proc

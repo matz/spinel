@@ -1,6 +1,7 @@
 /* analyze_enum.c -- Enumerator, Enumerable stream synthesis, to_enum,
  * and Enumerable receiver desugaring extracted from analyze.c. */
 #include "analyze_enum.h"
+#include "analyze_reach.h"
 #include "call_plan.h"
 #include "method_table_check.h"
 
@@ -7418,18 +7419,6 @@ int desugar_rangesub_splat(Compiler *c) {
    answers. The block's parameters are fresh names, so the loop variables
    and the locals the body writes stay the enclosing scope's, as a `for`'s
    do. Index forms other than plain locals keep the collected walk. */
-/* The frame a `for` writes its locals in: the nearest def, block, lambda,
-   class body or program around it (a block for_each_block made is the
-   frame's own code, not a frame). */
-static int for_frame_of(const NodeTable *nt, const int *par, int id) {
-  for (int a = par[id]; a >= 0; a = par[a]) {
-    NodeKind k = nt_kind(nt, a);
-    if (k == NK_BlockNode && nt_int(nt, a, "for_block", 0)) continue;
-    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ProgramNode ||
-        nt_is_class_mod_def_kind(k)) return a;
-  }
-  return -1;
-}
 static int for_frame_stmts(const NodeTable *nt, int frame) {
   int b = nt_ref(nt, frame, nt_kind(nt, frame) == NK_ProgramNode ? "statements" : "body");
   if (b >= 0 && nt_kind(nt, b) == NK_BeginNode) b = nt_ref(nt, b, "statements");

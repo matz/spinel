@@ -44751,6 +44751,19 @@ int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv) {
          !cplan_has_method_missing(c, id, owner, 0) && !cplan_has_method_missing(c, id, caller, 0) &&
          !(rcv >= 0 && rcv < c->nclasses && rcv != owner && cplan_has_method_missing(c, id, rcv, 0));
 }
+/* See call_plan.h. */
+int cplan_protected_from(Compiler *c, int id, int owner, const char *name, char cell[32]) {
+  int mi = name ? cplan_table_method(c, owner, name, CT_OWN) : -1, up = comp_super_parent(c, owner, 0), at = -1;
+  const Scope *cs = comp_scope_of(c, id);
+  if (mi < 0 || up < 0 || !cs || cplan_table_method(c, up, name, 0) < 0) return 0;
+  int vis = cplan_method_vis(c, id, up, name, 0, &at);
+  if (vis != SP_VIS_PUBLIC && !(vis == SP_VIS_PROTECTED && at >= 0 && (at == cs->class_id || is_descendant(c, cs->class_id, at)))) return 0;
+  ElabVersion v[8];
+  int nv = elab_history_versions(c, owner, 0, name, v, 8);
+  if (nv != 1 || v[0].v->kind != LR_DEF) return 0;
+  ver_cell_name(v[0].cell, cell);
+  return v[0].n;
+}
 int g_prot_rself_open = -1;   /* a call written as the open arm of its runtime test of a rebound block's self */
 static int cplan_caller_vis(Compiler *c, int id, int vcid, const char *vnm, int pub_only, int *guard) {
   int owner = -1;

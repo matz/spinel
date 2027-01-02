@@ -387,11 +387,12 @@ int lower_stmt_at(const NodeTable *nt, const LowerCtx *lc, int stmt) {
 static void lower_scratch_reset(LowerCtx *lc) {
   lc->parent_live = 0;
   lc->serial = 0;
+  /* A splice can define the class's own attr before the next span. */
+  lc->attr_flag_taken = -1;
   /* a span's row keeps what the step's first span made it ask of the whole
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
     for (int i = 0; i < 6; i++) lc->prog_memo[i] = -1;
-    lc->attr_flag_taken = -1;
     lc->send_defined[0] = lc->send_defined[1] = 0;
     lc->send_scanned[0] = lc->send_scanned[1] = 0;
   }

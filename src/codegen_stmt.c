@@ -18142,14 +18142,14 @@ static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
   *last = end;
   return at < 32 && sg_def_bits(c, end) ? at : -1;
 }
-/* The bits of _sp_sgrepl for the names statement def of link ci defines. */
-static unsigned sg_repl_mask(Compiler *c, int ci, int def) {
+/* The bits of word w of _sp_sgrepl for the names statement def of link ci defines. */
+static unsigned sg_repl_mask(Compiler *c, int ci, int def, int w) {
   unsigned mask = 0;
   for (int s = 1; def > 0 && s < c->nscopes; s++) {
     const Scope *d = &c->scopes[s];
     if (d->class_id != ci || d->sg_def != def || d->is_cmethod || d->origin_module_ci) continue;
     int bit = sg_repl_bit(c, d->name);
-    if (bit >= 0) mask |= 1u << bit;
+    if (bit >= 0 && bit / 32 == w) mask |= 1u << (bit % 32);
   }
   return mask;
 }
@@ -18157,13 +18157,15 @@ static unsigned sg_repl_mask(Compiler *c, int ci, int def) {
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
   int def = (int)nt_int(c->nt, at, "sg_def", 0), last = -1, bit = sg_def_bit(c, ci, def, &last);
   /* (self is of its singleton class from the start: ctor_cls_id) */
-  unsigned repl = sg_self_family(c, ci) ? sg_repl_mask(c, ci, def) : 0;
+  int words = sg_self_family(c, ci) ? sg_repl_words(c) : 0;
   if (c->classes[ci].sg_self == 2) {
     buf_printf(b, "((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
     buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
-    if (repl) {   /* (the statement defines them again) */
+    for (int w = 0; w < words; w++) {   /* (the statement defines them again) */
+      unsigned repl = sg_repl_mask(c, ci, def, w);
+      if (!repl) continue;
       buf_printf(b, ", ((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
-      buf_printf(b, "))->_sp_sgrepl &= ~0x%xu", repl);
+      buf_printf(b, "))->_sp_sgrepl[%d] &= ~0x%xu", w, repl);
     }
     return;
   }
@@ -18171,9 +18173,11 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
      and the accessor's entry hands the call on) */
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
   buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
-  if (repl) {
+  for (int w = 0; w < words; w++) {
+    unsigned repl = sg_repl_mask(c, ci, def, w);
+    if (!repl) continue;
     buf_printf(b, ", ((sp_%s *)(", c->classes[sg_self_variant(c, ci)].c_name); emit_sg_recv(c, at, recv, b);
-    buf_printf(b, "))->_sp_sgrepl |= 0x%xu", repl);
+    buf_printf(b, "))->_sp_sgrepl[%d] |= 0x%xu", w, repl);
   }
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
@@ -18231,7 +18235,7 @@ void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
   if (mask && c->classes[s->class_id].sg_self == 2) {
     buf_printf(b, "!(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
     int r = c->sg_held ? -1 : sg_repl_bit(c, s->name);
-    if (r >= 0) buf_printf(b, " || (((sp_%s *)%s)->_sp_sgrepl & 0x%xu)", c->classes[last].c_name, self, 1u << r);
+    if (r >= 0) buf_printf(b, " || (((sp_%s *)%s)->_sp_sgrepl[%d] & 0x%xu)", c->classes[last].c_name, self, r / 32, 1u << (r % 32));
     return;
   }
   buf_printf(b, "!sp_class_le((sp_Class){%s->cls_id}, (sp_Class){%d})", self, s->class_id);

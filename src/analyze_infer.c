@@ -14333,6 +14333,11 @@ int an_complex_operand_object(Compiler *c, TyKind t) {
   return !(num >= 0 && is_descendant(c, ty_object_class(t), num));
 }
 
+int an_complex_operand_other_builtin(TyKind t) {
+  return !ty_is_untyped(t) && !ty_is_nil_or_void(t) && t != TY_BOOL && !ty_is_numeric(t) && t != TY_STRING &&
+         t != TY_COMPLEX && t != TY_RATIONAL && !ty_is_object(t);
+}
+
 int an_complex_operand_no_number(Compiler *c, TyKind t) {
   if (ty_is_untyped(t) || ty_is_nil_or_void(t) || t == TY_BOOL || ty_is_numeric(t) || t == TY_STRING ||
       t == TY_COMPLEX || t == TY_RATIONAL)
@@ -14438,7 +14443,8 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
   if (sp_streq(name, "Rational") && an_rational_conv_maybe(c) && an_rational_operand_conv_free(c, a0)) return 1;
-  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0)) &&
+  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0) ||
+       an_complex_operand_other_builtin(a0)) &&
       sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   /* an empty `[]` or `{}`, whose type reads untyped (node_is_empty_container) */

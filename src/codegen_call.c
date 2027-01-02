@@ -7496,7 +7496,7 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   TyKind at = repr_as_ty(c, argv[0]);
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode || repr_of(c, id).kind != RK_BOXED ||
       !(at == TY_NIL || at == TY_POLY ||
-        ((at == TY_BOOL || an_complex_operand_no_number(c, at) || an_complex_operand_object(c, at)) &&
+        ((at == TY_BOOL || an_complex_operand_no_number(c, at) || an_complex_operand_object(c, at) || an_complex_operand_other_builtin(at)) &&
          sp_streq(klass, "Complex")) ||
         (sp_streq(klass, "Rational") &&
          (an_rational_operand_no_number(c, at) || rat_operand_no_number(c, argv[0]))) ||
@@ -7816,8 +7816,10 @@ static int emit_op_kernel_complex(Compiler *c, int id, int argc, const int *argv
   /* Boxed or non-numeric components go through sp_poly_complex_arg so runtime
      tags preserve Float/Complex classes and raise CRuby's TypeError. Hold both
      operands in source order and GC-root boxed/heap temps across later evals. */
-  int re_poly = r0.kind == RK_BOXED || an_complex_operand_no_number(c, t0) || an_complex_operand_object(c, t0);
-  int im_poly = argc >= 2 && (r1.kind == RK_BOXED || an_complex_operand_no_number(c, t1) || an_complex_operand_object(c, t1));
+  int re_poly = r0.kind == RK_BOXED || an_complex_operand_no_number(c, t0) || an_complex_operand_object(c, t0) ||
+                an_complex_operand_other_builtin(t0);
+  int im_poly = argc >= 2 && (r1.kind == RK_BOXED || an_complex_operand_no_number(c, t1) || an_complex_operand_object(c, t1) ||
+                              an_complex_operand_other_builtin(t1));
   if (re_poly || im_poly) {
     int tre = ++g_tmp, tim = ++g_tmp;
     buf_puts(b, "({ ");

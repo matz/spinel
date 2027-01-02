@@ -3665,14 +3665,29 @@ static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *
   return vp_each_jump(nt, body, kind, jump_values_add, &jv) ? -1 : jv.n;
 }
 /* The values a literal block answers: its body's (value_leaves_ex), and what
-   each `next v` leaves it with. Answers the count, or -1. */
-static int block_value_leaves(Compiler *c, int blk, int *out, int cap) {
+   each `next v` leaves it with. A path no expression shows (a `return` of
+   several values) adds none, and the others stay. The caller frees the list. */
+static int *block_value_leaves(Compiler *c, int blk, int *count) {
   const NodeTable *nt = c->nt;
-  int body = nt_ref(nt, blk, "body"), nx[16];
-  int n = value_leaves_ex(c, body, out, 0, cap, VL_NIL);
-  int nn = body >= 0 ? block_jump_values(nt, body, VJ_NEXT, nx, 0, 16) : 0;
-  for (int i = 0; i < nn; i++) n = value_leaves_ex(c, nx[i], out, n, cap, VL_NIL);
-  return n;
+  int body = nt_ref(nt, blk, "body"), n = 0, cap = 16, big = nt->count + 1;
+  int *out = sp_xcalloc((size_t)cap, sizeof *out), *nx = sp_xcalloc((size_t)cap, sizeof *nx);
+  int nn = body >= 0 ? block_jump_values(nt, body, VJ_NEXT, nx, 0, cap) : 0;
+  if (nn < 0) {
+    nx = sp_xrealloc(nx, (size_t)big * sizeof *nx);
+    nn = block_jump_values(nt, body, VJ_NEXT, nx, 0, big);
+  }
+  for (int i = -1; i < nn || i < 0; i++) {
+    int v = i < 0 ? body : nx[i];
+    int m = value_leaves_ex(c, v, out, n, cap, VL_NIL);
+    if (m < 0 && cap < big) {
+      out = sp_xrealloc(out, (size_t)big * sizeof *out); cap = big;
+      m = value_leaves_ex(c, v, out, n, cap, VL_NIL);
+    }
+    if (m >= 0) n = m;
+  }
+  free(nx);
+  *count = n;
+  return out;
 }
 static void alias_block_jumps(Compiler *c, int body, unsigned kind, const AliasFrame *fr, AliasSlots *as) {
   int jv[16];
@@ -16598,13 +16613,13 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, r, "block");
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-    int lv[16];
-    int nl = block_value_leaves(c, blk, lv, 16);
+    int nl, *lv = block_value_leaves(c, blk, &nl);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
       if (out->calls && array_new_fill_call(c, l, out)) add_container_literal(out, l, nt->count);
       else container_literals(c, lv[i], out, depth + 1);
     }
+    free(lv);
     return;
   }
   int an; const int *av = nt_call_args(nt, r, &an);
@@ -24129,8 +24144,7 @@ static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
       continue;
     }
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-    int lv[16];
-    int nl = block_value_leaves(c, blk, lv, 16);
+    int nl, *lv = block_value_leaves(c, blk, &nl);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
       NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE;
@@ -24138,6 +24152,7 @@ static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
       if (lk == NK_CallNode && nt_name_is(nt, l, SYM_NEW) && is_fresh_array(c, l)) continue;
       if (lk == NK_CallNode || lk == NK_LocalVariableReadNode) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
     }
+    free(lv);
   }
   free_container_literals(&lits);
   return ch;

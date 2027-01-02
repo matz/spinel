@@ -19,11 +19,12 @@ for p in frontend analysis_fixpoint analysis codegen_program write_c; do
   grep -Eq "^spinel-timing: phase=$p ms=" "$tmp/env.err" || fail "SP_TIMING: no $p line"
 done
 grep -Eq '^spinel-timing: phase=analysis_fixpoint ms=[0-9.]+ rounds=[0-9]+' "$tmp/on.err" || fail "no round count"
-# Specialization restarts inference. infer_return_types runs once per iteration.
+# Specialization restarts inference. The first pass of a round runs once in each; a quiet round may end
+# ahead of the later ones.
 $SPINEL -c --timing -o "$tmp/clone.c" test/type_clone_by_arg.rb 2>"$tmp/clone.err" || fail "type clone compile"
 awk -F '[ =]' '
   $3 == "analysis_fixpoint" { peak = $7; if ($(NF-1) == "total_rounds") total = $NF }
-  $3 == "infer_return_types" { calls = $7 }
+  $3 == "an_latch_range_self_boxed" { calls = $7 }
   END { exit !(total > peak && total == calls) }
 ' "$tmp/clone.err" || fail "total rounds across type clones"
 # the analysis phases, the re-narrowing loop, and each fixpoint pass summed

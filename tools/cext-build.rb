@@ -58,9 +58,45 @@ module CextBuild
       init_imports = doc.array_text(doc.get(table, 'init_imports')).split("\n")
       feature = doc.get(table, 'require')
       feature = name if feature.empty?
+      # the stubs of a name the C computes, in a file of their own the program
+      # requires when it sends one (each reaches every method of the program)
+      computed_sends = doc.get(table, 'computed_sends')
+      # the names a computed send of an arity can carry ("2:_reduce_*"), where
+      # the extension's own logic bounds them: that arity's stub sends only the
+      # program's methods the glob matches, not every method
+      computed_names = doc.array_text(doc.get(table, 'computed_names')).split("\n")
+      computed_names.each do |spec|
+        raise Refusal, "#{table}: computed_names entries are [ARITY:]GLOB" unless spec.match?(/\A(?:[0-9]+:)?[A-Za-z_0-9*?]+\z/)
+      end
+      raise Refusal, "#{table}: computed_sends must be a relative feature path" if !computed_sends.empty? && (computed_sends.start_with?('/') || computed_sends.split('/').any? { |p| p.empty? || p == '.' || p == '..' })
       raise Refusal, "#{table}: require must be a relative feature path" if feature.start_with?('/') || feature.split('/').any? { |p| p.empty? || p == '.' || p == '..' } || feature.include?("\n")
-      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => libs, 'require' => feature, 'init_imports' => init_imports}
+      raise Refusal, "#{table}: computed_sends must differ from require" if computed_sends == feature
+      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => libs, 'require' => feature, 'init_imports' => init_imports,
+       'computed_sends' => (computed_sends unless computed_sends.empty?),
+       'computed_names' => (computed_names unless computed_names.empty?)}.compact
     end
+  end
+
+  # The declarations a program loads, by the recipe: each computed send of an
+  # arity computed_names bounds takes a stub per glob of that arity, and
+  # computed_sends moves the computed names' stubs (kinds 5 and 7) to a file
+  # of their own, which continues the extension's declarations where a
+  # program requires it. Answers the declarations and that file, or nil.
+  def split_declarations(text, recipe)
+    specs = (recipe['computed_names'] || []).map { |spec| spec.include?(':') ? spec.split(':', 2) : [nil, spec] }
+    text = text.gsub(/^__cext_stub\(5, "", ([0-9]+)\)\n/) do |line|
+      arity = $1
+      globs = specs.select { |a, _| a.nil? || a == arity }.map(&:last)
+      globs.empty? ? line : globs.map { |glob| "__cext_stub(5, #{glob.dump}, #{arity})\n" }.join
+    end
+    return [text, nil] unless (computed = recipe['computed_sends'])
+    lines = text.lines
+    sends = lines.select { |l| l.start_with?('__cext_stub(5,', '__cext_stub(7,') }
+    [(lines - sends).join,
+     "# Generated C extension declarations: the sends of a name the C computes,\n" \
+     "# which reach every method of the program (required on their own).\n" \
+     "require #{recipe.fetch('require').dump}\n" \
+     "__cext_extension_continue(#{recipe.fetch('name').dump})\n" + sends.join + (sends.empty? ? "nil\n" : "")]
   end
 
   def fingerprint(recipe, cc)
@@ -138,7 +174,13 @@ module CextBuild
           File.write(File.join(scratch, 'declarations.rb'), CextRecord.render(plain))
           loader = File.join(scratch, 'load', recipe.fetch('require') + '.so.rb')
           FileUtils.mkdir_p(File.dirname(loader))
-          FileUtils.cp(File.join(scratch, 'declarations.rb'), loader)
+          text, sends = split_declarations(CextRecord.render(plain), recipe)
+          File.write(loader, text)
+          if sends
+            extra = File.join(scratch, 'load', recipe.fetch('computed_sends') + '.rb')
+            FileUtils.mkdir_p(File.dirname(extra))
+            File.write(extra, sends)
+          end
           File.write(File.join(scratch, 'complete'), key + "\n")
           FileUtils.rm_rf(target) if File.exist?(target)
           File.rename(scratch, target)
@@ -173,7 +215,13 @@ module CextBuild
       libs = result.fetch('libs').select do |lib|
         lib.start_with?('-l') || lib.match?(/\A-Wl,-U,_[A-Za-z_][A-Za-z_0-9]*\z/)
       end.map { |lib| lib.delete_prefix('-l') }.join(';')
+      # (build applied the recipe's computed_names and computed_sends)
       text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.so.rb'))
+      if (computed = recipe['computed_sends'])
+        extra = File.join(root, computed + '.rb')
+        FileUtils.mkdir_p(File.dirname(extra))
+        FileUtils.cp(File.join(result.fetch('include'), computed + '.rb'), extra)
+      end
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)
     end

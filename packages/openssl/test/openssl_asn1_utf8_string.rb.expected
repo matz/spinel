@@ -1,0 +1,7 @@
+[OpenSSL::ASN1::UTF8String, 12, :UNIVERSAL, "aé"]
+0c0361c3a9
+0c00
+0c81c878
+1cbf34aa3fe32cbf975dc1b420f834e3abd41cb880c4549bdadc914389c4a71e
+no implicit conversion of nil into String
+no implicit conversion of Integer into String

@@ -630,6 +630,13 @@ int call_block_arg_callable(Compiler *c, int id) {
    (call_block_arg_callable), so another value raises at the call before
    the receiver changes. */
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
+  /* (a substitution given what to put in reads no block) */
+  if (nm && (is_substitution(nm) || is_substitution_bang(nm))) {
+    int ac = 0;
+    const int *av = nt_call_args(c->nt, id, &ac);
+    return ac == 2 && !nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+           (is_substitution(nm) || call_block_arg_callable(c, id));
+  }
   return builtin_read_ignores_block(nm) && (!builtin_write_ignores_block(nm) || call_block_arg_callable(c, id));
 }
 
@@ -7980,7 +7987,8 @@ static int infer_poly_count_or_store(Compiler *c, int id, const char *name, int 
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   if (argc < 1 || blk >= 0) return 0;
   if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
-  if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))
+  if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze") ||
+      sp_streq(name, "strip") || sp_streq(name, "lstrip") || sp_streq(name, "rstrip"))
     { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
   if (argc == 2 && sp_streq(name, "store")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* count(v): the value-equality count (sp_poly_count_val). A user
@@ -8356,7 +8364,19 @@ static TyKind infer_array_new_fill(Compiler *c, int fill) {
    all of that class; TY_UNKNOWN otherwise. */
 static TyKind arr_want_obj_array(const Compiler *c, int id, TyKind e) {
   if (!c->arr_want || id < 0 || id >= c->node_cap || !ty_is_obj_array(c->arr_want[id])) return TY_UNKNOWN;
-  return e == ty_array_elem(c->arr_want[id]) ? c->arr_want[id] : TY_UNKNOWN;
+  TyKind want = c->arr_want[id];
+  if (e == ty_array_elem(want)) return want;
+  /* (a subclass's objects, in an Array joined with its family's others as their parent's) */
+  int k = ty_obj_array_class(want);
+  return ty_is_object(e) && cls_fact_joined_elems(c, ty_object_class(e), k) == k ? want : TY_UNKNOWN;
+}
+/* ...of a literal whose elements els are of different classes of that
+   joined family: each alone is one the Array holds */
+static TyKind arr_want_obj_family(Compiler *c, int id, const int *els, int n) {
+  if (!c->arr_want || id < 0 || id >= c->node_cap || !ty_is_obj_array(c->arr_want[id])) return TY_UNKNOWN;
+  for (int k = 0; k < n; k++)
+    if (nt_kind(c->nt, els[k]) == NK_SplatNode || arr_want_obj_array(c, id, infer_type(c, els[k])) == TY_UNKNOWN) return TY_UNKNOWN;
+  return n > 0 ? c->arr_want[id] : TY_UNKNOWN;
 }
 /* ...unless a store of another kind into a row of a table it builds asked
    for the general Array (widen_nested_literals) */
@@ -11464,6 +11484,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
         int nd = 0; const int *ds = comp_descendants(c, self->class_id, &nd);
         for (int di = 0; di < nd; di++) {
           int k = ds[di];
+          if (cplan_kernel_def_unreached(c, k, name)) continue;
           int dmi = call_target(c, id, k, name, CT_OWN | (self->is_cmethod ? CT_CMETHOD : 0), NULL);
           if (dmi < 0) continue;
           if (!found) an_user_call_record(c, id, dmi, self->is_cmethod ? UC_CMETH : UC_INST, self->class_id);
@@ -17725,7 +17746,7 @@ static TyKind infer_array_literal(Compiler *c, int id) {
     }
     /* ...unless the local that holds it wants an object Array whose class
        its elements all are: the literal is that Array */
-    TyKind want = arr_want_obj_array(c, id, e);
+    TyKind want = e == TY_POLY ? arr_want_obj_family(c, id, els, n) : arr_want_obj_array(c, id, e);
     if (want != TY_UNKNOWN) return want;
     /* ty_array_of holds an all-unknown element type at bottom while the
        fixpoint runs; see its TY_UNKNOWN case. */

@@ -1,0 +1,24 @@
+"[1, nil]"
+"{a: 1}"
+"1..2"
+"\"s\""
+"nil"
+":q"
+"[1]"
+["[2]", "3"]
+12
+255
+3
+0
+"live"
+"wrong number of arguments (given 1, expected 0)"
+[:round, 0]
+[:round, 2]
+3
+2.6
+7
+:first
+1
+[1]
+"wrong number of arguments (given 1, expected 0)"
+[1, 2]

@@ -662,6 +662,12 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
   }
 }
 
+/* Does the eval at site count its text's lines in the site's own file, `__FILE__, __LINE__ + 1`? */
+static int sce_site_position(const NodeTable *nt, int site) {
+  int an = 0;
+  const int *av = nt_call_args(nt, site, &an);
+  return an == 3 && nt_kind(nt, av[1]) == NK_SourceFileNode && nt_kind(nt, av[2]) != NK_IntegerNode;
+}
 /* Parse `text`, the eval at site, in frame fr and graft its statements into
    nt; up and k name its own locals apart (SceText). When `only_defs` is
    non-NULL, record whether every top-level statement is a receiverless `def`
@@ -672,6 +678,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
                      const LoadPoint *at, int **out, int *n, int *only_defs) {
   if (only_defs) *only_defs = 0;
   NodeTable *nt = (NodeTable *)c->nt;
+  if (!sce_site_position(nt, site)) c->def_pos_apart = 1;
   /* a macro's text runs where the macro was called (at), with the load
      record made: the line argument's `+` or `-` is Integer's, which the
      program may have defined by then. Only a definition the record shows

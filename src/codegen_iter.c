@@ -627,7 +627,9 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
       t->mi = p.mi; t->cm_class = g_cg.self.class_body_id;
       return 1;
     }
-    if (top_ok && p.via == UC_TOP) { t->mi = p.mi; return 1; }
+    /* A private compiler helper is bound at its call site. The class body
+       enclosing a lifted proc cannot supply a method in its place. */
+    if (p.via == UC_TOP && (top_ok || comp_scope_is_private_helper(c, p.mi))) { t->mi = p.mi; return 1; }
     if (top_ok && p.via == UC_INCLUDED) {
       if (!scope_uses_ivars(c, p.mi)) {
         t->mi = p.mi;

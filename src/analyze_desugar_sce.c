@@ -3939,6 +3939,24 @@ static int dmu_array_at(Mv v, int down) {
   for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) if (dmu_array_at(v.a[i], down - 1)) return 1;
   return 0;
 }
+/* Is node id a literal whose `==`, `eql?` and `hash` are the core's: a scalar, a String, an Array of those? */
+static int dmu_core_equality(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ArrayNode) {
+    int n = 0;
+    const int *e = nt_arr(nt, id, "elements", &n);
+    for (int i = 0; i < n; i++) if (!dmu_core_equality(nt, e[i])) return 0;
+    return 1;
+  }
+  return k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode;
+}
+/* Has a Hash in v an Array or a Hash for a key? */
+static int dmu_box_keys(Mv v) {
+  if (v.k != MV_ARR && v.k != MV_HASH) return 0;
+  for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++)
+    if (dmu_box_keys(v.a[i]) || (v.k == MV_HASH && i % 2 == 0 && (v.a[i].k == MV_ARR || v.a[i].k == MV_HASH))) return 1;
+  return 0;
+}
 /* Does the use of node id, which holds v, hand none of its objects on: a reader that answers none, or an element's
    read whose answer is used so? `a[i]` of an Array is an element for a literal index alone: a Range answers an Array */
 static int dmu_use_keeps(const NodeTable *nt, DmuConsts *x, const int *par, int id, Mv v) {
@@ -3948,10 +3966,14 @@ static int dmu_use_keeps(const NodeTable *nt, DmuConsts *x, const int *par, int 
     id = dmu_receiver_call(nt, par, id);
     const char *nm = id >= 0 && nt_ref(nt, id, "block") < 0 ? nt_str(nt, id, "name") : NULL;
     if (!nm || core_method_redefined(nt, "Array", nm) || core_method_redefined(nt, "Hash", nm) || core_method_redefined(nt, "String", nm)) return 0;
-    if (str_in(nm, NONE)) return 1;
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
-    for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 0;
+    /* (a search gives the elements to the `==` of what it looks for, a Hash its keys to the `eql?`, which may be the program's) */
+    int box_keys = dmu_box_keys(v);
+    for (int i = 0; i < an; i++)
+      if (nt_kind(nt, av[i]) == NK_SplatNode ||
+          (((levels > 1 && str_in(nm, (const char *const[]){ "include?", "member?", NULL })) || box_keys) && !dmu_core_equality(nt, av[i]))) return 0;
+    if (str_in(nm, NONE)) return 1;
     if (sp_streq(nm, "dig")) levels -= an - 1;
     else if (an != 1 || !(sp_streq(nm, "[]") || sp_streq(nm, "fetch"))) return 0;
     else if (sp_streq(nm, "[]") && nt_kind(nt, av[0]) != NK_IntegerNode && dmu_array_at(v, all - levels)) return 0;
@@ -3994,6 +4016,22 @@ static int dmu_hash_default_runs(const NodeTable *nt) {
   }
   return 0;
 }
+/* Is node id a constant that the program writes as a Hash literal alone (`{..}`, `{..}.freeze`)? `X[n]` of another value may
+   be a Proc's call, or a Method's */
+static int dmu_hash_const(const NodeTable *nt, int id) {
+  const char *nm = nt_kind(nt, id) == NK_ConstantReadNode ? nt_str(nt, id, "name") : NULL;
+  int n = 0;
+  for (int w = 0; nm && w < nt->count; w++) {
+    NodeKind k = nt_kind(nt, w);
+    const char *wn = k == NK_NONE || k == NK_ConstantReadNode || k == NK_CallNode ? NULL : nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    int v = k == NK_ConstantWriteNode ? nt_ref(nt, w, "value") : -1;
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_FREEZE)) v = nt_ref(nt, v, "receiver");
+    if (v < 0 || nt_kind(nt, v) != NK_HashNode) return 0;
+    n++;
+  }
+  return n > 0;
+}
 /* Does every read of the loop's variable nm under node only look at the String it holds, so that a copy of it in each
    place is as good: interpolated, the name a definition takes, the key of a read, the receiver of a reader? */
 static int dmu_str_only_read(const NodeTable *nt, const int *par, int blk, const char *nm) {
@@ -4014,7 +4052,8 @@ static int dmu_str_only_read(const NodeTable *nt, const int *par, int blk, const
         nt_call_args(nt, up, &an)[0] == v && !prog_defines_method_named(nt, nt_str(nt, up, "name"))) {
       /* (`h.fetch(n) { |k| }` and a default block are given the String itself) */
       const char *un = nt_str(nt, up, "name");
-      if (!(sp_streq(un, "fetch") && nt_ref(nt, up, "block") >= 0) && !(sp_streq(un, "[]") && dmu_hash_default_runs(nt))) continue;
+      if (!(sp_streq(un, "fetch") && nt_ref(nt, up, "block") >= 0) && 
+          !(sp_streq(un, "[]") && (!dmu_hash_const(nt, nt_ref(nt, up, "receiver")) || dmu_hash_default_runs(nt)))) continue;
     }
     return 0;
   }

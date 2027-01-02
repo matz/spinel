@@ -3590,6 +3590,18 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_computed_list_op_write.rb [promote] rc=1
 spinel: test/reject/define_method_computed_list_op_write.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_proc_index.rb [default] rc=1
+spinel: test/reject/define_method_computed_list_proc_index.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_proc_index.rb [promote] rc=1
+spinel: test/reject/define_method_computed_list_proc_index.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_searched.rb [default] rc=1
+spinel: test/reject/define_method_computed_list_searched.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_computed_list_searched.rb [promote] rc=1
+spinel: test/reject/define_method_computed_list_searched.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/define_method_computed_list_shared.rb [default] rc=1
 spinel: test/reject/define_method_computed_list_shared.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

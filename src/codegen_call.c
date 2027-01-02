@@ -16394,7 +16394,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     buf_puts(b, "({ ");
     if (boxed) { buf_puts(b, "(void)sp_poly_enum_chk("); emit_boxed(c, recv, b); buf_printf(b, ", \"%s\")", name); }
     else emit_expr_for_effect(c, recv, b);
-    buf_puts(b, "; sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"tried to create Proc object without a block\")[1])); (sp_Enumerator *)NULL; })");
+    buf_puts(b, "; sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"tried to create Proc object without a block\")[1])); (");
+    /* (never reached: of the type the call has, an Array where a prepended method's `super` is the call) */
+    buf_puts(b, ty_is_array(repr_as_ty(c, id)) ? c_type_name(repr_as_ty(c, id)) : "sp_Enumerator *");
+    buf_puts(b, ")NULL; })");
     return 1;
   }
   /* A blockless in-place call of an Array or a Hash (map!, select!,

@@ -2790,14 +2790,15 @@ static int emit_kind_array_quant_arg(Compiler *c, int id, Buf *b, const NodeTabl
     *out = 0; return 1;
   }
   int own_eqq = is_quant && kind_has_own_eqq(a0t);
-  if (!obj_cmp && !own_eqq && needle_misses(c, recv, rt, arg0)) {
+  int open_eqq = is_quant && const_eqq_reopened(c, arg0);
+  if (!obj_cmp && !own_eqq && !open_eqq && needle_misses(c, recv, rt, arg0)) {
     buf_puts(b, " (void)("); emit_expr_for_effect(c, arg0, b); buf_puts(b, ");");
     if (qop == KQO_ALL)         buf_printf(b, " sp_%sArray_length(_t%d) == 0; })", k, ta);
     else if (qop == KQO_NONE_P) buf_puts(b, " 1; })");
     else                        buf_puts(b, " 0; })");
     *out = 1; return 1;
   }
-  int cboxed = (a0r.kind == RK_BOXED || a0t == TY_NIL || obj_cmp || own_eqq ||
+  int cboxed = (a0r.kind == RK_BOXED || a0t == TY_NIL || obj_cmp || own_eqq || open_eqq ||
                 int_needle_other_num(c, rt, arg0) || needle_compares_boxed(c, arg0, ty_array_elem(rt)) ||
                 (rt == TY_FLOAT_ARRAY && (a0t == TY_RATIONAL || a0t == TY_BIGINT || a0r.big || a0t == TY_COMPLEX)));
   int cscalar = !cboxed && elem_nil_sentinel(c, recv, rt);
@@ -2816,7 +2817,7 @@ static int emit_kind_array_quant_arg(Compiler *c, int id, Buf *b, const NodeTabl
     char idx[24], arr[24];
     snprintf(idx, sizeof idx, "_t%d", ti);
     snprintf(arr, sizeof arr, "_t%d", ta);
-    int nil_guard = a0t == TY_NIL && elem_nil_sentinel(c, recv, rt);
+    int nil_guard = a0t == TY_NIL && elem_nil_sentinel(c, recv, rt) && !open_eqq;
     if (nil_guard) buf_printf(b, " if (sp_%sArray_may_nil(_t%d)) {", k, ta);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)", ti, ti, k, ta, ti);
     if (qop == KQO_COUNT) {

@@ -35137,6 +35137,62 @@ int widen_default_cmp_eq_params(Compiler *c) {
   }
   return changed;
 }
+/* Is node, the pattern of an ===, a nil, true or false, or one that may hold it? */
+static int nil_bool_pattern(Compiler *c, int node) {
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) return 1;
+  if (k == NK_SplatNode) return 1;
+  TyKind t = infer_type(c, node);
+  return t == TY_NIL || t == TY_BOOL || t == TY_POLY;
+}
+/* Does the program ask an === of a value nil_bool_pattern tells: in a `when`, an `in`, a call of ===, or a builtin that takes a pattern? */
+static int prog_asks_nil_bool_eqq(Compiler *c) {
+  static const char *const takers[] = { "any?", "all?", "none?", "one?", "grep", "grep_v", "slice_before", "slice_after", NULL };
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_WhenNode, id) {
+    int n = 0; const int *v = nt_arr(nt, id, "conditions", &n);
+    for (int i = 0; i < n; i++) if (nil_bool_pattern(c, v[i])) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_InNode, id) {
+    int pat = nt_ref(nt, id, "pattern");
+    if (pat >= 0 && (nt_subtree_has_kind(nt, pat, NK_NilNode) || nt_subtree_has_kind(nt, pat, NK_TrueNode) ||
+                     nt_subtree_has_kind(nt, pat, NK_FalseNode) || nt_subtree_has_kind(nt, pat, NK_PinnedVariableNode) ||
+                     nt_subtree_has_kind(nt, pat, NK_PinnedExpressionNode))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int an = 0;
+    if (!nm || nt_ref(nt, id, "receiver") < 0) continue;
+    if (is_case_eq(nm)) return 1;
+    int t = 0;
+    while (takers[t] && !sp_streq(nm, takers[t])) t++;
+    if (!takers[t]) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an == 1 && nil_bool_pattern(c, av[0])) return 1;
+  }
+  return 0;
+}
+/* The == and === the program gives NilClass, TrueClass or FalseClass take what their value is matched with as a pattern
+   (sp_poly_case_eq), boxed and of any class: typed from the direct calls alone, the operator table's arm refused the
+   rest. */
+int widen_pattern_eq_params(Compiler *c) {
+  static const int cores[] = { CORE_NILCLASS, CORE_TRUECLASS, CORE_FALSECLASS };
+  int changed = 0, asks = -1;
+  for (size_t i = 0; i < 2 * (sizeof cores / sizeof *cores); i++) {
+    int k = comp_core_class(c, cores[i / 2]);
+    MethodLookup ml = { .def_class = -1 };
+    int mi = k >= 0 ? call_target(c, -1, k, i % 2 ? "===" : "==", CT_METHODS, &ml) : -1;
+    if (mi < 0 || ml.def_class != k) continue;
+    Scope *m = &c->scopes[mi];
+    int api = m->nparams > 0 ? arm_arg_param(c, m) : -1;
+    LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+    if (!p || p->rbs_seeded || p->type == TY_POLY || p->type == TY_UNKNOWN) continue;
+    if (asks < 0) asks = prog_asks_nil_bool_eqq(c);
+    if (!asks) return changed;
+    if (lv_widen(p, TY_POLY)) changed = 1;
+  }
+  return changed;
+}
 
 /* Does builtin `name` call `<=>` on the values its block answers with
    another of them as the argument (sort_by, min_by: the table's KEY role)?

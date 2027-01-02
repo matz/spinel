@@ -1019,6 +1019,17 @@ sp_obj_hash_fn sp_obj_hash_hook_lib;
 /* rb_equal where the program reopens a primitive's == (lib/sp_open_eq.h), else NULL */
 sp_bool (*sp_prim_eq_fn)(sp_RbVal a, sp_RbVal b);
 int sp_prim_eq_open;   /* the classes whose == it is, SP_OPEN_EQ_* bits */
+/* nil, true or false === e in such a program: the === it gives the class, else identity and the == it gives it */
+sp_bool sp_prim_eqq(sp_RbVal pat, sp_RbVal e) {
+  if (sp_user_binop_hook && (sp_prim_eq_open & (pat.tag == SP_TAG_NIL ? 64 : pat.v.b ? 128 : 256))) {   /* (SP_OPEN_EQQ_*) */
+    sp_RbVal pa = pat;
+    pa.cls_id = pat.tag == SP_TAG_NIL ? SP_PRIM_CID_NIL : pat.v.b ? SP_PRIM_CID_TRUE : SP_PRIM_CID_FALSE;
+    sp_bool h = FALSE;
+    sp_RbVal r = sp_user_binop_hook("===", pa, e, &h);
+    if (h) return sp_poly_truthy(r);
+  }
+  return sp_prim_eq_fn(pat, e);
+}
 /* a walk is compiled once for each: `open` is a constant where it is called, so neither tests the pointer for a member */
 #define SP_EQ_WALK static inline __attribute__((always_inline))
 SP_EQ_WALK sp_bool sp_poly_rb_equal_by(sp_RbVal a, sp_RbVal b, int open) {
@@ -31858,14 +31869,15 @@ sp_PolyArray *sp_poly_slice_groups(sp_RbVal arr, sp_RbVal pat, int after) {
   sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
   if (sp_re_track_last && pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_METHOD) sp_re_frame_push(&rf); else rf.kind = 2;
   sp_int len = items ? items->len : 0;
+  sp_bool (*eqq)(sp_RbVal, sp_RbVal) = sp_prim_eq_fn && (pat.tag == SP_TAG_NIL || pat.tag == SP_TAG_BOOL) ? sp_prim_eqq : sp_poly_case_eq;
   for (sp_int i = 0; i < len; i++) {
     sp_RbVal e = items->data[i];
-    if (!after && cur->len > 0 && sp_poly_case_eq(pat, e)) {
+    if (!after && cur->len > 0 && eqq(pat, e)) {
       sp_PolyArray_push(out, sp_box_poly_array(cur));
       cur = sp_PolyArray_new();
     }
     sp_PolyArray_push(cur, e);
-    if (after && sp_poly_case_eq(pat, e)) {
+    if (after && eqq(pat, e)) {
       sp_PolyArray_push(out, sp_box_poly_array(cur));
       cur = sp_PolyArray_new();
     }

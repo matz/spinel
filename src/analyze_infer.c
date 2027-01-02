@@ -8777,11 +8777,52 @@ int an_named_code_makes_bigint(Compiler *c) {
   }
   return nb;
 }
+/* Is a word enough for the Integer conversion of this size call? Builtins
+   return a word or an Array. Only trust user methods and readers known
+   to return a word: even a Float or String can convert to a Bignum.
+   An unknown answer is checked again in the next round. */
+static int an_call_answers_no_bignum(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (!name || !(sp_streq(name, "bytesize") || sp_streq(name, "length") || sp_streq(name, "bytes")) ||
+      nt_ref(nt, node, "receiver") < 0 || nt_ref(nt, node, "arguments") >= 0 || nt_ref(nt, node, "block") >= 0 ||
+      an_user_defines_or_reads(c, "method_missing")) return 0;
+  /* Neither OpenStruct members nor singleton accessors appear in the candidate lists. */
+  TyKind rt = infer_type(c, nt_ref(nt, node, "receiver"));
+  if (rt == TY_OPENSTRUCT || ostruct_member_read(c, node, rt) || cplan_boxed_sg_reaches(c, node, name, 0)) return 0;
+  int n = 0, nc = 0;
+  const PolyCand *pcs = comp_poly_candidates_at(c, node, name, &n);
+  const PolyCand *ccs = comp_cmethod_candidates_at(c, node, name, &nc);
+  for (int i = 0; i < n + nc; i++) {
+    int cm = i >= n;
+    const PolyCand *pc = cm ? &ccs[i - n] : &pcs[i];
+    int k = pc->cls, mi = -1;
+    TyKind r;
+    IMEMO_DEP_CLASS(k);
+    if (!cm && c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0)
+      r = an_native_answer_ty(c, node, k, name, 0);
+    else if ((mi = cplan_cand_target(c, node, name, pc, cm ? CT_CMETHOD : 0)) >= 0) {
+      if (mi >= c->nscopes || c->scopes[mi].yields) return 0;
+      IMEMO_DEP_SCOPE(mi);
+      r = (TyKind)c->scopes[mi].ret;
+    }
+    else if (!cm && pc->rdcls >= 0) {
+      ClassInfo *ci = &c->classes[pc->rdcls];
+      int iv = comp_attr_ivar_index(ci, comp_resolve_alias(c, k, name));
+      IMEMO_DEP_CLASS(pc->rdcls);
+      r = iv >= 0 ? ivar_value_ty(ci, iv) : TY_UNKNOWN;
+    }
+    else return 0;
+    if (r != TY_INT && r != TY_UNKNOWN) return 0;
+  }
+  return 1;
+}
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
    holds, itself (an_named_code_makes_bigint): the answer is boxed */
 static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
-         an_named_code_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
+         an_named_code_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER) &&
+         !an_call_answers_no_bignum(c, recv);
 }
 static int class_test_name(const char *s) {
   return s && (sp_streq(s, "is_a?") || sp_streq(s, "kind_of?") || sp_streq(s, "instance_of?"));

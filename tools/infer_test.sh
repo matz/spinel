@@ -1675,6 +1675,13 @@ part_3c() {
   fi;
   compile_c test/object_array_sort_by.rb oas.c
   assert_struct Store oas.c 'sp_PtrArray * iv_items;' "a sort_by or a sort with a comparator kept an Array of one class boxed"
+  # Integer() of a size answers a word, also where the program makes a Bignum elsewhere
+  compile_c test/infer/integer_of_size_beside_bignum.rb iosb.c
+  assert_struct Sizes iosb.c 'sp_int iv_total;' "the Integer() of a size beside a Bignum made elsewhere was boxed"
+  assert_struct Costs iosb.c 'sp_RbVal iv_total;' "the Integer() of a length that answers a Bignum was not boxed"
+  "$SPINEL" test/infer/integer_of_size_beside_bignum.rb -o "$tmp/iosb" >/dev/null 2>&1 &&
+    "$tmp/iosb" >"$tmp/iosb.out" && cmp -s "$tmp/iosb.out" test/infer/integer_of_size_beside_bignum.rb.expected ||
+    { echo "infer-test: FAIL (Integer() of a size beside a Bignum gave the wrong result)"; ok=0; };
   compile_c test/bignum_bit_length_direct.rb bbl.c
   grep -q 'sp_bigint_bit_length(' "$tmp/bbl.c" && ! grep -q '__int_bit_length__[0-9]*(sp_Bigint \*' "$tmp/bbl.c" || { echo "infer-test: FAIL (bit_length of a Bignum shifts the receiver in builtins/integer.rb's loop)"; ok=0; };
   "$SPINEL" test/infer/ie_class_value_mixed_forward_order.rb --emit-types -o "$tmp/iemf.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (ie_class_value_mixed_forward_order: --emit-types)"; ok=0; };

@@ -6006,7 +6006,7 @@ void emit_held_keyword_hash(Compiler *c, int id, int block) {
    guard the compiler decides (a defined? of a constant, an is_a? or a
    respond_to? it settles, and, for a `block_given? ? a : b` pair, `paired`,
    that), -1 for a run-time one. */
-static int if_expr_arm_known(Compiler *c, int pred, int paired) {
+int if_expr_arm_known(Compiler *c, int pred, int paired) {
   if (pred >= 0 && nt_pass_flag(c->nt, pred, NT_PF_ENGINE_CHECK) > 0)
     return nt_kind(c->nt, pred) == NK_TrueNode ? 1 : 0;
   int df = comp_defined_guard_false(c, pred);

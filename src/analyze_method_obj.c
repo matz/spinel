@@ -3048,6 +3048,21 @@ static int bam_resolve_object_recv(Compiler *c, int id, const char *bsm, BamPlan
   return 1;
 }
 
+/* Can some class have more than one version of sym (bam_versions_of), as far as the defs' names, classes and sides
+   tell: two defs of it in one class, or one in a module where the program prepends? */
+static int bam_name_has_versions(Compiler *c, const char *sym) {
+  unsigned char *seen = NULL;
+  int more = 0;
+  for (int s = an_scopes_named_first(c, sym); s >= 0 && !more; s = an_scopes_named_next(c, sym, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->def_node < 0 || sc->is_cmethod || sc->class_id < 0) continue;
+    if (!seen) seen = sp_xcalloc((size_t)c->nclasses, 1);
+    more = seen[sc->class_id] || (comp_class_is_module(c, &c->classes[sc->class_id]) && bam_program_prepends(c->nt));
+    seen[sc->class_id] = 1;
+  }
+  free(seen);
+  return more;
+}
 /* Split a boxed-local `x.method(:sym)` across classes whose `sym` has multiple
    versions (`if x.instance_of?(K) then x.method(:sym) ...`), so each arm
    captures the version live at the call site. */
@@ -3057,6 +3072,8 @@ static int bam_split_poly_versions(Compiler *c, int id, int recv, const char *sy
   if (rt != TY_POLY || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, id, "bam_split_done", 0) ||
       nt_ref(nt, id, "block") >= 0)
     return 0;
+  /* (asked by name first: most names have one version everywhere, and the classes a receiver may be of are a walk) */
+  if (!bam_name_has_versions(c, sym)) return 0;
   bam_use = bam_value_only_called(c, id);
   if (!bam_use && bam_value_asked(c, id)) return 0;
   int nk = 0, any_prepend = -1;

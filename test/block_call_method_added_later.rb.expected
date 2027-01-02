@@ -1,0 +1,28 @@
+undefined method 'each_twice' for an instance of A
+undefined method 'each_part' for an instance of A
+undefined method 'start' for an instance of A
+undefined method 'both' for an instance of A
+1
+2
+["b"]
+2
+B
+["b"]
+2
+[:b, :b]
+3
+6
+Symbol
+7
+[3, 4]
+3
+:ran
+[:object, :object]
+1
+2
+B
+["b"]
+["b"]
+2
+2
+[:b, :b]

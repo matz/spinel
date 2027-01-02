@@ -11669,30 +11669,13 @@ int hc_promoted_int(Compiler *c, int n) {
   return g_hcp_state > 0 && hcp_val(c, n, 0);
 }
 
-/* Is type t an IO::Buffer whose binding `nm` (argc arguments) the call
-   reaches -- no method of the program's answering it instead? */
-static int hc_iob_binding(Compiler *c, int id, TyKind t, const char *nm, int argc) {
-  if (!ty_is_object(t)) return 0;
-  int cid = ty_object_class(t);
-  if (cid < 0 || cid >= c->nclasses || !c->classes[cid].is_native_class || !c->classes[cid].c_struct ||
-      !sp_streq(c->classes[cid].c_struct, "sp_IOBuffer"))
-    return 0;
-  return comp_native_method_find(c, cid, nm, argc, 0) >= 0 && call_target(c, id, cid, nm, CT_METHODS, NULL) < 0;
-}
 /* `buf.get_value(:U8, i)`: a read emit_native_binding_call lowers inline --
    a literal type symbol whose read is a machine word, or a float (an
    unsigned 64-bit integer reads boxed: comp_iob_ty_reads_boxed) -- at an
    Integer offset */
 int hc_iob_read(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  if (!nm || !sp_streq(nm, "get_value") || recv < 0 || ac != 2 || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, av[0]) != NK_SymbolNode || !hc_iob_binding(c, id, repr_of(c, recv).as_ty, nm, 2))
-    return 0;
-  int it = comp_iob_sym_type(nt_str(nt, av[0], "value"));
-  return it >= 0 && !comp_iob_ty_reads_boxed(it) && (repr_of(c, av[1]).as_ty == TY_INT || hc_promoted_int(c, av[1]));
+  int off = -1;
+  return order_iob_read_base(c, id, &off) && (repr_of(c, off).as_ty == TY_INT || hc_promoted_int(c, off));
 }
 /* `buf.set_value(:U8, i, v)`: a write emit_native_binding_call lowers
    inline -- a literal type symbol at an Integer offset, with an Integer
@@ -11705,7 +11688,7 @@ int hc_iob_write(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   int ac; const int *av = nt_call_args(nt, id, &ac);
   if (!nm || !sp_streq(nm, "set_value") || recv < 0 || ac != 3 || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, av[0]) != NK_SymbolNode || !hc_iob_binding(c, id, repr_of(c, recv).as_ty, nm, 3))
+      nt_kind(nt, av[0]) != NK_SymbolNode || !order_iob_binding(c, id, repr_of(c, recv).as_ty, nm, 3))
     return 0;
   int it = comp_iob_sym_type(nt_str(nt, av[0], "value"));
   if (it < 0 || !(repr_of(c, av[1]).as_ty == TY_INT || hc_promoted_int(c, av[1]))) return 0;
@@ -11888,10 +11871,10 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
     hc_note_grow(r, id, rt == TY_FLOAT_ARRAY ? HCG_PUSH_FLOAT : HCG_PUSH_INT);
     return 1;
   }
-  if (builtin_pure_read_shape(c, id)) return 1;
+  if (builtin_pure_read_shape(c, id) || hc_iob_read(c, id)) return 1;
   if (is_len_alias(nm) && ac == 0 && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_STRING))
     return 1;
-  if (hc_iob_write(c, id) || (ac == 0 && sp_streq(nm, "size") && hc_iob_binding(c, id, rt, nm, 0))) return 1;
+  if (hc_iob_write(c, id) || (ac == 0 && sp_streq(nm, "size") && order_iob_binding(c, id, rt, nm, 0))) return 1;
   if (ac == 0 && call_is_field_read(c, id)) return 1;
   /* on a scalar, a class test is its nil test or a constant, and a negation
      is C's */
@@ -11903,70 +11886,6 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
       return 1;
   }
   return 0;
-}
-
-/* See codegen_internal.h. */
-int builtin_pure_read_shape(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  for (int i = 0; i < ac; i++)
-    if (!nt_type(nt, av[i]) || nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) return 0;
-  TyKind rt = repr_of(c, recv).as_ty;
-  if (sp_streq(nm, "getbyte") && ac == 1 && rt == TY_STRING && repr_of(c, av[0]).as_ty == TY_INT) return 1;
-  if (sp_streq(nm, "bytesize") && ac == 0 && rt == TY_STRING) return 1;
-  if (hc_iob_read(c, id)) return 1;
-  if (ac == 0 && ty_is_int_or_float(rt)) {
-    static const char *const PURE[] = { "to_i", "to_f", "abs", "floor", "ceil", "round", "truncate",
-      "nan?", "zero?", "even?", "odd?", "-@", "infinite?", "finite?", "positive?", "negative?", NULL };
-    for (int i = 0; PURE[i]; i++) if (sp_streq(nm, PURE[i])) return 1;
-  }
-  if (nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "Math") && (ac == 1 || ac == 2)) {
-    static const char *const MATH[] = { "sqrt", "cbrt", "exp", "log", "log2", "log10", "sin", "cos",
-      "tan", "atan", "atan2", "hypot", NULL };
-    for (int i = 0; MATH[i]; i++) if (sp_streq(nm, MATH[i])) return 1;
-  }
-  return 0;
-}
-
-/* See codegen_internal.h. */
-int builtin_read_runs_no_code(Compiler *c, int id) {
-  if (!builtin_pure_read_shape(c, id)) return 0;
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  /* (nil's NoMethodError for the name can reach a NilClass reopen or a
-     method_missing of the program's) */
-  if (nt_safe_nav(nt, id) || node_may_be_nil(c, recv)) return 0;
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  for (int i = 0; i < ac; i++) {
-    if (nt_kind(nt, av[i]) == NK_SymbolNode) continue;   /* (get_value's type) */
-    TyKind at = repr_as_ty(c, av[i]);
-    if ((at != TY_INT && at != TY_FLOAT) || node_may_be_nil(c, av[i])) return 0;
-  }
-  if (cplan_user(c, id).mi >= 0) return 0;
-  /* Math's module function: Math's singleton answers it ahead of anything
-     an `extend` adds (a constant holding an Integer walks its class below) */
-  const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (rn && sp_streq(rn, "Math")) return !cplan_builtin_overridden(c, "Math", nm);
-  /* (hc_iob_binding asked call_target that no method of the program's
-     answers get_value) */
-  if (hc_iob_read(c, id)) return 1;
-  /* No def of the name in the receiver's class or an ancestor, nor in a
-     module put ahead of one (cplan_builtin_overridden), and one of them
-     owns it: a name the class lacks (Integer#nan?, Float#even?) raises
-     NoMethodError, which a method_missing of the program's can answer. */
-  const char *cls = builtin_class_of_type(repr_as_ty(c, recv)), *a;
-  int owned = 0;
-  for (int i = 0; cls && (a = builtin_ancestor_at(cls, i)); i++) {
-    if (cplan_builtin_overridden(c, a, nm)) return 0;
-    owned |= builtin_owns_instance_method(a, nm);
-  }
-  return owned;
 }
 
 /* Can the loop keep its arrays' headers across iterations? Collects the locals
@@ -18122,8 +18041,10 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     buf_puts(b, ")); break;");
   }
   /* and a SizedQueue its max=, beside a program's `attr_accessor :max`; a
-     plain Queue's NoMethodError carries the receiver and the value */
-  if (sp_streq(base, "max") && box_tv >= 0) {
+     plain Queue's NoMethodError carries the receiver and the value (the
+     general dispatch writes its own for the one value: PCN_MAX_SET) */
+  if (sp_streq(base, "max") && box_tv >= 0 &&
+      !(attr_only && vnode >= 0 && nt_kind(c->nt, vnode) != NK_SplatNode)) {
     buf_printf(b, " case SP_BUILTIN_QUEUE: (void)sp_poly_queue_set_max(_t%d, ", box_tv);
     if (ty_is_untyped(at)) buf_puts(b, src);
     else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
@@ -19138,6 +19059,8 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   view_pop(c, vr);
   return handled;
 }
+/* Is the key k of a store into a boxed receiver a plain Integer? One that can be nil goes in boxed. */
+static int masgn_plain_int_key(Compiler *c, int k) { return repr_as_ty(c, k) == TY_INT && !poly_int_key_boxed(c, k); }
 /* The temps the targets' hoisted receivers and indexes live in, by target
    node (masgn_hoist_targets fills them; -1 where a target keeps its parts in
    place). One statement's, on the stack of emit_multi_write_stmt. */
@@ -19466,7 +19389,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       /* the receiver may be a Hash, keyed by any value (`h[[1]], x = ...`):
          a key that is no Integer goes in boxed, where read as an index it
          raised TypeError */
-      int pk = repr_as_ty(c, argv[0]) != TY_INT;
+      int pk = !masgn_plain_int_key(c, argv[0]);
       const char *set = pk ? "sp_poly_set_poly" : "sp_poly_arr_set";
       if (recv_tmp >= 0) buf_printf(b, "%s(_t%d, _t%d, ", set, recv_tmp, key_tmp);
       else {
@@ -20068,7 +19991,10 @@ static int declaration_arg_runs(Compiler *c, int ci, int a) {
 static int class_body_changes_class(Compiler *c, int ci, int s, int *late) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, s);
-  if (k == NK_DefNode) { int r = nt_ref(nt, s, "receiver"); return r < 0 || nt_kind(nt, r) == NK_SelfNode; }
+  if (k == NK_DefNode) {   /* (an accessor the lowering of `@x` in the body made is no def of the program's) */
+    int r = nt_ref(nt, s, "receiver");
+    return !nt_int(nt, s, "civ_accessor", 0) && (r < 0 || nt_kind(nt, r) == NK_SelfNode);
+  }
   if (k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
   if (k != NK_CallNode || nt_ref(nt, s, "receiver") >= 0) return 0;
   const char *n = nt_str(nt, s, "name");
@@ -20878,6 +20804,29 @@ static void masgn_emit_poly_rhs(const MasgnScalarCtx *M, TyKind st) {
   }
 }
 
+/* A folded conditional takes its value from the live arm alone. Look
+   through it for the call that left the value untyped,
+   but emit the whole expression so earlier statements still run. */
+static int masgn_live_value(Compiler *c, int value) {
+  const NodeTable *nt = c->nt;
+  while (nt_is_cond_kind(nt_kind(nt, value))) {
+    int pred = nt_ref(nt, value, "predicate");
+    int known = if_expr_arm_known(c, pred, 0);
+    if (known < 0) break;
+    int is_unless = nt_kind(nt, value) == NK_UnlessNode;
+    if (known == is_unless) {
+      value = nt_ref(nt, value, is_unless ? "else_clause" : "subsequent");
+      if (nt_kind(nt, value) == NK_IfNode) continue;
+    }
+    int n = 0;
+    int body = nt_ref(nt, value, "statements");
+    const int *stmts = nt_arr(nt, body, "body", &n);
+    if (!n) break;
+    value = stmts[n - 1];
+  }
+  return value;
+}
+
 /* A MultiWriteNode whose value is not an Array literal (a, b = x) (emit_multi_write_stmt's arms, in their order) */
 static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int ln, const int *lefts, int value, const char *vty, int tuple, int rn, const int *rights, const char *rest_var, const char *rest_gvar, LocalVar *rest_glv, int rest_tgt, int *ttr, int *ttk, const MasgnTmps *mt) {
   if (tuple) return 0;
@@ -20905,7 +20854,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
      NoMethodError where it runs, before any target is stored; one the call
      layer has no raise for is refused by its own name, as a plain call of
      it, not as the assignment it feeds */
-  { int uv = nt_ref(nt, id, "value");
+  { int rhs = nt_ref(nt, id, "value"), uv = masgn_live_value(c, rhs);
     if (uv >= 0 && nt_kind(nt, uv) == NK_CallNode && repr_of(c, uv).as_ty == TY_UNKNOWN) {
       /* a method whose C function answers no value (it only raises, or
          returns nil) leaves nil to destructure once it returns, as a single
@@ -20920,7 +20869,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
          compiles the program again with the class (lazy_retry_note), as for a single assignment. */
       Buf vb = {0};
       int gap = !arg_static_nomethod(c, uv) && !reads_missing_const(c, uv), was = g_diag.n;
-      emit_expr(c, uv, &vb);
+      emit_expr(c, rhs, &vb);
       /* (a deferred one may have left its raise in the text: the call is refused below, as the statement) */
       if (gap && g_diag.n > was && !defer_refusals_at(c, uv)) { free(vb.p); return 1; }
       if (gap || !vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
@@ -21052,7 +21001,7 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     if (obj_ix) mt->key[i] = masgn_hoist_part_h(c, k, okt == TY_UNKNOWN ? repr_as_ty(c, k) : okt, okt == TY_UNKNOWN ? 0 : okt_h, hb);
     /* (a boxed receiver may be a Hash: a key that is no Integer is held boxed, for sp_poly_set_poly;
        a two-key target's start stays an Integer, for the splice) */
-    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r ? (k2 >= 0 || repr_as_ty(c, k) == TY_INT ? TY_INT : TY_POLY)
+    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r ? (k2 >= 0 || masgn_plain_int_key(c, k) ? TY_INT : TY_POLY)
                                                       : arr_ix ? TY_INT
                                                       : scalar ? TY_POLY : ty_hash_key(rt), hb);
     /* a Hash raises for two keys, so its second key is only evaluated */

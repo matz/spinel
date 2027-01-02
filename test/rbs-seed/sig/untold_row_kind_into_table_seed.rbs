@@ -1,0 +1,9 @@
+class Policy
+  @names: Array[String]
+  @values: Array[Array[String]]
+  def initialize: () -> void
+  def values: () -> Array[Array[String]]
+  def set_raw: (String name, untyped raw) -> Policy
+  def []=: (String name, untyped value) -> untyped
+  def drop: (Array[String] targets) -> Policy
+end

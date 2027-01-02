@@ -6413,10 +6413,19 @@ static inline void sp_join_enc_step(int *st, int *acc_non_ascii,
   }
 }
 
-/* What the #to_str of e, an object of a class of the program's, gives a join: one it defines, or one of its
-   method_missing; NULL for none */
+/* Can e, an element of a join, have a #to_str of the program's: an object of one of its classes, or a class? */
+static inline int sp_join_asks(sp_RbVal e) {
+  if (e.tag == SP_TAG_CLASS) return e.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_str_fn != NULL;
+  return sp_poly_is_user_obj(e) && e.v.p;
+}
+/* What the #to_str of e (sp_join_asks) gives a join: one it defines, or one of its method_missing; NULL for none */
 static const char *sp_join_to_str(sp_RbVal e) {
   SP_GC_ROOT_RBVAL(e);
+  if (e.tag == SP_TAG_CLASS) {
+    int found;
+    sp_RbVal r = sp_class_user_to_str_fn((sp_Class){e.v.i, NULL}, &found);
+    return found ? sp_str_cmp_conv(r, e) : NULL;
+  }
   const char *part = sp_poly_check_str(e);
   if (part || !sp_obj_missing_to_str_fn) return part;
   sp_RbVal ms = sp_obj_missing_to_str_fn(e);
@@ -6431,7 +6440,7 @@ static inline int sp_join_may_ask(void) {
     SP_ATOMIC_STORE(&sp_join_has_to_str, found, __ATOMIC_RELAXED);
     SP_ATOMIC_STORE(&sp_join_asked_fn, sp_obj_to_str_fn, __ATOMIC_RELEASE);
   }
-  return SP_ATOMIC_LOAD(&sp_join_has_to_str, __ATOMIC_RELAXED) || sp_obj_missing_to_str_fn != NULL;
+  return SP_ATOMIC_LOAD(&sp_join_has_to_str, __ATOMIC_RELAXED) || sp_obj_missing_to_str_fn != NULL || sp_class_user_to_str_fn != NULL;
 }
 static const char *sp_poly_join_in(sp_RbVal a, const char *sep, int nested);
 /* nested: a is an element of an Array that is being joined */
@@ -6533,7 +6542,7 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
   for (sp_int i = 0, n = !nested && SP_UNLIKELY(sp_join_may_ask()) ? a->len : 0; i < n && i < a->len; i++) {
     sp_RbVal e = a->data[i];
     if (sp_rbval_is_string(e) || (e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_STRBUF)) continue;
-    if (sp_poly_is_user_obj(e) && e.v.p) sp_join_to_str(e);
+    if (sp_join_asks(e)) sp_join_to_str(e);
     break;
   }
   int rmark = sp_poly_recur_push(SP_POLY_RECUR_JOIN, a, NULL);
@@ -6545,7 +6554,7 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
     if (est > s->cap) sp_fd_grow(s, est);
   }
   int st = -1;   /* the joined encoding, part by part (sp_join_enc_step) */
-  int str_first = a->data[0].tag == SP_TAG_OBJ && a->data[0].cls_id == SP_BUILTIN_STRBUF;
+  int str_first = a->len > 0 && a->data[0].tag == SP_TAG_OBJ && a->data[0].cls_id == SP_BUILTIN_STRBUF;   /* (a #to_str above may have emptied a) */
   int acc_non_ascii = 0;
   const char *part = NULL;
   SP_GC_ROOT_STR(part);
@@ -6612,9 +6621,9 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
        first, then its #to_ary (joined like a nested array; a nil answer falls
        to #to_s, any other non-Array is the TypeError), and #to_s last. */
     part = NULL;
-    if (SP_UNLIKELY(sp_poly_is_user_obj(e) && e.v.p)) {
+    if (SP_UNLIKELY(sp_join_asks(e))) {
       part = sp_join_to_str(e);
-      if (!part) {
+      if (!part && e.tag == SP_TAG_OBJ) {
         void *obj = e.v.p;
         /* the guard reads the object by its address: a #to_ary that drops it
            from the receiver must not let it go while its answer joins */

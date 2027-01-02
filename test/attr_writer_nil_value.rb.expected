@@ -1,0 +1,39 @@
+rhs
+nil
+nil
+put
+paren
+rhs
+nil
+[nil, nil]
+rhs
+nil
+nil
+put
+paren
+rhs
+nil
+[nil, nil]
+rhs
+loud
+nil
+nil
+put
+loud
+paren
+loud
+rhs
+loud
+nil
+[nil, nil]
+cap
+shout
+nil
+shout
+[]
+cap
+nil
+[]
+cap
+TypeError
+TypeError

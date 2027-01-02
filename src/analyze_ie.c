@@ -1568,10 +1568,12 @@ static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int
   return k[0];
 }
 static int ie_untraced_site(Compiler *c, int id);
-/* Does the self of the method call id is written in, an object or a class or module itself, answer name? */
+/* Does the self call id is written in, an object or a class or module itself (in its own body too), answer name? */
 static int ie_written_self_answers(Compiler *c, int id, const char *name) {
   const Scope *s = comp_scope_of(c, id);
-  return s && s->class_id >= 0 && call_answers(c, -1, s->class_id, name, s->is_cmethod ? CT_CMETHOD : 0, NULL);
+  if (s && s->class_id >= 0) return call_answers(c, -1, s->class_id, name, s->is_cmethod ? CT_CMETHOD : 0, NULL);
+  int body = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
+  return body >= 0 && call_answers(c, -1, body, name, CT_CMETHOD, NULL);
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out) {
   const char *nm = nt_str(c->nt, id, "name");

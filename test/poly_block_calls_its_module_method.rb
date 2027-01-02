@@ -28,3 +28,12 @@ def pick(list, i) = Modes.sum(list[i])
 p make([Builder, 3], 0).all
 p pick(["u,g", 7], 0), pick([nil, "g"], 1)
 p Names.list(["a,b", 1].first)
+def nth(list, i) = list[i]
+module Tags
+  def self.tag(x) = "[#{x}]"
+  nth(["c,d", 7], 0).split(",").each { |x| p tag(x) }
+end
+class Marks
+  def self.tag(x) = "(#{x})"
+  nth(["e", 7], 0).split(",").each { |x| p tag(x) }
+end

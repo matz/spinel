@@ -45401,6 +45401,18 @@ static int sg_guard_params(Compiler *c, int d, int blk, int why) {
   }
   if (blk && ps < 0) nt_node_set_ref(nt, d, "parameters", nps);
   else if (blk) nt_node_set_ref(nt, ps, "block", nt_ref(nt, nps, "block"));
+  /* (the rest of the parsed parameters is in no tree: a parameter of a local's name would count as a write of it, at the
+     top level) */
+  static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
+  for (int i = 0; ps >= 0 && i < 4; i++) {
+    int pn = 0;
+    const int *pv = nt_arr(nt, nps, lists[i], &pn);
+    for (k = 0; k < pn; k++) nt_node_reset_keep_loc(nt, pv[k], "NilNode");
+  }
+  for (k = 0; ps >= 0 && k < 2; k++) {
+    int r = nt_ref(nt, nps, k ? "keyword_rest" : "rest");
+    if (r >= 0) nt_node_reset_keep_loc(nt, r, "NilNode");
+  }
   const char *const *own = nt_scope_locals(nt, d, &ln);
   const char **ls = sp_xmalloc(sizeof *ls * (size_t)(ln + 8));
   memcpy(ls, own, sizeof *ls * (size_t)ln);

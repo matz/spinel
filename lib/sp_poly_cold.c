@@ -16379,7 +16379,8 @@ sp_RbVal sp_fiber_storage_copy_hash(sp_RbVal v) {
     dst->ident = src->ident;
     return sp_box_obj(dst, SP_BUILTIN_SYM_POLY_HASH);
   }
-  if (v.cls_id == SP_BUILTIN_POLY_POLY_HASH) return sp_poly_dup(v, 0);
+  if (v.cls_id == SP_BUILTIN_POLY_POLY_HASH)
+    return sp_poly_dup(v, 0);   /* (a subclass of Hash keeps its class) */
   /* An empty String/Integer-keyed Hash must accept future Symbol writes. */
   return sp_box_obj(sp_poly_hash_merge(v, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);
 }

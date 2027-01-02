@@ -145,3 +145,62 @@ File.open(path, "r+b") do |f|
 end
 p File.binread(path)
 File.delete(path)
+
+# IO::Buffer#write drains retained wbuf output before its descriptor write
+require "io/nonblock"
+r_wb, w_wb = IO.pipe
+w_wb.nonblock = false
+io_wb = IO.for_fd(w_wb.fileno, "w", autoclose: false)
+io_wb.sync = false
+io_wb.write("PRE_")
+w_wb.nonblock = true
+filled_wb = 0
+loop do
+  n = w_wb.write_nonblock("x" * 4096, exception: false)
+  break if n == :wait_writable
+  filled_wb += n
+end
+io_wb.timeout = 0.05
+begin
+  io_wb.flush
+rescue IO::TimeoutError
+end
+io_wb.timeout = nil
+drainer_wb = Thread.new do
+  sleep 0.02
+  buf = +""
+  while (s = r_wb.read(4096))
+    buf << s
+  end
+  buf
+end
+iob_wb = IO::Buffer.for("POST")
+n_wb = iob_wb.write(io_wb, 4)
+io_wb.close
+w_wb.close
+all_wb = drainer_wb.value
+r_wb.close
+p [:iobuffer_wbuf_order, n_wb, all_wb.byteslice(filled_wb, all_wb.bytesize - filled_wb)]
+
+# Broken pipe with buffered output returns -Errno::EPIPE::Errno instead of raising.
+r_ep, w_ep = IO.pipe
+w_ep.sync = false
+w_ep.write("PRE_")
+r_ep.close
+ret_ep = IO::Buffer.for("POST").write(w_ep, 4)
+p [:iobuffer_epipe, ret_ep == -Errno::EPIPE::Errno]
+begin
+  w_ep.close
+rescue Errno::EPIPE
+end
+
+# Closed IO raises IOError.
+r_cl, w_cl = IO.pipe
+r_cl.close
+w_cl.close
+closed_res = begin
+  IO::Buffer.for("POST").write(w_cl, 4)
+rescue => e
+  [e.class.name, e.message]
+end
+p [:iobuffer_closed, closed_res]

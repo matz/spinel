@@ -5710,6 +5710,12 @@ void sp_sched_drain(void) {
   SCHED_UNLOCK();
   for (int i = 1; i < sp_active_workers; i++) pthread_join(g_worker_threads[i], NULL);
   if (sysmon_running) pthread_join(g_sysmon, NULL);
+  if (sp_gc_conc_wait_hook) sp_gc_conc_wait_hook();
+  if (g_cs_nsweepers > 0) {
+    sp_mutex_rt_lock(&g_cs_lock);
+    pthread_cond_broadcast(&g_cs_go);
+    sp_mutex_rt_unlock(&g_cs_lock);
+  }
   sp_sched_report_stats();
   return;
 #endif
@@ -7115,6 +7121,7 @@ void sp_sig_fork_child(void);   /* lib/sp_cold.c */
 #if !defined(_WIN32) && !defined(__wasi__)
 static int sp_fork_plain(void) {
   extern void sp_io_child_fds_given(void);
+  extern void sp_io_fork_child(void);
   sp_io_child_fds_given();
   pid_t pid = fork();
   if (pid == 0) {
@@ -7122,6 +7129,7 @@ static int sp_fork_plain(void) {
     sp_cext_lock_forked();   /* (held when C code called the Ruby method that forks) */
 #endif
     sp_sig_fork_child();
+    sp_io_fork_child();
   }
   return (int)pid;
 }
@@ -7159,6 +7167,7 @@ int sp_sched_fork(void) {
 #endif
     sp_sig_fork_child();
     sp_sched_fork_child();
+    { extern void sp_io_fork_child(void); sp_io_fork_child(); }
     { extern void sp_sig_fork_child_threads(void); sp_sig_fork_child_threads(); }   /* lib/sp_cold.c */
     if (self && self != &g_main_thread) sp_sched_fork_heir(self);
 #ifdef SP_CEXT

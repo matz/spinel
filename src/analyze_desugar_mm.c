@@ -3305,15 +3305,7 @@ int desugar_class_value_iters(Compiler *c) {
     }
     an_replace_child(c, p, id, top);
     nt_node_set_int(nt, id, "cvi_split", 1);
-    /* (an arm of a send by a run-time name is found by its dyn_name: a split without it left the send no arm of the
-       name, and a method_missing handed the name had the send make the arm again each round, up to the cap) */
-    if (nt_str(nt, id, "dyn_name")) {
-      const char *below = nt_str(nt, id, "dyn_arm_below");
-      nt_node_set_int(nt, top, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
-      nt_node_set_str(nt, top, "dyn_name", nt_str(nt, id, "dyn_name"));
-      if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, top, "dyn_fwd", nt_int(nt, id, "dyn_fwd", 0));
-      if (below) nt_node_set_str(nt, top, "dyn_arm_below", below);
-    }
+    dyn_arm_carry(nt, id, top);
     /* (what is left is a builtin's: `t.first { }` is `t.first`, a block that is never called) */
     if (all && nt_kind(nt, blk) == NK_BlockNode && builtin_ignores_block_at(c, id, nm) && call_block_reaches_no_method_missing(c, id))
       nt_node_set_ref(nt, id, "block", -1);

@@ -50054,15 +50054,26 @@ int desugar_builtin_splat_forward(Compiler *c) {
          splat's had no builtin arm) */
       int plain = wt == TY_RANGE || wt == TY_STR_RANGE || wt == TY_FLOAT_RANGE || wt == TY_ENUMERATOR || wt == TY_INT || wt == TY_FLOAT;
       int any = wait != SPL_WAIT_CONCRETE_BUILTIN;
-      if ((wt == TY_POLY && any) ||
+      /* (...nor for a boxed one, but where keywords came too, which no route of the boxed dispatch takes behind a splat) */
+      int wan = 0;
+      const int *wav = nt_call_args(nt, id, &wan);
+      int wkw = nt_argv_kwh(nt, wav, wan);
+      /* (`**k` that may be empty is parted first: a method of the program's that takes none gets no empty Hash) */
+      const char *wkn = wt == TY_POLY && !any && wkw >= 0 && !kwh_never_empty(nt, wkw) ? spl_kwsplat_local(nt, wkw) : NULL;
+      if (wkn) {
+        nt_node_set_int(nt, id, "spl_typed_wait", SPL_WAIT_BUILTIN);
+        spl_forward_optional_keywords(c, id, wt, wkn);
+        nt_node_set_int(nt, wkw, "kwsplit_full", 1);
+        changed = 1;
+        continue;
+      }
+      if ((wt == TY_POLY && (any || wkw >= 0)) ||
           ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || plain || (ty_is_string(wt) && !affix)) &&
            !recv_may_reach_program_method(c, id, wt, nm))) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
         /* (2: no method of the program's is counted. A call with no keywords counts them still: a def of the name that
            takes a rest lets a list past the cap reach the builtin, whose ArgumentError it is) */
-        int wn = 0;
-        const int *wv = nt_call_args(nt, id, &wn);
-        nt_node_set_int(nt, id, "spl_recv_typed", any && (wt == TY_POLY || nt_argv_kwh(nt, wv, wn) < 0) ? 1 : 2);
+        nt_node_set_int(nt, id, "spl_recv_typed", wt == TY_POLY || (any && wkw < 0) ? 1 : 2);
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
         continue;

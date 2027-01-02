@@ -1,0 +1,38 @@
+["a", "b", "c"]
+["a", "b-c"]
+["a", "b", "c"]
+["a-b-c"]
+"a"
+"b"
+"c"
+"a-b-c"
+"a"
+"b-c"
+"a-b-c"
+["a\n", "b"]
+["a", "b"]
+"a\n"
+"b"
+"a\nb"
+"a"
+"b"
+"a\nb"
+NoMethodError
+NoMethodError
+["a", "b", "c"]
+"a"
+"b"
+"c"
+"a-b-c"
+"x-b-c"
+"a+b+c"
+"a+b+c"
+"a+b+c"
+TypeError
+["a", "b"]
+["a", "b"]
+["a", "b c"]
+["a\n", "b"]
+"a+b"
+"a"
+"b"

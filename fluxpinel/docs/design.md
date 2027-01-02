@@ -393,7 +393,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   the ensure clauses between and lands at the entry of the tag. A catch
   with no tag makes a new Object as the tag. Each handler of the walker
   lets a throw that passes it go on (`sp_unwind_resume`). No rescue
-  clause takes a throw.
+  clause takes a throw. A throw with no catch in the fiber of an
+  Enumerator's walk ends that fiber, and `sp_Fiber_resume` throws again
+  in the fiber that walks. The fiber of `next` raises
+  UncaughtThrowError.
 - **Missing methods.** A program that rescues `NoMethodError` can hide a
   method that Fluxpinel lacks. The oracle still sees the trace of the missing
   method when the output differs.
@@ -1881,6 +1884,12 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The statement follows `NAME = value` and `NAME ||= value`, at the
     top level or in the body of a class or of a module. In a body, the
     module of the call is `self`.
+  - A later statement of the same body can be a loop on the constant
+    with a `const_set` in its block (`KINDS.each { ... }`). The
+    statement then follows the last such loop. spinel makes the classes
+    of such a loop over a Hash literal at compile time, and only when
+    nothing takes the Hash before the loop. Until the end of the loop,
+    the interpreter does not have the constant.
   - Any other assignment stays as it is, such as one under an `if`. The
     interpreter does not see such a constant, and a read of it there
     raises `NameError`.

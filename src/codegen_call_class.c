@@ -662,6 +662,16 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   /* ...and an Object.new, boxed under SP_BUILTIN_OBJECT, by the reopened Object's class, whose names it answers */
   { int oc = comp_core_class(c, CORE_OBJECT);
     if (oc >= 0) buf_printf(b, "if (_k%d == SP_BUILTIN_OBJECT) _k%d = %d; ", tv, tv, oc); }
+  /* ...and an object given a singleton method, by the class it has now: the def sets the object's own class id where it
+     runs, and the box may be older, or be made of the class the variable's type names, ahead of the def */
+  { int any = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      int of = c->classes[k].is_singleton_of - 1;
+      if (of < 0 || c->classes[k].ary_root > 0 || class_is_exc_subclass(c, k) || comp_class_is_module(c, &c->classes[of])) continue;
+      if (!any++) buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (0", tv, tv);
+      buf_printf(b, " || _k%d == %d || _k%d == %d", tv, k, tv, of);
+    }
+    if (any) buf_printf(b, ")) _k%d = sp_obj_cls_id_of(_t%d.v.p); ", tv, tv); }
   /* ...and a rescued exception, boxed under SP_BUILTIN_EXCEPTION, is keyed by
      its class of the program (sp_user_exc_class), whose names it answers */
   { int nxs = 0;
@@ -695,6 +705,30 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       emit_c_escaped(b, un);
       buf_printf(b, "\") && !strcmp(sp_poly_class_name(_t%d), \"%s\")) ? 0 : ", tv, ki->name);
     }
+  }
+  /* a later def of an object that has one already, which its class id does not tell: the table lists the name from the
+     first def on */
+  for (int k = 0; !literal && k < c->nclasses; k++) {
+    int of = c->classes[k].is_singleton_of - 1;
+    if (of < 0 || c->classes[k].ary_root > 0 || !sg_def_bits(c, k)) continue;
+    ANameHash seen = {0};
+    for (int q = k; q >= 0 && c->classes[q].is_singleton_of; q = c->classes[q].parent)
+      for (int si = 1; si < c->nscopes; si++) {
+        const Scope *o = &c->scopes[si];
+        if (o->class_id != q || o->is_cmethod || !o->name || anh_has(&seen, o->name)) continue;
+        anh_add(&seen, o->name);
+        if (cplan_respond_to_exact_class(c, of, o->name, 1, 1, id) == 1) continue;
+        char obj[24];
+        snprintf(obj, sizeof obj, "_t%d.v.p", tv);
+        Buf run = {0};
+        if (emit_sg_name_run(c, k, o->name, obj, &run)) {
+          buf_printf(b, "(_k%d == %d && !strcmp(_n%d, \"", tv, k, tv);
+          emit_c_escaped(b, o->name);
+          buf_printf(b, "\") && !%s) ? 0 : ", run.p);
+        }
+        free(run.p);
+      }
+    anh_free(&seen);
   }
   /* The static table stores C names. An embedded NUL must not match
      a prefix here. The hook still receives the complete Symbol. */
@@ -1847,10 +1881,11 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
 
 /* An Enumerator slot that may hold one of Enumerator's own subclasses, where they answer qm otherwise than
    Enumerator does: the answer read from the value's flags (cplan_respond_to_enum_split). */
-static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv,
                                          const CplanRespondTo *rto, int boxed, Buf *b) {
   int ans[5];
-  if (recv < 0 || rto->nil_obj || rto->by_cls >= 0 || rto->exc || !cplan_respond_to_enum_split(c, rt, qm, argc, rto->ans, ans))
+  if (argc == 2 && nt_kind(c->nt, argv[1]) == NK_FalseNode) argc = 1;
+  if (recv < 0 || rto->nil_obj || rto->by_cls >= 0 || rto->exc || !cplan_respond_to_enum_split(c, id, rt, qm, argc, rto->ans, ans))
     return 0;
   int t = ++g_tmp;
   if (boxed) buf_puts(b, "sp_box_bool(");
@@ -2230,7 +2265,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   if (emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
 
   CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
-  if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, &rto, boxed, b)) return 1;
+  if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
   if (emit_respond_to_builtin(c, id, recv, rt, qm, argc, argv, rto.split_flag, b)) return 1;
@@ -2774,15 +2809,18 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       TyKind rt0 = repr_as_ty(c, recv);
       int dflt = -1;
       if (rk0 != NK_ConstantReadNode && rk0 != NK_ConstantPathNode && rk0 != NK_SelfNode &&
-          (rt0 == TY_CLASS || rt0 == TY_POLY) && !const_get_resolve(c, CG_NONE, cg_qm, &dflt)) {
+          (rt0 == TY_CLASS || rt0 == TY_POLY) && !const_get_resolve(c, const_root_class(c), cg_qm, &dflt)) {
         /* each module's answer, by class index; any value constant gives up */
         int *cks = sp_xcalloc(c->nclasses > 0 ? c->nclasses : 1, sizeof *cks);
-        int any = 0, allcls = 1;
+        int any = 0, allcls = 1, miss = dflt < 0;
         const_get_leaves_begin(c);
         for (int k = 0; k < c->nclasses; k++) {
           cks[k] = dflt;
           if (!c->classes[k].name) continue;
           if (const_get_resolve(c, k, cg_qm, &cks[k])) { allcls = 0; break; }
+          /* (a constant the body of a reopened Object sets, which the walk of k's own ancestors leaves out) */
+          if (cks[k] < 0 && !class_below_object(c, k)) cks[k] = dflt;
+          if (cks[k] < 0) miss = 1;
           if (cks[k] != dflt) any = 1;
         }
         const_get_leaves_end();
@@ -2800,15 +2838,18 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           buf_puts(b, " default: break; } ");
           /* a module with no such constant and none at the top level: NameError,
              with the receiver staged and the message qualified by its name as
-             the literal rule below does -- but for Object and its kin */
-          if (dflt < 0) {
+             the literal rule below does -- but for Object */
+          if (miss && g_cg.arm.cget_miss) {
+            buf_printf(b, "if (_ck%d < 0) goto _cgmiss%d; ", t, g_cg.arm.cget_miss);
+            g_cg.arm.cget_miss = 0;   /* (the receiver's const_missing, as in emit_const_get_guard) */
+          }
+          else if (miss) {
             buf_printf(b, "if (_ck%d < 0) { const char *_cn%d = sp_class_to_s(_cr%d); "
                           "sp_exc_stage_recv(sp_box_class(_cr%d)); "
-                          "if (strcmp(_cn%d, \"Object\") == 0 || strcmp(_cn%d, \"Kernel\") == 0 || "
-                          "strcmp(_cn%d, \"BasicObject\") == 0) "
+                          "if (strcmp(_cn%d, \"Object\") == 0) "
                           "sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                           "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
-                       t, t, t, t, t, t, t, c_lit_text(cg_qm), c_fmt_text(cg_qm), t);
+                       t, t, t, t, t, c_lit_text(cg_qm), c_fmt_text(cg_qm), t);
           }
           if (boxed) buf_printf(b, "sp_box_class((sp_Class){_ck%d}); })", t);
           else buf_printf(b, "(sp_Class){_ck%d}; })", t);
@@ -5934,13 +5975,11 @@ static void emit_cvar_boxed(Compiler *c, const Repr *slot, const char *ref, Buf 
   else emit_boxed_repr(c, *slot, ref, b);
 }
 /* Is `owner` among class `cid`'s ancestors: a superclass, or a module
-   included along the chain? */
+   included along the chain, through another module too? */
 static int cvar_owner_is_ancestor(Compiler *c, int cid, int owner) {
   for (int p = cid; p >= 0; p = c->classes[p].parent) {
     if (p == owner) return 1;
-    const ClassInfo *ci = &c->classes[p];
-    for (int i = 0; i < ci->nincluded_mods; i++)
-      if (ci->included_mods[i] == owner) return 1;
+    if (comp_includes_module(c, p, owner)) return 1;
   }
   return 0;
 }
@@ -9972,8 +10011,9 @@ static void emit_md_rows(const MdRows *r, char **names, const int *order, int nn
               "  }\n"
               "  return -1;\n}\n");
 }
-/* Does an ancestor of root nearer than `to` have m in the runtime's table? It
-   decides then, and a farther reopened row must not answer. */
+/* Does an ancestor of root nearer than `to` have m in the runtime's table, or
+   undefine it (Complex's clamp)? It decides then, and a farther reopened row
+   must not answer. */
 static int refl_md_nearer_defines(const char *root, const char *to, const char *m) {
   size_t l;
   for (const char *p = core_class_ancestors(root), *nx; p && p != to; p = nx) {
@@ -9982,14 +10022,16 @@ static int refl_md_nearer_defines(const char *root, const char *to, const char *
     if (l >= sizeof name) continue;
     memcpy(name, p, l);
     name[l] = 0;
-    if (core_method_vis(name, m, 0, NULL) > 0) return 1;
+    if (core_method_vis(name, m, 0, NULL) > 0 || core_method_undefined(name, m)) return 1;
   }
   return 0;
 }
 /* Rows for reopened builtin ancestors of root (below Object) so subclasses
    of a builtin see undef_method, visibility words, prepends and defs on
-   reopened ancestors before falling back to the static core method table. */
-static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, const ReflNames *asked, int only,
+   reopened ancestors before falling back to the static core method table.
+   With sure, none for a name a word or an undef of which a throw or a
+   condition may skip (2: only those of Comparable and Enumerable). */
+static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, int sure, const ReflNames *asked, int only,
                                     const int *callers, int ncallers, Buf *rows) {
   int nrows = 0;
   ReflNames seen = {0};
@@ -10012,6 +10054,7 @@ static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, const 
           if ((only && !refl_names_has(asked, qm)) || refl_names_has(&seen, qm)) continue;
           if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ac, qm)) continue;
           if (refl_md_nearer_defines(root, p, qm)) continue;
+          if ((sure == 1 || (sure && comp_class_is_module(c, &c->classes[ac]))) && !elab_body_words_sure(c, ac, qm)) continue;
           CplanCells cs;
           if (cplan_guarded_presence(c, ac, qm, 0, &cs)) {
             buf_puts(rows, "      if (inherit && !strcmp(name, \"");
@@ -10253,28 +10296,45 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     /* (a builtin module the class or one above it includes: its methods, by the runtime's table, past the program's
        own and Kernel's rows, for a name the run time gives) */
     static const char *const refl_bmods[] = { "Comparable", "Enumerable", NULL };
+    const char *root = refl_builtin_root(c, k), *near = cplan_near_builtin(c, k);
+    if (!near) near = root;
+    const char *ranc = near && *near ? core_class_ancestors(near) : NULL;
+    int behind = 0;
     for (int q = 0; refl_bmods[q]; q++) {
       int inc = 0;
+      /* (one the nearest builtin class includes already stays behind it: Array's own map, below) */
+      int held = ranc && core_ancestry_contains(ranc, refl_bmods[q]);
+      if (held && near == root) continue;
       for (int u = k, n = 0; !inc && u >= 0 && u < c->nclasses && n < c->nclasses; u = c->classes[u].parent, n++) {
         inc = q == 0 ? comp_comparable_reaches(c, u) : comp_enum_reaches(c, u);
         if (u == c->classes[u].parent) break;
       }
       if (!inc) continue;
+      if (held) { behind = 1; continue; }
+      nrows += refl_md_builtin_anc_rows(c, k, refl_bmods[q], 1, &asked, only, callers, ncallers, &rows);
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
                         "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
       nrows++;
     }
     /* Inherited builtin methods below Object follow the program's own
        rows. Leave methods reached through Object to the shared tail. */
-    const char *root = refl_builtin_root(c, k);
     if (root && *root && !sp_streq(root, "Object") && core_class_ancestors(root)) {
-      nrows += refl_md_builtin_anc_rows(c, k, root, &asked, only, callers, ncallers, &rows);
+      nrows += refl_md_builtin_anc_rows(c, k, root, 2, &asked, only, callers, ncallers, &rows);
       int needed = !only;
       for (int j = 0; j < asked.n && !needed; j++)
         needed = core_method_vis(root, asked.v[j], 1, NULL) > 0;
       if (needed) {
         buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
                           "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", root);
+        nrows++;
+      }
+    }
+    /* (a reopened builtin's own ancestors, which are not its root: the tail reads CRuby's table for it) */
+    if (near != root && ranc && (behind || (!root && near == c->classes[k].name))) {
+      nrows += refl_md_builtin_anc_rows(c, k, near, 1, &asked, only, callers, ncallers, &rows);
+      if (behind) {
+        buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
+                          "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", near);
         nrows++;
       }
     }
@@ -10286,6 +10346,15 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       if (rows.p) buf_puts(b, rows.p + data_at);
       buf_puts(b, "      break;\n");
     }
+    free(rows.p);
+  }
+  /* (a builtin class the program does not reopen, under a module or class it does, `module Enumerable; private :m; end`) */
+  const BuiltinClass *ub;
+  for (int i = 0; (ub = builtin_class_at(i)); i++) {
+    if (!ub->id || !(ub->flags & BC_CLASS) || comp_builtin_class_named(c, ub->name) >= 0) continue;
+    Buf rows; memset(&rows, 0, sizeof rows);
+    if (refl_md_builtin_anc_rows(c, -1, ub->name, 1, &asked, only, callers, ncallers, &rows))
+      buf_printf(b, "    case %d:\n%s      break;\n", ub->id, rows.p);
     free(rows.p);
   }
   free(callers);

@@ -71,7 +71,8 @@ static int hook_define_method(const Compiler *c, int node) {
 
 int defer_refusals_at(const Compiler *c, int node) {
   if (defer_refusals() || hook_define_method(c, node)) return 1;
-  return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
+  if (!c || !c->nt || node < 0) return 0;
+  return nt_int(c->nt, node, "hook_blk_copied", 0) || nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }
 
 int collect_emit_anyway(void) {

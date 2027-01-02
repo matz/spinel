@@ -378,16 +378,19 @@ typedef sp_int sp_sym;
 typedef struct{sp_int first;sp_int last;sp_int excl;sp_int step;sp_float fend;unsigned char fe;unsigned char unfrozen;unsigned char nobeg;unsigned char noend;}sp_Range;
 #define SP_RANGE_NO_BEGIN ((sp_int)INTPTR_MIN)
 #define SP_RANGE_NO_END   ((sp_int)INTPTR_MAX)
-/* A Float range (1.0..3.0): endpoints kept as sp_float so cover?/include?/begin/
-   end are exact (an int-backed sp_Range truncated them). Iteration is a TypeError
-   in Ruby (only #step traverses a Float range), so no step/iteration state here.
-   beginless/endless ends use -HUGE_VAL / +HUGE_VAL. */
+/* The Float projections serve #step. For an Integer side its word is
+   authoritative: a double cannot distinguish adjacent integers past 2^53. */
 /* `omitted` records which bound was WRITTEN as absent (`(..5.0)`, `(1.0..)`),
    as opposed to an explicit infinity (`1..Float::INFINITY`): both are +/-HUGE_VAL
    in the value, and only #inspect / #to_s tell them apart -- CRuby prints
    "1.0.." for the first and "1.0..Infinity" for the second (#3670).
    bit 1 = begin omitted, bit 2 = end omitted. */
-typedef struct{sp_float first;sp_float last;sp_int excl;unsigned char omitted;unsigned char unfrozen;}sp_FloatRange;
+typedef struct {
+  sp_float first, last;
+  sp_int int_first, int_last;
+  sp_int excl;
+  unsigned char omitted, unfrozen;
+} sp_FloatRange;
 #define SP_FRANGE_NO_BEGIN 1
 #define SP_FRANGE_NO_END   2
 /* A mixed literal (1.5..5) is a Float range whose END was written as an
@@ -687,6 +690,7 @@ struct sp_String_s {
   unsigned copy_on_intern : 1; /* the frozen Symbol conversion keeps its own identity */
   unsigned ascii_name : 1; /* US-ASCII name in the frozen String table */
   unsigned char coderange_unknown; /* packed or retagged bytes not yet scanned */
+  unsigned char valid_nonascii; /* valid coderange even when the bytes alone disagree */
 };
 /* A frozen literal is one static String object: a GC header and the handle,
    beside its static bytes ([sp_str_hdr][0xf1][bytes][NUL]), whose header

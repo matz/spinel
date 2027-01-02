@@ -500,6 +500,9 @@ void sp_re_slot_free(void *p) {
   if (p) free(((sp_re_slot *)p)->f.caps_big);
   free(p);
 }
+/* Whether the registers hold anything a slot would keep: a fiber that never
+   matched leaves its slot NULL, which sp_re_slot_load reads as no match */
+int sp_re_slot_needed(void) { return sp_re_last_str != NULL || sp_re_sub_matched; }
 void sp_re_slot_save(void *p) {
   sp_re_slot *s = (sp_re_slot *)p;
   sp_re_save_into(&s->f);
@@ -554,10 +557,7 @@ void sp_re_set_captures(const char *str, int *caps, int ncaps) {SP_GC_ROOT_STR(s
   for (int i = 1; i < ncaps && i < 10; i++) {
     if (caps[i*2] >= 0 && caps[(i*2)+1] >= 0) {
       int len = caps[(i*2)+1] - caps[i*2];
-      char *buf = sp_str_alloc_raw(len+1);
-      memcpy(buf, str+caps[i*2], len); buf[len] = 0;
-      sp_str_set_len(buf, (size_t)len);
-      sp_re_captures[i] = sp_str_retained(sp_str_bin_like(str, buf));
+      sp_re_captures[i] = sp_str_retained(sp_str_substr(str, caps[i*2], len));
     }
   }
   /* Populate the symbolic back-references from caps[0]/[1] (the whole
@@ -569,10 +569,7 @@ void sp_re_set_captures(const char *str, int *caps, int ncaps) {SP_GC_ROOT_STR(s
   sp_re_pp_span[0] = sp_re_pp_span[1] = -1;
   if (ncaps >= 1 && caps[0] >= 0 && caps[1] >= 0) {
     int mlen = caps[1] - caps[0];
-    char *m = sp_str_alloc_raw(mlen + 1);
-    memcpy(m, str + caps[0], mlen); m[mlen] = 0;
-    sp_str_set_len(m, (size_t)mlen);
-    sp_re_match_str = sp_str_retained(sp_str_bin_like(str, m));
+    sp_re_match_str = sp_str_retained(sp_str_substr(str, caps[0], mlen));
     sp_re_pp_span[0] = caps[0]; sp_re_pp_span[1] = caps[1];
   }
 }
@@ -680,12 +677,8 @@ const char *sp_re_capture(sp_int n) {
   const int *at = sp_re_positions();
   int beg = at[2 * n], end = at[2 * n + 1];
   if (beg < 0 || end < beg) return NULL;
-  int len = end - beg;
-  char *buf = sp_str_alloc_raw(len + 1);
-  memcpy(buf, sp_re_last_str + beg, len); buf[len] = 0;
-  sp_str_set_len(buf, (size_t)len);
   sp_re_hi_set = 1;
-  return sp_re_captures_hi[n - 10] = sp_str_retained(sp_str_bin_like(sp_re_last_str, buf));
+  return sp_re_captures_hi[n - 10] = sp_str_retained(sp_str_substr(sp_re_last_str, beg, end - beg));
 }
 /* $+ -- the last group that took part */
 const char *sp_re_last_paren_match(void) {
@@ -700,11 +693,7 @@ const char *sp_re_last_paren_match(void) {
 const char *sp_re_pre_match(void) {
   if (sp_re_match_pre || sp_re_pp_span[0] < 0 || !sp_re_last_str) return sp_re_match_pre;
   int n = sp_re_pp_span[0];
-  char *pre = sp_str_alloc_raw(n + 1);
-  memcpy(pre, sp_re_last_str, n); pre[n] = 0;
-  sp_str_set_len(pre, (size_t)n);
-  sp_re_match_pre = sp_str_retained(sp_str_bin_like(sp_re_last_str, pre));
-  return pre;
+  return sp_re_match_pre = sp_str_retained(sp_str_substr(sp_re_last_str, 0, n));
 }
 
 /* $\' -- everything after the last match. */
@@ -712,11 +701,7 @@ const char *sp_re_post_match(void) {
   if (sp_re_match_post || sp_re_pp_span[1] < 0 || !sp_re_last_str) return sp_re_match_post;
   int n = (int)sp_str_byte_len(sp_re_last_str) - sp_re_pp_span[1];
   if (n < 0) n = 0;
-  char *post = sp_str_alloc_raw(n + 1);
-  memcpy(post, sp_re_last_str + sp_re_pp_span[1], n); post[n] = 0;
-  sp_str_set_len(post, (size_t)n);
-  sp_re_match_post = sp_str_retained(sp_str_bin_like(sp_re_last_str, post));
-  return post;
+  return sp_re_match_post = sp_str_retained(sp_str_substr(sp_re_last_str, sp_re_pp_span[1], n));
 }
 /* CRuby refuses to search a UTF-8 String whose bytes are not valid UTF-8
    (rb_reg_prepare_enc): ArgumentError, before any match. A binary String has
@@ -1528,9 +1513,7 @@ static SP_RE_BODY void sp_re_scan_in(mrb_regexp_pattern *pat, const char *str, s
     if (n <= 0 || caps[0] < 0) break;
     if (sp_re_track_last) { lastn = n > nc ? nc : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
     int len = caps[1] - caps[0];
-    char *m = sp_str_alloc_raw(len+1); memcpy(m, str+caps[0], len); m[len] = 0;
-    sp_str_set_len(m, (size_t)len);
-    sp_StrArray_push_e(arr, sp_String_new_shared(sp_str_bin_like(str, m)));
+    sp_StrArray_push_e(arr, sp_String_new_shared(sp_str_substr(str, caps[0], len)));
     pos = caps[1]; if (caps[0] == caps[1]) pos++;
   }
   if (sp_re_track_last) sp_re_set_last_match(pat, str, lastcaps, lastn);
@@ -1638,10 +1621,8 @@ const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
   int n = sp_re_scan_search(pat, it, h, caps, nc);
   if (!n) return NULL;
   int len = caps[1] - caps[0];
-  char *m = sp_str_alloc_raw(len + 1); memcpy(m, str + caps[0], len); m[len] = 0;
-  sp_str_set_len(m, (size_t)len);
   sp_re_scan_step(it, h, caps);
-  return sp_str_bin_like(str, m);
+  return sp_str_substr(str, caps[0], len);
 }
 /* ...and for a pattern only the run time knows: the next match as sp_re_scan_poly's element is, the whole
    match a String without groups, the row of groups with them. 0 past the last. */
@@ -1714,15 +1695,10 @@ int sp_re_scan_next_boxed(sp_RbVal pat, sp_re_scan_it *it, sp_RbVal *out) {
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX) return sp_re_scan_next_box((mrb_regexp_pattern *)pat.v.p, it, out);
   return sp_re_scan_next_str(sp_rbval_string_bytes(pat), it, out);
 }
-/* Each participating span makes its own mutable String, even when empty.
-   Construct the handle directly from the byte span and its encoding. */
+/* Each participating span makes its own mutable String, even when empty. */
 static sp_RbVal sp_re_capture_box(const char *str, int start, int end) {
   if (start < 0 || end < start) return sp_box_nil();
-  int length = end - start;
-  sp_String *value = sp_str_is_binary(str)
-                   ? sp_String_from_cbinstr(str + start, length)
-                   : sp_String_new_inline_len(str + start, length);
-  return sp_box_obj(value, SP_BUILTIN_STRBUF);
+  return sp_box_str_new(sp_str_substr(str, start, end - start));
 }
 
 /* ...and for a pattern with groups: the next match's row of groups, each a
@@ -1979,10 +1955,7 @@ const char *sp_re_named_capture(const mrb_regexp_pattern *pat, const char *name)
   /* e < b also covers e < 0 once b >= 0; guards against a malformed register
      state yielding a negative len that would cast to a huge size_t. */
   if (b < 0 || e < b) return NULL;
-  int len = e - b;
-  char *out = sp_str_alloc(len);
-  memcpy(out, sp_re_last_str + b, len);
-  return sp_str_bin_like(sp_re_last_str, out);
+  return sp_str_substr(sp_re_last_str, b, e - b);
 }
 /* `a|b`, built byte-wise: sp_sprintf's %s ends at an embedded NUL, so a
    branch carrying one joined short. Used by Regexp.union, both the runtime
@@ -2144,16 +2117,7 @@ sp_PolyArray *sp_re_match_data(mrb_regexp_pattern *pat, const char *str) {
   for (int i = 0; i < pairs; i++) {
     int start = caps[i * 2];
     int end = caps[(i * 2) + 1];
-    if (start >= 0 && end >= start) {
-      int len = end - start;
-      char *buf = sp_str_alloc_raw(len + 1);
-      memcpy(buf, str + start, len);
-      buf[len] = 0;
-      sp_str_set_len(buf, (size_t)len);
-      sp_PolyArray_push(arr, sp_box_str_new(sp_str_bin_like(str, buf)));
-    } else {
-      sp_PolyArray_push(arr, sp_box_nil());
-    }
+    sp_PolyArray_push(arr, sp_re_capture_box(str, start, end));
   }
   return arr;
 }
@@ -2327,12 +2291,7 @@ const char *sp_MatchData_aref(sp_MatchData *m, sp_int i) {
   if (span < 0) return NULL;
   int s = m->caps[span], e = m->caps[span + 1];
   if (s < 0 || e < s) return NULL;
-  int len = e - s;
-  char *b = sp_str_alloc((size_t)len);
-  memcpy(b, m->source + s, len);
-  b[len] = 0;
-  sp_str_set_len(b, (size_t)len);
-  return sp_str_bin_like(m->source, b);
+  return sp_str_substr(m->source, s, e - s);
 }
 /* group by name (`md[:name]` / `md["name"]`): resolve the name to its capture
    group via the pattern, then return that group's substring (NULL if the name
@@ -2553,21 +2512,14 @@ const char *sp_MatchData_pre_match(sp_MatchData *m) {SP_GC_ROOT(m);
   if (!m) return sp_str_empty;
   int e = m->caps[0];
   if (e <= 0) return sp_str_is_binary(m->source) ? sp_str_empty_binary() : sp_str_empty;
-  char *b = sp_str_alloc((size_t)e);
-  memcpy(b, m->source, e); b[e] = 0;
-  sp_str_set_len(b, (size_t)e);
-  return sp_str_bin_like(m->source, b);
+  return sp_str_substr(m->source, 0, e);
 }
 const char *sp_MatchData_post_match(sp_MatchData *m) {SP_GC_ROOT(m);
   if (!m) return sp_str_empty;
   int s = m->caps[1];
   size_t sl = sp_str_byte_len(m->source);
   if (s < 0 || (size_t)s >= sl) return sp_str_is_binary(m->source) ? sp_str_empty_binary() : sp_str_empty;
-  size_t len = sl - (size_t)s;
-  char *b = sp_str_alloc(len);
-  memcpy(b, m->source + s, len); b[len] = 0;
-  sp_str_set_len(b, len);
-  return sp_str_bin_like(m->source, b);
+  return sp_str_substr(m->source, s, (sp_int)(sl - (size_t)s));
 }
 void sp_re_default_error_handler(const char *msg) {SP_GC_ROOT_STR(msg);
   /* msg points at the regex compiler's stack buffer. sp_raise_cls stores

@@ -117,6 +117,14 @@ static inline sp_int sp_array_grown_cap(sp_int c){return c<16?16:c*2+1;}
    memory or the fill ran until the process was killed. */
 #define SP_ARY_MAX_SIZE ((sp_int)(INTPTR_MAX / (sp_int)sizeof(void *)))
 SP_COLD SP_NORETURN void sp_ary_size_too_big(void);
+/* Array#values_at stores nil at the final result index for an overrun.
+   Check that index before filling a potentially enormous span. */
+static inline void sp_ary_values_at_chk(sp_int prev, sp_int beg, sp_int end) {
+  if (end > beg && end - beg > SP_ARY_MAX_SIZE - prev) {
+    uintptr_t index = (uintptr_t)prev + (uintptr_t)(end - beg) - 1;
+    sp_raise_cls("IndexError", sp_sprintf("index %llu too big", (unsigned long long)index));
+  }
+}
 /* An Array.new size: negative is "negative array size", past the largest
    Array "array size too big" */
 static inline sp_int sp_ary_new_size_chk(sp_int n) {

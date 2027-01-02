@@ -81,6 +81,8 @@ int poly_recv_cls_method_owns(Compiler *c, int call, const char *name);
    class's instance), which no class it lists stands for? 1 also when the
    walk cannot bound it. */
 int poly_recv_builtin(Compiler *c, int call);
+/* As poly_recv_builtin, but 0 where the analysis does not bound the receiver */
+int poly_recv_known_builtin(Compiler *c, int call);
 /* The same walk for a value no call takes as its receiver (an argument of
    `p`): the classes node v, or with elems one of its elements, can be an
    instance of, marked in set (c->nclasses entries); 0 when it cannot bound
@@ -233,6 +235,7 @@ int prog_node_in_dropped_file(Compiler *c, int node);
 int prog_is_top_scope(const Compiler *c, const Scope *s);
 int an_own_dsm_on_main(Compiler *c);   /* a define_singleton_method of the program's own that answers on main (analyze_scope.c) */
 int an_dsm_call_runs_own_on_main(Compiler *c, int id);   /* a top-level define_singleton_method call that runs it */
+int an_dsm_call_runs_own(Compiler *c, int id);   /* ...or the program's own on a class or module (analyze_scope.c) */
 int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
 int prog_root_stmts(const Compiler *c, int i);
@@ -2347,6 +2350,7 @@ void infer_subtree(Compiler *c, int id);
 TyKind ie_block_break_next_ty(Compiler *c, int node);
 TyKind then_block_value_ty(Compiler *c, int body, TyKind tail);
 TyKind hash_merge_block_value_ty(Compiler *c, int id);
+int miss_block_gives_no_value(Compiler *c, int blk);   /* does fetch's literal block only raise, exit or return */
 /* The value type of every `next` that leaves the block whose body is `node`.
    Only `next`: a `break` leaves the ITERATOR, so its value is the iterator
    call's, not the block's. The analysis joins this with the block's tail to
@@ -2877,6 +2881,32 @@ int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
 int strh_call_op(Compiler *c, int call, TyKind rt);
 int strh_var_read(const NodeTable *nt, int n);   /* a variable's read, whatever its kind of variable */
 int oa_args_plain(const NodeTable *nt, int id);
+
+/* Pure Layer 1 queries (analyze_util.c): class-method receiving class,
+   builtin display reopening, scope shadowing, and null-nil node check. */
+enum { CM_SELF_LIST = 2 };
+int cm_self_cls_node(const Scope *s);
+int env_per_class(Compiler *c, const Scope *dm);
+int dsm_memo_host(Compiler *c, int si);
+int cm_versioned(const Compiler *c, int si);
+int cm_civ_family(Compiler *c, int d, const char *nm, int *out, int cap);
+int cm_versioned_civ(Compiler *c, int si);
+int cmethod_takes_self_cls(Compiler *c, const Scope *s);
+
+typedef struct {
+  const char *cls;
+  int to_s_only;
+  int guarded;
+} BuiltinDisplayRow;
+#define BUILTIN_DISPLAY_COUNT 15
+extern const BuiltinDisplayRow builtin_display_rows[BUILTIN_DISPLAY_COUNT + 1];
+int builtin_display_mi(Compiler *c, int row, int inspect);
+int builtin_display_has_to_s(Compiler *c, const char *cls);
+int builtin_display_has(Compiler *c, const char *cls, int inspect);
+int builtin_display_any(Compiler *c);
+
+int scope_is_shadowed(Compiler *c, int s);
+int node_may_be_null_nil(Compiler *c, int node);
 int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
 int file_stat_nil_call(Compiler *c, int v);
 int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);
@@ -2886,6 +2916,7 @@ int dsend_env_mode(void);
 const int *comp_parent_map(Compiler *c);
 int *du_parent_map(const NodeTable *nt);
 int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
+void du_hold(int on);
 int enum_call_blockless_enumerator(const NodeTable *nt, int id);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_calls_named_first(Compiler *c, const char *name);

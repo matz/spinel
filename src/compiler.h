@@ -138,6 +138,12 @@ int imemo_step_close(int rec, int *dep);
 int imemo_sub_open(void);
 int imemo_sub_close(int rec, int *dep);
 void imemo_deps_join(const int *dep, int n);
+/* The owners of the answers of a memo that drops them all at once (when the
+   edit count moves): keep answers where in the pool n owners went, and the
+   memo joins them (imemo_deps_join) each time it gives the answer. One that
+   did not left its asker's kept answer standing on fewer owners than it read. */
+typedef struct { int *v, n, cap; } ImemoDepPool;
+int imemo_pool_keep(ImemoDepPool *p, const int *dep, int n);
 /* no owner in dep[0..n) (n < 0: none at all) has moved past edit count at */
 int imemo_owners_stand(const int *dep, int n, unsigned long at);
 /* the node table's edits less those of the probes that put the tree back as it was, and whether one is under way
@@ -900,6 +906,8 @@ typedef struct {
      infer_type's memo keeps this edit count, plus one (0: not read). */
   unsigned long bp_edits;
   int bp_bits;
+  int bp_dep, bp_ndep;   /* the owners it was read from (ImemoDepPool) ... */
+  unsigned bp_gen;       /* ... in the pool of this generation */
 
   SP_TY_FIELD TyKind ret;     /* inferred return type */
   SlotWhy ret_why;  /* how `ret` came to be untyped, if it is */
@@ -1376,6 +1384,9 @@ typedef struct {
                           (compute_instantiated): the class has no objects of
                           its own, but the methods that descendant inherits
                           run on it */
+  int never_made;      /* nothing in the program, reached or not, can make an
+                          object of this exact class, whose own initialize is
+                          no constructor then (mark_classes_never_made) */
   int live_sides;      /* the sides an earlier compute_reachable opened: 1 its
                           singleton methods, 2 its instances; kept open */
   /* Prepend shadow chain: when `prepend M` is called on this class,
@@ -1510,9 +1521,11 @@ typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inl
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
 typedef struct { char *name, *init; int slots, constants; int host_closed, host_errinfo; char **host_paths; int nhost_paths;
-                 int host_known; char **slot_names, **constant_names; } CextExtension;
+                 int host_known; char **slot_names, **constant_names;
+                 int *supers, nsupers; } CextExtension;   /* supers: per slot, the slot and arity of the method of its name an ancestor
+                                                    the extension defined has (rb_call_super), -1 when none; NULL when no slot has one */
 typedef struct { char *key; int kind, argc, node; } CextStub;
-typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
+typedef struct { char *path; int module, extension, allocator, site; char *alias, *parent; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by; parent: a class's declared superclass */
 
 /* One `native_func` declaration (typed static binding to carried C). Unlike
    FfiFunc, arg/ret specs are the spinel type language ("any"/"string"/"int"/
@@ -1601,6 +1614,10 @@ typedef struct { TyKind type; int active; } NodeTypeView;
 /* The refinements in force at a place (refine.c): its activators, the
    `using` statements and `refine` blocks, the latest first. */
 typedef struct RfEnv { int n; int *act; } RfEnv;
+
+/* What a program's calls make of every class at once (cv_build): every class a value (reflection), the
+   relatives of each (ancestors, subclasses), or every class whose objects ask their class (`.class`). */
+typedef struct { int all, rel, cls_call, owner, methods; } CvFlags;
 
 typedef struct {
   const NodeTable *nt;
@@ -1831,6 +1848,11 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
+                   /* the methods a class with a method_missing defines, or may undefine from a class above, each with
+                      whether an object may lack it where a call runs (late: -1 not asked yet), for the
+                      histories, scopes and classes they were read from (dsend_mm_late) */
+                   struct DsnLate { const char *nm; int cls, hook, late; } *mml; int nmml, mml_built;
+                   unsigned long mml_hgen; unsigned mml_edit, mml_name, mml_shape; int mml_nhist, mml_recorded;
                    ANameHash lits;
                    /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
                       hands on, the calls that take a name which is no literal, and whether C or a script calls */
@@ -2058,6 +2080,8 @@ typedef struct {
      through a name that holds it (named_array_slot), as a constant's is */
   SP_TY_FIELD TyKind argv_type;
   int env_value_flows;   /* ENV is used as a value somewhere, so a boxed value may be ENV (an_env_value_flows) */
+  int def_pos_apart;   /* a method may stand at another position than its node: a define_method takes a Proc the program
+                          holds, or an eval's text has a file or line of its own (method_makers_stamped) */
   /* some store in the program can put a nil VALUE into a typed Hash of this
      Integer-valued kind (hash_vals_nullable, DESIGN.md D3b-ii) */
   unsigned char hash_vnil_str_int, hash_vnil_int_int;
@@ -2287,6 +2311,9 @@ typedef struct {
      (comp_class_may_be_value), built for the node and class counts kept */
   unsigned char *cls_value;
   int cls_value_n, cls_value_nodes;
+  unsigned char *cls_nonval;       /* [cls_value_nodes + 1] the positions that are no value, kept for cv_extend */
+  unsigned cls_value_retype_ver;   /* nt->kind_retype_ver the table was built for */
+  CvFlags cls_value_flags;         /* what the program's calls make of every class (cv_apply_flags) */
   /* per-Compiler class-fact caches (analyze_cls.c; freed in analyze_cls_caches_free) */
   struct AnClsCaches *an_cls;
   /* the names the program's global writes assign, as of the node table it
@@ -2806,19 +2833,16 @@ enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
 Compiler *comp_new(const NodeTable *nt);
 void comp_free(Compiler *c);
+/* Register an optional per-Compiler cleanup hook (e.g. codegen caches) run by comp_free. */
+void comp_register_cleanup(void (*fn)(Compiler *));
 /* the dynamic send's candidate memo and literal set (Compiler.dsn), dropped (analyze_desugar.c) */
 void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
-void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
-void codegen_caches_free(Compiler *c);             /* codegen.c */
-void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
-void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
 void poll_plan_free(Compiler *c);                  /* poll_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
-void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
 /* Is `name` one of the n strings in `list`? (0 for a NULL name) */
 int name_list_has(char **list, int n, const char *name);
 void comp_def_asked_add(Compiler *c, const char *name);   /* a fold answered a definition query of name (def_asked) */
@@ -3286,7 +3310,7 @@ int const_alias_reads_as_class(Compiler *c, int id);
 int an_instances_plain(Compiler *c, int cid);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);
-/* Does scope s call `super` in its body or its parameter defaults (analyze.c).
+/* Does scope s call `super` in its body or its parameter defaults (analyze_reach.c).
    Analysis and codegen both ask it. */
 int scope_calls_super(Compiler *c, int s);
 void builtin_given_free(Compiler *c);
@@ -3527,6 +3551,7 @@ int        const_set_owner_to_check(Compiler *c, int call, const char *n, const 
 int        const_get_recv_below_object(Compiler *c, int rk);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
+int const_root_class(Compiler *c);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);
@@ -3601,6 +3626,7 @@ int        comp_cvar_index(ClassInfo *ci, const char *name);  /* class var; -1 i
 #endif
 int        comp_cvar_intern(ClassInfo *ci, const char *name); /* find or add; returns index */
 int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the class whose slot holds @@name */
+int        comp_includes_module(const Compiler *c, int cid, int m); /* does cid include module m, or a module that includes it? */
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
 int        const_initial_ok(const char *n);   /* an ASCII capital or a non-ASCII capital letter first, as a constant's name begins */
 int        ivar_name_ok(const char *n);   /* `@` and an identifier: a reflection call's literal name that is not one raises NameError */
@@ -3879,7 +3905,6 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core);
    its builtin `new` hands the arguments to the program's initialize. */
 int cls_fact_may_hold_any_builtin(Compiler *c, int node);
 void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the builtin classes that answer a send's name */
-void root_kinds_free(Compiler *c);   /* codegen_call_poly.c: the memo of the kinds of value a split default gives the root method */
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
@@ -3953,6 +3978,13 @@ int cls_fact_unbounded(Compiler *c, int node);
    chain's attr form with other parameters; an undef, a mixin), or the
    program reaches objects by reflection */
 int cls_fact_join(Compiler *c, int a, int b);
+/* ...of the objects put into one Array, whose reads the facts do not follow:
+   no node's fact need hold both classes. Each node typed as the join is
+   checked once inference has settled (cls_fact_join_verify), as a joined
+   value's is, and a use the join does not hold leaves the Array boxed. */
+int cls_fact_join_elems(Compiler *c, int a, int b);
+/* The parent classes a and b were joined at so, still standing; -1 for none. */
+int cls_fact_joined_elems(const Compiler *c, int a, int b);
 /* The nearest class at or above every class of cls[0..n): two or more
    classes of the program, each a plain object class on a plain chain (no
    module, Struct, Data, native or value class, reopened builtin or
@@ -4114,6 +4146,7 @@ const char *core_ancestor_step(const char *p, size_t *len);   /* builtin_names.c
 int        core_ancestry_contains(const char *ancestors, const char *name);   /* builtin_names.c */
 int        core_vis_of_bit(int bit);   /* builtin_names.c: SP_VIS_* of a core_method_vis bit */
 int        core_bit_of_vis(int vis);   /* ...and the bit of an SP_VIS_* */
+int        core_enum_sub_own_vis(int i, const char *m);   /* builtin_names.c: the bit CRuby's own table of Enumerator's subclass i (ArithmeticSequence, Chain, Product) gives m, whatever the program reopens; 0 none, -1 undefined there */
 int        core_method_undefined(const char *cls, const char *m);   /* builtin_names.c: does core class cls undefine an ancestor's m itself (Complex#round)? */
 void       core_enum_subs_hide(int on);   /* builtin_names.c: hide the Enumerator subclasses' rows (a program that changes their methods) */
 int        comp_is_writer(ClassInfo *ci, const char *name);
@@ -4246,7 +4279,7 @@ int cls_switch_rest_arm(Compiler *c, Scope *s);
 int callee_declares_kwargs(Compiler *c, Scope *m);
 int scope_proc_form_of(Compiler *c, int s);
 int scope_uses_ivars(Compiler *c, int mi);
-int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
+int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze_reach.c) */
 int an_dead_const_write(int id);   /* the write of one */
 int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (analyze_util.c) */
 int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (analyze_util.c) */
@@ -4552,6 +4585,8 @@ void analyze_pass_caches_free(Compiler *c);         /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
+/* Is class k equal to anc or a subclass of anc via parent links (including unreached classes)? */
+int comp_class_at_or_below(const Compiler *c, int k, int anc);
 /* The classes whose parent link names cls, by parent link alone (more
    than is_descendant answers for a class no code names, never fewer):
    for (k = comp_class_first_kid(c, cls); k >= 0; k = comp_class_next_kid(c, k)).

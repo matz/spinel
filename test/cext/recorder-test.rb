@@ -29,7 +29,49 @@ check(ops == %w[+ -] && op_bridge["operator_ids"], "escaped operator character I
 check(!CextRecord.scan("c = '\\''; d = '\\0'; e = '\\n'; f = 'ab';")[2]["operator_ids"], "other character literals")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
+                 "pairs" => [[:var, "id", 2], [:var, "id", 1]],
                  "paths" => ["Error"], "host_open" => []}, "bridge scan operations")
+# A send's name and arity are paired: a literal rb_intern, or a variable every
+# assignment of which is one (CONST_ID too); any other assignment, or an
+# address taken, leaves the send's arity open to every literal name.
+_, _, paired = CextRecord.scan(<<~C)
+  static ID id_a, id_b, id_c, id_d;
+  void init(void) { id_a = rb_intern("alpha"); ((id_b) = rb_intern("beta")); /* CONST_ID, preprocessed */ id_c = rb_intern("gamma"); id_c = other; take(&id_d); }
+  VALUE f(VALUE o) { rb_funcall(o, rb_intern("lit"), 0); rb_funcall(o, id_a, 1, o); rb_funcall(o, id_b, 2, o, o);
+                     rb_funcall(o, id_c, 3, o, o, o); return rb_funcall(o, pick(), 4, o, o, o, o); }
+C
+# (a file's static variable is keyed by its file: `<unit>:id_a`)
+var = ->(key) { key.is_a?(String) ? key.split(":").last : key }
+check(paired["pairs"].map { |pr| pr.map(&var) } == [["lit", 0], [:var, "id_a", 1], [:var, "id_b", 2], [:var, "id_c", 3]], "send name/arity pairs")
+check(paired["id_assigns"].transform_keys(&var) == {"id_a" => ["alpha"], "id_b" => ["beta"], "id_c" => ["gamma"]}, "literal ID assignments")
+check(paired["id_assigns"].keys.all? { |k| k.include?(":") }, "static IDs keyed by their file")
+others = paired["id_other"].map(&var)
+check(others.include?("id_c") && others.include?("id_d"), "IDs the scan cannot follow")
+check(paired["open_arities"] == [4], "a send of a computed ID leaves its arity open")
+# A function's own `ID name` is its variable: another function's `name`, of
+# another type, assigned anything, does not open its sends (nokogiri's gumbo.c)
+_, _, scoped = CextRecord.scan(<<~C)
+  VALUE f(VALUE o) { ID name = rb_intern("name"); return rb_funcall(o, name, 0); }
+  void g(const char *name) { name = "x"; }
+C
+check(scoped["pairs"].size == 1 && scoped["id_assigns"].values == [["name"]] && !scoped["id_other"].to_a.include?(scoped["pairs"][0][1]),
+      "a function's own ID variable")
+# A parameter holds what each caller passes: its sends stay open
+_, _, param = CextRecord.scan(<<~C)
+  VALUE helper(VALUE obj, ID method) { if (!method) method = rb_intern("fallback"); return rb_funcall(obj, method, 0); }
+  VALUE run(VALUE obj) { return helper(obj, rb_intern("actual")); }
+C
+check(param["id_other"].to_a.include?(param["pairs"].find { |pr| pr[0] == :var }[1]), "an ID parameter is open")
+# An address taken in parentheses, and an expression that only starts with a literal, are open too
+_, _, open_forms = CextRecord.scan(<<~C)
+  static ID id_a, id_b;
+  void init(int c) { id_a = rb_intern("a"); take(&(id_a)); id_b = rb_intern("b") ? other() : 0; }
+  VALUE f(VALUE o) { rb_funcall(o, id_a, 1, o); return rb_funcall(o, id_b, 2, o, o); }
+C
+check(%w[id_a id_b].all? { |v| open_forms["id_other"].map(&var).include?(v) }, "&(id) and a partly literal expression open an ID")
+# A computed spread send beside other computed sends keeps its stub
+both = CextRecord.render({"extension" => "x", "init" => "Init_x", "definitions" => [], "literal_ids" => [], "funcall_arities" => [0], "computed_ids" => true, "computed_spread" => true})
+check(both.include?('__cext_stub(7, "", 1)') && both.include?('__cext_stub(5, "", 0)'), "a computed spread stub beside computed sends")
 # What the C may hand back (host_facts): closed only where every API function is on the closed list, a
 # constant read by a literal name alone, rb_obj_class only where nothing allocates
 check(CextRecord.scan('rb_path2class("A::B"); rb_const_get(rb_cObject, rb_intern_const("Racc"));')[2]["paths"] == %w[A::B Racc],
@@ -92,6 +134,13 @@ check(!CextRecord.scan('rb_intern("a"); rb_intern2("abc", 2);')[2]["computed_ids
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")
 check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a literal rb_funcallv count is no spread send")
+# a name the C computes, as the method of a spread send (nokogiri's XPath
+# handlers): the computed spread stub alone; as a Symbol's value, no send at all
+computed_spread = CextRecord.scan("rb_funcallv(handler, rb_intern((const char *)name), argc, argv);")[2]
+check(computed_spread["computed_spread"] && !computed_spread["computed_ids"], "a computed spread send's ID")
+symbol_value = CextRecord.scan("rb_funcall(o, rb_intern(\"respond_to?\"), 1, (((VALUE)(rb_intern(name)) << 8) | 0x0c));")[2]
+check(!symbol_value["computed_ids"] && !symbol_value["computed_spread"], "a computed ID as a Symbol value")
+check(CextRecord.scan("rb_funcall(o, rb_intern(name), 0);")[2]["computed_ids"], "a computed rb_intern sent marks computed IDs")
 {
   'rb_intern2("abc", 4)' => "exceeds",
   'rb_funcall(obj, id, argc)' => "arity",

@@ -29,7 +29,8 @@
 #define SP_EXC_DEPTHS_SYM(e, c) SP_EXC_DEPTHS_SYM_(e, c)
 extern const int SP_EXC_DEPTHS_SYM(SP_EXC_STACK_MAX, SP_CATCH_STACK_MAX);
 /* What an ensure body runs for while the unwind it interrupts is held */
-enum { SP_UNWIND_NONE, SP_UNWIND_PROCRET, SP_UNWIND_THROW, SP_UNWIND_BREAK, SP_UNWIND_EXIT };
+enum { SP_UNWIND_NONE, SP_UNWIND_PROCRET, SP_UNWIND_THROW, SP_UNWIND_BREAK, SP_UNWIND_EXIT,
+       SP_UNWIND_WALK /* a throw that leaves the fiber of an Enumerator's walk (sp_throw) */ };
 
 /* A non-lambda proc's home method: a node on that method's C stack, linked
    onto the per-fiber chain sp_proc_ret_head (see the proc-return machinery in

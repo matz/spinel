@@ -428,6 +428,7 @@ static CgPolyPlanCaches *cg_poly_plan_caches(Compiler *c) {
     CgPolyPlanCaches *p = sp_xcalloc(1, sizeof *p);
     p->slp_nclasses = -1;
     c->cg_poly_plan = p;
+    comp_register_cleanup(codegen_poly_plan_caches_free);
   }
   return c->cg_poly_plan;
 }
@@ -1866,7 +1867,7 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
         int k = pc[ki].cls;
         /* a reopened builtin (Hash, Array, String...) is never `.new`ed, and its arm runs too */
         if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-        int mi = zero_arg ? pc[ki].mi : cplan_method_target(c, id, k, name, 0, NULL);
+        int mi = cplan_method_target(c, id, k, name, 0, NULL);
         if (mi < 0) continue;
         Scope *cm = &c->scopes[mi];
         /* a yielding candidate is reachable through its proc form; a reopened builtin's arm calls the proc form

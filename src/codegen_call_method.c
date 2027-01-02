@@ -2946,18 +2946,12 @@ int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
   int mn = plan.method_node, target = plan.mi;
   if (plan.dispatch == CP_DIRECT) {
     Scope *tm = &c->scopes[target];
-    int np = tm->nparams;
     const char *tid = uid_new();
     /* a bound __bam wrapper carries param[0] in the Method's self slot:
        proc arg k maps to param[k + shift] */
     int shift = method_call_param_shift(c, mn, target);
     char mtpn[UNIT_TAG_MAX + 16]; snprintf(mtpn, sizeof mtpn, "_mtp_%s", tid);
     emit_method_tramp_fn(c, tm, shift, mtpn, 0, method_node_recv_class(c, recv, tm->class_id), NULL, NULL);
-    /* arity: required count (minus the self-carried wrapper param),
-       negative when the signature is variadic (the Scope folds
-       optionals/rest into nparams > nrequired). */
-    int m_arity = (np != tm->nrequired) ? -(tm->nrequired - shift + 1)
-                                        : tm->nrequired - shift;
     /* The capture, the Method, which answers the proc's #parameters too
        (sp_method_proc_scan, sp_proc_parameters_of), is built before
        sp_proc_new_meta allocates the proc it goes into, and until the proc
@@ -2967,11 +2961,9 @@ int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "({ void *_t%d = (void *)(", tcap);
       emit_expr(c, recv, b);
       buf_printf(b, "); SP_GC_ROOT(_t%d);", tcap);
-      buf_printf(b, " sp_proc_new_meta((void *)_mtp_%s, _t%d, sp_method_proc_scan, ", tid, tcap);
-      /* (of a def a run-time condition chose, or of a boxed receiver's class, the Method's own) */
-      if (method_def_chosen(c, target) || bam_poly_wrapper(c, target)) buf_printf(b, "((sp_BoundMethod *)_t%d)->arity", tcap);
-      else buf_printf(b, "%d", m_arity);
-      buf_puts(b, ", TRUE, 0, NULL, NULL); })"); }
+      /* (the arity is the Method's own) */
+      buf_printf(b, " sp_proc_new_meta((void *)_mtp_%s, _t%d, sp_method_proc_scan, ((sp_BoundMethod *)_t%d)->arity, TRUE, 0, NULL, NULL); })",
+                 tid, tcap, tcap); }
     return 1;
   }
   /* sp_method_to_proc allocates the proc and stores the Method as its
@@ -5919,7 +5911,8 @@ static void emit_capture_never_made_raise(Compiler *c, int id, int recv, Buf *b)
   buf_printf(b, "({ sp_RbVal _t%d = ", t);
   if (recv >= 0) emit_boxed(c, recv, b);
   else emit_call_self_boxed(c, id, b);
-  buf_printf(b, "; if (_t%d.v.p == sp_main_self().v.p) ", t);
+  /* (rooted: the first sp_main_self makes main, which could take the address of a box collected there) */
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJECT && _t%d.v.p == sp_main_self().v.p) ", t, t, t, t);
   emit_main_capture_absent_raise(c, id, b);
   buf_puts(b, " sp_exc_stage_name(");
   emit_str_literal(b, mn);

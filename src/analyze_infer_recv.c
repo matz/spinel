@@ -164,21 +164,17 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          is the Integer 5 (#3837). */
       if (argc == 0) {
         int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
-        int rnode = nt_paren_single(nt, recv);
-        /* ...a local holding only such a literal too: `q = 0.5..3; q.end` is 3,
-           when its end is an Integer literal the stored double holds exactly */
-        if (at_end && nt_kind(nt, rnode) != NK_RangeNode) {
-          int sl = local_sole_range_shape(c, rnode);
-          int se = sl >= 0 ? nt_ref(nt, sl, "right") : -1;
-          long long v = se >= 0 && nt_kind(nt, se) == NK_IntegerNode ? nt_int(nt, se, "value", 0) : 0;
-          if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && v >= -(1LL << 53) && v <= (1LL << 53)) rnode = sl;
-        }
+        /* Use the same literal and constant reads as an_frange_may_int. */
+        int rnode = at_end ? range_lit_node(c, recv) : nt_paren_single(nt, recv);
         /* any other may hold an Integer bound only the run time knows:
            the Integer or the Float, boxed */
         if (nt_kind(nt, rnode) != NK_RangeNode && nt_ref(nt, id, "block") < 0 && an_frange_may_int(c, recv)) { *out = TY_POLY; return 1; }
         if (nt_kind(nt, rnode) == NK_RangeNode) {
           int side = nt_ref(nt, rnode, at_end ? "right" : "left");
-          if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
+          if (side >= 0) {
+            TyKind type = infer_type(c, side);
+            if (type == TY_INT || type == TY_POLY) { *out = type; return 1; }
+          }
         }
         *out = TY_FLOAT; return 1;
       }
@@ -568,6 +564,32 @@ TyKind infer_map_block_ty(Compiler *c, int id, int block) {
   return ty_array_of(bt);
 }
 
+typedef struct { Compiler *c; int in_block; } ValueComes;
+/* (in a block, which a method may yield to and instance_eval both, a method of the program's that has the name may be
+   what answers, or a BasicObject's method_missing: the call gives a value) */
+static int value_comes_leaf(const VpLeaf *lf, void *ud) {
+  const ValueComes *v = ud;
+  Compiler *c = v->c;
+  if (lf->kind == VPK_JUMP) return nt_kind(c->nt, lf->node) != NK_ReturnNode;
+  if (lf->kind != VPK_EXPR || !cplan_diverges(c, lf->node, ie_class_of(c, lf->node), -1)) return 1;
+  if (!v->in_block) return 0;
+  int n = -1;
+  const char *nm = vp_one(c->nt, lf->node, VPS_NONE, &n) == VP1_NODE ? nt_str(c->nt, n, "name") : NULL;
+  return !nm || elab_names_method(c, nm) || comp_name_reader_any(c, nm) ||
+         (program_has_basic_object(c) && elab_names_method(c, "method_missing"));
+}
+/* Does literal block blk, which answers a miss (`h.fetch(k) { raise KeyError }`), never hand its call a value: does each
+   of its last values raise, exit or return (cplan_diverges)? The call is then the element alone. One with a `next`, a
+   `break` or a `redo` anywhere in it is not asked. */
+int miss_block_gives_no_value(Compiler *c, int blk) {
+  const NodeTable *nt = c->nt;
+  int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  if (body < 0 || nt_subtree_has_kind(nt, body, NK_NextNode) || nt_subtree_has_kind(nt, body, NK_BreakNode) ||
+      nt_subtree_has_kind(nt, body, NK_RedoNode)) return 0;
+  ValueComes v = { c, nt_is_block_kind(nt_kind(nt, for_frame_of(nt, comp_parent_map(c), blk))) };
+  return !for_each_value_position(nt, body, VP_AND_LEFT | VPS_ALL, value_comes_leaf, &v);
+}
+
 /* The value a merge / merge! / update call's conflict block answers (its
    tail, joined with any valued `next`), or TY_UNKNOWN without such a block. */
 TyKind hash_merge_block_value_ty(Compiler *c, int id) {
@@ -632,7 +654,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         TyKind bvt = bn > 0 ? infer_type(c, bb[bn - 1]) : vt;
         /* (with every `next`'s value, which the block answers as well) */
         if (bn > 0 && bvt != TY_UNKNOWN) bvt = block_value_join_ty(c, bbody, bvt);
-        if (bvt != vt) { *out = TY_POLY; return 1; }
+        if (bvt != vt && !miss_block_gives_no_value(c, blk)) { *out = TY_POLY; return 1; }
       }
       { *out = vt; return 1; }
     }
@@ -1440,7 +1462,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         TyKind bt = fn > 0 ? infer_type(c, fbb[fn - 1]) : TY_NIL;
         /* (with every `next`'s value, which the block answers as well) */
         if (bt != TY_UNKNOWN && fb >= 0) bt = block_value_join_ty(c, fb, bt);
-        { *out = (bt == TY_UNKNOWN || bt == et) ? et : TY_POLY; return 1; }
+        { *out = (bt == TY_UNKNOWN || bt == et || miss_block_gives_no_value(c, fblk)) ? et : TY_POLY; return 1; }
       }
       { *out = et; return 1; }
     }

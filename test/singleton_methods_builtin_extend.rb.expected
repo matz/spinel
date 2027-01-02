@@ -1,0 +1,28 @@
+[:def_delegator, :def_delegators, :def_instance_delegator, :def_instance_delegators, :delegate, :instance_delegate, :own]
+[:own]
+[]
+[:<, :<=, :==, :>, :>=, :between?, :clamp]
+[:<, :<=, :==, :>, :>=, :between?, :clamp]
+[:clamp]
+[:<, :<=, :==, :>, :>=, :between?, :clamp, :own]
+[:own]
+[:<, :<=, :==, :>, :>=, :between?, :brought, :clamp]
+false
+true
+[:own]
+[:<, :<=, :==, :>, :>=, :between?, :clamp, :own]
+[:<, :<=, :==, :>, :>=, :between?, :clamp, :own]
+[1, 2]
+[3, 2]
+[:each]
+[:each]
+[:each]
+true
+true
+[2]
+[3]
+[:each, :my_map]
+true
+[:<, :<=, :==, :>, :>=, :a, :between?, :clamp]
+[:a]
+[:a]

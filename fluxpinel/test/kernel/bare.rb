@@ -22,4 +22,17 @@ module Bare
   def self.fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2)
 
   def self.tally(n) = Tally.new(n)
+
+  # map is called on a receiver known at run time, so spinel compiles one for
+  # the class
+  class Shelf
+    extend Enumerable
+
+    def self.each
+      yield 1
+      yield 2
+    end
+  end
+
+  def self.shelved(i) = [Shelf, [5]][i].map { |x| x + 1 }
 end

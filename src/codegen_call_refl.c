@@ -331,6 +331,8 @@ static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
   /* (a name only defs that never run define, `def make = (def K.v = 1)` with make never called: no cell of it
      says it is live, and the list shows it nowhere) */
   if (cplan_cmethod_never_defined(n->c, n->cls, n->own, nm) || refl_metaclass_copy(n->c, n->cls, nm)) return;
+  /* (sp_ext_names, a list at no call, keeps the row: a host refuses a new def of what compiled code calls) */
+  if (n->r->at && cplan_cmethod_of_twin(n->c, n->cls, nm)) return;
   /* (a module's alias bound to the class's copy is no method of its own) */
   if (n->own && cplan_module_alias_bound(n->c, n->cls, nm)) return;
   if (n->r->at) vis = cplan_cmethod_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
@@ -362,6 +364,49 @@ static void refl_class_cmethods(Compiler *c, int ci, int all, int pub, int prot,
    same list): its public and protected class methods. */
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r) {
   refl_class_cmethods(c, ci, all, 1, 1, 0, r);
+}
+/* Has the statement of mixin m surely run where the call id does: one that stands in the bodies of classes and modules
+   alone, with no block, condition or rescue around it? */
+static int refl_mixin_ran(Compiler *c, const LrMixin *m, int id) {
+  const int *par = nt_parents((NodeTable *)c->nt);
+  for (int p = m->node >= 0 ? par[m->node] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_BeginNode && nt_ref(c->nt, p, "rescue_clause") < 0 && nt_ref(c->nt, p, "ensure_clause") < 0) continue;
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && k != NK_SingletonClassNode && k != NK_ProgramNode) return 0;
+  }
+  return m->node >= 0 && !m->cond && !elab_mixin_may(c, m) && !m->unplaced && elab_order(c, m->node, id) == PROG_BEFORE;
+}
+/* The public methods of the builtin modules that mod is, or includes where the list at call id runs: Comparable's,
+   Enumerable's, Forwardable's. seen: the program's modules visited, by class index */
+static void refl_builtin_module_methods(Compiler *c, int mod, int id, unsigned char *seen, ReflNames *r) {
+  static const char *const core[] = { "Comparable", "Enumerable", NULL };
+  static const char *const fwd[] = { "def_instance_delegators", "delegate", "def_delegators", "def_delegator",
+                                     "def_instance_delegator", "instance_delegate", NULL };
+  ReflCoreCtx x = { r, 1, 0 };
+  if (mod == -1 || (mod >= 0 && seen[mod])) return;
+  for (int i = 0; core[i]; i++)
+    if (mod == elab_module_named(c, core[i])) core_own_methods_each(core[i], strlen(core[i]), refl_note_core_public, &x);
+  if (mod < 0) return;
+  seen[mod] = 1;
+  /* (the package's, whose stub declares no method) */
+  if (sp_streq(c->classes[mod].name, "Forwardable") &&
+      nt_file_tier(c->nt, (int)nt_int(c->nt, c->classes[mod].def_node, "node_file", 0)) == SP_LIB_PACKAGE)
+    for (int i = 0; fwd[i]; i++) refl_note_row(r, fwd[i], 1);
+  int n = 0; const LrMixin *m = elab_class_mixins(c, mod, &n);
+  for (int i = n - 1; i >= 0; i--)
+    if ((m[i].kind == LR_INCLUDE || m[i].kind == LR_PREPEND) && refl_mixin_ran(c, &m[i], id))
+      refl_builtin_module_methods(c, elab_mixin_module(c, &m[i]), id, seen, r);
+}
+/* ...of those class ci or a superclass extends by a statement that has run where the list at call id does */
+void refl_class_extended_builtins(Compiler *c, int ci, int id, ReflNames *r) {
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int k = ci, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
+    int n = 0; const LrMixin *m = elab_class_mixins(c, k, &n);
+    for (int i = n - 1; i >= 0; i--)
+      if ((m[i].kind == LR_EXTEND || m[i].kind == LR_SG_PREPEND) && refl_mixin_ran(c, &m[i], id))
+        refl_builtin_module_methods(c, elab_mixin_module(c, &m[i]), id, seen, r);
+  }
+  free(seen);
 }
 /* The names Klass.private_methods(false) lists: the private class methods
    the class defines, beside Class's own private instance methods (inherited,

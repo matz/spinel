@@ -1721,7 +1721,8 @@ static int prog_own_mixer(const NodeTable *nt) {
                                  NK_ConstantTargetNode, NK_ConstantPathTargetNode };
   for (size_t q = 0; q < sizeof wk / sizeof wk[0]; q++)
     NT_FOREACH_KIND(nt, wk[q], w) if (prog_core_mixin_name(nt_str(nt, w, "name"))) return 1;
-  static const NodeKind pk[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantPathWriteNode };
+  static const NodeKind pk[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                 NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
   for (size_t q = 0; q < sizeof pk / sizeof pk[0]; q++)
     NT_FOREACH_KIND(nt, pk[q], d) {
       int t = nt_ref(nt, d, q < 2 ? "constant_path" : "target");

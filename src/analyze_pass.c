@@ -30333,7 +30333,11 @@ static int plan_top_def_target(Compiler *c, int id) {
   }
   const CallPlan tp = cplan_user_fresh(c, id);
   if (tp.send_fallback >= 0) return plan_send_types_def(c, id, tp.send_fallback) ? tp.send_fallback : -1;   /* (a boxed receiver's send) */
-  if (tp.mi < 0 || tp.dispatch != CP_DIRECT || c->scopes[tp.mi].class_id >= 0 || c->scopes[tp.mi].is_cmethod) return -1;
+  if (tp.mi < 0 || c->scopes[tp.mi].class_id >= 0 || c->scopes[tp.mi].is_cmethod) return -1;
+  /* (a send whose name a class below the receiver's has too: the def is the switch's default, and takes the send's
+     arguments there) */
+  if (nt_send_blind(c->nt, id) && cplan_plan_root_switch(c, &tp, tp.owner_ci)) return plan_send_types_def(c, id, tp.mi) ? tp.mi : -1;
+  if (tp.dispatch != CP_DIRECT) return -1;
   return tp.via == UC_REOPEN || (tp.via == UC_SEND_BLIND && plan_send_types_def(c, id, tp.mi)) ? tp.mi : -1;
 }
 

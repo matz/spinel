@@ -9040,14 +9040,13 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   if (ty_is_object(srt)) {
     int k = ty_object_class(srt);
     if (call_answers(c, call, k, name, 0, &ml) || class_is_blank_slate(c, k)) return 1;   /* (a blank slate has no method of Object's) */
-    /* (a descendant's own method of the name answers an instance of it, `class Ints < Base; def flags`: the call
-       dispatches on the receiver's class, the top-level def its default, where the plan makes that switch:
-       cplan_recv_root_override, which takes no private override, a singleton class's. Not a Kernel function's
-       name, whose send keeps its own split, a nil receiver's arm among them) */
+    /* A subclass can override the top-level def on self or another receiver.
+       Use the same switch as the call plan, with the def as its default.
+       Kernel functions have their own dispatch, including a nil receiver. */
     if (!kernel_private_method(name) && !is_kernel_module_function(name)) {
       int tmi = call_target(c, call, -1, name, CT_TOP, NULL);
       if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !c->scopes[tmi].is_cmethod && !c->scopes[tmi].yields &&
-          cplan_recv_root_override(c, call, k, tmi)) return 1;
+          (cplan_recv_root_override(c, call, k, tmi) || cplan_self_root_override(c, call, k, tmi))) return 1;
     }
     /* a package's native class answers by its bindings (StringIO#gets),
        ahead of Kernel's private function of the name */

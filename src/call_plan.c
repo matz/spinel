@@ -1110,14 +1110,16 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
   if ((own >= 0 && own != root_mi) || oml.kind == ML_ATTR) return 0;
   for (int k = scls; k >= 0; k = c->classes[k].parent)
     if (cond && elab_takes_name(c, k, name)) return 0;
+  /* (a send, `x.send(:m)`, reaches a private method on any receiver: no arm's visibility is asked) */
+  int vis = explicit_recv && (!nt_send_blind(c->nt, id) || nt_vis_enforce(c->nt, id));
   /* (on another receiver an arm's visibility the run may change -- a word
      the load record cannot place, `Sub.send(:private, :m)` -- is checked by
      no arm: the old path) */
-  if (explicit_recv && elab_method_vis_unplaced(c, name)) return 0;
+  if (vis && elab_method_vis_unplaced(c, name)) return 0;
   /* (...and so is a word a class on the receiver's chains holds, or a module
      that may be mixed into one: one in a module a descendant includes changes
      that arm too; Object's and main's change the root's alone) */
-  if (explicit_recv && elab_chain_vis_word(c, scls, name)) return 0;
+  if (vis && elab_chain_vis_word(c, scls, name)) return 0;
   for (int i = 0; i < nd; i++) {
     int k = ds[i];
     if (k == scls || c->classes[k].unreferenced) continue;   /* (one with no instance has no arm: dispatch_impl_count) */
@@ -1135,12 +1137,12 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
     /* (a def that may run after the call: the old path. One the record proves has run by the call, a class opened
        again after its first object is made, is in place) */
     if (cond && kml.kind != ML_METHOD && !override_in_place(c, id, scls, k, kmi, name)) return 0;
-    /* (on another receiver a private or protected override raises
+    /* (when visibility is enforced, a private or protected override raises
        NoMethodError, which the switch's arms do not check: the old path.
        With no word for the name outside Object and main, refused above, an
        arm's visibility is the table's, wherever the call is: a per-call
        cplan_method_vis here grew as the arms times the call sites) */
-    if (explicit_recv) {
+    if (vis) {
       mtab_enter(c);   /* (the plan's own read: the arm's visibility in the table) */
       int v = comp_method_vis_declared(c, k, name, NULL);
       mtab_leave(c);
@@ -5889,13 +5891,13 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   if (ty_is_object(rt)) {
     int cid = ty_object_class(rt);
     int mi = call_target(c, id, cid, name, 0, NULL);
-    /* (a top-level def a send reaches on another receiver, `x.send(:flags)`, which a descendant of the receiver's
+    /* (a top-level def a send reaches on self or another receiver, which a descendant of the receiver's
        class overrides (send_blind_recv_owns): the switch on the receiver's class, the def its default, as for
        Object's method below) */
-    if (mi < 0 && recv >= 0 && rk != NK_SelfNode && nt_send_marks(nt, id, NT_CF_SEND_BLIND)) {
+    if (mi < 0 && recv >= 0 && nt_send_marks(nt, id, NT_CF_SEND_BLIND)) {
       int tmi = call_target(c, id, -1, name, CT_TOP, NULL);
       if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !c->scopes[tmi].is_cmethod && !c->scopes[tmi].yields &&
-          !p->vis_cell && cplan_recv_root_override(c, id, cid, tmi)) {
+          !p->vis_cell && (rk == NK_SelfNode ? cplan_self_root_override(c, id, cid, tmi) : cplan_recv_root_override(c, id, cid, tmi))) {
         cplan_set(p, tmi, cid, UC_INST, CP_PER_ARM);
         p->chain = 1;
         return;

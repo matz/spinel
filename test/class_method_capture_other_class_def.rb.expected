@@ -1,0 +1,9 @@
+[NameError, "undefined method 'zip' for class '#<Class:A>'", :zip]
+[NameError, "undefined method 'tally' for class '#<Class:A>'", :tally]
+[NameError, "undefined method 'zip' for class '#<Class:A>'", :zip]
+:zip
+:zip
+:tally
+[:walk, [1]]
+:mixed
+:hi

@@ -35586,6 +35586,32 @@ static int ee_lazy_source(const NodeTable *nt, int id) {
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   return an == 1 ? av[0] : -1;
 }
+/* The index of an Enumerable name given as a value, -1 for none. is_a? and kind_of? are of the list for a written test
+   against Enumerable alone: as values they are Object's */
+static int ee_value_name(const char *nm) {
+  return nm && (sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?")) ? -1 : extend_enumerable_name_index(nm);
+}
+/* The Enumerable names a call gives as a value, for any receiver (`k.send(:map)`, `k.respond_to?(:map)`,
+   `k.method("map")`), noted in named; where a call's is known only at run time, every one the program has a Symbol of.
+   Whether there is one. */
+static int ee_names_as_values(const NodeTable *nt, unsigned char *named) {
+  int any = 0, runtime = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(is_send_family(nm) || sp_streq(nm, "respond_to?") || sp_streq(nm, "method") || sp_streq(nm, "public_method"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1) continue;
+    NodeKind k = nt_kind(nt, av[0]);
+    if (k != NK_SymbolNode && k != NK_StringNode) { runtime = 1; continue; }
+    int ni = ee_value_name(nt_str(nt, av[0], k == NK_SymbolNode ? "value" : "content"));
+    if (ni >= 0) named[ni] = 1, any = 1;
+  }
+  if (runtime) NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
+    int ni = ee_value_name(nt_str(nt, id, "value"));
+    if (ni >= 0) named[ni] = 1, any = 1;
+  }
+  return any;
+}
 int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
@@ -35766,7 +35792,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   /* the calls that go to a twin, all chosen before any is rewritten */
   unsigned char dyn_name[EXTEND_ENUMERABLE_NNAMES];
   memset(dyn_name, 0, sizeof dyn_name);
-  int any_dyn = 0;
+  int any_dyn = ee_names_as_values(nt, dyn_name);
   int nsite = 0;
   int *site = sp_xmalloc(sizeof(int) * (size_t)(2 * n0 + 2));
   for (int id = 0; id < n0; id++) {
@@ -35892,21 +35918,27 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     buf_printf(&text, "class %s\n  include Enumerable\n  def each%s\n    ::%s.each%s { |*x| yield(*x) }\n  end\n"
                       "  def inspect = ::%s.__send__(:inspect)\n", twin, each_params, path, each_params, path);   /* (`C.map` names its receiver) */
     for (int q = 0; q < NSELF; q++)
-      if (self_wanted[q])
+      /* (of these the builtin reverse_each alone hands keywords on to each, which its super does not take) */
+      if (self_wanted[q] && sp_streq(answers_self[q], "reverse_each") && strstr(each_params, "**") && !ee_reopens_walk(c, nt, "reverse_each"))
+        buf_printf(&text, "  def reverse_each(*a, **k, &b)\n    return ::Enumerator.new { |y| reverse_each(*a, **k) { |x| y.yield(x) } } unless b\n    list = []\n    each(*a, **k) { |*x| list.push(x.drop(1).empty? ? x[0] : x); nil }\n    list.reverse_each(&b)\n    ::%s\n  end\n", path);
+      else if (self_wanted[q])
         buf_printf(&text, "  def %s(%s, &b)\n    return super unless b\n    r = super\n    r.equal?(self) ? ::%s : r\n  end\n", answers_self[q], self_params[q], path);
     buf_printf(&text, "end\ndef self.%s\n  %s.new\nend\n", acc, twin);
     int nwant = 2;
-    for (int ni = 0; any_dyn && v[i].extends && ni < EXTEND_ENUMERABLE_NNAMES; ni++) {
+    /* (each class's own go to its own twin, a subclass's too: the accessor's answer would be of any of their twins) */
+    char own[80];
+    snprintf(own, sizeof own, "%s.new", twin);
+    for (int ni = 0; any_dyn && ni < EXTEND_ENUMERABLE_NNAMES; ni++) {
       if (!dyn_name[ni] || ee_shadowed(v, nv, i, ni, 0)) continue;
       const char *en = extend_enumerable_name(ni);
-      /* (the walks that answer their receiver answer the class, not its twin) */
-      if (sp_streq(en, "each_with_index") || sp_streq(en, "each_slice") || sp_streq(en, "each_cons") ||
-          sp_streq(en, "each_entry") || sp_streq(en, "reverse_each"))
-        buf_printf(&text, "def self.%s(*a, &b)\n  r = %s.%s(*a, &b)\n  b ? self : r\nend\n", en, acc, en);
-      /* (find's one argument may be absent or nil alike) */
-      else if (sp_streq(en, "find") || sp_streq(en, "detect"))
-        buf_printf(&text, "def self.%s(none = nil, &b) = %s.find(none, &b)\n", en, acc);
-      else buf_printf(&text, "def self.%s(*a, &b) = %s.%s(*a, &b)\n", en, acc, en);
+      /* (the builtin find's one argument may be absent or nil alike) */
+      if ((sp_streq(en, "find") || sp_streq(en, "detect")) && !ee_reopens_walk(c, nt, en))
+        buf_printf(&text, "def self.%s(none = nil, &b) = %s.find(none, &b)\n", en, own);
+      /* (find_index, a value's or a block's, splits its splat on the accessor's answer) */
+      else {
+        const char *kw = strstr(each_params, "**") ? ", **k" : "";   /* (keywords of the program's each) */
+        buf_printf(&text, "def self.%s(*a%s, &b) = %s.%s(*a%s, &b)\n", en, kw, sp_streq(en, "find_index") ? acc : own, en, kw);
+      }
       nwant++;
     }
     NodeTable *tmp = sp_parse_snippet(text.p);
@@ -35918,9 +35950,16 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     for (int j = 0; j < tn && na < nwant; j++) {
       int before = nt->count, imp = comp_import_subtree(c, tmp, ts[j]);
       if (imp >= 0) add[na++] = imp;
-      /* (the identity test is the builtin's, not an `equal?` of the program's) */
-      for (int x = before; x < nt->count; x++)
-        if (nt_kind(nt, x) == NK_CallNode && nt_str_is(nt, x, "name", "equal?")) nt_mark_builtin_call(nt, x);
+      /* (the identity test is the builtin's, not an `equal?` of the program's, and so are reverse_each's calls on its
+         lists) */
+      for (int x = before; x < nt->count; x++) {
+        if (nt_kind(nt, x) != NK_CallNode) continue;
+        int xr = nt_ref(nt, x, "receiver");
+        if (xr >= 0 && nt_kind(nt, xr) == NK_CallNode && nt_str_is(nt, x, "name", "empty?")) xr = nt_ref(nt, xr, "receiver");   /* (`x.drop(1).empty?`) */
+        if (nt_str_is(nt, x, "name", "equal?") ||
+            (xr >= 0 && nt_kind(nt, xr) == NK_LocalVariableReadNode && (nt_str_is(nt, xr, "name", "list") || nt_str_is(nt, xr, "name", "x"))))
+          nt_mark_builtin_call(nt, x);
+      }
     }
     nt_free(tmp);
     if (na != nwant) { free(add); continue; }

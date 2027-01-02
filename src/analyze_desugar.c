@@ -57806,9 +57806,10 @@ int sym_block_values(Compiler *c, int id) {
 
 /* The most values the body under `node` passes its method's block, by a
    `yield` or a call of the `&b` named `bpn`, 0 for none. A splat's count is
-   not known, and is left out.
+   not known, and is left out. *open gets SYM_OPEN_BARE where one passes no
+   value, SYM_OPEN_SPLAT where one passes a splat.
    `*hand` gets each call or super b is handed on to. */
-static int block_values_most(const NodeTable *nt, int node, const char *bpn, BvHanded *hand) {
+static int block_values_most(const NodeTable *nt, int node, const char *bpn, BvHanded *hand, int *open) {
   if (node < 0 || node >= nt->count) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return 0;
@@ -57832,25 +57833,27 @@ static int block_values_most(const NodeTable *nt, int node, const char *bpn, BvH
   }
   if (args != -2) {
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &most) : NULL;
+    if (!most) *open |= SYM_OPEN_BARE;
+    else if (most <= 8 && nt_argv_has(nt, av, most, NT_ARG_SPLAT) && !nt_argv_has(nt, av, most, NT_ARG_FORWARDING)) *open |= SYM_OPEN_SPLAT;
     if (most > 8 || nt_argv_has(nt, av, most, NT_ARG_SPLAT | NT_ARG_FORWARDING)) most = 0;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
-    int m = block_values_most(nt, ch, bpn, hand);
+    int m = block_values_most(nt, ch, bpn, hand, open);
     if (m > most) most = m;
   }
   return most;
 }
-static int method_block_most(Compiler *c, int mi, int depth) {
+static int method_block_most(Compiler *c, int mi, int depth, int *open) {
   if (mi < 0 || mi >= c->nscopes || depth > 8 || c->scopes[mi].def_node < 0) return 0;
   Scope *ms = &c->scopes[mi];
   BvHanded hand = {0};
-  int most = block_values_most(c->nt, nt_ref(c->nt, ms->def_node, "body"), ms->blk_param, &hand);
+  int most = block_values_most(c->nt, nt_ref(c->nt, ms->def_node, "body"), ms->blk_param, &hand, open);
   for (int i = 0; i < hand.n; i++) {
     int hm = nt_is_super_kind(nt_kind(c->nt, hand.ids[i])) ? cplan_super_target(c, hand.ids[i], ms, NULL)
                                                            : backprop_call_target(c, hand.ids[i]);
     /* (a builtin b is handed on to, `a.inject(&b)`, passes what it passes) */
-    int m = hm < 0 ? sym_block_values(c, hand.ids[i]) : hm != mi ? method_block_most(c, hm, depth + 1) : 0;
+    int m = hm < 0 ? sym_block_values(c, hand.ids[i]) : hm != mi ? method_block_most(c, hm, depth + 1, open) : 0;
     if (m > most) most = m;
   }
   free(hand.ids);
@@ -57872,25 +57875,38 @@ int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi) {
 
 /* The most values a method of the program that call `id` reaches passes its
    block, where no fixed count of block parameters serves it
-   (sym_block_values); -1 where one does, or the call reaches none. */
-int sym_block_open(Compiler *c, int id) {
+   (sym_block_values); -1 where one does, or the call reaches none. *open
+   is block_values_most's. */
+int sym_block_open(Compiler *c, int id, int *open) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int n = user_block_values(c, id), recv = nt_ref(nt, id, "receiver"), most = -1;
   if (n >= 2) return -1;
   if (n == 0)
     return method_block_most(c, nt_kind(nt, id) == NK_SuperNode ? cplan_super_target(c, id, comp_scope_of(c, id), NULL)
-                                                                : backprop_call_target(c, id), 0);
+                                                                : backprop_call_target(c, id), 0, open);
   if (recv < 0 || !nm || is_reduce_alias(nm) || infer_type(c, recv) != TY_POLY) return -1;
   for (int k = 0; k < c->nclasses; k++) {
     int mi = call_target(c, id, k, nm, CT_METHODS, NULL);
     if (mi < 0 || (!c->scopes[mi].yields && !c->scopes[mi].blk_param)) continue;
-    int m = method_block_most(c, mi, 0);
+    int m = method_block_most(c, mi, 0, open);
     if (m > most) most = m;
   }
   return most;
 }
 
+/* The read of its one parameter in the block a Symbol was made, -1 for none. */
+static int sym_block_recv(const NodeTable *nt, int node) {
+  if (node < 0 || nt_kind(nt, node) == NK_LocalVariableReadNode) return node;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
+    int r = sym_block_recv(nt, ch);
+    if (r >= 0) return r;
+  }
+  return -1;
+}
+
+static int mm_object_builtin_answers(const char *nm);
 /* The block of a Symbol passed to such a method: a branch on how many values
    it is called with, `lo` to `hi` of them, each sending the rest to the first,
      { |*r| r.length == 2 ? r[0].m(r[1]) : raise ArgumentError, "..." }
@@ -57912,11 +57928,26 @@ int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi
   int ra[2] = { ast_const_read(nt, "ArgumentError"), text };
   int arm = ast_call_args(nt, -1, "raise", ra, 2);
   nt_mark_builtin_call(nt, arm);
+  /* (the receiver is the value that parameter held: what may miss the method is asked of its classes) */
+  int held = nt_kind(nt, blk) == NK_BlockNode ? sym_block_recv(nt, nt_ref(nt, blk, "body")) : -1;
+  /* (a splat may yield more than 8: a method of the program's takes the rest as a splat) */
+  if (hi == 8 && (by >= 0 || (!mm_object_builtin_answers(mn) && (isalpha((unsigned char)*mn) || *mn == '_' || (unsigned char)*mn > 127) &&
+                              (an_user_defines_method(c, mn) || an_user_defines_method(c, "method_missing"))))) {
+    int av[2], an = 0, first = nt_new_int(nt, 1), splat = bs_new(&b, "SplatNode");
+    nt_node_set_ref(nt, splat, "expression", bs_bcall(&b, bs_read(&b, rn), "drop", &first, 1));
+    if (by >= 0) av[an++] = nt_clone_subtree(nt, by);
+    av[an++] = splat;
+    int call = bs_call(&b, bs_index(&b, rn, 0), mn, av, an);
+    if (held >= 0) cls_fact_same(c, nt_ref(nt, call, "receiver"), held);
+    nt_set_vis_enforce(nt, call, 1);
+    arm = bs_if(&b, bs_len_gt(&b, rn, 8), &call, 1, &arm, 1);
+  }
   for (int k = hi; k >= lo; k--) {
     int av[9], an = 0, len = nt_new_int(nt, k);
     if (by >= 0) av[an++] = nt_clone_subtree(nt, by);
     for (int j = 1; j < k; j++) av[an++] = bs_index(&b, rn, j);
     int call = bs_call(&b, bs_index(&b, rn, 0), mn, av, an);
+    if (held >= 0) cls_fact_same(c, nt_ref(nt, call, "receiver"), held);
     nt_set_vis_enforce(nt, call, 1);
     arm = bs_if(&b, bs_bcall(&b, bs_bcall(&b, bs_read(&b, rn), "length", NULL, 0), "==", &len, 1), &call, 1, &arm, 1);
   }
@@ -57937,9 +57968,31 @@ int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi
   return 1;
 }
 
+/* Does a splat, or a call with no value, leave the block for a builtin's mn as it is: one refused with an argument, or
+   not found on the boxed receiver that a block of any count has? */
+static int sym_block_stays(const char *mn) {
+  static const char *const names[] = { "extend", "define_singleton_method", "set_trace_func", "tally", "lazy", "to_proc",
+    "map!", "collect!", "sort_by!", "rfind", "find", "detect", "max_by", "min_by", "minmax", "chunk", "each", "each_entry",
+    "each_with_index", "reverse_each", "to_a", "entries", "to_ary", "deconstruct", "to_h", "compare_by_identity", "curry",
+    "scrub", "step", "to_enum", "enum_for", "const_get", "constants", "class_variables", NULL };
+  return str_in(mn, names);
+}
+/* The most values, the receiver among them, that the defs of operator mn take, `most` at the most */
+static int sym_defs_most(const NodeTable *nt, const char *mn, int most) {
+  int takes = -1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), mn)) continue;
+    int pn = nt_ref(nt, d, "parameters"), P = 0, O = 0, Q = 0;
+    if (pn >= 0) { nt_arr(nt, pn, "requireds", &P); nt_arr(nt, pn, "optionals", &O); nt_arr(nt, pn, "posts", &Q); }
+    int n = pn >= 0 && nt_ref(nt, pn, "rest") >= 0 ? most : P + O + Q + 1;
+    if (n > takes) takes = n;
+  }
+  return takes < 0 || takes > most ? most : takes;
+}
+
 /* `m(&:+)`, or `m(&:gcd)` spelled a block, of such a method. An operator has
    no block yet; a name's one-parameter block is kept unless a call in the
-   method's body passes it two values or more. */
+   method's body passes it none, or two values or more. */
 int desugar_open_sym_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -57953,15 +58006,27 @@ int desugar_open_sym_block(Compiler *c) {
     if (!mn || !*mn) continue;
     /* (desugar_enum_pair_lone_param serves a settled count, a super's and an operator's three or more aside) */
     int n = sup || lit ? user_block_values(c, id) : 0;
-    int most = n >= (sup ? 2 : 3) ? n : sym_block_open(c, id);
-    if (most < (lit ? 0 : 2)) continue;
-    int lo = 1, hi = most;
+    int open = 0, most = n >= (sup ? 2 : 3) ? n : sym_block_open(c, id, &open);
+    if (sym_block_stays(mn)) open = 0;
+    if (most < (lit ? 0 : 2) && !(open && most >= 0)) continue;
+    int lo = 1, hi = most > 0 ? most : 1, splat = open & SYM_OPEN_SPLAT, a, z;
+    const char *le, *he;
+    if (splat && !lit) {
+      hi = 8;
+      /* (a method of Object's raises for a count it does not take; Integer's to_s and inspect take a base) */
+      if (most < 2 && !is_to_s_name(mn) && !is_inspect_name(mn) && builtin_object_method_known(mn) && !an_user_defines_method(c, mn) &&
+          builtin_class_arity_spec("Object", mn, &a, &z, &le, &he) && z < 8) { lo = a + 1; hi = z + 1; }
+    }
     if (lit) {
       int set = sp_streq(mn, "[]="), un = sp_streq(mn, "!");
       lo = un ? 1 : set ? 3 : 2;
       hi = un ? 1 : set ? 4 : sp_streq(mn, "[]") ? 3 : 2;
       /* (the program's own may take as many as are yielded) */
-      if (!un && most > hi && an_user_defines_method(c, mn)) hi = most;
+      if (!un && an_user_defines_method(c, mn)) {
+        int takes = splat ? sym_defs_most(nt, mn, 8) : 0;
+        if (most > hi) hi = most;
+        if (takes > hi) hi = takes;
+      }
     }
     changed |= sym_block_arms(c, id, mn, -1, lo, hi);
   }

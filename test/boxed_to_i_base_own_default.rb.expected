@@ -1,0 +1,34 @@
+NoMethodError: undefined method 'to_i' for an instance of Array
+NoMethodError: undefined method 'to_i' for an instance of Array
+NoMethodError: undefined method 'to_i' for an instance of Hash
+NoMethodError: undefined method 'to_i' for an instance of Hash
+NoMethodError: undefined method 'to_i' for an instance of Symbol
+NoMethodError: undefined method 'to_i' for an instance of Symbol
+NoMethodError: undefined method 'to_i' for true
+NoMethodError: undefined method 'to_i' for true
+NoMethodError: undefined method 'to_i' for an instance of Range
+NoMethodError: undefined method 'to_i' for an instance of Range
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+7
+7
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+16
+16
+NoMethodError: private method 'to_i' called for an instance of Priv
+NoMethodError: private method 'to_i' called for an instance of Priv
+NoMethodError: undefined method 'to_i' for an instance of Un
+NoMethodError: undefined method 'to_i' for an instance of Un
+NoMethodError: protected method 'to_i' called for an instance of Prot
+NoMethodError: protected method 'to_i' called for an instance of Prot
+NoMethodError: undefined method 'to_i' for an instance of Plain
+NoMethodError: undefined method 'to_i' for an instance of Plain

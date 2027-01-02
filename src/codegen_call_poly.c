@@ -2256,7 +2256,14 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   /* `to_i(base)` is String's alone: the radix form, which the other
      builtins' zero-argument to_i refuses */
   if (recv < 0 || !name || !(poly_string_read_p(name) || (argc == 1 && is_to_i_name(name)))) return 0;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (nt_ref(nt, id, "block") >= 0) {
+    if (!is_to_i_name(name)) return 0;
+    /* (to_i leaves its block unused: the arm of the call without one) */
+    int btok = view_push_ref(c, id, "block", -1);
+    int ok = emit_poly_str_prearm(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
+    view_pop(c, btok);
+    return ok;
+  }
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
   if (g_arm.pd_skip == id || g_argov.n + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   /* The program's own String method of the name (`class String; def b`) is a class arm of the switch: this arm, ahead of
@@ -2973,7 +2980,7 @@ int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char
   free(pb);
   return ok;
 }
-typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi, tv; Repr result; } BuiltinDefaultProbe;
+typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi, to_i_base, tv; Repr result; } BuiltinDefaultProbe;
 /* poly_splat_keyed is defined in builtin_names.c. */
 static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   BuiltinDefaultProbe *pr = ctx;
@@ -2986,9 +2993,7 @@ static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   if (pr->root_mi >= 0)
     emit_root_reopen_call(c, id, nb, c->nt, nt_ref(c->nt, id, "receiver"),
                           c->scopes[pr->root_mi].class_id >= 0 ? comp_core_class(c, CORE_OBJECT) : -1, pr->root_mi);
-  /* `to_i(base)` on a kind other than String (whose pre-arm answers it):
-     every builtin to_i takes no radix, as the boxed fold answers */
-  else if (pr->argc == 1 && is_to_i_name(pr->name) && pr->bt == TY_INT)
+  else if (pr->to_i_base)
     buf_puts(nb, "(sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0)");
   /* (fetch_values with no keys, past the values Object's method answers: an empty Array of a Hash or an Array) */
   else if (g_arm.root_split == id + 1 && pr->argc == 0 && sp_streq(pr->name, "fetch_values") && pr->bt == TY_POLY_ARRAY &&
@@ -3176,7 +3181,17 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   int btok = drop_blk ? view_push_ref(c, id, "block", -1) : -1;
   /* Array#at, kept by name where a program class owns it */
   int as_at = at_index_view(c, id, name, argc, argv);
-  int ok = poly_arm_probe(c, id, builtin_default_probe_fn, &pr, nb, arm_pre);
+  /* `to_i(base)` on a kind other than String (whose pre-arm answers it) has no form: the kinds with a to_i, which takes
+     no radix, have raised ahead of the default, and what is left has none. Where the program gives a module or class
+     many kinds share a to_i, they have not (poly_arity_rows): the default raises for the count. */
+  int no_form = 0;
+  if (root_mi < 0 && argc == 1 && is_to_i_name(name) && bt == TY_INT) {
+    pr.to_i_base = cplan_poly_root_override(c, id, name) || reopened_owns(c, id, "Comparable", name) ||
+                   reopened_owns(c, id, "Enumerable", name) || reopened_owns(c, id, "FalseClass", name) ||
+                   reopened_owns(c, id, "Numeric", name);
+    no_form = !pr.to_i_base;
+  }
+  int ok = !no_form && poly_arm_probe(c, id, builtin_default_probe_fn, &pr, nb, arm_pre);
   if (result) *result = pr.result;
   if (as_at >= 0) view_pop(c, as_at);
   if (btok >= 0) view_pop(c, btok);

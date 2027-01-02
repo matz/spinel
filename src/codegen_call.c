@@ -14618,8 +14618,16 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
        Array first (TypeError from a Float), whose #last counts them */
     if (sp_streq(CLS[q], "Range") && sp_streq(name, "last"))
       tests[n] = "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE";
+    /* (to_i is IO's own, which $stdout has too) */
+    if (sp_streq(CLS[q], "File") && is_to_i_name(name))
+      tests[n] = "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && !sp_poly_io_is_stat(_t%d)";
     snprintf(exps[n], 32, "%s", exp);
     n++;
+  }
+  /* (Process::Status, whose one name that other values have too is to_i) */
+  if (partial && argc > 0 && is_to_i_name(name) && !reopened_owns(c, id, "Process::Status", name)) {
+    tests[n] = "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROCESS_STATUS";
+    snprintf(exps[n++], 32, "0");
   }
   /* a native class answers the name only through a binding of the call's
      count; with bindings of other counts only, the arm the dispatch has

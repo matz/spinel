@@ -1,0 +1,53 @@
+rest: ArgumentError: no receiver given
+one: ArgumentError: no receiver given
+none: ArgumentError: no receiver given
+held: ArgumentError: no receiver given
+missing: ArgumentError: no receiver given
+rest: []
+one: ArgumentError: wrong number of arguments (given 0, expected 1)
+none: :none
+held: ArgumentError: wrong number of arguments (given 0, expected 1)
+missing: [:missing, []]
+rest: [5]
+one: [:one, 5]
+none: ArgumentError: wrong number of arguments (given 1, expected 0)
+held: [:one, 5]
+missing: [:missing, [5]]
+rest: [5, 6]
+one: ArgumentError: wrong number of arguments (given 2, expected 1)
+none: ArgumentError: wrong number of arguments (given 2, expected 0)
+held: ArgumentError: wrong number of arguments (given 2, expected 1)
+missing: [:missing, [5, 6]]
+rest: [1, 2, 3, 4, 5, 6, 7]
+one: ArgumentError: wrong number of arguments (given 7, expected 1)
+none: ArgumentError: wrong number of arguments (given 7, expected 0)
+held: ArgumentError: wrong number of arguments (given 7, expected 1)
+missing: [:missing, [1, 2, 3, 4, 5, 6, 7]]
+rest: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+one: ArgumentError: wrong number of arguments (given 9, expected 1)
+none: ArgumentError: wrong number of arguments (given 9, expected 0)
+held: ArgumentError: wrong number of arguments (given 9, expected 1)
+missing: [:missing, [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+bare: ArgumentError: no receiver given
+either value: "7"
+either none: ArgumentError: no receiver given
+plus: 7
+own plus: [:plus, 1]
+plus alone: ArgumentError: wrong number of arguments (given 0, expected 1)
+plus nine: ArgumentError: wrong number of arguments (given 9, expected 1)
+plus ten: ArgumentError: wrong number of arguments (given 9, expected 1)
+is_a?: true
+singleton_methods: []
+extend: ArgumentError: wrong number of arguments (given 0, expected 1+)
+step: ((1..9).step(3))
+scrub: "h?"
+to_a: ArgumentError: wrong number of arguments (given 1, expected 0)
+const_get: String
+to_enum: #<Enumerator: {a: 1}:each>
+inspect: "101"
+to_s: "101"
+eql? alone: ArgumentError: wrong number of arguments (given 0, expected 1)
+split: ["a", "b"]
+size: 3
+pair: TypeError: no implicit conversion of Array into Integer
+base: ["101", "400000000000000000", "255"]

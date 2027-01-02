@@ -20412,7 +20412,7 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
   /* poly receiver `.to_i(base)`: only String#to_i takes a radix. When the value
      is a String at runtime, parse it (mirroring String#to_i(base)); any other
      type -- Integer/Float/nil -- has a zero-arity to_i, so CRuby raises
-     ArgumentError. Guard on the tag rather than blindly sp_poly_to_s'ing, which
+     ArgumentError, or NoMethodError for one with none (an Array). Guard on the tag rather than blindly sp_poly_to_s'ing, which
      would silently parse "42".to_i(16) => 66 instead of raising. The no-arg
      conversions live in the argc == 0 block below, which this form would skip.
      Receiver then argument are bound in that order to keep CRuby's evaluation
@@ -20420,7 +20420,10 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
   /* promote mode boxes the call where no class of the program answers it: a
      Bignum past sp_int (sp_str_to_i_promote) */
   int promo = g_promote_mode && repr_of(c, id).kind == RK_BOXED && !an_user_defines_or_reads(c, name);
-  if (recv >= 0 && rt == TY_POLY && argc == 1 && is_to_i_name(name) &&
+  /* (not where a class of the program has a to_i: the dispatch knows which, and what the class hides) */
+  int own = 0;
+  if (argc == 1 && is_to_i_name(name)) for (int k = 0; k < c->nclasses && !own; k++) own = cplan_class_answers_name(c, id, k, name);
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && is_to_i_name(name) && !own &&
       (repr_of(c, id).kind != RK_BOXED || promo)) {
     int tr = ++g_tmp, tb = ++g_tmp;
     char bv[48];
@@ -20430,11 +20433,13 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
     buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
     if (base_arg_may_gc(c, argv[0])) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tr);
     emit_base_arg(c, argv[0], tb, bv, sizeof bv, b);
+    char tbn[32];
+    snprintf(tbn, sizeof tbn, "_t%d", tb);   /* (an Integer held bare, else a box) */
     buf_printf(b, promo ? "; sp_rbval_is_string(_t%d) ? sp_str_to_i_promote(sp_rbval_string_bytes(_t%d), %s, 0)"
-                          " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), sp_box_nil()); })"
+                          " : sp_box_int(sp_poly_to_i_no_base(_t%d, %s(_t%d))); })"
                         : "; sp_rbval_is_string(_t%d) ? sp_str_to_i_base(sp_rbval_string_bytes(_t%d), %s)"
-                          " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0); })",
-               tr, tr, bv);
+                          " : sp_poly_to_i_no_base(_t%d, %s(_t%d)); })",
+               tr, tr, bv, tr, sp_streq(bv, tbn) ? "sp_box_int" : "", tb);
     if (!promo) oint_lift_close(c, id, b);
     { *out = 1; return 1; }
   }

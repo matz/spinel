@@ -91,12 +91,15 @@ else
   abort "frontend-link-check: no object files found in #{objdir} (build compiler first)" if all_objs.empty?
 end
 
+# Share-check objects replace normal objects in a different link. Remove
+# them before checking for competing providers as well as import edges.
+all_objs.reject! { |p| p.end_with?("-share-check.o") }
 cg_objs = all_objs.select { |p| File.basename(p).start_with?("codegen") }
 abort "frontend-link-check: no codegen*.o files found" if cg_objs.empty?
 
 l1_objs = all_objs.reject do |p|
   base = File.basename(p)
-  base.start_with?("codegen") || EXCLUDED_OBJS.include?(base) || base.end_with?("-share-check.o")
+  base.start_with?("codegen") || EXCLUDED_OBJS.include?(base)
 end
 
 begin

@@ -58,6 +58,14 @@ Dir.mktmpdir("frontend-link-test") do |dir|
   assert(st.success?, "clean object set passes (err=#{err})")
   assert(out.include?("pass (1 tracked edge across 1 objects)"), "summary counts 1 edge (out=#{out})")
 
+  # Replacement objects can coexist with both originals after bop-share-check-test.
+  compile_obj(dir, "builtin_ops", "int operation(void) { return 1; }")
+  %w[main builtin_ops].each do |obj|
+    FileUtils.cp("#{dir}/obj/#{obj}.o", "#{dir}/obj/#{obj}-share-check.o")
+  end
+  _out, err, st = run_check(dir)
+  assert(st.success?, "share-check replacements are not additional providers (err=#{err})")
+
   # 2. Raw extern reference from frontend to codegen fails immediately.
   compile_obj(dir, "analyze_bad", <<~C)
     extern int cg_forbidden_helper(void);

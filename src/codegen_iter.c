@@ -3168,7 +3168,7 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
                                                        ((ty_is_array(bt) || ty_is_hash(bt)) && bn > 0 &&
                                                         const_read_raises(c, nt_paren_single(nt, bd[bn - 1])))));
   g_cg.loop.next_ty = (bt == TY_INT || bt == TY_FLOAT || bt == TY_STRING || nx->h ||
-                       bt == TY_BOOL || ty_is_array(bt) || ty_is_hash(bt)) ? bt : TY_UNKNOWN;
+                       bt == TY_BOOL || ty_is_array(bt) || ty_is_ptr_array(bt) || ty_is_hash(bt)) ? bt : TY_UNKNOWN;
   if ((bt == TY_SYMBOL || bt == TY_NIL) && next_value_emitted_boxed(c, bbody)) g_cg.loop.next_ty = bt;
   g_cg.loop.next_handle = nx->h;
   g_cg.loop.next_oint = ywo && oint_kind(bt);

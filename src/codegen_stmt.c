@@ -24879,6 +24879,10 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
           emit_expr(c, nv[0], &nb);
         }
         else if (apf9) { buf_printf(&nb, "%s(", apf9); emit_expr(c, nv[0], &nb); buf_puts(&nb, ")"); }
+        /* (a literal into a slot narrowed to a table of rows or of objects, as a tail's: the empty one above
+           has no row to tell it) */
+        else if (ty_is_ptr_array(g_cg.loop.next_ty) && repr_of(c, nv[0]).as_ty != g_cg.loop.next_ty &&
+                 emit_ptr_array_build(c, nt_paren_single(nt, nv[0]), g_cg.loop.next_ty, &nb)) { }
         else emit_expr(c, nv[0], &nb);
         emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.next_var);
         emit_slot_value_text(nb.p ? nb.p : "", g_cg.loop.next_var, g_cg.loop.res_poly, b);

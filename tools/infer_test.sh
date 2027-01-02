@@ -1700,6 +1700,8 @@ part_3c() {
   grep -Fqx 'local sym_never_nil y: scalar ty=symbol' "$tmp/smn.repr" || { echo "infer-test: FAIL (symbol_may_nil: Repr.may_nil missed nilable Symbol or over-marked definite Symbol)"; ok=0; };
   compile_c test/oa_elem_call_on_narrowed_slot.rb oec.c
   [ "$(grep -c 'sp_PtrArray \* lv_bt = ' "$tmp/oec.c")" = 4 ] && grep -q 'sp_Store_sum(sp_Store \*self, sp_IOBuffer \* lv_buf' "$tmp/oec.c" || { echo "infer-test: FAIL (oa_elem_call_on_narrowed_slot: an Array of what a method answers on an element of a one-class Array stayed boxed)"; ok=0; };
+  compile_c test/block_tail_write_table.rb btw.c
+  [ "$(grep -cE ' sp_PtrArray \* ?sp_(timed|nested|outer_local|inner_next|tail)\(sp_int lv_m, sp_int lv_p\);$' "$tmp/btw.c")" = 5 ] && [ "$(grep -cE ' sp_PolyArray \* ?sp_(stored|kept|answered|printed)\(sp_int lv_m, sp_int lv_p\);$' "$tmp/btw.c")" = 4 ] || { echo "infer-test: FAIL (block_tail_write_table: a write ending a block whose answers are thrown away boxed the table it stores, or one whose value is read did not)"; ok=0; };
   compile_c test/oa_elem_call_beside_open_box.rb oeb.c
   grep -q 'sp_PolyArray \* lv_bt = ' "$tmp/oeb.c" || { echo "infer-test: FAIL (oa_elem_call_beside_open_box: a call's class narrowed an Array beside a box its facts leave open)"; ok=0; };
   compile_c test/infer/complex_check_float_sqrt.rb ccf.c

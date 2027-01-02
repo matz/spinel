@@ -7611,14 +7611,6 @@ static void oa_index_reads(Compiler *c, OaCtx *ctx) {
       if (dead && dead[id]) continue;
       oa_set_read_slot(ctx, id, oa_local_slot(c, ctx, id));
     }
-    /* a write answers the Array it stores: one whose value something reads
-       (`$g = (rows = [])`) hands the slot's Array on as a read would, to a
-       consumer no slot models */
-    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
-      if (dead && dead[id]) continue;
-      int i = oa_local_slot(c, ctx, id);
-      if (i >= 0 && !oa_value_dropped(c, id)) ctx->sl[i].alive = 0;
-    }
   }
   if (ctx->has_const_slot) {
     const NodeKind cr_kinds[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
@@ -8346,6 +8338,24 @@ static void oa_check_escapes(Compiler *c, OaCtx *ctx, OaSpelled *named) {
   for (int i = 0; i < ctx->nrnodes; i++) {
     int id = ctx->rnodes[i];
     if (read_slot[id] >= 0 && !claimed[id]) sl[read_slot[id]].alive = 0;
+  }
+  /* a write answers the Array it stores: one whose value something reads
+     (`$g = (rows = [])`) hands the slot's Array on as a read would, to a
+     consumer no slot models. Not the last statement of a block whose every
+     answer is thrown away (`bench { c = table(3, 4) }`), as for a call: what
+     a method returned, whose C is its return slot's. A literal there is built
+     for what reads it, and so are the arms of an `if`, which one C value
+     holds. */
+  if (ctx->has_lv_slot) {
+    NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
+      if (ctx->dead && ctx->dead[id]) continue;
+      int i = oa_local_slot(c, ctx, id);
+      if (i < 0 || oa_value_dropped(c, id)) continue;
+      int v = nt_ref(c->nt, id, "value"), st = par[id], own = st >= 0 && nt_kind(c->nt, st) == NK_StatementsNode ? par[st] : -1;
+      int returned = v >= 0 && v < ctx->nc && call_ret[v] >= 0 && own >= 0 &&
+                     (nt_kind(c->nt, own) == NK_BlockNode || nt_kind(c->nt, own) == NK_DefNode);
+      if (!returned || !oa_call_value_dropped(c, par, named, id, 0)) sl[i].alive = 0;
+    }
   }
   oa_unreached_returns(c, sl, n, named, par);
 }

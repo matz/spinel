@@ -3727,10 +3727,10 @@ int builtin_stat_method_known(const char *m) {
    row per shape, in the order each family's desugar asked its names. */
 static const char *const lr_walk_sources[] = { "each", "cycle", "new", NULL };
 static const LowerRow lower_rows[] = {
-  /* system(cmd, ..., out: File::NULL): CRuby's spawn-and-wait, with options */
-  { LR_SYSTEM_OPTIONS, "system", LR_RECV_NONE, NULL, NULL, NULL, 2, -1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+  /* system(cmd, ..., out: File::NULL), or with a value that may hold the options: CRuby's spawn-and-wait */
+  { LR_SYSTEM_OPTIONS, "system", LR_RECV_NONE, NULL, NULL, NULL, 1, -1, LR_NO_BLOCK | LR_MAYBE_HASH, 0, 0, 0,
     "__sp_system_spawn", "builtins/system_spawn" },
-  { LR_SYSTEM_OPTIONS, "system", LR_RECV_CONST, "Kernel", NULL, NULL, 2, -1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+  { LR_SYSTEM_OPTIONS, "system", LR_RECV_CONST, "Kernel", NULL, NULL, 1, -1, LR_NO_BLOCK | LR_MAYBE_HASH, 0, 0, 0,
     "__sp_system_spawn", "builtins/system_spawn" },
   /* IO.popen(cmd) { |io| ... } / IO.popen(cmd): the command on a pipe, the
      child reaped by the close (the blockless form's target is __sp_popen_io,

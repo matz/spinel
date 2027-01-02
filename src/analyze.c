@@ -18000,6 +18000,83 @@ static int sysopt_in_kernel(const NodeTable *nt, int n, int kernel, const char *
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (sysopt_in_kernel(nt, ch, kernel, name)) return 1;
   return 0;
 }
+/* Does node n bind `name` as a method other than by a def: an alias of that name, or an alias_method or define_method
+   the name is written out for? */
+static int sysopt_binds(const NodeTable *nt, int n, const char *name) {
+  if (nt_kind(nt, n) == NK_AliasMethodNode) return lit_name_is(nt, nt_ref(nt, n, "new_name"), name);
+  int an = 0;
+  const int *av = nt_kind(nt, n) == NK_CallNode ? nt_call_args(nt, n, &an) : NULL;
+  return an > 0 && lit_name_is(nt, av[0], name) && dyn_def_binds_name(nt, n, name);
+}
+/* The name of the class or module whose own side node n runs on, or a def n of one is on: in its body, a `def self.m`
+   or a def in its `class << self`. NULL for any other self. */
+static const char *sysopt_class_side(const NodeTable *nt, const int *par, int n) {
+  int side = 1, sclass = 0;
+  for (int p = n; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) {
+      int rv = nt_ref(nt, p, "receiver");
+      if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return nt_is_const_ref_kind(nt_kind(nt, rv)) ? nt_str(nt, rv, "name") : NULL;
+      side = rv >= 0;
+    }
+    else if (k == NK_SingletonClassNode) { if (side || sclass) return NULL; side = sclass = 1; }
+    else if (k == NK_ClassNode || k == NK_ModuleNode) return side ? class_def_name(nt, p) : NULL;
+  }
+  return NULL;
+}
+/* The name of the class or module node n is written in; NULL at the top level */
+static const char *sysopt_written_in(const NodeTable *nt, const int *par, int n) {
+  for (int p = par[n]; p >= 0; p = par[p])
+    if (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) return class_def_name(nt, p);
+  return NULL;
+}
+/* The name of the superclass written for a class named k; NULL for none */
+static const char *sysopt_superclass(const NodeTable *nt, const char *k) {
+  const char *up = NULL;
+  NT_FOREACH_KIND(nt, NK_ClassNode, d) {
+    const char *dn = class_def_name(nt, d);
+    int sup = dn && sp_streq(dn, k) ? class_def_super(nt, d) : -1;
+    if (sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup))) up = nt_str(nt, sup, "name");
+  }
+  return up;
+}
+/* Does bare call id run on a class with a `def self.name` of its own or of a class above it, by their names? */
+static int sysopt_own_singleton(Compiler *c, LowerCtx *lc, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  const int *par = lower_parents(c, lc);
+  const char *k = sysopt_class_side(nt, par, id);
+  for (int depth = 0; k && depth < 64; depth++) {
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      if (nt_ref(nt, d, "receiver") < 0 || !nt_str_is(nt, d, "name", name)) continue;
+      const char *of = sysopt_class_side(nt, par, d);
+      if (of && sp_streq(of, k)) return 1;
+    }
+    k = sysopt_superclass(nt, k);
+  }
+  return 0;
+}
+/* Does the class or module bare call id is written in, or a class above it by their names, define methods by names the
+   run gives (`define_method(n)`), any of which may be `name`? */
+static int sysopt_own_computed(Compiler *c, LowerCtx *lc, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  const int *par = lower_parents(c, lc);
+  const char *k = sysopt_written_in(nt, par, id);
+  for (int depth = 0; k && depth < 64; depth++) {
+    NT_FOREACH_KIND(nt, NK_CallNode, d) {
+      if (nt_ref(nt, d, "receiver") >= 0 || !dyn_def_binds_name(nt, d, name)) continue;
+      const char *of = sysopt_written_in(nt, par, d);
+      if (of && sp_streq(of, k)) return 1;
+    }
+    k = sysopt_superclass(nt, k);
+  }
+  return 0;
+}
+/* Are call id's options written in it, as keywords or a Hash at its end? */
+static int sysopt_written_options(const NodeTable *nt, int id) {
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  return an > 0 && (nt_kind(nt, av[an - 1]) == NK_KeywordHashNode || nt_kind(nt, av[an - 1]) == NK_HashNode);
+}
 int desugar_system_options_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   const LowerRow *row = lower_row_of(LR_SYSTEM_OPTIONS);
@@ -18007,6 +18084,7 @@ int desugar_system_options_gate(Compiler *c, LowerCtx *lc) {
   for (int id = 0; id < lc->n0; id++) {
     int def = nt_kind(nt, id) == NK_DefNode, recv = def || nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     const char *dn = nt_str(nt, id, "name");
+    own |= sysopt_binds(nt, id, row->name);
     if (!dn || (!def && recv < 0)) continue;
     if (def && recv < 0) {
       own |= sp_streq(dn, row->name);
@@ -18021,12 +18099,14 @@ int desugar_system_options_gate(Compiler *c, LowerCtx *lc) {
   }
   if ((own & 3) == 3) return 0;
   for (int r = 0, nr = nt_nroots(nt); own && helper && r < nr; r++) if (sysopt_in_kernel(nt, nt_root(nt, r), 0, row->name)) return 0;
-  lc->prog_memo[5] = own & 1;
+  lc->prog_memo[5] = own & 5;
   return helper;
 }
-static const LowerRow *sysopt_row(const Compiler *c, const LowerCtx *lc, int id) {
+static const LowerRow *sysopt_row(Compiler *c, LowerCtx *lc, int id) {
   const LowerRow *r = lower_row_nt(c->nt, id, LR_SYSTEM_OPTIONS);
-  return r && (r->recv == LR_RECV_CONST || lc->prog_memo[5] != 1) ? r : NULL;
+  if (r && r->recv != LR_RECV_CONST && !sysopt_written_options(c->nt, id) && sysopt_own_computed(c, lc, id, r->name)) return NULL;
+  if (!r || r->recv == LR_RECV_CONST || lc->prog_memo[5] <= 0) return r;
+  return (lc->prog_memo[5] & 1) || sysopt_own_singleton(c, lc, id, r->name) ? NULL : r;
 }
 int desugar_system_options_left(Compiler *c, LowerCtx *lc, int id) {
   return sysopt_row(c, lc, id) != NULL;

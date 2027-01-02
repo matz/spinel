@@ -1,0 +1,8 @@
+[:own, "echo", "x"]
+[:own, "a", "b"]
+[:base, ["echo", "y"]]
+[:base, ["echo", "z"]]
+[:base, ["echo", "x"]]
+true
+false
+true

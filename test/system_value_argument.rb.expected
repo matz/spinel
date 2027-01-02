@@ -1,0 +1,30 @@
+to_str
+true
+before during
+after
+to_str
+x during
+true
+[:own, ["echo", {chdir: "/"}]]
+[:own, ["echo", "x"]]
+true
+no implicit conversion of nil into String
+string contains null byte
+nil
+127
+false
+[Errno::ENOENT, "No such file or directory - "]
+127
+false
+nil
+127
+false
+[Errno::ENOENT, "No such file or directory - "]
+127
+false
+nil
+127
+false
+[Errno::ENOENT, "No such file or directory - no_such_command_here"]
+127
+false

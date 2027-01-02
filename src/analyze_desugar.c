@@ -31222,20 +31222,31 @@ int an_kernel_tap_alone(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, "tap")) return 0;
   return !an_user_defines_or_reads(c, "tap");
 }
+/* step, upto and downto: a boxed number's own loop has no `&` form (times has one) */
+static int fwd_number_walk(const char *name) {
+  return is_integer_iteration(name) && !sp_streq(name, "times");
+}
 /* A callable forwarded to tap or then on a boxed receiver, where a class or module of the program's has a method
    of the name: its instances take the callable as it is, and any other value runs it with the receiver, as Kernel's
    method does, where no arm of the dispatch takes it in its `&` form. The call becomes
      (t = v).is_a?(K1) || ... || t.is_a?(Module) && t <= C1 || ... ? t.then(&pr) : t.then(&pr)
    over the classes and modules K1, ... that define or undefine the name and the C1, ... that have one of their own
    (`def self.then`), the second arm marked as Kernel's. Not where Object or Kernel has one, which every value answers,
-   nor where the program has a BasicObject, which no Kernel method answers. 1 when made. */
+   nor where the program has a BasicObject, which no Kernel method answers. step, upto and downto of a number are split
+   the same way, a class with a method_missing among the K1, ... 1 when made. */
 int an_split_own_kernel_call(Compiler *c, int id, int recv, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!is_tap_alias(name) || nt_int(nt, id, "fwd_bi_arm", 0) || nt_int(nt, id, "fwd_bi_kept", 0) || cplan_builtin_call(c, id) ||
-      nt_ref(nt, id, "arguments") >= 0 || !program_defines_method_named(c, name) || cplan_object_method_named(c, name) ||
-      program_has_basic_object(c)) return 0;
+  int walk = fwd_number_walk(name);
+  if (!(walk || is_tap_alias(name)) || nt_int(nt, id, "fwd_bi_arm", 0) || nt_int(nt, id, "fwd_bi_kept", 0) || cplan_builtin_call(c, id) ||
+      (!walk && nt_ref(nt, id, "arguments") >= 0) || !program_defines_method_named(c, name) || cplan_object_method_named(c, name) ||
+      (!walk && program_has_basic_object(c))) return 0;
   int own[32], of[32], n = fwd_name_owners(c, name, 0, own, 32), m = fwd_name_owners(c, name, 1, of, 32);
-  if (n < 1 || m < 0) return 0;
+  if (n < !walk || m < 0 || n + m < 1) return 0;
+  if (walk) {
+    int mm = fwd_name_owners(c, "method_missing", 0, own + n, 32 - n);
+    if (mm < 0) return 0;
+    n += mm;
+  }
   int base = nt->count, cond = -1, call;
   for (int q = 0; q < n; q++) if ((own[q] = sus_class_const(c, own[q])) < 0) return 0;
   for (int q = 0; q < m; q++) if ((of[q] = sus_class_const(c, of[q])) < 0) return 0;
@@ -31254,7 +31265,7 @@ int an_split_own_kernel_call(Compiler *c, int id, int recv, const char *name) {
   for (int q = 0; q < m; q++) {
     int mod = ast_const_read(nt, "Module"), both = nt_new_node(nt, "AndNode");
     nt_node_set_int(nt, mod, "root_anchored", 1);
-    int isa = fwd_new_call(nt, ast_lvar_read(nt, temp), "is_a?", mod), below = fwd_new_call(nt, ast_lvar_read(nt, temp), "<=", of[q]);
+    int isa = fwd_new_call(nt, n || q ? ast_lvar_read(nt, temp) : saved, "is_a?", mod), below = fwd_new_call(nt, ast_lvar_read(nt, temp), "<=", of[q]);
     nt_mark_builtin_call(nt, isa);
     nt_mark_builtin_call(nt, below);
     nt_node_set_ref(nt, both, "left", isa);
@@ -32356,7 +32367,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (rt == TY_POLY && !fi.anon && fwd_poly_split_on_builtin(c, id, recv, name)) {
       changed = 1; continue;
     }
-    if (rt == TY_POLY && an_split_own_kernel_call(c, id, recv, name)) {
+    if (rt == TY_POLY && !(fi.anon && fwd_number_walk(name)) && an_split_own_kernel_call(c, id, recv, name)) {
       changed = 1; continue;
     }
 

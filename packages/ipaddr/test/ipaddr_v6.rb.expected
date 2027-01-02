@@ -1,0 +1,71 @@
+["2001:db8::1", "2001:db8::1", 42540766411282592856903984951653826561, 128, "#<IPAddr: IPv6:2001:0db8:0000:0000:0000:0000:0000:0001/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[false, false, false, [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+["2001:db8::1/32", "2001:db8::", 42540766411282592856903984951653826560, 32, "#<IPAddr: IPv6:2001:0db8:0000:0000:0000:0000:0000:0000/ffff:ffff:0000:0000:0000:0000:0000:0000>"]
+[false, false, false, [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]
+["2001:db8::1/0", "::", 0, 0, "#<IPAddr: IPv6:0000:0000:0000:0000:0000:0000:0000:0000/0000:0000:0000:0000:0000:0000:0000:0000>"]
+[false, false, false, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]
+["2001:db8::1/128", "2001:db8::1", 42540766411282592856903984951653826561, 128, "#<IPAddr: IPv6:2001:0db8:0000:0000:0000:0000:0000:0001/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[false, false, false, [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+["::1", "::1", 1, 128, "#<IPAddr: IPv6:0000:0000:0000:0000:0000:0000:0000:0001/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[false, true, false, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+["::/96", "::", 0, 96, "#<IPAddr: IPv6:0000:0000:0000:0000:0000:0000:0000:0000/ffff:ffff:ffff:ffff:ffff:ffff:0000:0000>"]
+[false, false, false, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]
+["fe80::1%eth0", "fe80::1%eth0", 338288524927261089654018896841347694593, 128, "#<IPAddr: IPv6:fe80:0000:0000:0000:0000:0000:0000:0001%eth0/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[false, false, true, [254, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+["[::1]", "::1", 1, 128, "#<IPAddr: IPv6:0000:0000:0000:0000:0000:0000:0000:0001/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[false, true, false, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+["fc00::1", "fc00::1", 334965454937798799971759379190646833153, 128, "#<IPAddr: IPv6:fc00:0000:0000:0000:0000:0000:0000:0001/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[true, false, false, [252, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+["::ffff:10.0.0.1", "::ffff:10.0.0.1", 281470849515521, 128, "#<IPAddr: IPv6:0000:0000:0000:0000:0000:ffff:0a00:0001/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[true, false, false, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 10, 0, 0, 1]]
+["::1.2.3.4", "::1.2.3.4", 16909060, 128, "#<IPAddr: IPv6:0000:0000:0000:0000:0000:0000:0102:0304/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[false, false, false, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]]
+["ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 340282366920938463463374607431768211455, 128, "#<IPAddr: IPv6:ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff>"]
+[false, false, false, [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]]
+["1::2::3", "IPAddr::InvalidAddressError: invalid address: ", "IPAddr::InvalidAddressError: invalid address: ", "IPAddr::InvalidAddressError: invalid address: ", "IPAddr::InvalidAddressError: invalid address: "]
+["IPAddr::InvalidAddressError: invalid address: ", "IPAddr::InvalidAddressError: invalid address: ", "IPAddr::InvalidAddressError: invalid address: ", "IPAddr::InvalidAddressError: invalid address: "]
+["2001:db8::1/129", "IPAddr::InvalidPrefixError: invalid length", "IPAddr::InvalidPrefixError: invalid length", "IPAddr::InvalidPrefixError: invalid length", "IPAddr::InvalidPrefixError: invalid length"]
+["IPAddr::InvalidPrefixError: invalid length", "IPAddr::InvalidPrefixError: invalid length", "IPAddr::InvalidPrefixError: invalid length", "IPAddr::InvalidPrefixError: invalid length"]
+"2001:db8::f"
+"::1"
+"ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+"db8::1:0"
+"0:2001:db8::"
+"2001:db8::2"
+"2001:db8::"
+"2001:db8::2"
+"0:0:0:1::"
+"8000::"
+"0:0:0:1::"
+"::1"
+"5.0.0.1"
+"0.0.0.0"
+"::1"
+"0.0.1.0"
+"0.0.0.0"
+"10.0.0.1"
+true
+false
+true
+true
+"2001:db8::ffff:ffff:ffff:ffff"
+"2001::"
+"ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+"ffff:ffff:ffff:0000:0000:0000:0000:0000"
+"0000:0000:0000:ffff:ffff:ffff:ffff:ffff"
+"2001:db8::1/128"
+"2001:0db8:0000:0000:0000:0000:0000:0001"
+"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa"
+"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa"
+-1
+true
+true
+1
+["::1", "2001:db8::1", "2001:db8::2"]
+"2001:db8::1"
+"2001:0db8:0000:0000:0000:0000:0000:0001"
+"2001:db8::1"
+"1.2.3.4"
+"::ffff:1.2.3.4"
+"10.0.0.0"
+"10.1.0.0"

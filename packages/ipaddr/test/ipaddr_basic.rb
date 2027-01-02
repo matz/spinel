@@ -2,8 +2,8 @@
 # IPAddr, CRuby's ipaddr.rb: parsing IPv4 and IPv6 with and without a family,
 # masks and ranges, and the errors a malformed address or a family mismatch
 # raises. json_schemer validates `format: ipv4` / `ipv6` with
-# IPAddr.new(data, family) and IPAddr::Error. An IPv6 address past 2**64
-# (2001:db8::1) needs --int-overflow=promote, so the IPv6 ones here fit.
+# IPAddr.new(data, family) and IPAddr::Error. The IPv6 addresses past 2**64
+# are ipaddr_v6.rb's.
 require "ipaddr"
 
 p IPAddr.new("192.168.1.10", Socket::AF_INET).to_s

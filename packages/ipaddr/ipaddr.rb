@@ -144,7 +144,10 @@ class IPAddr
 
   # Returns a new ipaddr built by bitwise left shift.
   def <<(num)
-    return self.clone.set(addr_mask(@addr << num))
+    return self >> -num if num < 0
+    # (not `@addr << num`, which overflows for an address that fits an Integer: the bit past the mask is dropped with
+    # the rest of what addr_mask cuts)
+    return self.clone.set(addr_mask((@addr | (IN6MASK + 1)) << num))
   end
 
   # Returns a new ipaddr built by bitwise negation.
@@ -627,11 +630,13 @@ class IPAddr
         raise InvalidPrefixError, "invalid length"
       end
       masklen = 128 - prefixlen
-      @mask_addr = ((IN6MASK >> masklen) << masklen)
+      # (not CRuby's `>> masklen << masklen`, here and below: what is left after the first shift may fit an Integer,
+      # which the second overflows under the default --int-overflow=raise)
+      @mask_addr = IN6MASK ^ (IN6MASK >> prefixlen)
     else
       raise AddressFamilyError, "unsupported address family"
     end
-    @addr = ((@addr >> masklen) << masklen)
+    @addr &= @mask_addr
     return self
   end
 
@@ -763,7 +768,8 @@ class IPAddr
     if rest < 0
       return nil
     end
-    (l + Array.new(rest, '0') + r).inject(0) { |i, s|
+    # (not inject(0): under the default --int-overflow=raise the shift past 64 bits would raise)
+    (l + Array.new(rest, '0') + r).inject(IN6MASK & 0) { |i, s|
       i << 16 | s.hex
     } | addr
   end

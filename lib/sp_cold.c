@@ -8516,6 +8516,25 @@ static void sp_sig_open_push(int no) {
   SP_ATOMIC_STORE(&sp_sig_nopen, sp_sig_nopen + 1, __ATOMIC_RELAXED);
   sp_sig_open_give();
 }
+/* Is a trap proc open on the running fiber? A proc parked on another fiber
+   (a Fiber.yield inside it) leaves this one out of trap context, as CRuby's
+   trap context is its fiber's (sp_sched's Mutex#lock check). */
+int sp_sig_open_on_fiber(void) {
+  if (!SP_ATOMIC_LOAD(&sp_sig_nopen, __ATOMIC_RELAXED)) return 0;
+  unsigned long long me = sp_sig_fiber_key(sp_fiber_current);
+  int found = 0;
+  sp_sig_open_take();
+  for (int i = 0; i < sp_sig_nopen && !found; i++) found = sp_sig_open[i].fiber == me;
+  sp_sig_open_give();
+  return found;
+}
+/* Is the running fiber in trap context: a trap proc open on it, or made in
+   trap context itself (sp_Fiber.trap_ctx, set by sp_Fiber_new)? A fiber made
+   inside a trap proc stays in it for good, and passes it to the fibers it
+   makes; one made elsewhere and resumed inside the proc is not in it. */
+int sp_sig_trap_ctx(void) {
+  return (sp_fiber_current && sp_fiber_current->trap_ctx) || sp_sig_open_on_fiber();
+}
 /* The proc of signal no left, by a return or by a jump (sp_trap_call): the
    signal is unblocked, and the claim given up if the proc holds it. A
    delivery that waited for it while another held the claim runs at the

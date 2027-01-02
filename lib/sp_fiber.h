@@ -80,7 +80,8 @@ typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size
   sp_RbVal thrown;                 /* the value of a throw that leaves this walk's fiber, its tag, and whether it has left */
   const char *thrown_tag;
   int threw;                       /* the kind of the tag + 1; 0: none */
-unsigned char asking_name;/* inside a class method name a NoMethodError text asks (sp_nomethod_user_class_name) */}sp_Fiber;
+unsigned char asking_name;/* inside a class method name a NoMethodError text asks (sp_nomethod_user_class_name) */
+unsigned char trap_ctx;/* made in trap context (inside a trap proc, or by a fiber made so): it stays in it for good, as in CRuby (sp_sig_trap_ctx) */}sp_Fiber;
 /* A thread's fiber is done with its stack once its body has returned and the
    worker has switched off it: the stack goes back to the cache (sp_fiber.c). */
 void sp_fiber_release_stack(sp_Fiber *f);

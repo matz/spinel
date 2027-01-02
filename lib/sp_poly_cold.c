@@ -31645,9 +31645,13 @@ sp_RbVal sp_range_walk_box(sp_RbVal f, sp_RbVal l, sp_int x) {
   return sp_range_new_box(f, l, x);
 }
 
+/* (an Integer outside CRuby's Fixnum range is no immediate there: its class) */
 const char *sp_cmperr_desc(sp_RbVal v) {
   switch (v.tag) {
-    case SP_TAG_INT: case SP_TAG_FLT: case SP_TAG_BOOL: case SP_TAG_NIL: case SP_TAG_SYM:
+    case SP_TAG_INT:
+      if (v.v.i < INTPTR_MIN / 2 || v.v.i > INTPTR_MAX / 2) return "Integer";
+      return sp_poly_inspect(v);
+    case SP_TAG_FLT: case SP_TAG_BOOL: case SP_TAG_NIL: case SP_TAG_SYM:
       return sp_poly_inspect(v);
     default: return sp_poly_class_name(v);
   }

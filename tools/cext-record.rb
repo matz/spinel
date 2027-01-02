@@ -106,6 +106,7 @@ module CextRecord
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_obj_dup rb_obj_clone
                rb_hash
+               rb_cmpint
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_str_to_str rb_String
                rb_str_format
@@ -170,6 +171,7 @@ module CextRecord
     rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_each
     rb_cloexec_dup rb_cloexec_fcntl_dupfd rb_cloexec_open rb_fd_fix_cloexec
+    rb_cmperr rb_cmpint
     rb_data_object_wrap rb_data_object_zalloc
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
@@ -539,6 +541,10 @@ module CextRecord
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true
+      when "rb_cmpint"
+        names.concat(%w[> <])
+        arities << 1
+        pairs.concat(%w[> <].product([1]))
       when "rb_iv_get", "rb_iv_set"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_iv_get" ? 2 : 3)
         name = c_string(args[1], t)

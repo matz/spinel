@@ -35921,6 +35921,8 @@ static int ds_dir_aref_no_path(Compiler *c, int id) {
   if (argc != 1 || nt_ref(nt, id, "block") >= 0) return 0;
   NodeKind k = nt_kind(nt, argv[0]);
   if (k != NK_RangeNode && k != NK_IntegerNode) return 0;
+  /* (a program's own conversion, one it gives Object, may make a path of it) */
+  if (an_user_defines_method(c, "to_path") || an_user_defines_method(c, "to_str")) return 0;
   int base = nt->count, arg = argv[0];
   int top = nt_new_node(nt, "ConstantPathNode");
   nt_node_set_str(nt, top, "name", "TypeError");

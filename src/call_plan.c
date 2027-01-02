@@ -46703,7 +46703,9 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       }
       if (rt_probe_answer(c, id, &yes)) {
         if (yes && recv >= 0 && rt_probe_unfounded(c, id, rt, qm)) yes = 0;
-        if (yes && rt == TY_CLASS && recv >= 0) return rto;
+        /* (a class value's answer is its class's, which the run knows; a path off one, `k::Inner`, is such a value,
+           and its probe may find no method where its class has one) */
+        if (rt == TY_CLASS && recv >= 0 && (yes || rk == NK_ConstantPathNode)) return rto;
         resolved = 1;
       }
     }

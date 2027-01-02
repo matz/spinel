@@ -1686,6 +1686,7 @@ LowerFn desugar_body_mixin_each_at, desugar_body_mixin_each_left;
 LowerFn desugar_body_class_exec_args_at, desugar_body_class_exec_args_left;
 LowerFn desugar_builtin_reopen_self_calls_at, desugar_builtin_ivars_at;      /* analyze_desugar.c */
 LowerFn desugar_body_self_ivar_access_at, desugar_body_singleton_class_meta_at, desugar_body_inherited_alias_at, desugar_const_ivar_call_at;
+int iua_prog_has_const_write(const NodeTable *nt, const char *cname);   /* analyze_desugar.c */
 LowerFn desugar_const_set_write_at, desugar_const_set_write_left;            /* analyze.c */
 LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;  /* analyze_desugar.c */
 LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar.c */
@@ -2084,6 +2085,9 @@ int desugar_respond_to_missing(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);
 int desugar_call_op_write(Compiler *c, int settled);
 int desugar_program_name_op_write(Compiler *c);
+/* Make the node a rewrite puts in call id's place, top, the arm of a send by a run-time name that id is: the send finds
+   its arms by dyn_name, and one without it has no arm of the name (a NoMethodError, or an arm made again each round). */
+void dyn_arm_carry(NodeTable *nt, int id, int top);
 int desugar_gets_sets_lastline(Compiler *c);
 int desugar_lastline_frame_local(Compiler *c);
 int desugar_argv_global(Compiler *c);
@@ -2094,6 +2098,8 @@ int desugar_match_last_line(Compiler *c);
 int desugar_print_last_line(Compiler *c);
 int desugar_enum_no_each_call(Compiler *c);
 int an_range_size_args(NodeTable *nt, int recv);
+/* Has call id, one of Integer() and its kin, no block, or only the method's own `&b`, which it does not call? */
+int conv_block_unused(Compiler *c, int id);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);

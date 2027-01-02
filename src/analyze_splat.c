@@ -1194,13 +1194,22 @@ static int conv_soft_pair(NodeTable *nt, int strict, int complex, const int *arg
   nt_node_set_ref(nt, any, "right", sd_bcall(nt, "!", known, NULL, 0));
   return sd_if(nt, any, nt_new_node(nt, "NilNode"), bg);
 }
+static int splat_own_block_param(NodeTable *nt, int id);
+/* See analyze_internal.h. */
+int conv_block_unused(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  return blk < 0 || (splat_own_block_param((NodeTable *)c->nt, id) && !splat_blk_other_local(c, id, blk));
+}
 int desugar_conv_keywords(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "Integer", "Float", "Rational", "Complex", NULL };
   int *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls), changed = 0;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    /* (a public_send raises for the private method, but not Kernel's own) */
+    if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_recv", 0) && !cplan_builtin_call(c, id)) continue;
+    if (!conv_block_unused(c, id)) continue;
     char name[16];
     snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
     /* (a program's own conversion binds its own keywords) */
@@ -1208,6 +1217,7 @@ int desugar_conv_keywords(Compiler *c) {
     int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, args[4], kw[4];
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     if (n < 2 || n > 3 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode || nt_argv_has_splat(nt, av, n)) continue;
+    nt_node_set_ref(nt, id, "block", -1);   /* (the method's own `&b`: a conversion calls no block) */
     for (int i = 0; i < n; i++) args[i] = av[i];
     const int *el = nt_arr(nt, args[n - 1], "elements", &en);
     int k0 = en == 1 && nt_kind(nt, el[0]) == NK_AssocNode ? nt_ref(nt, el[0], "key") : -1, v = -1;
@@ -3801,6 +3811,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       nt_node_set_int(nt, ix, "value", i);
       int ia = ast_args(nt, &ix, 1);
       int cl = ast_call(nt, rd, "[]", ia);
+      sd_builtin(nt, cl);   /* (the Array's own element, whatever `[]` the program gives Array) */
       comp_grow_node_arrays(c);
       c->nscope[rd] = c->nscope[id];
       c->nscope[ix] = c->nscope[id];

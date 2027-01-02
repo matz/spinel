@@ -1,0 +1,39 @@
+97
+98
+nil
+1
+["C*", 2]
+[:pass, 97]
+[:pass, 98]
+nil
+["C*", [:pass, 1]]
+[97, 98]
+"C*"
+1
+["a1", 1]
+"x"
+nil
+nil
+97
+98
+99
+nil
+[:lambda, 97]
+[:lambda, 98]
+nil
+[97, 98]
+99
+nil
+98
+nil
+["a"]
+98
+98
+99
+nil
+98
+:none
+recv fmt 122
+nil
+recv fmt ["C", 1]
+undefined method 'unpack' for an instance of Integer

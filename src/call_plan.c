@@ -4973,6 +4973,12 @@ static int cplan_builtin_sub_object_path(Compiler *c, int cls, const char *uname
          object_public_method_name(uname) && !object_self_call_unanswered(uname) && !comp_chain_core_answers(c, cls, uname) &&
          !is_send_family(uname);
 }
+/* Is uname a method of Struct's own (or Data's, is_data) that a call on self answers from the members, with whatever
+   arguments, and that no arm of the plan's does (cplan_struct_conv_super and its neighbours have the rest)? */
+static int struct_self_call_method(const char *uname, int is_data) {
+  return sp_streq(uname, "hash") || sp_streq(uname, "deconstruct_keys") ||
+         (!is_data && (sp_streq(uname, "dig") || sp_streq(uname, "values_at")));
+}
 /* Does super id pass on the block the method itself was given: `&b` of its own parameter, `&`, or a super with no
    block in a method that names one? (A method with no block parameter is not handed a proc passed to it.) */
 static int cplan_super_own_block(Compiler *c, int id, const Scope *s) {
@@ -5120,6 +5126,10 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
       (!(is_then_alias(uname) || sp_streq(uname, "tap")) || comp_ary_root(c, st->class_id) < 0 ||
        (cplan_super_argc(c, id, s) == 0 && cplan_super_own_block(c, id, s))) &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_OBJECT;
+  if (!self && st->class_id >= 0 && c->classes[st->class_id].is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT &&
+      !refl_member_of_struct_superclass(c, st->class_id, uname) &&
+      struct_self_call_method(uname, c->classes[st->class_id].is_data) && cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* a reopened Array's, Hash's or String's dup or clone: its super is Kernel's, which copies the value as the
      builtin's own does, past the reopening's method that replaced it (the builtin's call on self, builtin_only) */

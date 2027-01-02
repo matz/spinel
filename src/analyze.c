@@ -34123,7 +34123,10 @@ static int struct_enum_super(Compiler *c, const Scope *st, const char *mname) {
   static const char *const left[] = { "to_a", "to_h", "each_with_index", "lazy", NULL };
   if (!st || st->class_id < 0 || core_method_vis("Enumerable", mname, 0, NULL) != 1) return 0;
   for (int i = 0; left[i]; i++) if (sp_streq(left[i], mname)) return 0;
-  int rec = 0, n = 0;
+  int rec = 0, n = 0, up = c->classes[st->class_id].parent;
+  /* (a member's reader) */
+  if (refl_member_of_struct_superclass(c, st->class_id, mname) ||
+      (up >= 0 && up != st->class_id && call_attr_target(c, -1, up, mname, CT_ATTR, NULL))) return 0;
   for (int k = st->class_id; k >= 0 && k < c->nclasses && n < c->nclasses && !rec; k = c->classes[k].parent, n++) {
     rec = c->classes[k].is_struct && !c->classes[k].is_data;
     if (k == c->classes[k].parent) break;

@@ -14542,7 +14542,8 @@ static int pattern_mixin_late(Compiler *c, int k, int d) {
     if (o != k && (!comp_class_is_module(c, &c->classes[o]) || !comp_includes_module(c, k, o))) continue;
     int n = 0;
     const LrMixin *m = elab_class_mixins(c, o, &n);
-    for (int i = 0; i < n; i++) if (elab_mixin_module(c, &m[i]) == d && elab_mixin_may_not_run(&m[i])) return 1;
+    for (int i = 0; i < n; i++) if (elab_mixin_module(c, &m[i]) == d && elab_mixin_may_not_run(&m[i]) &&
+                                    elab_class_mixin_repeats(c, o, i) != ELAB_YES) return 1;
   }
   return 0;
 }
@@ -14554,10 +14555,11 @@ static int pattern_behind(Compiler *c, int k, const char *name) {
     if (c->classes[k].is_struct || c->classes[k].is_data || c->classes[k].ary_root > 0) return 1;
   return 0;
 }
-/* The module of class k's whose `name` stands behind k's own, or with *ahead, ahead of it (a prepend's); -1 for none. *late:
+/* The module of class k's whose `name` stands behind k's own (held: k has one from before its objects, which no include
+   comes ahead of), or with *ahead, ahead of it (a prepend's); -1 for none. *late:
    may a word of such a module's run late? -2 where several modules have the name and one of them has such a word, or where
    the module's own history tells nothing, or where the module may come late, ahead of another method of the name. */
-static int pattern_module(Compiler *c, int k, const char *name, int *ahead, int *late) {
+static int pattern_module(Compiler *c, int k, const char *name, int held, int *ahead, int *late) {
   const ClassInfo *ci = &c->classes[k];
   int init, made, n = 0, m = -1;
   *ahead = *late = 0;
@@ -14565,7 +14567,7 @@ static int pattern_module(Compiler *c, int k, const char *name, int *ahead, int 
     if (d == k || !comp_class_is_module(c, &c->classes[d]) || !elab_own_entry(c, d, name, 0, &made)) continue;
     int pre = 0;
     for (int i = 0; i < ci->nprepended_mods && !pre; i++) pre = ci->prepended_mods[i] == d;
-    if (!pre && !comp_includes_module(c, k, d)) continue;
+    if (!pre && (held || !comp_includes_module(c, k, d))) continue;
     int own = pattern_own_cell(c, d, name, &init);
     if (own) *late = own;
     if (pattern_mixin_late(c, k, d) && (pre || pattern_behind(c, k, name))) *late = -1;
@@ -14575,8 +14577,8 @@ static int pattern_module(Compiler *c, int k, const char *name, int *ahead, int 
   }
   return *late < 0 || (*late && n > 1) ? -2 : n == 1 ? m : -1;
 }
-/* See call_plan.h. */
-int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *vis, int *next) {
+/* cplan_pattern_cell, in the plan's own bracket */
+static int pattern_cell(Compiler *c, int cls, const char *name, int *init, int *vis, int *next) {
   int n = 0;
   *next = -1;
   for (int k = cls; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++) {
@@ -14586,15 +14588,15 @@ int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *v
       *vis = *init ? *init - 1 : SP_VIS_PUBLIC;
       return own ? k : -1;
     }
-    int m = pattern_module(c, k, name, &ahead, &late);
+    int m = pattern_module(c, k, name, *init > 0, &ahead, &late);
     if (m == -2) return -2;
-    if (m >= 0 && ahead) return cplan_pattern_cell(c, m, name, init, vis, next);
+    if (m >= 0 && ahead) return pattern_cell(c, m, name, init, vis, next);
     if (own) {
       *next = m >= 0 ? m : c->classes[k].parent;
       return k;
     }
     /* (a def or a word of the class's own, settled ahead of its objects, has the say over the module's) */
-    if (m >= 0 && late && pattern_words_repeat(c, k, name)) return cplan_pattern_cell(c, m, name, init, vis, next);
+    if (m >= 0 && late && pattern_words_repeat(c, k, name)) return pattern_cell(c, m, name, init, vis, next);
     /* (its own method, a mixin's copy or a word of its body: what the tables hold) */
     if (pattern_words_repeat(c, k, name) && call_target(c, -1, k, name, CT_OWN | CT_SHARED, NULL) < 0) continue;
     *vis = cplan_method_vis(c, -1, k, name, 0, NULL);
@@ -14604,7 +14606,14 @@ int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *v
   return -1;
 }
 /* See call_plan.h. */
-int cplan_pattern_hides(Compiler *c, int cls, const char *name) {
+int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *vis, int *next) {
+  mtab_enter(c);
+  int cell = pattern_cell(c, cls, name, init, vis, next);
+  mtab_leave(c);
+  return cell;
+}
+/* cplan_pattern_hides, in the plan's own bracket */
+static int pattern_hides(Compiler *c, int cls, const char *name) {
   if (cls < 0 || cls >= c->nclasses || c->classes[cls].is_native_class || comp_class_is_module(c, &c->classes[cls]) ||
       cplan_conv_asked(c, cls, "respond_to?", NULL) >= 0 || cplan_conv_asked(c, cls, RESPOND_TO_MISSING_NAME, NULL) >= 0) return CPH_NO;
   int init, vis, next, run = 0;
@@ -14626,6 +14635,13 @@ int cplan_pattern_hides(Compiler *c, int cls, const char *name) {
     for (int j = 0; (v = elab_own_entry(c, k, name, j, &made)) != NULL; j++) if (!made) return CPH_NO;
   }
   return CPH_YES;
+}
+/* See call_plan.h. The reads of the tables are the plan's own: they stand for no one call of the program. */
+int cplan_pattern_hides(Compiler *c, int cls, const char *name) {
+  mtab_enter(c);
+  int h = pattern_hides(c, cls, name);
+  mtab_leave(c);
+  return h;
 }
 /* See call_plan.h. */
 int cplan_pattern_may_hide(Compiler *c, int cls, const char *name) {

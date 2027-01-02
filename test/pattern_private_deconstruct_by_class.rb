@@ -268,3 +268,24 @@ d = DX3.new
 p((d in [1]))
 module NX3; private :deconstruct; end
 p((d in [1]))
+
+puts "-- 14"
+module MY1
+  def deconstruct = [1]
+  private :deconstruct
+end
+class CY1; prepend MY1; end
+x = CY1.new
+p((x in [1]))
+class CY1; prepend MY1; end
+
+puts "-- 15"
+module MY2; def deconstruct = [1]; end
+class PY2; def deconstruct = [1]; end
+class CY2 < PY2
+  def deconstruct = [1]
+  private :deconstruct
+end
+x = CY2.new
+p((x in [1]))
+class CY2; include MY2; end

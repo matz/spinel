@@ -19,3 +19,15 @@ rescue ThreadError => e
 end
 Process.kill(:USR2, $$)
 work(100_000)
+# A fiber made inside a trap's block is in trap context, for good, and so
+# are the fibers it makes; one made outside and resumed inside is not.
+def try = begin; Mutex.new.synchronize { :ok }; rescue ThreadError => e; e.message; end
+outside = Fiber.new { try }
+trap("USR1") do
+  $late = Fiber.new { Fiber.yield try; try }
+  $r = [$late.resume, outside.resume, Fiber.new { Fiber.new { try }.resume }.resume]
+end
+Process.kill(:USR1, $$)
+work(100_000)
+p $r
+p $late.resume

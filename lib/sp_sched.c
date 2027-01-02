@@ -3941,6 +3941,7 @@ static sp_thread *thread_spawn(sp_Fiber *f, sp_RbVal arg, int internal) {
   SP_GC_ROOT_RBVAL(arg);
   f->owner = 0;   /* the thread's own fiber: the scheduler runs it on any worker */
   f->thread_main = 1;
+  f->trap_ctx = 0;   /* (a thread made inside a trap proc starts outside trap context, as in CRuby) */
   sp_thread *volatile t = (sp_thread *)sp_gc_alloc(sizeof(sp_thread), NULL, sp_thread_scan);
   memset(t, 0, sizeof *t);
   t->home_wid = -1;              /* not yet started: any worker may pick it up */
@@ -6499,8 +6500,10 @@ void sp_sched_trap_leave(void) { if (g_current) g_current->in_trap--; else g_tra
    (one parked on another fiber by a Fiber.yield inside it is not this
    fiber's context, as in CRuby) */
 int sp_sig_open_on_fiber(void);   /* lib/sp_cold.c */
+int sp_sig_trap_ctx(void);
 static int sp_sched_in_trap(sp_thread *t) {
-  return (t ? t->in_trap : g_trap_depth_main) && sp_sig_open_on_fiber();
+  /* (a fiber made inside a trap proc is in trap context for good, the thread's count aside) */
+  return ((t ? t->in_trap : g_trap_depth_main) && sp_sig_open_on_fiber()) || sp_sig_trap_ctx();
 }
 /* The re-acquire of Mutex#sleep and ConditionVariable#wait, which released
    the mutex first. In a trap proc the lock raises, as CRuby's does after the

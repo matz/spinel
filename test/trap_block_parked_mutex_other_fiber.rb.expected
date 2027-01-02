@@ -1,3 +1,5 @@
 locked outside the parked block
 :done
 in the block: can't be called from trap context
+["can't be called from trap context", :ok, "can't be called from trap context"]
+"can't be called from trap context"

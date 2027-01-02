@@ -8495,6 +8495,13 @@ int sp_sig_open_on_fiber(void) {
   sp_sig_open_give();
   return found;
 }
+/* Is the running fiber in trap context: a trap proc open on it, or made in
+   trap context itself (sp_Fiber.trap_ctx, set by sp_Fiber_new)? A fiber made
+   inside a trap proc stays in it for good, and passes it to the fibers it
+   makes; one made elsewhere and resumed inside the proc is not in it. */
+int sp_sig_trap_ctx(void) {
+  return (sp_fiber_current && sp_fiber_current->trap_ctx) || sp_sig_open_on_fiber();
+}
 /* The proc of signal no left, by a return or by a jump (sp_trap_call): the
    signal is unblocked, and the claim given up if the proc holds it. A
    delivery that waited for it while another held the claim runs at the

@@ -2555,6 +2555,14 @@ static int ml_self_may_be(const NodeTable *nt, const int *par, int call, const c
   const char *owner = in >= 0 && nt_kind(nt, in) == NK_ModuleNode ? class_def_name(nt, in) : NULL;
   return !owner || sp_streq(owner, mn);
 }
+/* A send whose name is computed can take either role below. Consider
+   arbitrary expressions as aliases of this module only inside its own
+   body and helpers, including a reopening. */
+static int ml_in_module(const NodeTable *nt, const int *par, int call, const char *mn) {
+  int in = mixin_each_encl(nt, par, call);
+  const char *owner = in >= 0 && nt_kind(nt, in) == NK_ModuleNode ? class_def_name(nt, in) : NULL;
+  return owner && sp_streq(owner, mn);
+}
 /* May module `mod`, which defines a list method, be prepended to what the compiler cannot name? It may where the
    program mixes in a module an expression names, or uses the module's own name other than as a mixin of another
    class or module (and then of that one, the same way) */
@@ -2567,14 +2575,15 @@ static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int d
     if ((nm && !is_mixin_call(nm) && !is_hook_protocol_name(nm)) || !nt_int(nt, c, "node_line", 0)) continue;
     int r = nt_ref(nt, c, "receiver");
     int an = 0; const int *av = nt_call_args(nt, c, &an);
-    /* target.prepend(self) and prepend_features(target) pass the same
-       module to the same target, with their roles reversed. */
+    /* The module is the argument of target.prepend(mod), but the
+       receiver of mod.prepend_features(target). A local or a call
+       such as itself can carry the module in either position. */
+    int local_send = !nm && ml_in_module(nt, par, c, mn);
     int on_self = r < 0 || nt_kind(nt, r) == NK_SelfNode;
-    if (nm && is_hook_protocol_name(nm)) {
-      if (on_self && an > first &&
-          !ml_mixes_elsewhere(nt, par, c, av[first]) && ml_self_may_be(nt, par, c, mn)) return 1;
-      continue;
-    }
+    int hook = nm && is_hook_protocol_name(nm);
+    if ((hook || local_send) && an > first && (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) &&
+        !ml_mixes_elsewhere(nt, par, c, av[first]) && ml_self_may_be(nt, par, c, mn)) return 1;
+    if (hook) continue;
     if (ml_mixes_elsewhere(nt, par, c, r)) continue;
     for (int i = first; i < an; i++) {
       NodeKind k = nt_kind(nt, av[i]);
@@ -2583,7 +2592,7 @@ static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int d
         if (on_self && is_extend_name(nm)) continue;
         if (ml_self_may_be(nt, par, c, mn)) return 1;
       }
-      else if (nm && !nt_is_const_ref_kind(k)) return 1;
+      else if ((nm || local_send) && !nt_is_const_ref_kind(k)) return 1;
     }
   }
   for (int u = 0; u < nt->count; u++) {

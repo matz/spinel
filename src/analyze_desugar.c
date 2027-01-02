@@ -62603,20 +62603,45 @@ static void tci_object_includes(const NodeTable *nt, int n, int other, SpStrSet 
 int desugar_toplevel_cond_include(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "include")) return 0;
-  SpStrSet mods[2] = { { 0 }, { 0 } }, seen = { 0 };
+  SpStrSet mods[2] = { { 0 }, { 0 } }, seen = { 0 }, made = { 0 }, headed = { 0 };
+  int nk;
+  const NodeKind *mks = class_def_module_kinds(&nk);
+  char *top = top_const_writes(c);
+  /* (made by Module.new alone: one a `module M` somewhere names is read by those headers, as ahead of this form) */
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
     int cp = nt_ref(nt, m, "constant_path");
-    const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
-    if (mn) sp_strset_add_ref(&mods[0], mn, 16);
-    /* (nor one that defines a method Object has from Kernel, puts: a bare call of it stays refused, as before) */
-    int b = mn ? nt_ref(nt, m, "body") : -1, nb = 0;
-    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &nb) : NULL;
-    for (int i = 0; i < nb; i++)
-      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0) {
-        const char *dn = nt_str(nt, bs[i], "name");
-        if (dn && (object_private_method_name(dn) || builtin_method_known("Object", dn))) sp_strset_add_ref(&mods[1], mn, 16);
-      }
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && nt_str(nt, cp, "name")) sp_strset_add_ref(&headed, nt_str(nt, cp, "name"), 16);
   }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, m) {
+    const char *mn = top[m] && class_def_is_module(nt, m) ? nt_str(nt, m, "name") : NULL;
+    if (mn && !sp_strset_has(&headed, mn)) sp_strset_add_ref(&made, mn, 16);
+  }
+  sp_strset_free_refs(&headed);
+  for (int i = 0; i < nk; i++) NT_FOREACH_KIND(nt, mks[i], m) {
+    int cp = mks[i] == NK_ModuleNode ? nt_ref(nt, m, "constant_path") : mks[i] == NK_ConstantWriteNode && top[m] && class_def_is_module(nt, m) && nt_str(nt, m, "name") && sp_strset_has(&made, nt_str(nt, m, "name")) ? m : -1;
+    const char *mn = cp >= 0 && (cp == m || nt_kind(nt, cp) == NK_ConstantReadNode) ? nt_str(nt, cp, "name") : NULL;
+    if (mn) sp_strset_add_ref(&mods[0], mn, 16);
+    int by_new = cp == m;
+    /* (nor one that defines a method Object has from Kernel, puts: a bare call of it stays refused, as before) */
+    int b = mn ? class_def_body(nt, m) : -1, nb = 0;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &nb) : NULL;
+    /* (nor a Module.new with instance variables, which Object's methods have no slot for) */
+    if (by_new && tio_body_has_ivar(nt, b)) sp_strset_add_ref(&mods[1], mn, 16);
+    for (int i = 0, d; i < nb; i++)
+      if ((d = by_new ? body_stmt_def(nt, bs[i]) : nt_kind(nt, bs[i]) == NK_DefNode ? bs[i] : -1) >= 0 && nt_ref(nt, d, "receiver") < 0) {
+        const char *dn = nt_str(nt, d, "name");
+        if (dn && (object_private_method_name(dn) || builtin_method_known("Object", dn) || (by_new && object_public_method_name(dn))))
+          sp_strset_add_ref(&mods[1], mn, 16);
+      }
+      /* (nor a Module.new whose body calls, attr_reader or module_function: it stays main's, as ahead of this form) */
+      else if (by_new && d < 0 && !nt_str_is(nt, bs[i], "name", "private")) sp_strset_add_ref(&mods[1], mn, 16);
+  }
+  if (made.n) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *on = module_opened_by_call(nt, id);
+    if (on && sp_strset_has(&made, on)) sp_strset_add_ref(&mods[1], on, 16);
+  }
+  free(top);
+  sp_strset_free_refs(&made);
   /* (not a module another include anywhere names: a repeat include of one Object has is a no-op, which a guarded
      copy in front of the first would not be. Unless it is the one module Object's includes name, `include M if c;
      include M`: M then stands in front of what Object has whichever of them ran first) */

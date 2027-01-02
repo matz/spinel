@@ -12192,7 +12192,7 @@ const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_scl
   return leaf;
 }
 
-static int tio_body_has_ivar(const NodeTable *nt, int node) {
+int tio_body_has_ivar(const NodeTable *nt, int node) {
   if (node < 0) return 0;
   if (nt_is_ivar_kind(nt_kind(nt, node))) return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
@@ -12200,6 +12200,49 @@ static int tio_body_has_ivar(const NodeTable *nt, int node) {
   return 0;
 }
 
+/* The def statement st of a body is, as `def m` or `private def m`, or -1 */
+int body_stmt_def(const NodeTable *nt, int st) {
+  int n = 0;
+  if (nt_kind(nt, st) == NK_DefNode) return st;
+  const int *av = nt_kind(nt, st) == NK_CallNode && nt_str_is(nt, st, "name", "private") ? nt_call_args(nt, st, &n) : NULL;
+  return n == 1 && nt_kind(nt, av[0]) == NK_DefNode ? av[0] : -1;
+}
+/* Does the module body define a method every object has (inspect, method_missing), or hold a call (attr_reader)? */
+static int tio_body_has_object_name(const NodeTable *nt, int body) {
+  int n = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    int d = body_stmt_def(nt, b[i]);
+    const char *nm = nt_str(nt, d >= 0 ? d : b[i], "name");
+    if (d < 0 ? !nm || !sp_streq(nm, "private")
+        : nt_ref(nt, d, "receiver") < 0 && (object_public_method_name(nm) || object_private_method_name(nm))) return 1;
+  }
+  return 0;
+}
+/* The name of the module or class a call gives methods to, or changes them of (M.module_eval { }, M.define_method), by
+   its receiver; NULL for another call */
+const char *module_opened_by_call(const NodeTable *nt, int call) {
+  static const char *const names[] = { "module_eval", "class_eval", "module_exec", "class_exec", "instance_eval", "instance_exec",
+    "define_method", "alias_method", "undef_method", "remove_method", "attr", "attr_reader", "attr_writer", "attr_accessor",
+    "include", "prepend", "send", "__send__", "public_send", "method", "public_method", NULL };
+  int r = nt_ref(nt, call, "receiver");
+  NodeKind k = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+  return (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && nt_str(nt, call, "name") && str_in(nt_str(nt, call, "name"), names) ? nt_str(nt, r, "name") : NULL;
+}
+/* (the constant writes that give Object a constant: not one in the body of a class, a module or a def) */
+static void top_writes_walk(const NodeTable *nt, int n, char *top) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return;
+  if (k == NK_ConstantWriteNode) top[n] = 1;
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) top_writes_walk(nt, ch, top); }
+}
+char *top_const_writes(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  char *top = sp_xcalloc((size_t)(nt->count ? nt->count : 1), 1);
+  for (int r = 0, nr = nt_nroots(nt); r < nr; r++) top_writes_walk(nt, prog_root_stmts(c, r), top);
+  return top;
+}
 /* Is bare top-level `include M1, ...` in an unconditionally loaded file
    eligible to be treated as `Object.include(M1, ...)`: program modules only,
    no un-rewritten ivars, no `append_features` of the program's, and no
@@ -12217,12 +12260,31 @@ int toplevel_include_object_eligible(Compiler *c, int st) {
     NodeKind ak = nt_kind(nt, av[a]);
     if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) return 0;
     const char *mk = key_name(c, av[a]);
-    int found = 0;
-    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int found = 0, made = 0, headed = 0, nk;
+    const NodeKind *mks = class_def_module_kinds(&nk);
+    for (int i = 0; i < nk; i++) NT_FOREACH_KIND(nt, mks[i], m) {
+      if (!class_def_is_module(nt, m)) continue;
       const char *k = class_def_key(c, m);
       if (!k || !mk || !sp_streq(k, mk)) continue;
+      /* (N::M = Module.new, or M = Module.new in the body of N, is not the M a bare name reads here) */
+      if (mks[i] == NK_ModuleNode) headed = 1;
+      else {
+        if (headed) continue;   /* (a `module M` somewhere makes it Object's, whatever else gives M methods) */
+        char *top = top_const_writes(c);
+        int bare = top[m];
+        free(top);
+        if (bare != (ak == NK_ConstantReadNode || nt_ref(nt, av[a], "parent") < 0)) continue;
+      }
       if (tio_body_has_ivar(nt, class_def_body(nt, m))) return 0;
+      /* (one made by Module.new with such a body would serve the calls that run ahead of the include too: it stays
+         main's, and so does one a call gives methods to) */
+      if (!headed && tio_body_has_object_name(nt, class_def_body(nt, m))) return 0;
+      made |= !headed;
       found = 1;
+    }
+    if (made) NT_FOREACH_KIND(nt, NK_CallNode, cn) {
+      const char *on = module_opened_by_call(nt, cn);
+      if (on && sp_streq(on, nt_str(nt, av[a], "name"))) return 0;
     }
     /* (a core module by its name, Comparable, as `class Object; include Comparable; end` takes it) */
     if (!found && !(ak == NK_ConstantReadNode && is_builtin_module_name(mk))) return 0;

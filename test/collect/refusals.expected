@@ -6686,6 +6686,10 @@ spinel: 1 refusal, nothing written
 == test/reject/top_def_undef_reads_self_other_receiver.rb [promote] rc=1
 spinel: test/reject/top_def_undef_reads_self_other_receiver.rb:6: the top-level def 'foo', which reads self, called on another receiver than main: its body runs with main as self
 spinel: 1 refusal, nothing written
+== test/reject/toplevel_cond_include_module_new_ivar.rb [default] rc=1
+spinel: test/reject/toplevel_cond_include_module_new_ivar.rb:10: a call of a name that a mixin of main or Object defines, where that mixin runs under a condition or from a method that may not have run: CRuby finds its method only once the mixin has run
+== test/reject/toplevel_cond_include_module_new_ivar.rb [promote] rc=1
+spinel: test/reject/toplevel_cond_include_module_new_ivar.rb:10: a call of a name that a mixin of main or Object defines, where that mixin runs under a condition or from a method that may not have run: CRuby finds its method only once the mixin has run
 == test/reject/toplevel_include_yield_ivar_target.rb [default] rc=1
 spinel: test/reject/toplevel_include_yield_ivar_target.rb:8: an instance variable of a builtin value as a multiple-assignment target: assign it on its own (`@a = x`)
 == test/reject/toplevel_include_yield_ivar_target.rb [promote] rc=1

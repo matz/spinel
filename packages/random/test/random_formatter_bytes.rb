@@ -1,3 +1,4 @@
+# spinel: int64
 # random/formatter over bytes a class gives: the values are CRuby's
 require "random/formatter"
 

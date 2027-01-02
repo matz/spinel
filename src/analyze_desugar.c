@@ -1819,7 +1819,7 @@ static int cve_writes_ivar(const NodeTable *nt, int body) {
   return 0;
 }
 static int cvce_program_makes_classes(Compiler *c);
-static int cvce_recv_holds_no_made_class(Compiler *c, int r);
+static int cvce_recv_no_shared_class(Compiler *c, int r, int body);
 int desugar_class_value_eval_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -1837,8 +1837,8 @@ int desugar_class_value_eval_blocks(Compiler *c) {
        instance variable among other targets, keeps its path) */
     if (nt_subtree_has_kind(nt, body, NK_DefNode) || nt_subtree_has_kind(nt, body, NK_AliasMethodNode) ||
         nt_subtree_has_kind(nt, body, NK_UndefNode) || nt_subtree_has_kind(nt, body, NK_InstanceVariableTargetNode)) continue;
-    /* (nor does a write on a class a Class.new may make at each evaluation: such classes share their slots) */
-    if (cve_writes_ivar(nt, body) && cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, recv)) continue;
+    /* (nor does a write on a class that may stand for every evaluation of its Class.new: those share their slots) */
+    if (cve_writes_ivar(nt, body) && cvce_program_makes_classes(c) && !cvce_recv_no_shared_class(c, recv, body)) continue;
     nt_node_set_int(nt, id, "cve_done", 1);
     int base = nt->count;
     cbi_lower_op_writes(nt, body);
@@ -71511,12 +71511,22 @@ static int cvce_program_makes_classes(Compiler *c) {
     if (comp_class_anonymous(c, k)) return 1;
   return 0;
 }
+/* Is k the one class of a Class.new or Module.new site that stands for every evaluation of it, where CRuby makes one
+   each time? A site that runs once, or whose evaluations each have a class of their own (cplan_rt_site), is none. */
+static int cvce_class_shared(Compiler *c, int k) {
+  if (!comp_class_anonymous(c, k) || cplan_rt_site(c, k)) return 0;
+  for (int id = an_calls_named_first(c, "new"), site; id >= 0; id = an_calls_named_next(id)) {
+    int kind = cplan_class_new(c, id, &site);
+    if (site == k && kind != CNEW_NONE) return 1;
+  }
+  return 0;
+}
 /* ...but a receiver r the facts bound to named classes' Class objects
    and to builtin objects that are no Module (`[Q, 1][0]`) holds no such
-   class: neither a member that is an anonymous class's Class object, nor
-   a builtin Class object (bc), nor a builtin the core table does not list
+   class: neither a member that is an anonymous class's Class object (with
+   made, one its site shares between evaluations), nor a builtin Class object (bc), nor a builtin the core table does not list
    or that is a Module, which a builder's answer may be. */
-static int cvce_recv_holds_no_made_class(Compiler *c, int r) {
+static int cvce_recv_classes_known(Compiler *c, int r, int made) {
   const ClsSet *rs = cls_fact_node(c, r);
   if (!rs || rs->all || rs->bc) return 0;
   if (rs->bv && (!cls_bk_any(rs) || cls_bk_has(rs, CLS_BK_OTHER) || cls_bk_has(rs, CORE_MODULE) || cls_bk_has(rs, CORE_CLASS)))
@@ -71525,10 +71535,60 @@ static int cvce_recv_holds_no_made_class(Compiler *c, int r) {
   for (int m = cls_set_next(rs, -1); m >= 0; m = cls_set_next(rs, m)) {
     if (m < ncls) continue;
     int k = m - ncls;
-    if (k >= c->nclasses || !c->classes[k].name || comp_class_anonymous(c, k)) return 0;
+    if (k >= c->nclasses || !c->classes[k].name || (made ? cvce_class_shared(c, k) : comp_class_anonymous(c, k))) return 0;
     any = 1;
   }
   return any;
+}
+static int cvce_recv_holds_no_made_class(Compiler *c, int r) { return cvce_recv_classes_known(c, r, 0); }
+/* Does the block's body change the class it runs on by a word (include, attr_reader, define_method ..)? On a class value
+   those are refused where the block is instance_eval's, and raise where it runs as class_eval's on a made class. */
+static int cvce_declares(const NodeTable *nt, int n) {
+  static const char *const words[] = { "include", "prepend", "extend", "attr", "attr_reader", "attr_writer", "attr_accessor",
+    "define_method", "define_singleton_method", "alias_method", "remove_method", "undef_method", "const_set",
+    "private", "public", "protected", "module_function", "private_class_method", "public_class_method",
+    "private_constant", "send", "__send__", "public_send", NULL };
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && str_in(nt_str(nt, n, "name"), words) &&
+      (nt_ref(nt, n, "receiver") < 0 || nt_kind(nt, nt_ref(nt, n, "receiver")) == NK_SelfNode)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (cvce_declares(nt, _ch)) return 1; }
+  return 0;
+}
+/* Does the program's class side use instance variable iv: a class method or a class body writes or reads it, or a class
+   has an accessor of its name? The classes a site makes at run time share the slot it stands in. */
+static int cvce_class_side_ivar(Compiler *c, const char *iv) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_is_sg_reader(&c->classes[k], iv + 1) || comp_is_sg_writer(&c->classes[k], iv + 1)) return 1;
+  for (int id = 0; id < nt->count && id < c->node_cap; id++) {
+    if (!nt_is_ivar_kind(nt_kind(nt, id)) || !nt_str_is(nt, id, "name", iv)) continue;
+    const Scope *sc = comp_scope_of(c, id);
+    if ((sc && sc->is_cmethod) || (c->nscope[id] == 0 && c->node_cbody[id] >= 0)) return 1;
+  }
+  return 0;
+}
+static int cvce_reads_class_slot(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  const char *iv = nt_is_ivar_kind(nt_kind(nt, n)) ? nt_str(nt, n, "name") : NULL;
+  if (iv && cvce_class_side_ivar(c, iv)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (cvce_reads_class_slot(c, _ch)) return 1; }
+  return 0;
+}
+/* Can a block of this body run on r, in a program that makes classes: none r holds is shared between its site's
+   evaluations, nor an instance variable the body touches between them? */
+static int cvce_recv_no_shared_class(Compiler *c, int r, int body) {
+  if (cvce_recv_holds_no_made_class(c, r)) return 1;
+  if (c->has_rt_classes && cvce_reads_class_slot(c, body)) return 0;
+  if (cplan_class_new(c, r, NULL) == CNEW_RUNTIME || cvce_recv_classes_known(c, r, 1)) return 1;
+  for (int k = 0; k < c->nclasses; k++) if (cvce_class_shared(c, k)) return 0;
+  return 1;
+}
+/* May a literal block be run on r by instance_eval in a program that makes classes: r holds none of them, or each
+   evaluation's class is its own (`Module.new.module_eval { }`) and the block says no word that changes it? */
+static int cvce_made_recv_ok(Compiler *c, int r, int body) {
+  if (cvce_recv_holds_no_made_class(c, r)) return 1;
+  return !cvce_declares(c->nt, body) && cvce_recv_no_shared_class(c, r, body);
 }
 /* `k.class_eval { }` (and module_eval, class_exec, module_exec) with a
    literal block on a Class value known only at run time (a parameter, an
@@ -71540,8 +71600,8 @@ static int cvce_recv_holds_no_made_class(Compiler *c, int r) {
    raises CRuby's NoMethodError first, by a test the block begins with
    (and a block with a parameter's default, which would run before it, is
    left as it was). A program with a method of its own of either name keeps
-   its calls, and so does a program with a class a Class.new makes
-   (cvce_program_makes_classes). Runs in the fixpoint, once the receiver's
+   its calls, and so does a program with a class a Class.new makes, where
+   the receiver may hold one its site shares (cvce_made_recv_ok). Runs in the fixpoint, once the receiver's
    type has settled.
    A Proc handed as `&pr` takes the other names as well, as on self
    (desugar_self_eval_block_args): the analysis runs it on the value at run
@@ -71778,7 +71838,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     TyKind rt = infer_type(c, r);
     if (cvce_own_eval(nt, id, n0, nm, to, rt, &own_eval)) continue;
     if (rt != TY_CLASS && rt != TY_POLY) continue;
-    if (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r)) continue;
+    if (cvce_program_makes_classes(c) && !cvce_made_recv_ok(c, r, body)) continue;
     if (rt == TY_POLY) {
       /* (a default runs ahead of the body: the test goes ahead of the call) */
       if (cvce_param_defaults(nt, blk)) {

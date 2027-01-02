@@ -1374,11 +1374,11 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_respond_guard_value_tested.rb [promote] rc=1
 spinel: test/reject/class_eval_respond_guard_value_tested.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_eval_site_local_ivar.rb [default] rc=1
-spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
+== test/reject/class_eval_site_class_slot.rb [default] rc=1
+spinel: test/reject/class_eval_site_class_slot.rb:4: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/class_eval_site_local_ivar.rb [promote] rc=1
-spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
+== test/reject/class_eval_site_class_slot.rb [promote] rc=1
+spinel: test/reject/class_eval_site_class_slot.rb:4: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_const_each_if_value.rb [default] rc=1
 spinel: test/reject/class_eval_static_const_each_if_value.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)

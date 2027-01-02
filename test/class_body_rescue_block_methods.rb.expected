@@ -10,3 +10,7 @@ Both
 Both
 :word
 5
+frozen: FrozenError
+ensured
+4.0
+[5, 10]

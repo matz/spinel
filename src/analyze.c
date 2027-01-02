@@ -38192,7 +38192,6 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_INTERP_UNDEF_ALIAS_NAMES);   /* undef :"ab#{"cd"}" -> undef :abcd */
   AN_STEP_V("desugar_unused_literal_blocks", desugar_unused_literal_blocks(c));   /* xs.take(2) { } -> xs.take(2) */
   AN_STEP_V("desugar_kernel_body_frames", desugar_kernel_body_frames(c));   /* module Kernel; prepend N; rescue; end -> module Kernel; prepend N; end */
-  AN_STEP_V("desugar_class_body_begins", desugar_class_body_begins(c));   /* class T; x; rescue; end -> class T; begin; x; rescue; end; end */
   AN_STEP_V("desugar_kernel_fn_aliases", desugar_kernel_fn_aliases(c));   /* alias pp2 puts; pp2 x -> puts x, after the alias */
   /* MULTILINE in class Regexp -> Regexp::MULTILINE, ahead of the passes that make a class body of a class_eval
      block, which opens no scope for a constant */
@@ -38385,7 +38384,9 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_BODY_SINGLETON_CLASS_META);   /* Foo.singleton_class.attr_accessor :a -> class << Foo; attr_accessor :a; end */
   AN_STEP_V("desugar_singleton_body_ivars", desugar_singleton_body_ivars(c));   /* class << self; @v = 1 -> a global of the singleton's */
   AN_STEP_V("desugar_singleton_reflect_attrs", desugar_singleton_reflect_attrs(c));   /* class << self; attr_accessor :name -> def name, def name= */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 2));   /* x = class A; 5; rescue; end -> x = class A; begin; 5; rescue; end; end */
   lower_run(c, &lc, LW_CLASS_BODY_VALUES);         /* x = class A; def k; end -> x = (class A; def k; end; :k) */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 0));
   /* Class.new(B) do..end held by no constant -> an anonymous class, a body
      the host grafts (its class_eval "<text>") and lowers as a class body;
      a constant's builder keeps its block, the class's frame */
@@ -38491,7 +38492,9 @@ static void an_phase_desugar_register(Compiler *c) {
   prog_settle_files(c);                  /* (a file no live require reaches is dropped; one a nested require places is placed) */
   lower_run(c, &lc, LW_SINGLETON_CLASS_DEFINE_METHOD); /* singleton_class.define_method -> define_singleton_method */
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 1));   /* class A; x; rescue; end -> class A; begin; x; rescue; end; end */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG);     /* define_method(:m, -> { }) -> define_method(:m) { } */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 0));
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG_EVAL); /* the same in a `K.class_eval do .. end` */
   AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* ...and the blocks the two rows above made */
   /* (and its dead rescue LoadError dropped once here, ahead of the scope walk: a module_function of a method one

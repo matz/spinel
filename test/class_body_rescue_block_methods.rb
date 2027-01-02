@@ -47,3 +47,35 @@ rescue
   6
 end
 p v
+
+# such a body of a frozen class still refuses a def
+class Sealed; end
+Sealed.freeze
+class Sealed
+  def late = 1
+  puts "not reached"
+rescue FrozenError => e
+  puts "frozen: #{e.class}"
+else
+  puts "else"
+ensure
+  puts "ensured"
+end
+
+# include Math, extend Enumerable
+class Calc
+  include Math
+  def root(x) = sqrt(x)
+rescue => e
+  p e
+end
+class Each
+  extend Enumerable
+  def self.each
+    yield 4
+    yield 9
+  end
+rescue => e
+  p e
+end
+p Calc.new.root(16), Each.map { |x| x + 1 }

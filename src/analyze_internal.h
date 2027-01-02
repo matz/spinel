@@ -2039,7 +2039,7 @@ int desugar_kernel_kwsplat(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
 int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);
-int desugar_class_body_begins(Compiler *c);
+int class_body_begins(Compiler *c, int on);
 int desugar_object_kernel_def_supers(Compiler *c);
 int desugar_cond_mixin_chain(Compiler *c);
 int desugar_mixin_above(Compiler *c);

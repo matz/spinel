@@ -62217,24 +62217,6 @@ int desugar_kernel_body_frames(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
-/* `class T; define_method(:x, &@b); rescue E; end`: a class body with a rescue or an ensure of its own is a begin.
-   It is made the one statement of a list, as `class T; begin; ...; rescue E; end; end` has it, for the passes that
-   read a class body's statements. */
-int desugar_class_body_begins(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
-  int changed = 0;
-  for (int q = 0; q < 3; q++) NT_FOREACH_KIND(nt, kinds[q], k) {
-    int b = nt_ref(nt, k, "body");
-    if (b < 0 || nt_kind(nt, b) != NK_BeginNode) continue;
-    int list = fwd_new_node_like(nt, b, "StatementsNode");
-    nt_node_set_arr(nt, list, "body", &b, 1);
-    nt_node_set_ref(nt, k, "body", list);
-    changed = 1;
-  }
-  if (changed) comp_grow_node_arrays(c);
-  return changed;
-}
 /* Does the subtree at n, in a Kernel body, hold a mixin word whose self is Kernel? */
 static int kmx_has_inner(const NodeTable *nt, int n) {
   int ch;
@@ -65893,6 +65875,34 @@ static int cbv_const_placed(const NodeTable *nt, const int *par, int id) {
     p = par[p];
   }
   return 0;
+}
+/* `class T; define_method(:x, &@b); rescue E; end`: the body of a definition with a rescue or an ensure of its own is a
+   begin. It is the one statement of a list, as `class T; begin; ...; rescue E; end; end` has it, while a pass that reads
+   a body's statements runs (on: 1 for each definition, 2 for one whose value is taken), and the body again after it (0):
+   the rest know it there, and a def in it runs as one of the body does, which a frozen class refuses. */
+int class_body_begins(Compiler *c, int on) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+  int changed = 0;
+  for (int q = 0; q < 3; q++) NT_FOREACH_KIND(nt, kinds[q], k) {
+    int b = nt_ref(nt, k, "body"), n = 0;
+    if (b < 0) continue;
+    if (on) {
+      if (nt_kind(nt, b) != NK_BeginNode || (on == 2 && !cbv_taken(c, nt_parents(nt), k))) continue;
+      int list = fwd_new_node_like(nt, b, "StatementsNode");
+      nt_node_set_arr(nt, list, "body", &b, 1);
+      nt_node_set_int(nt, list, "class_begin", 1);
+      nt_node_set_ref(nt, k, "body", list);
+    }
+    else {
+      const int *v = nt_int(nt, b, "class_begin", 0) ? nt_arr(nt, b, "body", &n) : NULL;
+      if (n != 1 || nt_kind(nt, v[0]) != NK_BeginNode) continue;
+      nt_node_set_ref(nt, k, "body", v[0]);
+    }
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 int desugar_class_body_values_left(Compiler *c, LowerCtx *lc, int id) {
   const int *par = lower_parents(c, lc);
@@ -84436,12 +84446,8 @@ static int civ_name_ok(const char *iv) {
 static void civ_ensure_accessor_as(NodeTable *nt, int m, const char *iv, int kind, int instance) {
   char mname[256];
   snprintf(mname, sizeof mname, class_ivar_accessor_fmt[kind], iv + 1);
-  int body = class_def_body(nt, m);
-  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
-    body = fwd_new_node_like(nt, m, "StatementsNode");
-    nt_node_set_arr(nt, body, "body", NULL, 0);
-    class_def_set_body(nt, m, body);
-  }
+  int body = ee_body_stmts(nt, m);   /* (in the begin of a body with a rescue or an ensure) */
+  if (body < 0) return;
   int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
   for (int k = 0; k < bn; k++)
     if (nt_kind(nt, bs[k]) == NK_DefNode && sp_streq(nt_str(nt, bs[k], "name"), mname) &&
@@ -85443,15 +85449,17 @@ int desugar_body_ivars(Compiler *c) {
   for (int m = 0; m < n0; m++) {
     const char *cn = class_def_opens_frame(nt, m) ? class_def_bare_key(c, m) : NULL;
     int body = class_def_body(nt, m);
-    if (!cn || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    /* (a body with a rescue or an ensure is a begin: its one statement) */
+    int own_begin = body >= 0 && nt_kind(nt, body) == NK_BeginNode;
+    if (!cn || body < 0 || (!own_begin && nt_kind(nt, body) != NK_StatementsNode)) continue;
     int *hits = NULL, cap = 0, nhits = 0, trigger = 0;
-    int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+    int bn = 1; const int *bs = own_begin ? &body : nt_arr(nt, body, "body", &bn);
     CbiProcLocals pl = {0};
     for (int k = 0; k < bn; k++) cbi_proc_locals(nt, bs[k], &pl);
     for (int k = 0; k < bn; k++) cbi_collect(c, nt, bs[k], 0, 0, &pl, &hits, &nhits, &cap, &trigger);
     if (trigger) {
       for (int k = 0; k < bn; k++) cbi_lower_op_writes(nt, bs[k]);
-      bs = nt_arr(nt, body, "body", &bn);
+      if (!own_begin) bs = nt_arr(nt, body, "body", &bn);
       nhits = 0; pl.n = 0;
       for (int k = 0; k < bn; k++) cbi_proc_locals(nt, bs[k], &pl);
       for (int k = 0; k < bn; k++) cbi_collect(c, nt, bs[k], 0, 0, &pl, &hits, &nhits, &cap, &trigger);

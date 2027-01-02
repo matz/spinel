@@ -6921,6 +6921,46 @@ static int ibx_never_nil(Compiler *c, int e) {
   };
   return vo_walk_run(c, &cfg, e, c);
 }
+/* (the walk above leaves the nil of an index query or a `<=>` to its callers, whose operator raises for it; here
+   the value itself is asked) */
+static VoAction ibx_body_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
+  Compiler *c = ud;
+  if (nt_kind(c->nt, e) == NK_CallNode && nullable_int_value(c, e)) return VO_STOP_0;
+  return ibx_never_nil_node(w, e, depth, ud);
+}
+static int ibx_body_never_nil(Compiler *c, int e) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 8,
+    .is_pred = 1,
+    .on_node = ibx_body_never_nil_node,
+    .on_vp_special = ibx_vp_special
+  };
+  return vo_walk_run(c, &cfg, e, c);
+}
+/* Does node e of a proc's body hold a `return`, `next` or `break` whose value may be nil? */
+static int ibx_exit_may_nil(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, e);
+  if (k == NK_NONE || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_LambdaNode) return 0;
+  if (k == NK_ReturnNode || k == NK_NextNode || k == NK_BreakNode) {
+    int n = 0;
+    const int *a = nt_call_args(nt, e, &n);
+    if (n < 1 || (n == 1 && !ibx_body_never_nil(c, a[0]))) return 1;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, e); i < nr; i++) if (ibx_exit_may_nil(c, nt_ref_at(nt, e, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, e); i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, e, i, &n);
+    for (int q = 0; q < n; q++) if (ibx_exit_may_nil(c, ids[q])) return 1;
+  }
+  return 0;
+}
+int int_body_never_nil(Compiler *c, int body) {
+  int n = 0;
+  const int *b = nt_arr(c->nt, body, "body", &n);
+  return n > 0 && (nt_kind(c->nt, b[n - 1]) == NK_ReturnNode || ibx_body_never_nil(c, b[n - 1])) && !ibx_exit_may_nil(c, body);
+}
 
 static VoAction ibx_opw_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
   Compiler *c = ud;

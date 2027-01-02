@@ -678,6 +678,10 @@ void rewrite_never_set_ivar_reads(Compiler *c);
 /* The body return type of a proc-creating node (proc/lambda CallNode literal,
    or a LambdaNode). The last statement of the block/lambda body is the value. */
 TyKind proc_node_ret(Compiler *c, int create);
+/* Is the Integer a proc's body answers never nil, at each of its exits? */
+int int_body_never_nil(Compiler *c, int body);
+/* What the proc or method of body `body`, curried, answers: an Integer that may be nil is boxed. */
+TyKind curry_body_ret(Compiler *c, int body);
 /* The body return type (`#call`'s result) of a proc-valued expression, or
    TY_UNKNOWN if not statically known. Resolves a literal directly, a local's
    recorded proc_ret, and a method call's recorded ret_proc_ret. */

@@ -338,6 +338,50 @@ static void emit_time_sec_whole(Compiler *c, int node, int ts, Buf *b) {
   buf_printf(b, ", &_t%d)", ts);
 }
 
+/* Civil field i of a Time constructor (0 the year .. 5 the seconds), as an Integer. A numeric String is coerced to
+   its Integer value, as CRuby does (Time.utc("2020", "3", "4")), and the month also takes an English month name; a
+   boxed value is read as it runs (#2689, #3703). A nil field is its default, 1 for the month and the day, else 0; a
+   nil year raises. A nonzero `ts` takes the seconds through emit_time_sec_whole. */
+static void emit_time_field(Compiler *c, int node, int i, int ts, Buf *b) {
+  Repr r = repr_of(c, node);
+  if (i == 5 && ts) emit_time_sec_whole(c, node, ts, b);
+  else if (r.as_ty == TY_STRING) { buf_puts(b, i == 1 ? "sp_time_month_arg(" : "sp_time_str_field("); emit_expr(c, node, b); buf_puts(b, ")"); }
+  else if (r.as_ty == TY_NIL && i > 0 && nt_kind(c->nt, node) == NK_NilNode) buf_puts(b, i <= 2 ? "1" : "0");
+  else if (r.kind == RK_BOXED || r.as_ty == TY_UNKNOWN || r.as_ty == TY_NIL) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, node, b); buf_printf(b, ", %d)", i); }
+  else emit_int_expr(c, node, b);
+}
+
+/* The six civil fields, npos of them given, each read into its place of the array temp returned, in a statement of its
+   own: in the order they are written. */
+static int emit_time_fields_held(Compiler *c, const int *argv, int npos, int ts, Buf *b) {
+  int tf = ++g_tmp;
+  buf_printf(b, "int64_t _t%d[6];", tf);
+  for (int i = 0; i < 6; i++) {
+    buf_printf(b, " _t%d[%d] = ", tf, i);
+    if (i < npos) emit_time_field(c, argv[i], i, ts, b);
+    else buf_puts(b, i == 1 || i == 2 ? "1" : "0");
+    buf_puts(b, ";");
+  }
+  return tf;
+}
+/* The six fields as the arguments of a constructor: those held in _t<tf>, or (tf 0) read in place */
+static void emit_time_fields(Compiler *c, const int *argv, int npos, int ts, int tf, Buf *b) {
+  for (int i = 0; i < 6; i++) {
+    if (i) buf_puts(b, ", ");
+    if (tf) buf_printf(b, "_t%d[%d]", tf, i);
+    else if (i < npos) emit_time_field(c, argv[i], i, ts, b);
+    else buf_puts(b, i == 1 || i == 2 ? "1" : "0");   /* mo/d default 1; h/mi/s 0 */
+  }
+}
+/* Is a field a call that answers nil (`puts`), which nothing has run before the constructor's arguments are read? */
+static int time_fields_run_nil(Compiler *c, const int *argv, int npos) {
+  for (int i = 0; i < npos && i < 6; i++) {
+    TyKind t = repr_as_ty(c, argv[i]);
+    if ((t == TY_NIL || t == TY_UNKNOWN) && nt_kind(c->nt, argv[i]) != NK_NilNode) return 1;
+  }
+  return 0;
+}
+
 /* Emit an unconditional ArgumentError raise into the prelude when `argc`
    positional args cannot satisfy initialize `initm` -- MRI raises at the
    `.new` site. Skips the check when the call carries a splat or a keyword hash
@@ -353,23 +397,10 @@ static void emit_time_sec_whole(Compiler *c, int node, int ts, Buf *b) {
    statement expression; `npos` positional fields. A nonzero `ts` is the
    temp the seconds field's fraction goes to (emit_time_sec_whole). */
 static void emit_time_civil_zoned(Compiler *c, int *argv, int npos, int zone, int ts, Buf *b) {
-  int tz = ++g_tmp, tu = ++g_tmp, tt = ++g_tmp, tl = ++g_tmp, tf = ++g_tmp;
+  int tz = ++g_tmp, tu = ++g_tmp, tt = ++g_tmp, tl = ++g_tmp;
   TyKind zt = repr_as_ty(c, zone);
-  buf_printf(b, "({ int64_t _t%d[6];", tf);
-  for (int i = 0; i < 6; i++) {
-    buf_printf(b, " _t%d[%d] = ", tf, i);
-    if (i < npos) {
-      Repr fitr = repr_of(c, argv[i]);
-      TyKind fit = fitr.as_ty;
-      if (i == 5 && ts) emit_time_sec_whole(c, argv[i], ts, b);
-      else if (fit == TY_STRING && i == 1) { buf_puts(b, "sp_time_month_arg("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
-      else if (fit == TY_STRING) { buf_puts(b, "sp_time_str_field("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
-      else if (fitr.kind == RK_BOXED || fit == TY_UNKNOWN) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_printf(b, ", %d)", i); }
-      else emit_int_expr(c, argv[i], b);
-    }
-    else buf_puts(b, i == 1 || i == 2 ? "1" : "0");
-    buf_puts(b, ";");
-  }
+  buf_puts(b, "({ ");
+  int tf = emit_time_fields_held(c, argv, npos, ts, b);
   buf_printf(b, " int _t%d = 0, _t%d = 0; int64_t _t%d = ", tu, tl, tz);
   if (zt == TY_STRING) { buf_printf(b, "sp_time_zone_arg_off("); emit_expr(c, zone, b); buf_printf(b, ", &_t%d)", tu); }
   else if (zt == TY_INT) emit_int_expr(c, zone, b);
@@ -591,22 +622,13 @@ static int emit_time_civil_fields(Compiler *c, const int *argv, int argc, int is
         emit_time_civil_zoned(c, (int *)argv, npos, inv, ts, b);
         return 1;
       }
+      int held = time_fields_run_nil(c, argv, npos), tf = 0;
+      if (held) { buf_puts(b, "({ "); tf = emit_time_fields_held(c, argv, npos, ts, b); buf_puts(b, " "); }
       buf_puts(b, "sp_time_new_off(");
-      for (int i = 0; i < 6; i++) {
-        if (i) buf_puts(b, ", ");
-        if (i < npos) {
-          Repr fit_repr = repr_of(c, argv[i]);
-          TyKind fit = fit_repr.as_ty;
-          if (i == 5 && ts) emit_time_sec_whole(c, argv[i], ts, b);
-          else if (fit == TY_STRING) { buf_puts(b, "sp_time_str_field("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
-          else if (fit_repr.kind == RK_BOXED || fit == TY_UNKNOWN) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_printf(b, ", %d)", i); }
-          else emit_int_expr(c, argv[i], b);
-        }
-        else buf_puts(b, i == 1 || i == 2 ? "1" : "0");   /* mo/d default 1; h/mi/s 0 */
-      }
+      emit_time_fields(c, argv, npos, ts, tf, b);
       buf_puts(b, ", ");
       emit_int_expr(c, inv, b);
-      buf_puts(b, ")");
+      buf_puts(b, held ? "); })" : ")");
       return 1;
     }
   }
@@ -615,8 +637,9 @@ static int emit_time_civil_fields(Compiler *c, const int *argv, int argc, int is
     emit_time_civil_zoned(c, (int *)argv, 6, argv[6], ts, b);
     return 1;
   }
-  int ttm = 0;
+  int ttm = 0, held = time_fields_run_nil(c, argv, argc), tf = 0;
   const char *usec_fn = NULL;
+  if (held) { buf_puts(b, "({ "); tf = emit_time_fields_held(c, argv, argc, ts, b); buf_puts(b, " "); }
   if (argc == 7 && is_new) buf_puts(b, "sp_time_new_off(");
 else if (argc == 7) {
     /* a Rational subsecond (usec) has no int64 slot; route it through the
@@ -631,24 +654,7 @@ else if (argc == 7) {
     buf_printf(b, "({ sp_Time *_t%d = sp_time_new%s(", ttm, is_utc ? "_utc" : "");
   }
 else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
-  for (int i = 0; i < 6; i++) {
-    if (i) buf_puts(b, ", ");
-    if (i < argc) {
-      /* a numeric-string civil field is coerced to its Integer value, as CRuby
-         does (Time.utc("2020", "3", "4")); a poly field unboxes. (#2689) */
-      Repr fr = repr_of(c, argv[i]);
-      TyKind fit = fr.as_ty;
-      /* the month field also takes an English month name (#3703) */
-      if (i == 5 && ts) emit_time_sec_whole(c, argv[i], ts, b);
-      else if (fit == TY_STRING && i == 1) { buf_puts(b, "sp_time_month_arg("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
-      else if (fit == TY_STRING) { buf_puts(b, "sp_time_str_field("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
-      else if (fr.kind == RK_BOXED || fit == TY_UNKNOWN) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_printf(b, ", %d)", i); }
-      else if (fit == TY_NIL && i == 0) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_puts(b, ", 0)"); }  /* a nil year raises */
-      else if (fit == TY_NIL) buf_puts(b, (i == 1 || i == 2) ? "1" : "0");  /* a nil field is its default */
-      else emit_int_expr(c, argv[i], b);
-    }
-    else buf_puts(b, (i == 1 || i == 2) ? "1" : "0");
-  }
+  emit_time_fields(c, argv, argc, ts, tf, b);
   if (argc == 7) {
     if (is_new) buf_puts(b, ", ");
     else buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d, ", ttm, usec_fn, ttm);
@@ -657,9 +663,9 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
     TyKind u6 = repr_as_ty(c, argv[6]);
     if (time_num_boxed(c, argv[6]) || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_time_num_boxed(c, argv[6], b);
     else emit_expr(c, argv[6], b);
-    if (!is_new) { buf_puts(b, "); })"); return 1; }
+    if (!is_new) { buf_puts(b, held ? "); }); })" : "); })"); return 1; }
   }
-  buf_puts(b, ")");
+  buf_puts(b, held ? "); })" : ")");
   return 1;
 }
 

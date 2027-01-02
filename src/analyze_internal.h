@@ -1930,6 +1930,7 @@ int an_mixin_behind(Compiler *c, const Scope *s);
 /* ...and the one on the object itself (`def o.__sg_behind = super`), which meets the version of the class's method in
    force when it runs; -1 for none, or where the class has no method of the program's of the name */
 int an_own_behind(Compiler *c, const Scope *s);
+int prog_alias_unsure(const NodeTable *nt);   /* may an alias make no method though its original is there (analyze_program.c)? */
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);

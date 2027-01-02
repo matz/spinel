@@ -40561,8 +40561,121 @@ static int cdef_modifier_branch(const NodeTable *nt, int st) {
   NT_FOREACH_KIND(nt, NK_UnlessNode, n) if (nt_ref(nt, n, "statements") == st) return nt_ref(nt, n, "else_clause") < 0;
   return 0;
 }
+/* The def node id stands in, or -1 */
+static int cdef_def_around(const NodeTable *nt, const int *par, int id) {
+  while (id >= 0 && nt_kind(nt, id) != NK_DefNode) id = par[id];
+  return id;
+}
+/* Is node id under an `if` or `unless` arm whose condition has `v.is_a?(C)` of the local nm, C each a core class that no
+   class is an instance of? */
+static int cdef_under_class_test(const NodeTable *nt, const int *par, int id, const char *nm) {
+  for (int k = id, p = par[id]; p >= 0 && nt_kind(nt, p) != NK_DefNode; k = p, p = par[p]) {
+    if (nt_kind(nt, p) != NK_IfNode || nt_ref(nt, p, "statements") != k) continue;
+    int st[16], n = 0, ok = 1;
+    st[n++] = nt_ref(nt, p, "predicate");
+    while (n && ok) {
+      int q = st[--n], an = 0;
+      NodeKind qk = nt_kind(nt, q);
+      if (qk == NK_OrNode && n < 14) { st[n++] = nt_ref(nt, q, "left"); st[n++] = nt_ref(nt, q, "right"); continue; }
+      const char *cn = qk == NK_CallNode ? nt_str(nt, q, "name") : NULL;
+      const int *av = cn ? nt_call_args(nt, q, &an) : NULL;
+      int rv = cn ? nt_ref(nt, q, "receiver") : -1;
+      const char *k2 = an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode ? nt_str(nt, av[0], "name") : NULL;
+      const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode ? nt_str(nt, rv, "name") : NULL;
+      ok = cn && k2 && rn && sp_streq(cn, "is_a?") && sp_streq(rn, nm) &&
+           str_in(k2, (const char *const[]){ "String", "Array", "Hash", "Symbol", "Integer", "Float", NULL });
+    }
+    if (ok) return 1;
+  }
+  return 0;
+}
+/* May value v be a class or module? No for a literal, for a variable or constant that every write gives such a value, for
+   a parameter that every call of its method's name does, and for a builtin's call that answers none of its own. Yes for
+   anything else, and once left runs out. */
+static int cdef_may_be_class(const NodeTable *nt, const int *par, int v, int *left) {
+  if (v < 0 || --*left < 0) return 1;
+  NodeKind k = nt_kind(nt, v);
+  const char *nm = nt_str(nt, v, "name");
+  if (k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_InterpolatedStringNode || k == NK_SymbolNode || k == NK_ArrayNode ||
+      k == NK_HashNode || k == NK_RangeNode || k == NK_RegularExpressionNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) return 0;
+  if (k == NK_ParenthesesNode || k == NK_StatementsNode) {
+    int n = 0;
+    const int *b = k == NK_StatementsNode ? nt_arr(nt, v, "body", &n) : NULL;
+    return k == NK_ParenthesesNode ? cdef_may_be_class(nt, par, nt_ref(nt, v, "body"), left) : !n || cdef_may_be_class(nt, par, b[n - 1], left);
+  }
+  if (k == NK_OrNode || k == NK_AndNode)
+    return cdef_may_be_class(nt, par, nt_ref(nt, v, "left"), left) || cdef_may_be_class(nt, par, nt_ref(nt, v, "right"), left);
+  if (k == NK_CallNode) {
+    int same = nm && str_in(nm, (const char *const[]){ "freeze", "dup", "clone", "+", "itself", NULL });
+    if (!nm || nt_ref(nt, v, "receiver") < 0 ||
+        (!same && !str_in(nm, (const char *const[]){ "to_s", "to_sym", "to_str", "to_a", "to_i", "inspect", "join", "split", "map", "keys", "upcase", "downcase",
+                                                     "strip", "sort", "b", NULL }))) return 1;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && sp_streq(dn, nm)) return 1; }
+    return same && cdef_may_be_class(nt, par, nt_ref(nt, v, "receiver"), left);
+  }
+  int local = k == NK_LocalVariableReadNode, cst = k == NK_ConstantReadNode;
+  if (!nm || (!local && !cst && k != NK_InstanceVariableReadNode)) return 1;
+  int seen = 0, in = local ? cdef_def_around(nt, par, v) : -1;
+  if (local && cdef_under_class_test(nt, par, v, nm)) return 0;
+  for (int w = 0; w < nt->count; w++) {
+    NodeKind q = nt_kind(nt, w);
+    const char *wn = q == k || q == NK_CallNode ? NULL : nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm) || q == NK_DefNode || (local && cdef_def_around(nt, par, w) != in)) continue;
+    if (q == NK_LocalVariableWriteNode || q == NK_LocalVariableOrWriteNode || q == NK_LocalVariableAndWriteNode || q == NK_ConstantWriteNode ||
+        q == NK_ConstantOrWriteNode || q == NK_InstanceVariableWriteNode || q == NK_InstanceVariableOrWriteNode || q == NK_InstanceVariableAndWriteNode) {
+      if (cdef_may_be_class(nt, par, nt_ref(nt, w, "value"), left)) return 1;
+      seen = 1;
+      continue;
+    }
+    /* (a def's parameter: what every call of the name hands on; a block's, a target or a class is not followed) */
+    int p = par[w], pp = p >= 0 ? par[p] : -1;
+    if (!local || (q != NK_RequiredParameterNode && q != NK_OptionalParameterNode) || p < 0 || nt_kind(nt, p) != NK_ParametersNode ||
+        pp < 0 || nt_kind(nt, pp) != NK_DefNode) return 1;
+    const char *dn = nt_str(nt, pp, "name");
+    if (!dn) return 1;
+    if (q == NK_OptionalParameterNode && cdef_may_be_class(nt, par, nt_ref(nt, w, "value"), left)) return 1;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind ik = nt_kind(nt, id);
+      const char *sy = ik == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+      int sd = ik == NK_SuperNode || ik == NK_ForwardingSuperNode ? cdef_def_around(nt, par, id) : -1;
+      const char *sn = sd >= 0 ? nt_str(nt, sd, "name") : sy;
+      if (sn && sp_streq(sn, dn)) return 1;   /* (a call by send or super) */
+      const char *cn = ik == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+      if (!cn || !sp_streq(cn, dn)) continue;
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < an; i++) if (cdef_may_be_class(nt, par, av[i], left)) return 1;
+    }
+    seen = 1;
+  }
+  /* (an instance variable another name writes: an attr_writer, instance_variable_set) */
+  if (!local && !cst)
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *cn = nt_str(nt, id, "name");
+      int set = cn && sp_streq(cn, "instance_variable_set"), an = 0;
+      if (!cn || (!set && !sp_streq(cn, "attr_writer") && !sp_streq(cn, "attr_accessor"))) continue;
+      const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < (set ? an > 0 : an); i++) {
+        const char *t = sym_or_str_literal(nt, av[i]);
+        if (!t || sp_streq(t, nm + !set)) return 1;
+      }
+    }
+  return !seen;
+}
+/* Does a freeze run on what may be a class? (on self and a receiverless one: prog_alias_unsure) */
+static int cdef_freezes_class(const NodeTable *nt) {
+  const int *par = NULL;
+  int left = 2000;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || !nt_name_is(nt, id, SYM_FREEZE)) continue;
+    if (!par) par = nt_parents((NodeTable *)nt);
+    if (cdef_may_be_class(nt, par, r, &left)) return 1;
+  }
+  return 0;
+}
 /* Does every alias of the program make its copy where its original is found: no method is taken away (`undef`,
-   undef_method, remove_method), nothing may be frozen, and no alias_method is the program's own? Where one may, an
+   undef_method, remove_method), no class may be frozen, and no alias_method is the program's own? Where one may, an
    alias in a rescued begin may raise in its place, which the record answers for (prog_alias_quiet), not a copy. Read
    once per table. */
 static int cdef_aliases_plain(const NodeTable *nt) {
@@ -40570,11 +40683,11 @@ static int cdef_aliases_plain(const NodeTable *nt) {
   if (seen == nt && seen_count == nt->count) return plain;
   seen = nt; seen_count = nt->count; plain = 1;
   NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; plain = 0; return plain; }
-  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_alias_method_name(nt_str(nt, d, "name"))) { plain = 0; return plain; }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (is_undef_method_name(nm) || is_remove_method_name(nm) || (nm && sp_streq(nm, "freeze"))) { plain = 0; return plain; }
+    if (is_undef_method_name(nm) || is_remove_method_name(nm)) { plain = 0; return plain; }
   }
+  if (prog_alias_unsure(nt) || cdef_freezes_class(nt)) plain = 0;
   return plain;
 }
 static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefOpens *opens, int mark_reopen, CdefQ *q) {
@@ -43611,6 +43724,40 @@ static int cdef_alias_chain_source(Compiler *c, const NodeTable *nt, const CondD
   return -2;
 }
 static int cdef_alias_keep_snapshots(CdefAliasVis *scan, const CondDef *v, int n, int i, const char *dest, const char *src);
+static int cdef_plain_literal(const NodeTable *nt, int v) {
+  NodeKind k = nt_kind(nt, v);
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode;
+}
+/* Do def v[d] and alias v[a] behind it stand in one list, a begin's with rescue clauses? The def ran wherever the alias
+   runs, though a raise ahead of it may skip both. Not where another alias gives the class the name nn too: one that is
+   not copied would leave its calls to this copy. */
+static int cdef_same_begin(Compiler *c, const CondDef *v, int n, int d, int a, const char *nn) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = v[d].st >= 0 && v[d].st == v[a].st ? par[v[d].st] : -1;
+  if (p < 0 || nt_kind(nt, p) != NK_BeginNode || nt_ref(nt, p, "rescue_clause") < 0) return 0;
+  /* (between them only what gives the name no other method than a def's: defs, an alias of another name, a constant or a
+     local of a literal) */
+  const char *on = nt_str(nt, v[d].def, "name");
+  int bn = 0, from = -1;
+  const int *b = nt_arr(nt, v[a].st, "body", &bn);
+  for (int k = 0; k < bn && b[k] != v[a].al; k++) {
+    if (b[k] == v[d].def) { from = k; continue; }
+    if (from < 0) continue;
+    NodeKind kk = nt_kind(nt, b[k]);
+    int w = -1;
+    if (kk == NK_DefNode) continue;   /* (one of the name is the def asked about next) */
+    if (kk == NK_ConstantWriteNode || kk == NK_LocalVariableWriteNode ? !cdef_plain_literal(nt, nt_ref(nt, b[k], "value"))
+        : cdef_alias(nt, b[k], &w) < 0 || w < 0 || !cdef_lit(nt, w) || sp_streq(cdef_lit(nt, w), on)) return 0;
+  }
+  if (from < 0) return 0;
+  for (int k = 0; k < n; k++) {
+    int nw = -1;
+    if (k == a || v[k].al < 0 || v[k].cm != v[a].cm || strcmp(v[k].path, v[a].path) || cdef_alias(nt, v[k].al, &nw) < 0) continue;
+    if (nw < 0 || !cdef_lit(nt, nw) || sp_streq(cdef_lit(nt, nw), nn)) return 0;
+  }
+  return 1;
+}
 static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n, int grouped) {
   CdefAliasVis scan = { .c = c, .taken = -1 };
   int made = 0, own_am = -1, hooks = -1;
@@ -43637,7 +43784,7 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
       int ja = v[j].al;
       int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
       /* (a def of the name, or an alias that makes it, under a condition of its own: no plain def is the one) */
-      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd), dj = j;
+      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here && !cdef_same_begin(c, v, n, j, i, nn) ? -2 : (d == -2 ? -2 : jd), dj = j;
       else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) {
         /* A generated dispatcher would change the class expression's value.
            A builtin reopening may refuse the corresponding conditional def. */

@@ -1615,7 +1615,7 @@ static int prog_alias_quiet(const LoadSrc *s, const int *v, int i, const DeclInd
 /* May an alias make no method though its original is there: a program's own alias_method (a def of the name anywhere, a
    module's that a class extends too) is no alias, and one in a frozen class raises FrozenError (a freeze on self, or on
    a constant but one written with a value that is no call, which is no class) */
-static int prog_alias_unsure(const NodeTable *nt) {
+int prog_alias_unsure(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_alias_method_name(nt_str(nt, d, "name"))) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");

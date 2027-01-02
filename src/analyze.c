@@ -6825,18 +6825,6 @@ static int sym_proc_yield_block(Compiler *c, int lam, int lblk) {
    Array's own reopening, a singleton's or one in another block answers
    for every Array. A receiver other than a variable, self or a constant is
    read once, into a local the tests and the calls read. */
-/* `pred ? then : other` (other -1: no else) for the lowerings below */
-static int minmax_if(NodeTable *nt, int pred, int then, int other) {
-  int ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, ifn, "predicate", pred);
-  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &then, 1));
-  if (other >= 0) {
-    int els = nt_new_node(nt, "ElseNode");
-    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &other, 1));
-    nt_node_set_ref(nt, ifn, "subsequent", els);
-  }
-  return ifn;
-}
 /* The class or module body around node n (par's), -1 at the top level, -2
    past a def, a singleton class or a block, where no path names it. */
 static int minmax_nesting(NodeTable *nt, const int *par, int n) {
@@ -7892,7 +7880,7 @@ static int build_minmax_neg_check(NodeTable *nt, const char *kn, int rhold, cons
   int nraise = ast_call(nt, -1, "raise", ast_args(nt, rargs, 2));
   nt_node_set_int(nt, nraise, "kernel_recv", 1);
   nt_mark_builtin_call(nt, nraise);
-  return minmax_if(nt, judged, nraise, -1);
+  return ast_if(nt, judged, nraise, -1);
 }
 
 /* May the program give a class a method `nm`, or take it away, by a name it hands a call (`define_method(:min)`,
@@ -8113,7 +8101,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   int n0 = ast_call(nt, ast_lvar_read(nt, kn), "first", -1);
   int lone = ast_bin_logic(nt, "AndNode", minmax_size_eq(nt, kn, 1),
                            ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &n0, 1));
-  int unnil = minmax_if(nt, lone, ast_call(nt, ast_lvar_read(nt, kn), "clear", -1), -1);
+  int unnil = ast_if(nt, lone, ast_call(nt, ast_lvar_read(nt, kn), "clear", -1), -1);
   int top = ismin ? sortc : an_interpose_recv_call(c, sortc, "reverse", -1);
   if (top < 0) return 1;
   int ta = an_interpose_recv_call(c, top, "to_a", -1);
@@ -8124,7 +8112,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   int z0 = ast_int(nt, 0), z1 = ast_int(nt, 0);
   int none = ast_call_args(nt, nt_clone_subtree(nt, ta), "first", &z0, 1);
   int zary = ast_array(nt, &z1, 1);
-  int ifn = minmax_if(nt, ast_call_args(nt, ast_lvar_read(nt, kn), "==", &zary, 1), none, ta);
+  int ifn = ast_if(nt, ast_call_args(nt, ast_lvar_read(nt, kn), "==", &zary, 1), none, ta);
   nt_node_set_ref(nt, top, "receiver", ast_paren_one(nt, ifn));
   /* (evaluate the receiver before the splat, as CRuby evaluates a call's
      receiver before its arguments; under &., also test nil before splat) */
@@ -8161,7 +8149,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
     flag = ast_lvar_write(nt, bn, nt_new_node(nt, "FalseNode"));
     sorted = ast_lvar_write(nt, sn, nt_ref(nt, from, "receiver"));
     nt_node_set_ref(nt, from, "receiver", ast_lvar_read(nt, sn));
-    fin = minmax_if(nt, ast_lvar_read(nt, bn), ast_lvar_read(nt, sn), fin);
+    fin = ast_if(nt, ast_lvar_read(nt, bn), ast_lvar_read(nt, sn), fin);
   }
   int negchk = build_minmax_neg_check(nt, kn, rhold, rn, rr);
   /* (a block argument that is nil at run time, `r.max(*a, &b)` with none given, leaves the blockless call,
@@ -8174,9 +8162,9 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
     /* (an empty list is a bare call: the boxed one takes a splat for its count) */
     int bare = ast_call(nt, minmax_recv_ref(nt, rhold, rn, rr), nm, -1);
     minmax_copy_call_flags(nt, bare, id);
-    direct = minmax_if(nt, minmax_size_eq(nt, kn, 0), bare, direct);
-    fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
-    negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
+    direct = ast_if(nt, minmax_size_eq(nt, kn, 0), bare, direct);
+    fin = ast_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
+    negchk = ast_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
   }
   int body[8], nb = 0;
   if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
@@ -8190,7 +8178,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   if (isnil < 0) nt_node_set_ref(nt, id, "body", run);
   else {
-    int skip = minmax_if(nt, isnil, nt_new_node(nt, "NilNode"), ast_paren(nt, run));
+    int skip = ast_if(nt, isnil, nt_new_node(nt, "NilNode"), ast_paren(nt, run));
     int outer[2] = { rhold, skip };
     nt_node_set_ref(nt, id, "body", rhold >= 0 ? ast_stmts(nt, outer, 2) : ast_stmts(nt, &skip, 1));
   }
@@ -28270,14 +28258,6 @@ static int lazy_block_arg_ahead(Compiler *c, int id, int e, int nil, int *st, in
   }
   return ns;
 }
-static int lazy_nil_if(NodeTable *nt, int test, int then, int other) {
-  int f = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &other, 1));
-  nt_node_set_ref(nt, f, "predicate", test);
-  nt_node_set_ref(nt, f, "statements", ast_stmts(nt, &then, 1));
-  nt_node_set_ref(nt, f, "subsequent", el);
-  return f;
-}
 /* May the `&expr` be a nil, which gives no block? Not a lambda, a proc or a Method made there. */
 static int lazy_block_may_be_nil(const NodeTable *nt, int e) {
   static const char *const makes[] = { "proc", "lambda", "method", NULL };
@@ -28394,7 +28374,7 @@ int lazy_block_arg_one(Compiler *c, int id, LazyParents *m) {
     }
     int test = ast_call(nt, vr, "nil?", -1);
     nt_node_set_ref(nt, test, "block", -1);
-    pr = lazy_nil_if(nt, test, none, pr);
+    pr = ast_if(nt, test, none, pr);
   }
   pre[np++] = sbo_hold(nt, sc, tn, pr, &rd);
   int rest = nt_new_node(nt, "RestParameterNode"), splat = nt_new_node(nt, "SplatNode");
@@ -28411,7 +28391,7 @@ int lazy_block_arg_one(Compiler *c, int id, LazyParents *m) {
     int zero = ast_int(nt, 0), item = ast_call(nt, ast_lvar_read(nt, pn), "[]", ast_args(nt, &zero, 1));
     int isnil = ast_call(nt, ast_lvar_read(nt, tn), "nil?", -1);
     nt_node_set_ref(nt, isnil, "block", -1);
-    call = lazy_nil_if(nt, isnil, item, call);
+    call = ast_if(nt, isnil, item, call);
   }
   nt_node_set_ref(nt, bn, "parameters", bparams);
   nt_node_set_ref(nt, bn, "body", ast_stmts(nt, &call, 1));

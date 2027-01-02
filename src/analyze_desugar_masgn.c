@@ -215,11 +215,6 @@ static int masgn_to_ary_temp(Compiler *c, NodeTable *nt, int id, const char *nam
   scope_local_intern(comp_scope_of(c, id), name);
   return tpar;
 }
-static int masgn_to_ary_read(NodeTable *nt, const char *name) {
-  int r = nt_new_node(nt, "LocalVariableReadNode");
-  if (r >= 0) nt_node_set_str(nt, r, "name", name);
-  return r;
-}
 /* ...where the assignment's own value is read: it answers the object, not
    the Array, so masgn id becomes `(<the assignment> = (t = obj)&.to_ary;
    t)` on a temp (masgn_to_ary_move) */
@@ -227,7 +222,7 @@ static int masgn_to_ary_read(NodeTable *nt, const char *name) {
    from it, so the destructure that keeps the value where to_ary answers nil
    reads the temp, never runs the value's code again */
 static int masgn_to_ary_held(Compiler *c, NodeTable *nt, int id, const char *name, int v) {
-  int tw = nt_new_node(nt, "LocalVariableWriteNode"), rd = masgn_to_ary_read(nt, name);
+  int tw = nt_new_node(nt, "LocalVariableWriteNode"), rd = ast_lvar_read(nt, name);
   int ts = nt_new_node(nt, "StatementsNode"), tpar = nt_new_node(nt, "ParenthesesNode");
   int call = rd >= 0 ? masgn_to_ary_call(nt, rd) : -1;
   if (tw < 0 || ts < 0 || tpar < 0 || call < 0) return -1;
@@ -242,7 +237,7 @@ static int masgn_to_ary_held(Compiler *c, NodeTable *nt, int id, const char *nam
 static int masgn_to_ary_kept(Compiler *c, NodeTable *nt, int id, int value, int hold) {
   char tname[48];
   snprintf(tname, sizeof tname, "__mta_%s", comp_node_tag(c, id));
-  int tr2 = masgn_to_ary_read(nt, tname), tp;
+  int tr2 = ast_lvar_read(nt, tname), tp;
   if (hold) tp = masgn_to_ary_held(c, nt, id, tname, value);
   else {
     int tpar = masgn_to_ary_temp(c, nt, id, tname, value);
@@ -311,7 +306,7 @@ static int masgn_to_ary_nested_kept(Compiler *c, NodeTable *nt, int id, int valu
     char tname[64];
     snprintf(tname, sizeof tname, "__mtv_%s_%d", comp_node_tag(c, id), i);
     int t = masgn_to_ary_temp(c, nt, id, tname, orig[i]);
-    reads[i] = masgn_to_ary_read(nt, tname);
+    reads[i] = ast_lvar_read(nt, tname);
     ok = t >= 0 && reads[i] >= 0;
     /* a converted element is `orig&.to_ary` (masgn_to_ary_call): the
        call now takes the temp */

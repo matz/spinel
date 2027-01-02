@@ -2428,12 +2428,6 @@ static int dmu_defined_live(const NodeTable *nt, int ch, const char *const *name
   for (int i = 0; rn && i < nn; i++) if (lv[i] && sp_streq(rn, names[i])) return 1;
   return 0;
 }
-static int dmu_local_var_str(NodeTable *nt) {
-  int s = nt_new_node(nt, "StringNode");
-  nt_node_set_str(nt, s, "content", "local-variable");
-  nt_node_set_int(nt, s, "fzl", 1);
-  return s;
-}
 /* Put a copy of lits[i] where node's subtree reads names[i] (live[i]: the
    name is not shadowed here) */
 static void dmu_subst(NodeTable *nt, int node, const char *const *names, const int *lits, int nn,
@@ -2451,7 +2445,7 @@ static void dmu_subst(NodeTable *nt, int node, const char *const *names, const i
   for (int j = 0; j < nr; j++) {
     int ch = nt_ref_at(nt, node, j);
     if (ch < 0) continue;
-    if (dmu_defined_live(nt, ch, names, nn, lv)) { nt_replace_child(nt, node, ch, dmu_local_var_str(nt)); continue; }
+    if (dmu_defined_live(nt, ch, names, nn, lv)) { nt_replace_child(nt, node, ch, ast_local_variable_str(nt)); continue; }
     if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
       const char *nm = nt_str(nt, ch, "name");
       for (int i = 0; nm && i < nn; i++)
@@ -2468,7 +2462,7 @@ static void dmu_subst(NodeTable *nt, int node, const char *const *names, const i
     for (int m = 0; m < an; m++) {
       int ch = ids[m];
       if (ch < 0) continue;
-      if (dmu_defined_live(nt, ch, names, nn, lv)) { nt_replace_child(nt, node, ch, dmu_local_var_str(nt)); continue; }
+      if (dmu_defined_live(nt, ch, names, nn, lv)) { nt_replace_child(nt, node, ch, ast_local_variable_str(nt)); continue; }
       if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
         const char *nm = nt_str(nt, ch, "name");
         for (int i = 0; nm && i < nn; i++)

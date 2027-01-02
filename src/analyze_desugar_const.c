@@ -55,61 +55,8 @@ static int scg_is_self_class_call(const NodeTable *nt, int id) {
   return recv >= 0 && nt_kind(nt, recv) == NK_SelfNode;
 }
 
-static int dc_const_read(NodeTable *nt, int like, const char *name) {
-  int cr = fwd_new_node_like(nt, like, "ConstantReadNode");
-  nt_node_set_str(nt, cr, "name", name);
-  return cr;
-}
-
-static int dc_symbol(NodeTable *nt, int like, const char *name) {
-  int sym = fwd_new_node_like(nt, like, "SymbolNode");
-  nt_node_set_str(nt, sym, "value", name);
-  return sym;
-}
-
-static int dc_stmts(NodeTable *nt, int like, const int *v, int n) {
-  int s = fwd_new_node_like(nt, like, "StatementsNode");
-  nt_node_set_arr(nt, s, "body", v, n);
-  return s;
-}
-
-static int dc_stmts1(NodeTable *nt, int like, int stmt) {
-  return dc_stmts(nt, like, &stmt, 1);
-}
-
-static int dc_lvar_write(NodeTable *nt, int like, const char *lv, int val, int set_depth0) {
-  int w = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
-  nt_node_set_str(nt, w, "name", lv);
-  if (set_depth0) nt_node_set_int(nt, w, "depth", 0);
-  nt_node_set_ref(nt, w, "value", val);
-  return w;
-}
-
-static int dc_lvar_read(NodeTable *nt, int like, const char *lv, int set_depth0) {
-  int r = fwd_new_node_like(nt, like, "LocalVariableReadNode");
-  nt_node_set_str(nt, r, "name", lv);
-  if (set_depth0) nt_node_set_int(nt, r, "depth", 0);
-  return r;
-}
-
-static int dc_call(NodeTable *nt, int like, int recv, const char *name, const int *av, int an) {
-  int c = fwd_new_node_like(nt, like, "CallNode");
-  nt_node_set_str(nt, c, "name", name);
-  if (recv >= 0) nt_node_set_ref(nt, c, "receiver", recv);
-  if (an > 0) {
-    int a = fwd_new_node_like(nt, like, "ArgumentsNode");
-    nt_node_set_arr(nt, a, "arguments", av, an);
-    nt_node_set_ref(nt, c, "arguments", a);
-  }
-  return c;
-}
-
 static int dc_call0(NodeTable *nt, int like, int recv, const char *name) {
-  return dc_call(nt, like, recv, name, NULL, 0);
-}
-
-static int dc_call1(NodeTable *nt, int like, int recv, const char *name, int arg) {
-  return dc_call(nt, like, recv, name, &arg, 1);
+  return ast_call_like(nt, like, recv, name, NULL, 0);
 }
 
 /* Collect a linked list (indexed by next[]) in reverse order in O(N).
@@ -214,7 +161,7 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
                              const char *from, const char *mname) {
   int body = class_def_body(nt, cls);
   if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
-    int nb = dc_stmts(nt, like, NULL, 0);
+    int nb = ast_stmts_like(nt, like, NULL, 0);
     class_def_set_body(nt, cls, nb);
     body = nb;
   }
@@ -256,23 +203,23 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     /* nil, typed as defined?'s answer is (a bare nil would make the twin
        return nothing while its siblings return a String) */
     int dn = fwd_new_node_like(nt, like, "DefinedNode");
-    nt_node_set_ref(nt, dn, "value", dc_const_read(nt, like, "SpinelNoSuchConstant__"));
+    nt_node_set_ref(nt, dn, "value", ast_const_read_like(nt, like, "SpinelNoSuchConstant__"));
     nt_node_set_arr(nt, db, "body", &dn, 1);
   }
   else if (kind == SCG_DEF_CONST_MISSING) {
     /* const_missing(:X), on the class the lookup ran on */
-    int sym = dc_symbol(nt, like, cname);
-    int cm = dc_call1(nt, like, -1, "const_missing", sym);
+    int sym = ast_sym_like(nt, like, cname);
+    int cm = ast_call1_like(nt, like, -1, "const_missing", sym);
     nt_node_set_arr(nt, db, "body", &cm, 1);
   }
   else if (kind == SCG_DEF_RAISE_PRIVATE) {
     /* raise NameError, "private constant K::X referenced"; nil -- K the
        class or module that holds it, as CRuby names it */
     SP_NAME(msg);
-    int ne = dc_const_read(nt, like, "NameError");
+    int ne = ast_const_read_like(nt, like, "NameError");
     int ms = nt_new_frozen_str_like(nt, like, sp_namef(&msg, "private constant %s::%s referenced", from ? from : "", cname));
     int av[2] = { ne, ms };
-    int rc = dc_call(nt, like, -1, "raise", av, 2);
+    int rc = ast_call_like(nt, like, -1, "raise", av, 2);
     int nl = fwd_new_node_like(nt, like, "NilNode");
     int bb[2] = { rc, nl };
     nt_node_set_arr(nt, db, "body", bb, 2);
@@ -281,26 +228,26 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     /* raise NameError.new("uninitialized constant #{name}::X", :X, receiver: self); nil -- the
        class the lookup ran on, as CRuby names it */
     SP_NAME(tail);
-    int ne = dc_const_read(nt, like, "NameError");
+    int ne = ast_const_read_like(nt, like, "NameError");
     int msg = fwd_new_node_like(nt, like, "InterpolatedStringNode");
     int es = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
     int nm = dc_call0(nt, like, fwd_new_node_like(nt, like, "SelfNode"), "name");
     nt_set_ignore_visibility(nt, nm, 1);
-    nt_node_set_ref(nt, es, "statements", dc_stmts1(nt, like, nm));
+    nt_node_set_ref(nt, es, "statements", ast_stmt_like(nt, like, nm));
     int p0 = nt_new_frozen_str_like(nt, like, "uninitialized constant ");
     int p2 = nt_new_frozen_str_like(nt, like, sp_namef(&tail, "::%s", cname));
     int parts[3] = { p0, es, p2 };
     nt_node_set_arr(nt, msg, "parts", parts, 3);
-    int sym = dc_symbol(nt, like, cname);
-    int key = dc_symbol(nt, like, "receiver");
+    int sym = ast_sym_like(nt, like, cname);
+    int key = ast_sym_like(nt, like, "receiver");
     int as = fwd_new_node_like(nt, like, "AssocNode");
     nt_node_set_ref(nt, as, "key", key);
     nt_node_set_ref(nt, as, "value", fwd_new_node_like(nt, like, "SelfNode"));
     int kw = fwd_new_node_like(nt, like, "KeywordHashNode");
     nt_node_set_arr(nt, kw, "elements", &as, 1);
     int ev[3] = { msg, sym, kw };
-    int ec = dc_call(nt, like, ne, "new", ev, 3);
-    int rc = dc_call1(nt, like, -1, "raise", ec);
+    int ec = ast_call_like(nt, like, ne, "new", ev, 3);
+    int rc = ast_call1_like(nt, like, -1, "raise", ec);
     int nl = fwd_new_node_like(nt, like, "NilNode");
     int bb[2] = { rc, nl };
     nt_node_set_arr(nt, db, "body", bb, 2);
@@ -310,7 +257,7 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_node_set_arr(nt, db, "body", &cr, 1);
   }
   else {
-    int cr = dc_const_read(nt, like, cname);
+    int cr = ast_const_read_like(nt, like, cname);
     nt_node_set_arr(nt, db, "body", &cr, 1);
   }
   nt_node_set_str(nt, d, "name", mname);
@@ -1263,15 +1210,7 @@ static int vpw_path(NodeTable *nt, int like, const char *qn) {
 static int vpw_raise(NodeTable *nt, int like, const char *cls, int msg) {
   int cls_node = vpw_path(nt, like, cls);
   int av[2] = { cls_node, msg };
-  return dc_call(nt, like, -1, "raise", av, 2);
-}
-static int vpw_if(NodeTable *nt, int like, int pred, int then_, int els) {
-  int f = fwd_new_node_like(nt, like, "IfNode"), e = fwd_new_node_like(nt, like, "ElseNode");
-  nt_node_set_ref(nt, f, "predicate", pred);
-  nt_node_set_ref(nt, f, "statements", dc_stmts1(nt, like, then_));
-  nt_node_set_ref(nt, e, "statements", dc_stmts1(nt, like, els));
-  nt_node_set_ref(nt, f, "subsequent", e);
-  return f;
+  return ast_call_like(nt, like, -1, "raise", av, 2);
 }
 /* the parent of a write's target, or of a target of a multiple assignment, that is a value: -1 for a constant's path,
    and for self, the class whose body the write stands in */
@@ -1286,7 +1225,7 @@ static int vpw_value_parent(const NodeTable *nt, int target) {
 }
 /* the write of class qn's X where m is it, else tail: v is the value's local; over: X there is a class of the program's, whose reads name it. Object's is the top level's own (`X = v` there with top, `::X = v` in a class body). */
 static int vpw_arm(NodeTable *nt, int like, int top, const char *qn, const char *x, const char *m, const char *v, int over, int tail) {
-  int mr = dc_lvar_read(nt, like, m, 0);
+  int mr = ast_lvar_read_like(nt, like, m, -1);
   int qp = vpw_path(nt, like, qn);
   int is = fwd_new_call(nt, mr, "equal?", qp), ask = is;
   int obj = sp_streq(qn, "Object"), bare = obj && top;
@@ -1295,7 +1234,7 @@ static int vpw_arm(NodeTable *nt, int like, int top, const char *qn, const char 
     int ms = nt_new_frozen_str_like(nt, like,
                sp_namef(&msg, "a write over the class or module %s%s%s through a value is not supported",
                         obj ? "" : qn, obj ? "" : "::", x));
-    return vpw_if(nt, like, is, vpw_raise(nt, like, "NotImplementedError", ms), tail);
+    return ast_if_like(nt, like, is, vpw_raise(nt, like, "NotImplementedError", ms), tail);
   }
   int w = fwd_new_node_like(nt, like, bare ? "ConstantWriteNode" : "ConstantPathWriteNode");
   if (!obj) {
@@ -1307,8 +1246,8 @@ static int vpw_arm(NodeTable *nt, int like, int top, const char *qn, const char 
   }
   if (bare) nt_node_set_str(nt, w, "name", x);
   else nt_node_set_ref(nt, w, "target", obj ? vpw_path(nt, like, x) : scg_path_node(nt, like, qn, x));
-  nt_node_set_ref(nt, w, "value", dc_lvar_read(nt, like, v, 0));
-  return vpw_if(nt, like, ask, w, tail);
+  nt_node_set_ref(nt, w, "value", ast_lvar_read_like(nt, like, v, -1));
+  return ast_if_like(nt, like, ask, w, tail);
 }
 /* the names and, in step, the first node that opens each (-1: at none that is asked) */
 typedef struct { ANameHash names; int *first; int cap; ANameHash aside; } VpwClasses;
@@ -1362,17 +1301,17 @@ static int vpw_aside_write(NodeTable *nt, int like, const char *x, const char *t
 static int vpw_aside(NodeTable *nt, int like, const char *x, const char *m, const char *v) {
   SP_NAME(of);
   int rcv = scg_path_node(nt, like, VPW_ASIDE, sp_namef(&of, "%s_sp_of", x));
-  int km = dc_lvar_read(nt, like, m, 0);
-  int kv1 = dc_lvar_read(nt, like, v, 0);
+  int km = ast_lvar_read_like(nt, like, m, -1);
+  int kv1 = ast_lvar_read_like(nt, like, v, -1);
   int kv[2] = { km, kv1 };
-  int put = dc_call(nt, like, rcv, "[]=", kv, 2);
+  int put = ast_call_like(nt, like, rcv, "[]=", kv, 2);
   nt_mark_builtin_call(nt, put);
-  int s0 = vpw_aside_write(nt, like, x, "_sp_on", dc_lvar_read(nt, like, m, 0));
-  int s1 = vpw_aside_write(nt, like, x, "", dc_lvar_read(nt, like, v, 0));
+  int s0 = vpw_aside_write(nt, like, x, "_sp_on", ast_lvar_read_like(nt, like, m, -1));
+  int s1 = vpw_aside_write(nt, like, x, "", ast_lvar_read_like(nt, like, v, -1));
   int s3 = fwd_new_node_like(nt, like, "NilNode");
   int st[4] = { s0, s1, put, s3 };   /* (a write is a statement only) */
   int p = fwd_new_node_like(nt, like, "ParenthesesNode");
-  nt_node_set_ref(nt, p, "body", dc_stmts(nt, like, st, 4));
+  nt_node_set_ref(nt, p, "body", ast_stmts_like(nt, like, st, 4));
   return p;
 }
 /* its module, ahead of the program's statements, with a table for each constant */
@@ -1395,10 +1334,10 @@ static void vpw_aside_module(NodeTable *nt, const ANameHash *xs) {
     nt_node_set_str(nt, w[i], "name", sp_namef(&of, "%s_sp_of", xs->key[i]));
     nt_node_set_ref(nt, w[i], "value", h);
   }
-  int m = fwd_new_node_like(nt, like, "ModuleNode"), cp = dc_const_read(nt, like, VPW_ASIDE);
+  int m = fwd_new_node_like(nt, like, "ModuleNode"), cp = ast_const_read_like(nt, like, VPW_ASIDE);
   nt_node_set_str(nt, m, "name", VPW_ASIDE);
   nt_node_set_ref(nt, m, "constant_path", cp);
-  nt_node_set_ref(nt, m, "body", dc_stmts(nt, like, w, xs->n));
+  nt_node_set_ref(nt, m, "body", ast_stmts_like(nt, like, w, xs->n));
   nt_node_set_int(nt, m, "node_bi", 1);
   int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
   nb[0] = m;
@@ -1431,15 +1370,15 @@ static int vpw_arms(NodeTable *nt, int like, int top, int straight, VpwClasses *
     int over = anh_has(&cls->names, sp_namef(&full, "%s%s%s", is_obj ? "" : qn, is_obj ? "" : "::", x));
     tail = vpw_arm(nt, like, top, qn, x, m, v, over, tail);
   }
-  int mr1 = dc_lvar_read(nt, like, m, 0);
+  int mr1 = ast_lvar_read_like(nt, like, m, -1);
   int isa = fwd_new_call(nt, mr1, "is_a?", mod);
   int not_mod = fwd_new_call(nt, isa, "!", -1);
-  int mr2 = dc_lvar_read(nt, like, m, 0);
+  int mr2 = ast_lvar_read_like(nt, like, m, -1);
   int insp = fwd_new_call(nt, mr2, "inspect", -1);
   int suf = nt_new_frozen_str_like(nt, like, " is not a class/module");
   int text = fwd_new_call(nt, insp, "+", suf);
   int err = vpw_raise(nt, like, "TypeError", text);
-  return vpw_if(nt, like, not_mod, err, tail);
+  return ast_if_like(nt, like, not_mod, err, tail);
 }
 /* A multiple assignment whose value is used, `r = (m::X, n = 1, 2)`: `(__cw_r = (...); __cw_r)` in its place, the
    first statement noted as the one the writes follow. */
@@ -1457,10 +1396,10 @@ static void vpw_hold_multi(NodeTable *nt, int mw) {
   }
   nt_node_set_ref(nt, in, "rest", nt_ref(nt, mw, "rest"));
   nt_node_set_ref(nt, in, "value", nt_ref(nt, mw, "value"));
-  int st0 = dc_lvar_write(nt, mw, r, in, 0);
-  int st1 = dc_lvar_read(nt, mw, r, 0);
+  int st0 = ast_lvar_write_like(nt, mw, r, in, -1);
+  int st1 = ast_lvar_read_like(nt, mw, r, -1);
   int st[2] = { st0, st1 };
-  int body = dc_stmts(nt, mw, st, 2);
+  int body = ast_stmts_like(nt, mw, st, 2);
   nt_node_reset_keep_loc(nt, mw, "ParenthesesNode");
   nt_node_set_ref(nt, mw, "body", body);
   nt_node_set_ref(nt, mw, "vpw_at", st[0]);
@@ -1500,8 +1439,8 @@ static void vpw_push(VpwList *l, int x) {
 static int vpw_hold_part(NodeTable *nt, int v, VpwList *holds) {
   char p[48];
   snprintf(p, sizeof p, "__cw_p%d", v);
-  vpw_push(holds, dc_lvar_write(nt, v, p, v, 0));
-  return dc_lvar_read(nt, v, p, 0);
+  vpw_push(holds, ast_lvar_write_like(nt, v, p, v, -1));
+  return ast_lvar_read_like(nt, v, p, -1);
 }
 static void vpw_hold_parts(NodeTable *nt, int t, VpwList *holds) {
   if (nt_kind(nt, t) != NK_IndexTargetNode && nt_kind(nt, t) != NK_CallTargetNode) return;
@@ -1523,13 +1462,13 @@ static void vpw_hold_parts(NodeTable *nt, int t, VpwList *holds) {
 /* target t's own store of local v: `t = v`, or `t, = [v]` for one that is no local, whose target keeps its rules */
 static int vpw_store(NodeTable *nt, int t, const char *v) {
   if (nt_kind(nt, t) == NK_LocalVariableTargetNode) {
-    int vr = dc_lvar_read(nt, t, v, 0);
-    int w = dc_lvar_write(nt, t, nt_str(nt, t, "name"), vr, 0);
+    int vr = ast_lvar_read_like(nt, t, v, -1);
+    int w = ast_lvar_write_like(nt, t, nt_str(nt, t, "name"), vr, -1);
     nt_node_set_int(nt, w, "depth", nt_int(nt, t, "depth", 0));
     return w;
   }
   int w = fwd_new_node_like(nt, t, "MultiWriteNode"), a = fwd_new_node_like(nt, t, "ArrayNode");
-  int own = nt_clone_subtree(nt, t), rd = dc_lvar_read(nt, t, v, 0);
+  int own = nt_clone_subtree(nt, t), rd = ast_lvar_read_like(nt, t, v, -1);
   nt_node_set_arr(nt, a, "elements", &rd, 1);
   nt_node_set_arr(nt, w, "lefts", &own, 1);
   nt_node_set_arr(nt, w, "rights", NULL, 0);
@@ -1561,7 +1500,7 @@ static void vpw_targets(NodeTable *nt, const int *parent, int top, int st, int a
       if (!xn) continue;
       seen = 1;
       char *x = sp_xstrdup(xn);   /* (the nodes added below may move xn) */
-      vpw_push(&holds, dc_lvar_write(nt, id, m, par, 0));
+      vpw_push(&holds, ast_lvar_write_like(nt, id, m, par, -1));
       vpw_push(&stores, vpw_arms(nt, id, inh_scope_of(nt, parent, id) < 0, vpw_straight(nt, parent, id), cls, x, m, v));
       free(x);
     }
@@ -1593,7 +1532,7 @@ static int vpw_in_def(const NodeTable *nt, const int *parent, int id) {
 }
 static int vpw_read(NodeTable *nt, int like, const char *m, const char *x) {
   int r = fwd_new_node_like(nt, like, "ConstantPathNode");
-  nt_node_set_ref(nt, r, "parent", dc_lvar_read(nt, like, m, 0));
+  nt_node_set_ref(nt, r, "parent", ast_lvar_read_like(nt, like, m, -1));
   nt_node_set_str(nt, r, "name", x);
   return r;
 }
@@ -1619,8 +1558,8 @@ static int vpw_op_writes(NodeTable *nt) {
     char *x = sp_xstrdup(xn);   /* (the nodes added below may move xn) */
     snprintf(m, sizeof m, "__co_m%d", id);
     snprintf(o, sizeof o, "%s", op ? op : "");
-    int hold = dc_lvar_write(nt, id, m, par, 0);
-    if (q == 2) val = dc_call(nt, id, vpw_read(nt, id, m, x), o, &val, 1);
+    int hold = ast_lvar_write_like(nt, id, m, par, -1);
+    if (q == 2) val = ast_call_like(nt, id, vpw_read(nt, id, m, x), o, &val, 1);
     int w = fwd_new_node_like(nt, id, "ConstantPathWriteNode");
     nt_node_set_ref(nt, w, "target", vpw_read(nt, id, m, x));
     nt_node_set_ref(nt, w, "value", val);
@@ -1640,7 +1579,7 @@ static int vpw_op_writes(NodeTable *nt) {
     }
     int st[2] = { hold, e };
     free(x);
-    int body = dc_stmts(nt, id, st, 2);
+    int body = ast_stmts_like(nt, id, st, 2);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     changed = 1;
@@ -1692,12 +1631,12 @@ int desugar_value_path_write(Compiler *c) {
     snprintf(m, sizeof m, "__cw_m%d", id);
     snprintf(v, sizeof v, "__cw_v%d", id);
     int st[4], n = 0;
-    st[n++] = dc_lvar_write(nt, id, m, par, 0);
-    st[n++] = dc_lvar_write(nt, id, v, val, 0);
+    st[n++] = ast_lvar_write_like(nt, id, m, par, -1);
+    st[n++] = ast_lvar_write_like(nt, id, v, val, -1);
     st[n++] = vpw_arms(nt, id, inh_scope_of(nt, parent, id) < 0, vpw_straight(nt, parent, id), &cls, x, m, v);
     free(x);
-    st[n++] = dc_lvar_read(nt, id, v, 0);
-    int body = dc_stmts(nt, id, st, n);
+    st[n++] = ast_lvar_read_like(nt, id, v, -1);
+    int body = ast_stmts_like(nt, id, st, n);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     changed = 1;
@@ -1715,7 +1654,7 @@ int desugar_value_path_write(Compiler *c) {
     int st = -1, at = -1, top = from;   /* the statement list, the statement of it the writes follow (-1: they come first) */
     if (wk == NK_ForNode || (wk == NK_RescueNode && nt_ref(nt, mw, "reference") == from)) {
       st = nt_ref(nt, mw, "statements");
-      if (st < 0) nt_node_set_ref(nt, mw, "statements", st = dc_stmts(nt, id, NULL, 0));
+      if (st < 0) nt_node_set_ref(nt, mw, "statements", st = ast_stmts_like(nt, id, NULL, 0));
     }
     else if (wk == NK_MultiWriteNode) {
       if (parent[mw] >= 0 && nt_kind(nt, parent[mw]) == NK_StatementsNode && an_value_dropped(c, parent, mw))
@@ -1834,20 +1773,20 @@ static int scg_raise_uninit(NodeTable *nt, int like, const char *cname, int var)
   nt_set_ignore_visibility(nt, nm, 1);
   int parts[4] = { nt_new_frozen_str_like(nt, like, "uninitialized constant "), fwd_new_node_like(nt, like, "EmbeddedStatementsNode"),
                    nt_new_frozen_str_like(nt, like, cname ? sp_namef(&tail, "::%s", cname) : "::"), -1 };
-  nt_node_set_ref(nt, parts[1], "statements", dc_stmts1(nt, like, nm));
+  nt_node_set_ref(nt, parts[1], "statements", ast_stmt_like(nt, like, nm));
   if (!cname) {
     parts[3] = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
-    nt_node_set_ref(nt, parts[3], "statements", dc_stmts1(nt, like, nt_clone_subtree(nt, var)));
+    nt_node_set_ref(nt, parts[3], "statements", ast_stmt_like(nt, like, nt_clone_subtree(nt, var)));
   }
   int msg = fwd_new_node_like(nt, like, "InterpolatedStringNode");
   nt_node_set_arr(nt, msg, "parts", parts, cname ? 3 : 4);
   int as = fwd_new_node_like(nt, like, "AssocNode");
-  nt_node_set_ref(nt, as, "key", dc_symbol(nt, like, "receiver"));
+  nt_node_set_ref(nt, as, "key", ast_sym_like(nt, like, "receiver"));
   nt_node_set_ref(nt, as, "value", fwd_new_node_like(nt, like, "SelfNode"));
   int kw = fwd_new_node_like(nt, like, "KeywordHashNode");
   nt_node_set_arr(nt, kw, "elements", &as, 1);
-  int ev[3] = { msg, cname ? dc_symbol(nt, like, cname) : dc_call0(nt, like, nt_clone_subtree(nt, var), "to_sym"), kw };
-  return dc_call1(nt, like, -1, "raise", dc_call(nt, like, dc_const_read(nt, like, "NameError"), "new", ev, 3));
+  int ev[3] = { msg, cname ? ast_sym_like(nt, like, cname) : dc_call0(nt, like, nt_clone_subtree(nt, var), "to_sym"), kw };
+  return ast_call1_like(nt, like, -1, "raise", ast_call_like(nt, like, ast_const_read_like(nt, like, "NameError"), "new", ev, 3));
 }
 /* The class or module statement whose body the call id is written in, straight in it (self is the class): -1 elsewhere */
 static int scg_body_owner(const NodeTable *nt, const int *parent, int id) {
@@ -1913,14 +1852,14 @@ static int scg_own_only_gets(NodeTable *nt) {
         scg_in_rebound_block(nt, parent, id)) continue;
     int name = av[0], flag = av[1];
     int dv[2] = { nt_clone_subtree(nt, name), flag };
-    int def = dc_call(nt, id, fwd_new_node_like(nt, id, "SelfNode"), "const_defined?", dv, 2);
-    int get = dc_call1(nt, id, fwd_new_node_like(nt, id, "SelfNode"), "const_get", name);
+    int def = ast_call_like(nt, id, fwd_new_node_like(nt, id, "SelfNode"), "const_defined?", dv, 2);
+    int get = ast_call1_like(nt, id, fwd_new_node_like(nt, id, "SelfNode"), "const_get", name);
     int miss = scg_raise_uninit(nt, id, cname, name);
     int e = fwd_new_node_like(nt, id, "ElseNode");
-    nt_node_set_ref(nt, e, "statements", dc_stmts1(nt, id, miss));
+    nt_node_set_ref(nt, e, "statements", ast_stmt_like(nt, id, miss));
     nt_node_reset_keep_loc(nt, id, "IfNode");
     nt_node_set_ref(nt, id, "predicate", def);
-    nt_node_set_ref(nt, id, "statements", dc_stmts1(nt, id, get));
+    nt_node_set_ref(nt, id, "statements", ast_stmt_like(nt, id, get));
     nt_node_set_ref(nt, id, "subsequent", e);
     changed = 1;
   }
@@ -2466,47 +2405,47 @@ int cg_blank_slate(const NodeTable *nt, int n0, int cls, int depth) {
 
 /* Build `(__cg_t = {}; __cg_t["X"] = X if defined?(X); ...; __cg_t)`. */
 static int cg_def_build_table(NodeTable *nt, int like, int hash, char **names, int nn) {
-  int tw = dc_lvar_write(nt, like, "__cg_t", hash, 1);
+  int tw = ast_lvar_write_like(nt, like, "__cg_t", hash, 0);
   int *tst = sp_xmalloc(sizeof(int) * (size_t)(nn + 2));
   int tn = 0;
   tst[tn++] = tw;
   for (int i = 0; i < nn; i++) {
-    int cr = dc_const_read(nt, like, names[i]);
+    int cr = ast_const_read_like(nt, like, names[i]);
     int dn = fwd_new_node_like(nt, like, "DefinedNode");
-    nt_node_set_ref(nt, dn, "value", dc_const_read(nt, like, names[i]));
+    nt_node_set_ref(nt, dn, "value", ast_const_read_like(nt, like, names[i]));
     int ks = nt_new_frozen_str_like(nt, like, names[i]);
     int av[2] = { ks, cr };
-    int tr = dc_lvar_read(nt, like, "__cg_t", 1);
-    int as = dc_call(nt, like, tr, "[]=", av, 2);
+    int tr = ast_lvar_read_like(nt, like, "__cg_t", 0);
+    int as = ast_call_like(nt, like, tr, "[]=", av, 2);
     int ifn = fwd_new_node_like(nt, like, "IfNode");
     nt_node_set_ref(nt, ifn, "predicate", dn);
-    nt_node_set_ref(nt, ifn, "statements", dc_stmts1(nt, like, as));
+    nt_node_set_ref(nt, ifn, "statements", ast_stmt_like(nt, like, as));
     tst[tn++] = ifn;
   }
-  tst[tn++] = dc_lvar_read(nt, like, "__cg_t", 1);
+  tst[tn++] = ast_lvar_read_like(nt, like, "__cg_t", 0);
   int table = fwd_new_node_like(nt, like, "ParenthesesNode");
-  nt_node_set_ref(nt, table, "body", dc_stmts(nt, like, tst, tn));
+  nt_node_set_ref(nt, table, "body", ast_stmts_like(nt, like, tst, tn));
   free(tst);
   return table;
 }
 
 /* Build `Object.const_defined?(arg)`. */
 static int cg_def_obj_const_defined(NodeTable *nt, int like, int arg) {
-  int obj = dc_const_read(nt, like, "Object");
-  return dc_call1(nt, like, obj, "const_defined?", arg);
+  int obj = ast_const_read_like(nt, like, "Object");
+  return ast_call1_like(nt, like, obj, "const_defined?", arg);
 }
 
 /* Build `raise NameError, prefix + __cg_k unless pred`. */
 static int cg_def_raise_name_error_unless(NodeTable *nt, int like, int pred, const char *prefix) {
   int ps = nt_new_frozen_str_like(nt, like, prefix);
-  int kr = dc_lvar_read(nt, like, "__cg_k", 1);
-  int cat = dc_call1(nt, like, ps, "+", kr);
-  int ne = dc_const_read(nt, like, "NameError");
+  int kr = ast_lvar_read_like(nt, like, "__cg_k", 0);
+  int cat = ast_call1_like(nt, like, ps, "+", kr);
+  int ne = ast_const_read_like(nt, like, "NameError");
   int rav[2] = { ne, cat };
-  int rc = dc_call(nt, like, -1, "raise", rav, 2);
+  int rc = ast_call_like(nt, like, -1, "raise", rav, 2);
   int unl = fwd_new_node_like(nt, like, "UnlessNode");
   nt_node_set_ref(nt, unl, "predicate", pred);
-  nt_node_set_ref(nt, unl, "statements", dc_stmts1(nt, like, rc));
+  nt_node_set_ref(nt, unl, "statements", ast_stmt_like(nt, like, rc));
   return unl;
 }
 
@@ -2517,17 +2456,17 @@ static int cg_def_raise_name_error_unless(NodeTable *nt, int like, int pred, con
        (__cg_i && !__cg_n.to_s.start_with?(":") &&
         (Object.const_defined?(__cg_n.to_s) || Object.const_defined?("Mod::" + __cg_n.to_s))) */
 static int cg_def_const_defined_body(NodeTable *nt, int like, int call, const char *rbn) {
-  int nr0 = dc_lvar_read(nt, like, "__cg_n", 1);
+  int nr0 = ast_lvar_read_like(nt, like, "__cg_n", 0);
   int ts0 = dc_call0(nt, like, nr0, "to_s");
   int oc = cg_def_obj_const_defined(nt, like, ts0);
   nt_node_set_int(nt, oc, "cg_miss_self", 1);   /* (a wrong name's NameError#receiver is self, not Object) */
-  int nr1 = dc_lvar_read(nt, like, "__cg_n", 1);
+  int nr1 = ast_lvar_read_like(nt, like, "__cg_n", 0);
   int sws = dc_call0(nt, like, nr1, "to_s");
   int col = nt_new_frozen_str_like(nt, like, ":");
-  int sw = dc_call1(nt, like, sws, "start_with?", col);
+  int sw = ast_call1_like(nt, like, sws, "start_with?", col);
   int nsw = dc_call0(nt, like, sw, "!");
   int gate = fwd_new_node_like(nt, like, "AndNode");
-  nt_node_set_ref(nt, gate, "left", dc_lvar_read(nt, like, "__cg_i", 1));
+  nt_node_set_ref(nt, gate, "left", ast_lvar_read_like(nt, like, "__cg_i", 0));
   nt_node_set_ref(nt, gate, "right", nsw);
   int an = fwd_new_node_like(nt, like, "AndNode");
   nt_node_set_ref(nt, an, "left", gate);
@@ -2535,9 +2474,9 @@ static int cg_def_const_defined_body(NodeTable *nt, int like, int call, const ch
   if (rbn) {
     SP_NAME(pre);
     int ps = nt_new_frozen_str_like(nt, like, sp_namef(&pre, "%s::", rbn));
-    int nr2 = dc_lvar_read(nt, like, "__cg_n", 1);
+    int nr2 = ast_lvar_read_like(nt, like, "__cg_n", 0);
     int ts2 = dc_call0(nt, like, nr2, "to_s");
-    int cat = dc_call1(nt, like, ps, "+", ts2);
+    int cat = ast_call1_like(nt, like, ps, "+", ts2);
     int pc = cg_def_obj_const_defined(nt, like, cat);
     int por = fwd_new_node_like(nt, like, "OrNode");
     nt_node_set_ref(nt, por, "left", oc);
@@ -2557,25 +2496,25 @@ static int cg_def_const_defined_body(NodeTable *nt, int like, int call, const ch
      __cg_h[__cg_k] */
 static void cg_def_const_get_body(NodeTable *nt, int like, int body, int call, int args, int table, int ts,
                                   const char *mod) {
-  int wh = dc_lvar_write(nt, like, "__cg_h", table, 1);
-  int wk = dc_lvar_write(nt, like, "__cg_k", ts, 1);
-  int hr = dc_lvar_read(nt, like, "__cg_h", 1);
-  int kr0 = dc_lvar_read(nt, like, "__cg_k", 1);
-  int kq = dc_call1(nt, like, hr, "key?", kr0);
+  int wh = ast_lvar_write_like(nt, like, "__cg_h", table, 0);
+  int wk = ast_lvar_write_like(nt, like, "__cg_k", ts, 0);
+  int hr = ast_lvar_read_like(nt, like, "__cg_h", 0);
+  int kr0 = ast_lvar_read_like(nt, like, "__cg_k", 0);
+  int kq = ast_call1_like(nt, like, hr, "key?", kr0);
   SP_NAME(msg);
   int unl = cg_def_raise_name_error_unless(nt, like, kq, sp_namef(&msg, "uninitialized constant %s::", mod));
   int i0 = fwd_new_node_like(nt, like, "IntegerNode");
   nt_node_set_int(nt, i0, "value", 0);
-  int kr1 = dc_lvar_read(nt, like, "__cg_k", 1);
-  int c0 = dc_call1(nt, like, kr1, "[]", i0);
+  int kr1 = ast_lvar_read_like(nt, like, "__cg_k", 0);
+  int c0 = ast_call1_like(nt, like, kr1, "[]", i0);
   int ba = nt_new_frozen_str_like(nt, like, "A");
   int bz = nt_new_frozen_str_like(nt, like, "Z");
   int bwv[2] = { ba, bz };
-  int bw = dc_call(nt, like, c0, "between?", bwv, 2);
+  int bw = ast_call_like(nt, like, c0, "between?", bwv, 2);
   int unl2 = cg_def_raise_name_error_unless(nt, like, bw, "wrong constant name ");
-  int kr = dc_lvar_read(nt, like, "__cg_k", 1);
+  int kr = ast_lvar_read_like(nt, like, "__cg_k", 0);
   nt_node_set_arr(nt, args, "arguments", &kr, 1);
-  nt_node_set_ref(nt, call, "receiver", dc_lvar_read(nt, like, "__cg_h", 1));
+  nt_node_set_ref(nt, call, "receiver", ast_lvar_read_like(nt, like, "__cg_h", 0));
   int stmts[5] = { wh, wk, unl2, unl, call };
   nt_node_set_arr(nt, body, "body", stmts, 5);
 }
@@ -2597,7 +2536,7 @@ int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
   nt_node_set_str(nt, rq, "name", "__cg_n");
   nt_node_set_arr(nt, ps, "requireds", &rq, 1);
   nt_node_set_str(nt, ts, "name", "to_s");
-  nt_node_set_ref(nt, ts, "receiver", dc_lvar_read(nt, like, "__cg_n", 1));
+  nt_node_set_ref(nt, ts, "receiver", ast_lvar_read_like(nt, like, "__cg_n", 0));
   nt_node_set_arr(nt, args, "arguments", &ts, 1);
   nt_node_set_str(nt, call, "name", op);
   nt_node_set_ref(nt, call, "receiver", table);

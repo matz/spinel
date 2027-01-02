@@ -50,3 +50,29 @@ trace.enable
 p left, left_pos(7), left(a: 2)
 trace.disable
 events.each { |e| p e }
+
+# Destructuring runs after positional and keyword defaults.
+def unpack((head, (x, y), *tail), other = head, key: x)
+  [head, x, y, tail, other, key]
+end
+p unpack([1, [2]])
+p unpack([3, [4, 5], 6], 7, key: 8)
+p ->((a, b), x = a) { [a, b, x] }.call([1, 2])
+p proc { |(a, b), x = a| [a, b, x] }.call([1, 2], 3)
+
+class Pair
+  def initialize(name) = @name = name
+  def to_ary
+    p @name
+    [1, 2]
+  end
+end
+def both_ends((a, b), middle = log(:middle), (c, d), key: log(:key), required:)
+  [a, b, middle, c, d, key, required]
+end
+p both_ends(Pair.new(:first), Pair.new(:last), required: 4)
+begin
+  both_ends(Pair.new(:first), Pair.new(:last))
+rescue ArgumentError => e
+  p e.message
+end

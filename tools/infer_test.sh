@@ -419,7 +419,7 @@ part_1b() {
   grep -Eq '_t[0-9]+ = lv_env;' "$tmp/rfp_v.c" && ! grep -A1 -E '_t[0-9]+ = lv_env;' "$tmp/rfp_v.c" | grep -qE 'SP_GC_ROOT|SP_GC_SLOT_PTR' || { echo "infer-test: FAIL (a parameter the method never reassigns is copied into a rooted argument temp)"; ok=0; };
   grep -A1 -E '_t[0-9]+ = lv_env;' "$tmp/rfp_w.c" | grep -qE '(SP_GC_ROOT\(|_gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\()_t' || { echo "infer-test: FAIL (a reassigned parameter's argument temp lost its root)"; ok=0; };
   compile_c test/proc_param_reassigned_root.rb ppr.c
-  grep -A1 -E 'sp_Box \* lv_B[0-9]+_[0-9]+_box = \(argc > 0\)' "$tmp/ppr.c" | grep -qE 'SP_GC_ENTRY_PTR\(lv_B[0-9]+_[0-9]+_box\)' || { echo "infer-test: FAIL (a lambda parameter its body reassigns is not rooted)"; ok=0; };
+  grep -A3 -E 'sp_Box \* lv_P_B[0-9]+_[0-9]+_box = \(argc > 0\)' "$tmp/ppr.c" | grep -qE 'SP_GC_ENTRY_RBVAL\(lv_B[0-9]+_[0-9]+_box\)' || { echo "infer-test: FAIL (a lambda parameter its body reassigns is not rooted)"; ok=0; };
   grep -qE 'sp_Box \* lv_B[0-9]+_[0-9]+_kept = \(argc > 0\)' "$tmp/ppr.c" &&
   ! grep -A1 -E 'sp_Box \* lv_B[0-9]+_[0-9]+_kept = \(argc > 0\)' "$tmp/ppr.c" | grep -qE 'SP_GC_ENTRY_PTR\(lv_B[0-9]+_[0-9]+_kept\)' || { echo "infer-test: FAIL (a lambda parameter its body never reassigns is rooted)"; ok=0; };
   compile_c test/subdispatch_box_unrooted.rb sbu.c

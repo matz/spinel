@@ -5507,7 +5507,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         if (rc->length == 5 && !memcmp(rc->start, "Class", 5)) sp_names_subclassed(w, cn->arguments->arguments.nodes[0]);
       }
       /* A file of the program's own that can make an Enumerator of code's
-         steps (to_enum, enum_for, each_entry, a blockless gsub or gsub!;
+         steps (to_enum, enum_for, each_entry, a blockless gsub or gsub!, each_line, each_char or each_byte;
          Enumerator.new by the constant, below) or one with no end to read to (cycle, a blockless
          `loop`, a call on an endless Range, `(1..).each_slice(2)`) walks it
          one step at a time under map, select, inject and the rest, whether
@@ -5531,6 +5531,8 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
               sp_pm_name_is(w->p, cn->name, "each_index") || sp_pm_name_is(w->p, cn->name, "each_with_index"))) ||
             (!cn->block && sp_pm_name_is(w->p, cn->name, "with_index")) ||
             (nm->length == 10 && !memcmp(nm->start, "each_entry", 10)) || (nm->length == 5 && !memcmp(nm->start, "cycle", 5)) ||
+            (cn->receiver && !cn->block && nm->length == 9 && (!memcmp(nm->start, "each_line", 9) ||
+             !memcmp(nm->start, "each_char", 9) || !memcmp(nm->start, "each_byte", 9))) ||
             (cn->receiver && !cn->block && cn->arguments && cn->arguments->arguments.size == 1 &&
              ((nm->length == 4 && !memcmp(nm->start, "gsub", 4)) || (nm->length == 5 && !memcmp(nm->start, "gsub!", 5)))))
           sp_names_add(w->s, "l:", "__enumw_map", strlen("__enumw_map")); }

@@ -188,10 +188,25 @@ def __enumw_inject1(recv, init)
   acc
 end
 
+# with_index's offset as the Integer that an Array walk's with_index makes of it
+def __enumw_offset(off)
+  # (a BasicObject has no nil? and no is_a?)
+  return 0 if nil.equal?(off)
+  return off if Integer === off
+  n = 0
+  [nil].each.with_index(off) { |_, i| n = i }
+  n
+end
+
+def __enumw_one_offset(more)
+  raise ArgumentError, "wrong number of arguments (given #{more.size + 1}, expected 0..1)"
+end
+
 # (the answer is the walk's own, as the Enumerator's each with a block gives
 # it: collect's Array of the block's values, select's chosen elements)
 def __enumw_with_index(recv, off = 0)
-  i = off
+  # (a nil's `&.` walk answers nil, whatever the offset)
+  i = nil.equal?(recv) ? 0 : __enumw_offset(off)
   recv.each do |x|
     r = yield x, i
     i += 1
@@ -202,9 +217,12 @@ end
 # str.each_char.with_index { } (and each_line / each_byte / each_codepoint)
 # with a block that breaks: the String's pieces walked with a counter, the
 # String itself the answer when no break is taken (desugar's rewrite of the
-# walk onto the piece array keeps the element types exact)
-def __enumw_str_chars_with_index(str, off = 0)
-  i = off
+# walk onto the piece array keeps the element types exact; a nil raises
+# ahead of the offset and of a second one)
+def __enumw_str_chars_with_index(str, off = 0, *more)
+  str.each_char { } if str.nil?
+  __enumw_one_offset(more) unless more.empty?
+  i = __enumw_offset(off)
   str.each_char do |x|
     yield x, i
     i += 1
@@ -212,8 +230,10 @@ def __enumw_str_chars_with_index(str, off = 0)
   str
 end
 
-def __enumw_str_lines_with_index(str, off = 0)
-  i = off
+def __enumw_str_lines_with_index(str, off = 0, *more)
+  str.each_line { } if str.nil?
+  __enumw_one_offset(more) unless more.empty?
+  i = __enumw_offset(off)
   str.lines.each do |x|
     yield x, i
     i += 1
@@ -221,8 +241,10 @@ def __enumw_str_lines_with_index(str, off = 0)
   str
 end
 
-def __enumw_str_bytes_with_index(str, off = 0)
-  i = off
+def __enumw_str_bytes_with_index(str, off = 0, *more)
+  str.each_byte { } if str.nil?
+  __enumw_one_offset(more) unless more.empty?
+  i = __enumw_offset(off)
   str.bytes.each do |x|
     yield x, i
     i += 1
@@ -230,8 +252,10 @@ def __enumw_str_bytes_with_index(str, off = 0)
   str
 end
 
-def __enumw_str_codepoints_with_index(str, off = 0)
-  i = off
+def __enumw_str_codepoints_with_index(str, off = 0, *more)
+  str.each_codepoint { } if str.nil?
+  __enumw_one_offset(more) unless more.empty?
+  i = __enumw_offset(off)
   str.each_codepoint do |x|
     yield x, i
     i += 1

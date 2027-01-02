@@ -12761,6 +12761,9 @@ static void emit_proc_result(Compiler *c, int body, Buf *pb) {
   int n = 0;
   const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   int tail = n ? stmts[n - 1] : -1;
+  /* (a `redo` of the body's own runs it again after the parameters' setup) */
+  int redo = body >= 0 && vp_first_jump(nt, body, VJ_REDO) >= 0 ? redo_label_push(body) : 0;
+  g_redo.pending = redo;
   /* Destructuring spliced into an empty block has no Ruby result (#3679).
      A retained operator write is a store in a discarded position. A nil
      tail may be a void C call, which must run as a statement. */
@@ -12775,6 +12778,7 @@ static void emit_proc_result(Compiler *c, int body, Buf *pb) {
     emit_stmts_tail(c, body, pb, 1);
     g_cg.fn.res.var = NULL; g_cg.fn.res.poly = 0;
   }
+  if (redo) g_cg.fn.redo_depth--;
   buf_puts(pb, "  return 0;\n");
 }
 

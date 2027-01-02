@@ -1,0 +1,69 @@
+["a\n", 0, 1, 2]
+["b\n", 1, 2, 4]
+["c\n", 2, 3, 6]
+["d\n", 3, 4, 8]
+["a\n", 1, "b\n"]
+["c\n", 2, "d\n"]
+["a", 0, 1]
+["b", 1, 2]
+["c", 2, 3]
+["d", 3, 4]
+["b\n", 1]
+2
+"c\n"
+[["a\n", 1], ["b\n", 2], ["c\n", 3], ["d\n", 4]]
+[["a\n", 0, 1], ["b\n", 1, 2], ["c\n", 2, 3], ["d\n", 3, 4]]
+["b\n"]
+[1, 2, 3, 4]
+["a", 0, 1]
+["\n", 1, 2]
+["b", 2, 3]
+2
+3
+[97, 0, 1]
+[10, 1, 2]
+[98, 2, 3]
+["a\n", 0, 1]
+["b\n", 1, 2]
+["c\n", 2, 3]
+["d\n", 3, 4]
+["a\n", 1]
+["b\n", 2]
+1
+"no implicit conversion of String into Integer"
+"a\n"
+["\n", 3]
+2
+nil
+2
+["a\n", 4]
+["b\n", 5]
+4
+["a\n", 7]
+["b\n", 8]
+"no implicit conversion of Bare into Integer"
+"wrong number of arguments (given 2, expected 0..1)"
+["x\n", 0]
+["y\n", 1]
+"x\ny\n"
+"y"
+3
+3
+["x", 3]
+["xy", 0]
+[120, 2]
+2
+nil
+nil
+nil
+nil
+nil
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+ArgumentError

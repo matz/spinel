@@ -41,3 +41,21 @@ float = 1180591620717411303424: 1.1805916207174113e+21
 with v: 2 = #<data ExtWriters::Speed v=2.0>
 with v: 1180591620717411303424 = #<data ExtWriters::Speed v=1.1805916207174113e+21>
 with v: "new" = TypeError
+ivar @float = 2.5: 1, [2.5, :a, {"k" => 1}, 1..2, nil]
+ivar @float = 3: 1, [3.0, :a, {"k" => 1}, 1..2, nil]
+ivar @float = 1180591620717411303424: 1, [1.1805916207174113e+21, :a, {"k" => 1}, 1..2, nil]
+ivar @float = "new": TypeError: no implicit conversion of String into Float, [1.1805916207174113e+21, :a, {"k" => 1}, 1..2, nil]
+ivar @float = nil: TypeError: nil for @float of ExtWriters::Hidden, which the compiled code holds as Float and never as nil, [1.1805916207174113e+21, :a, {"k" => 1}, 1..2, nil]
+ivar @sym = :b: 1, [1.1805916207174113e+21, :b, {"k" => 1}, 1..2, nil]
+ivar @sym = "new": TypeError: no implicit conversion of String into Symbol, [1.1805916207174113e+21, :b, {"k" => 1}, 1..2, nil]
+ivar @map = {"new" => 7}: 1, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, nil]
+ivar @map = {"new" => :b}: TypeError: wrong Hash entry type for the parameter, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, nil]
+ivar @map = [5]: TypeError: no implicit conversion of Array into Hash, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, nil]
+ivar @span = [5]: TypeError: no implicit conversion of Array into Range of Integers, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, nil]
+ivar @map = nil: TypeError: nil for @map of ExtWriters::Hidden, which the compiled code holds as Hash and never as nil, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, nil]
+ivar @span = nil: TypeError: nil for @span of ExtWriters::Hidden, which the compiled code holds as Range of Integers and never as nil, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, nil]
+ivar @none = nil: 1, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, nil]
+ivar @none = "new": 1, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, "new"]
+ivar @unset = "new": -1, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, "new"]
+ivar @other = "new": 0, [1.1805916207174113e+21, :b, {"new" => 7}, 1..2, "new"]
+ivar @float = "new": -1, nil

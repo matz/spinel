@@ -32,6 +32,21 @@ module ExtWriters
   Point = Data.define(:x, :label)
   Speed = Data.define(:v)
 
+  # fields with no writer, which a host stores in by name
+  class Hidden
+    def initialize
+      @float = 1.5
+      @sym = :a
+      @map = { "k" => 1 }
+      @span = 1..2
+      @none = nil
+    end
+
+    def none = @none
+    def unset = @unset
+    def all = [@float, @sym, @map, @span, @none]
+  end
+
   #: () -> untyped
   def self.all = All.new
 
@@ -40,6 +55,9 @@ module ExtWriters
 
   #: () -> untyped
   def self.speed = Speed.new(v: 1.5)
+
+  #: () -> untyped
+  def self.hidden = Hidden.new
 
   #: () -> untyped
   def self.pair = Pair.new([1, 2], "r")

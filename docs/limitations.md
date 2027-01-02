@@ -1516,8 +1516,9 @@ p r.begin       # "aax", as in CRuby
 
 A variable of compiled code has one type, which the compiler finds from the
 program. A script that Fluxpinel runs beside the compiled code may give it a
-value of any type: an argument of a compiled method, or an attr writer.
-CRuby takes every value. Here:
+value of any type: an argument of a compiled method, an attr writer, an
+assignment of `@x` in a class the script reopens or in a method the
+interpreter runs, or `instance_variable_set`. CRuby takes every value. Here:
 
 - A value of the variable's type is stored.
 - An Integer for a Float variable is converted, as `Integer#to_f` does, and
@@ -1528,14 +1529,29 @@ CRuby takes every value. Here:
 - Any other value raises TypeError (`no implicit conversion of String into
   Symbol`), and the variable keeps the value it had. So does a value other
   than true or false for a parameter that RBS declares `bool`, nil too.
-- nil is stored where the variable can hold it. Compiled code that then calls
-  a method on it, where the program never stored nil, fails as a call through
-  an unset `@ivar` does in the library a host links: with a crash, not
+- nil is stored by an assignment of `@x` and `instance_variable_set` where the
+  compiled program may have nil there itself; elsewhere it is a TypeError, as
+  compiled calls on the variable do not look for nil. An attr writer stores
+  nil in any variable held as a pointer (a String, an Array, a Hash, a Time, an
+  object); a compiled call on it, in a program that never stored nil there,
+  may then answer as for an empty value (`sum` is 0) or crash, not raise
   NoMethodError.
+- A variable that holds an object of the program (or a Regexp, an IO or a
+  Method) and is first set outside `initialize` has nil until then. An attr
+  writer stores nil in it; `@x = nil` in the script and
+  `instance_variable_set` with nil raise NotImplementedError. A compiled call
+  on that nil, before the variable is first set too, crashes in a binary of
+  `xpin`, where a binary of `spinel` raises NoMethodError.
 - An Array or a Hash that the compiled code keeps in another representation
   is copied into the variable: `a << 1` in the script after `obj.list = a` is
   not seen in `obj.list`, and `[1]` in an Array of Floats is `[1.0]`. An
   element of another type is a TypeError.
+- An instance variable that the compiled code reads and never sets is always
+  nil there, so a script's assignment of it raises NotImplementedError. One
+  that the compiled code does not name is the script's own, and is stored.
+- An instance variable of a class or a module itself, and one of main, is
+  another variable in the script: what the script stores in it does not reach
+  the compiled code.
 
 Compiled code is the same and as fast whether a script may write the variable
 or not: no variable is given a wider type for it.

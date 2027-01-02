@@ -19605,6 +19605,24 @@ static void emit_ivar_slot_value(Compiler *c, TyKind t, const char *val, Buf *b)
   else emit_unbox_repr(c, repr_rendered(c, t, is_h), val, b);
 }
 
+/* The store of the sp_RbVal `val` into field iv of class k on the instance
+   `obj` (a pointer's text), with its nil bit and its set mark */
+void emit_ivar_field_store(Compiler *c, int k, int iv, const char *obj, const char *val, Buf *b) {
+  const char *sym = c->classes[k].ivars[iv];
+  TyKind t = c->classes[k].ivar_types[iv];
+  char objp[400]; snprintf(objp, sizeof objp, "%s->", obj);
+  buf_printf(b, "%siv_%s = ", objp, iv_c(sym + 1));
+  if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
+    /* the value with its nil into the field and its bit */
+    char otext[120]; snprintf(otext, sizeof otext, "%s(%s)", oint_unbox(t), val);
+    emit_ivar_text_nilbit(c, k, iv, objp, otext, b);
+  }
+  else emit_ivar_slot_value(c, t, val, b);
+  buf_puts(b, ";");
+  char mk[300];
+  const char *mark = ivar_set_mark(c, k, sym, obj, "->", mk, sizeof mk);
+  if (mark) buf_printf(b, " %s", mark);
+}
 /* The store of the sp_RbVal `val` into the ivar the sp_sym `syv` names on
    the instance `obj` (a pointer's text) of class k, `boxv` the boxed
    receiver that keys the table. A frozen receiver raises first; a Struct
@@ -19617,21 +19635,9 @@ static void ivar_set_by_name_from(Compiler *c, int k, int first, const char *obj
   for (int iv = first; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
-    TyKind t = ci->ivar_types[iv];
     buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_puts(b, ") { ");
     any = 1;
-    char objp[400]; snprintf(objp, sizeof objp, "%s->", obj);
-    buf_printf(b, "%siv_%s = ", objp, iv_c(sym + 1));
-    if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
-      /* the value with its nil into the field and its bit */
-      char otext[120]; snprintf(otext, sizeof otext, "%s(%s)", oint_unbox(t), val);
-      emit_ivar_text_nilbit(c, k, iv, objp, otext, b);
-    }
-    else emit_ivar_slot_value(c, t, val, b);
-    buf_puts(b, ";");
-    char mk[300];
-    const char *mark = ivar_set_mark(c, k, sym, obj, "->", mk, sizeof mk);
-    if (mark) buf_printf(b, " %s", mark);
+    emit_ivar_field_store(c, k, iv, obj, val, b);
     buf_puts(b, " }");
   }
   buf_printf(b, "%ssp_bivar_set(%s, %s, %s); }", any ? " else " : "", boxv, syv, val);

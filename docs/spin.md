@@ -769,6 +769,17 @@ defines, and a `set` that stores `argv[0]` in it (NULL for a `Data`).
 Hash in place of its own. It is NULL for a `Struct`, and for a `Data` whose
 `initialize` or `with` the program defines (`test/ext/methods_rec_host.c`).
 
+`sp_ext_ivar_set(obj, "@name", v)` stores a value in an instance variable
+of an object of an exported class, whether the program defines a writer for
+it or not. It answers 1 when it stored the value, 0 when the class has no
+such variable, and -1 when it cannot store there: the object is none of an
+exported class or one the program keeps by value, the program reads the
+variable and never sets it, so the compiled reads are nil, or `v` is nil for
+an object's variable that is nil in the program only until it is first set. A value the
+variable's type cannot hold raises `TypeError`, as an attr writer's does; an
+Integer is converted for a Float. The host tests for a frozen object itself
+(`test/ext/writers_kind_host.c`).
+
 A host that runs Ruby of its own (an interpreter) asks two more functions
 before it changes a class of the program. Compiled code calls the program's
 methods directly, whatever the host defines of the name.

@@ -2848,35 +2848,27 @@ owns the socket, and gives each line to the session.
   - An ivar that the object has not set reads as nil, as in CRuby.
   - A class that defines its own `inspect` has no row, so its ivars are a
     gap.
-  - A script writes an ivar with a field when the value fits the C type
-    of the field (`fx_kernel_ivar_put`, `src/object.c`). The write has
-    the store and the write barrier of the compiled code.
-    `tools/ivar_gen.rb` writes the function of each kind from a fixed
-    list of kinds.
-    - The kinds with a write are a String, an Integer, a Float, a
-      Symbol, a Boolean, a field of any value, and an object of a class
-      with no subclass in use.
-    - A value of another class raises `TypeError`. The write has no
-      conversion: an Integer does not go to a Float field.
-    - nil goes to an Integer or a Float field that has a nil byte, and
-      to a field of any value. For a String or an object field it
-      raises `TypeError`. The compiled code calls a method on a pointer
-      that it holds as never nil with no test, and the table does not
-      tell which pointer that is (matz/spinel#22054).
+  - A write of an ivar with a field goes to `sp_ext_ivar_set` of the
+    kernel. It has one function for each class, which finds the field by
+    the name, makes the checks of an attr writer and stores the value.
+    - A value of the type of the field is stored. So is an Integer for a
+      Float field, as the Float of `Integer#to_f`. Another value raises
+      `TypeError`, and the field keeps its value.
+    - An Array or a Hash in another C representation is stored as a copy.
+    - nil is stored only where the kernel may have nil in the field
+      (`nil_fact_ivar_own`): elsewhere its calls do not look for nil, so
+      nil raises `TypeError`. A field of an object that is nil only until
+      a method other than `initialize` sets it does not take nil either:
+      `NotImplementedError`.
+    - An ivar that the kernel reads and never sets has no field, and the
+      kernel takes it as nil. A write of it raises `NotImplementedError`.
     - A field of any value takes each value. The compiled code tests
       the class of such a value at each use. A field that the compiled
       code fills with objects of 2 classes only has a closed list of
       classes: a call on an object of a third class raises
       `NoMethodError`.
-    - These writes raise `NotImplementedError`:
-      - an Array, a Hash, and an object of a class with subclasses in
-        use
-      - in most classes, a write of an ivar that `initialize` does not
-        always set, while the object does not have it yet. The object
-        keeps the order of the first writes, and the table has no way
-        to it.
-    - In a class with one ivar, a write of nil can make the ivar not
-      set: `instance_variables` and `defined?` then leave it out.
+    - A frozen object raises `FrozenError` before these checks.
+    - `docs/limitations.md` of spinel has the rule for the user.
   - An ivar that the kernel does not name has no field. A script writes
     such an ivar, for example `@user ||= find_user` in a method of a
     loaded file. The ivar lives in the table of the object in the

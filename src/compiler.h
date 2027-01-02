@@ -1138,7 +1138,8 @@ typedef struct {
                                       pushes do not show why */
   int nivars, civars;
   unsigned char *ivar_obj_may_nil; /* the nil fact per ivar (analyze_nil.c,
-                                     #7444), indexed as ivars was when the
+                                     #7444), where its nil comes from (NFW_*)
+                                     or 0, indexed as ivars was when the
                                      analysis computed it, so read by name
                                      (nil_fact_ivar); n_ivar_obj_may_nil
                                      entries */
@@ -1860,6 +1861,8 @@ typedef struct {
                    /* the sends given the names their method's callers write, how many each has, and the bodies
                       taken back in by then (dsend_param_names_again) */
                    struct { int id, n; } *by_param; int nby_param, by_param_cap, woken; } dsn;
+  /* --ext-class: the ivars that a method of class cls reads and the program never sets (ext_ivar_read_unset) */
+  struct { int cls; char *name; } *ext_unset_ivars; int n_ext_unset_ivars, ext_unset_ivars_cap;
   ANameHash enum_again;   /* the names of methods whose super with no block is an Enumerator that calls them again (lower_builtin_supers) */
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
@@ -3856,7 +3859,9 @@ int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);
 LocalVar  *ext_fwd_param_of(Compiler *c, int class_id, int si, int p);
 LocalVar  *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p);
 int        ext_param_ty_checked(TyKind t);
+int        ext_ivar_read_unset(Compiler *c, int ci, int i);
 int ivar_never_set_in(Compiler *c, const char *name, int cls);   /* every read of the ivar in cls's methods is nil */
+void       ext_unset_ivar_note(Compiler *c, int cls, const char *nm);
 int        comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at);
 /* Is method mi (the one the plan answered for a call, -1 for none) an
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?

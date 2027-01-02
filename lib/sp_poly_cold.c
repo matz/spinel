@@ -11021,7 +11021,11 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
     sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
   }
-  if (v.tag != SP_TAG_OBJ) return 0;
+  /* (a class has none either) */
+  if (v.tag != SP_TAG_OBJ) {
+    SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+    sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
+  }
   /* an object of the program's counts the elements its class's Enumerable
      walks, as sp_poly_count does: it answered 0 */
   if (v.cls_id >= 0) {
@@ -11058,7 +11062,18 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
     for (sp_int i = 0; i < items->len; i++) if (sp_poly_rb_equal(items->data[i], x)) cnt++;
     return cnt;
   }
-  if (!sp_poly_is_array_kind(v.cls_id)) return 0;
+  /* a builtin with no Enumerable (a Rational, a Time, a Proc) has no count, as sp_poly_count finds; a Dir's, a Struct's
+     or a Range of Floats' is the walk's */
+  if (!sp_poly_is_array_kind(v.cls_id)) {
+    SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+    if (v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
+    sp_poly_enum_name_chk(v, "count");
+    sp_PolyArray *items = sp_poly_to_a_arr_as(v, "count", 0);
+    SP_GC_ROOT(items);
+    sp_int cnt = 0;
+    for (sp_int i = 0; i < items->len; i++) if (sp_poly_rb_equal(items->data[i], x)) cnt++;
+    return cnt;
+  }
   sp_int n = sp_poly_length(v), cnt = 0;
   const int user = x.tag == SP_TAG_OBJ || x.tag == SP_TAG_CLASS;   /* (a number asks it) */
   for (sp_int i = 0; i < n; i++) {
@@ -14561,6 +14576,9 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = s
       return sp_SymPolyHash_values((sp_SymPolyHash *)h.v.p);
     }
   }
+  /* Process.times, a Struct of the core's own: its four members */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TMS && v.v.p)
+    return sp_poly_to_poly_array(sp_box_obj(sp_tms_deconstruct(*(sp_Tms *)v.v.p), SP_BUILTIN_FLT_ARRAY));
   /* an Enumerator read out of a container drains like the typed receiver does */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
     return sp_enum_to_a_boxed(v);

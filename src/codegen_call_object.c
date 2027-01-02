@@ -2951,7 +2951,7 @@ static void emit_sn_boxed_guard(Compiler *c, int id, const NodeTable *nt,
     g_cg.arm.sn_skip = sv_skip;
     view_unbind(g_argov.n - 1);
   }
-  else emit_expr(c, recv, &vb2);  /* override table full: degrade to unguarded */
+  else unsupported_feature(c, id, "`&.` calls nested this deep");   /* override table full: no slot for the receiver */
   g_pre = sv_pre;
   char nilc[40], okc[40];
   snprintf(nilc, sizeof nilc, "_t%d.tag == SP_TAG_NIL", tsn);
@@ -3026,8 +3026,7 @@ static int emit_sn_concrete_guard(Compiler *c, int id, const NodeTable *nt,
   int sn_cont = needs_root(rrt) && rrt != TY_POLY && rrt != TY_STRING && !ty_is_object(rrt);
   int sn_ptr = ty_null_is_nil(rrt) && rrt != TY_POLY && rrt != TY_STRING &&
                rrr.kind != RK_VOBJ && node_may_be_null_nil(c, recv);
-  int sn_cls = rrt == TY_CLASS && rrr.kind != RK_BOXED && node_may_be_null_nil(c, recv) &&
-               !call_is_setter_assign(nt, id);
+  int sn_cls = rrt == TY_CLASS && rrr.kind != RK_BOXED && node_may_be_null_nil(c, recv);
   if (!(sn_obj || rrt == TY_STRING || sn_scalar || sn_cont || sn_ptr || sn_cls) ||
       g_cg.arm.sn_skip == id)
     return 0;
@@ -3064,8 +3063,7 @@ static int emit_sn_concrete_guard(Compiler *c, int id, const NodeTable *nt,
     else buf_puts(&vbs, vb.p ? vb.p : "");
     free(vb.p);
   }
-  else if (ret2_h) emit_strbuf_handle_of(c, recv, &vbs);
-  else emit_expr(c, recv, &vbs);  /* override table full: degrade to unguarded */
+  else unsupported_feature(c, id, "`&.` calls nested this deep");   /* override table full: no slot for the receiver */
   g_pre = sv_pre;
 
   /* Compute nilv after emit_expr so default_value_from_compiler's rotating
@@ -3726,7 +3724,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   if (diagnose_unsupported_call(c, id)) return 1;
   if (emit_obj_blank_slate(c, id, recv, cnm, rt, b)) return 1;
   /* Object#itself is the receiver unless overridden or shadowed by a reader (#4190). */
-  if (cnm && is_itself_name(cnm) && recv >= 0 && nt_ref(nt, id, "block") < 0) {
+  if (cnm && is_itself_name(cnm) && recv >= 0 && nt_ref(nt, id, "block") < 0 &&
+      !(rt == TY_CLASS && sn_guard_pending(c, id))) {
     int ac0 = 0; call_args(nt, id, &ac0);
     if (ac0 == 0 && emit_self_copy_oint(c, id, recv, b)) return 1;
     if (ac0 == 0 && (cplan_builtin_call(c, id) ||

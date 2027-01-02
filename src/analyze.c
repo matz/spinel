@@ -29154,6 +29154,7 @@ typedef struct {
   int part;   /* inside a value taken apart: see psb_unread */
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, psb_opener_key) */
   int okey_call, okey;   /* psb_opener_key's last answer, and the call it is of */
+  struct PsbPassed *pd; int npd, pdcap;   /* see psb_passed_done */
 } PsbSyms;
 
 /* The local that holds a block argument whose Symbols have their procs (desugar_poly_symbol_block_arg) */
@@ -29162,12 +29163,14 @@ static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
   s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->any_name = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0;
   s->okey_call = -1; s->okey = 1;
+  s->pd = NULL; s->npd = s->pdcap = 0;
   vo_memo_init_collect(&s->memo);
 }
 /* a value the walk does not read may be a Symbol made at run time. Not where it is only a part of what a block takes
    apart (`maps.each { |path, blk| }`): a send by the run's name reaches the whole program, for a value of any kind */
 static inline void psb_unread(PsbSyms *s) { if (!s->spec && !s->part) s->dyn = 1; }
 static void psb_syms_free(PsbSyms *s) {
+  free(s->pd);
   vo_memo_free(&s->memo);
 }
 static inline int psb_node_scope(const Compiler *c, int id) {
@@ -30177,6 +30180,34 @@ static void psb_collect_bound(Compiler *c, const PsbIterParam *p, int elems, Psb
   psb_collect_passed(c, p, path, s, depth);
   s->part--;
 }
+/* The walks of what a method yields under a path past the room for numbers, which the memo cannot tell apart
+   (PSB_PATH_SHARED): one that ended has visited all there is from its depth down, and the same one again is a walk over
+   seen nodes. Kept only as it ends: one under way has not been to all of it yet. */
+struct PsbPassed { int method, mode, path, depth; };
+static struct PsbPassed *psb_passed_at(struct PsbPassed *t, int cap, int method, int mode, int path) {
+  unsigned h = ((unsigned)method * 2654435761u) ^ ((unsigned)mode * 2246822519u) ^ ((unsigned)path * 3266489917u);
+  for (unsigned i = (h ^ h >> 15) & (unsigned)(cap - 1);; i = (i + 1) & (unsigned)(cap - 1))
+    if (t[i].method < 0 || (t[i].method == method && t[i].mode == mode && t[i].path == path)) return &t[i];
+}
+static int psb_passed_done(const PsbSyms *s, int method, int mode, int path, int depth) {
+  const struct PsbPassed *e = s->pdcap ? psb_passed_at(s->pd, s->pdcap, method, mode, path) : NULL;
+  return e && e->method >= 0 && e->depth <= depth;
+}
+static void psb_passed_end(PsbSyms *s, int method, int mode, int path, int depth) {
+  if (2 * (s->npd + 1) > s->pdcap) {
+    int cap = s->pdcap ? 2 * s->pdcap : 256;
+    struct PsbPassed *t = sp_xmalloc(sizeof *t * (size_t)cap);
+    for (int i = 0; i < cap; i++) t[i].method = -1;
+    for (int i = 0; i < s->pdcap; i++)
+      if (s->pd[i].method >= 0) *psb_passed_at(t, cap, s->pd[i].method, s->pd[i].mode, s->pd[i].path) = s->pd[i];
+    free(s->pd);
+    s->pd = t; s->pdcap = cap;
+  }
+  struct PsbPassed *e = psb_passed_at(s->pd, s->pdcap, method, mode, path);
+  if (e->method < 0) s->npd++;
+  else if (e->depth <= depth) return;
+  *e = (struct PsbPassed){ method, mode, path, depth };
+}
 static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int any = p->rest || (p->path & 15) == PS_ELEM;
@@ -30191,10 +30222,13 @@ static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, Psb
     for (int t = 0; t < ntg; t++) {
       /* (each block of an `x.each { |a| }` on a receiver of no known class takes what every `each` of the program yields;
          PSB_PATH_SHARED is no one path's number) */
-      if ((mode & 63) != PSB_PATH_SHARED && vo_seen(&s->memo, (VoKey){ VOK_PARAM, 2 * tg[t] + any, mode, NULL }, depth)) continue;
+      int shared = (mode & 63) == PSB_PATH_SHARED;
+      if (shared ? psb_passed_done(s, 2 * tg[t] + any, mode, path, depth)
+                 : vo_seen(&s->memo, (VoKey){ VOK_PARAM, 2 * tg[t] + any, mode, NULL }, depth)) continue;
       psb_yields_of(c, tg[t], path, any, s, depth);
       int d = c->scopes[tg[t]].def_node, dp = d >= 0 ? nt_ref(nt, d, "parameters") : -1, bk = dp >= 0 ? nt_ref(nt, dp, "block") : -1;
       if (bk >= 0) psb_calls_of(c, NK_LocalVariableReadNode, nt_str(nt, bk, "name"), tg[t], path, any, s, depth);
+      if (shared) psb_passed_end(s, 2 * tg[t] + any, mode, path, depth);
     }
     s->spec -= guess;
     s->spec_call = outer;

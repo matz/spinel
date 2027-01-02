@@ -2013,7 +2013,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     /* (set and set.rb are one library) */
     const int pre = fx_lib_in(sp_sprintf("%.*s", (int)nl, name), preloaded);
     fx_load_preloaded = pre;
+    /* random/formatter: the interpreter wires the package's module into Random itself (lib/fluxpinel/random) */
+    const int formatter = !strcmp(name, "random/formatter");
+    if (formatter) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/random/formatter.rb")), NULL);
     int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
+    if (formatter) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/random/formatter_class.rb")), NULL);
     /* (a require that waited for the package waits for the add-on below as well) */
     const int after = ran || fx_load_waited;
     /* pty: PTY.open and the block form of PTY.spawn, which the package

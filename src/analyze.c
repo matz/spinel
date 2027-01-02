@@ -2621,6 +2621,10 @@ void qualify_colliding_reads(Compiler *c) {
       if (ci < 0) ci = elab_declared_class_read(c, i);
       const char *cn = ci >= 0 ? c->classes[ci].name : NULL;
       if (!cn || !w || sp_streq(cn, w) || !sp_streq(qc_c_leaf(cn), w)) continue;
+      /* (the builtin, read ahead of the header that makes the namespace's own: `class T < StandardError` above
+         L::StandardError) */
+      int core = -1;
+      if (elab_class_ref_at(c, i, &core) < 0 && core >= 0) continue;
       if (nrn == crn) {
         crn = crn ? crn * 2 : 64;
         rn = sp_xrealloc(rn, sizeof *rn * (size_t)crn);

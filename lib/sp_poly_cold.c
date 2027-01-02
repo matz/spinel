@@ -481,6 +481,27 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
 }
 
 
+/* Compact a typed array in place, comparing each element with Ruby's ==.
+   A frozen receiver raises only at the first store or removal. */
+static sp_RbVal sp_typed_array_delete_found(sp_RbVal ary, sp_RbVal item, int *matched) {
+  sp_RbVal removed = item, e = sp_box_nil();
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item); SP_GC_ROOT_RBVAL(removed); SP_GC_ROOT_RBVAL(e);
+  sp_int kept = 0;
+  for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) {
+    e = sp_poly_arr_get(ary, i);
+    if (sp_poly_rb_equal(e, item)) { removed = e; continue; }
+    if (kept != i) sp_poly_arr_set(ary, kept, e);
+    kept++;
+  }
+  /* As in sp_PolyArray_delete_found, == may shrink the receiver.
+     Only the final length tells whether delete missed. */
+  *matched = sp_poly_arr_len(ary) != kept;
+  if (!*matched) return sp_box_nil();
+  if (sp_poly_array_frozen(ary)) sp_raise_frozen_array_v(ary);
+  while (sp_poly_arr_len(ary) > kept) (void)sp_poly_pop(ary);
+  return removed;
+}
+
 #ifdef SP_CEXT
 sp_RbVal sp_cext_backtrace(void) {
   return sp_box_poly_array(sp_poly_to_poly_array(sp_box_str_array(sp_caller_now())));
@@ -734,18 +755,7 @@ sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item, int *matched) {
     sp_raise_cls("TypeError", "expected an Array");
   if (ary.cls_id == SP_BUILTIN_POLY_ARRAY)
     return sp_PolyArray_delete_found((sp_PolyArray *)ary.v.p, item, matched);
-  *matched = 0;
-  sp_RbVal removed = sp_box_nil(), e = sp_box_nil();
-  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item); SP_GC_ROOT_RBVAL(removed); SP_GC_ROOT_RBVAL(e);
-  sp_int kept = 0;
-  for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) {
-    e = sp_poly_arr_get(ary, i);
-    if (sp_poly_rb_equal(e, item)) { removed = e; *matched = 1; continue; }
-    if (kept != i) sp_poly_arr_set(ary, kept, e);
-    kept++;
-  }
-  while (sp_poly_arr_len(ary) > kept) (void)sp_poly_pop(ary);
-  return removed;
+  return sp_typed_array_delete_found(ary, item, matched);
 }
 sp_RbVal sp_cext_rational(sp_RbVal a, sp_RbVal b) {
   return sp_poly_kernel_rational_v_m(a, b, 2, 0, SP_OV_PROMOTE);
@@ -7835,7 +7845,10 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(rec
       case SP_BUILTIN_STR_ARRAY: {
         /* (a shared String's handle box is that String) */
 
-        if (!sp_rbval_is_string(key)) return sp_box_nil();
+        if (!sp_rbval_is_string(key)) {
+          int matched;
+          return sp_typed_array_delete_found(recv, key, &matched);
+        }
         sp_strelem r = sp_StrArray_delete_e((sp_StrArray *)recv.v.p, (sp_strelem)key.v.p);
         return r ? SP_SEBOX(r) : sp_box_nil();
       }
@@ -10388,7 +10401,7 @@ void sp_poly_arr_writeback(sp_RbVal orig, sp_PolyArray *work) { orig = sp_arr_re
       for (sp_int i = 0; i < work->len; i++) sp_poly_arr_fit_check(orig.cls_id, work->data[i]);
       sp_gc_wb((void *)a);
       a->len = 0;
-      for (sp_int i = 0; i < work->len; i++) sp_StrArray_push_e(a, sp_String_new_shared(sp_poly_to_s(work->data[i])));
+      for (sp_int i = 0; i < work->len; i++) sp_StrArray_push_e(a, sp_poly_elem_e(work->data[i]));
       return;
     }
     case SP_BUILTIN_PTR_ARRAY: {
@@ -20546,7 +20559,7 @@ void sp_poly_arr_live_set(sp_RbVal a, sp_int i, sp_RbVal v) {
       sp_FloatArray_oset((sp_FloatArray *)a.v.p, i, sp_unbox_ofloat(v));
       return;
     case SP_BUILTIN_STR_ARRAY:
-      sp_StrArray_set_e((sp_StrArray *)a.v.p, i, sp_String_new_shared(sp_poly_to_s(v)));
+      sp_StrArray_set_e((sp_StrArray *)a.v.p, i, sp_poly_elem_e(v));
       return;
     case SP_BUILTIN_PTR_ARRAY: {
       sp_PtrArray *p = (sp_PtrArray *)a.v.p;
@@ -22245,7 +22258,7 @@ void sp_poly_arr_fit_check(int cls, sp_RbVal v) {
       if (v.tag != SP_TAG_FLT && v.tag != SP_TAG_INT && v.tag != SP_TAG_NIL) sp_raise_writeback_kind(v, "Float");
       return;
     case SP_BUILTIN_STR_ARRAY:
-      if (!sp_rbval_is_string(v)) sp_raise_writeback_kind(v, "String");
+      if (!sp_rbval_is_string(v) && v.tag != SP_TAG_NIL) sp_raise_writeback_kind(v, "String");
       return;
   }
 }

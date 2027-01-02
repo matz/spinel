@@ -35626,8 +35626,8 @@ static int attr_flag_own(NodeTable *nt) {
 int desugar_attr_flag_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!attr_flag_shape(nt, id)) return 0;
-  if (lc->prog_memo[0] < 0) lc->prog_memo[0] = attr_flag_own(nt);
-  if (lc->prog_memo[0] || !body_self_is_module(nt, nt_parents(nt), id)) return 0;
+  if (lc->attr_flag_taken < 0) lc->attr_flag_taken = attr_flag_own(nt);
+  if (lc->attr_flag_taken || !body_self_is_module(nt, nt_parents(nt), id)) return 0;
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   int name = av[0], writer = nt_kind(nt, av[1]) == NK_TrueNode;
   nt_node_set_str(nt, id, "name", writer ? "attr_accessor" : "attr_reader");

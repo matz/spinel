@@ -1533,6 +1533,7 @@ typedef struct LowerCtx {
   unsigned parent_version;
   unsigned long parent_edits;
   int prog_memo[6];         /* answers of the whole program a row asks for as needed: -1 until asked */
+  int attr_flag_taken;      /* a class body may call the program's own attr, attr_reader or attr_accessor */
   int send_defined[2];      /* does the program define send, public_send, among its first send_scanned nodes */
   int send_scanned[2];
   /* spans (lower_span): code a step splices in after rows have run */

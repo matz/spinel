@@ -38,7 +38,7 @@
 #define SP_FNM_CASEFOLD 8
 #define SP_FNM_EXTGLOB  16
 
-typedef struct {
+typedef struct sp_File {
   FILE *fp; const char *path; const char *mode; sp_int lineno;
   unsigned char bin_flag;      /* #binmode was called (#3131) */
   unsigned char ext_enc;       /* #set_encoding chose the encoding a read with
@@ -134,9 +134,23 @@ typedef struct {
   int popen_pid;               /* IO.popen without a block: the child the
                                   close reaps, setting $? (0 for none) */
   char *wbuf;                  /* unsent output bytes preserved when a parked
-                                  flush of stdio output timed out or failed */
+                                  flush of stdio output timed out or failed,
+                                  or buffered output on an opaque-FILE libc */
   size_t wlen;
+  _Alignas(8) unsigned long long wflush_owner; /* fiber uid + 1 currently flushing wbuf or
+                                                  stdio output (0 = idle) */
+  _Alignas(8) unsigned long long wactive;      /* packed (fork_gen << 32) | count of active
+                                                  buffered stdio fwrite calls on this handle */
+  struct sp_File *wbuf_prev;
+  struct sp_File *wbuf_next;
+  struct sp_File *wflush_prev;
+  struct sp_File *wflush_next;
   unsigned char wlock;
+  unsigned char wbuf_listed;
+  unsigned char wflushing;
+  unsigned char wwhole;     /* the owner writes past wbuf (sp_io_write_whole): nothing is held to flush */
+  unsigned char wflush_listed;
+  unsigned char wclosing;
   size_t ahead;                /* of the bytes stdio holds, the last ones that
                                   a read(n) left: CRuby's reads just its n, so
                                   they are not a buffer to it, and #sysread and
@@ -516,17 +530,32 @@ static inline int sp_io_pushed_left(FILE *fp, int took) {
   return !took;
 #endif
 }
+/* Whether sp_io_output can expose stdio's buffered output bytes directly.
+   Where it cannot (musl and other opaque-FILE libcs), buffered writes to
+   parkable handles stay in sp_File.wbuf rather than FILE so an EAGAIN
+   flush cannot discard them. */
+#ifndef SP_IO_STDIO_WBUF_READABLE
+#if defined(__GLIBC__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__ANDROID__)
+#define SP_IO_STDIO_WBUF_READABLE 1
+#else
+#define SP_IO_STDIO_WBUF_READABLE 0
+#endif
+#endif
 /* The output stdio holds, not yet written to the descriptor: its length, and
    in *base its bytes, NULL where the FILE is opaque (musl). */
 static inline size_t sp_io_output(FILE *fp, const char **base) {
   *base = NULL;
 #if defined(__GLIBC__)
   if (fp->_IO_write_ptr <= fp->_IO_write_base) return 0;
+#if SP_IO_STDIO_WBUF_READABLE
   *base = fp->_IO_write_base;
+#endif
   return (size_t)(fp->_IO_write_ptr - fp->_IO_write_base);
 #elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
   if (!(fp->_flags & __SWR) || !fp->_bf._base || fp->_p <= fp->_bf._base) return 0;
+#if SP_IO_STDIO_WBUF_READABLE
   *base = (const char *)fp->_bf._base;
+#endif
   return (size_t)(fp->_p - fp->_bf._base);
 #elif defined(__ANDROID__)
   /* BSD stdio's leading fields, as in sp_io_pending; 8 is __SWR */
@@ -541,7 +570,9 @@ static inline size_t sp_io_output(FILE *fp, const char **base) {
     struct { unsigned char *_base; size_t _size; } _bf;
   } *bsd = (const void *)fp;
   if (!(bsd->_flags & 8) || !bsd->_bf._base || bsd->_p <= bsd->_bf._base) return 0;
+#if SP_IO_STDIO_WBUF_READABLE
   *base = (const char *)bsd->_bf._base;
+#endif
   return (size_t)(bsd->_p - bsd->_bf._base);
 #else
   return __fpending(fp);
@@ -703,6 +734,7 @@ void sp_File_puts_bin(sp_File *f, const char *s);
 void sp_File_print(sp_File *f, const char *s);
 sp_int sp_File_flush(sp_File *f);
 void sp_io_flush_pending(sp_File *f); /* before a read that bypasses stdio */
+void sp_io_flush_std_file(sp_File *f); /* best-effort std-stream drain before child launch */
 /* IO.copy_stream on a File: seek once before the first byte (returns the
    count stdio holds), then all n bytes of each chunk, or a raise */
 enum { SP_SEEK_WRITE, SP_SEEK_BEFORE_READ, SP_SEEK_AFTER_READ };

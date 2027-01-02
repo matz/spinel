@@ -333,17 +333,27 @@ int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part
     }
   return state;
 }
-/* Whether a + b is binary, as CRuby's compatibility rule picks it: the
+/* The encoding of a + b, as CRuby's compatibility rule picks it: the
    operands' shared encoding, else the one an ASCII-only operand gives way
    to -- `String.new + "\u00e9"` is UTF-8 -- else neither gives way and the
-   two cannot be joined (see above). */
-static int sp_str_cat_binary(const char *a, const char *b) {
-  int ab = sp_str_is_binary(a), bb = sp_str_is_binary(b);
-  if (ab == bb) return ab;
-  if (sp_str_ascii_only(b)) return ab;
-  if (sp_str_ascii_only(a)) return bb;
-  sp_str_enc_incompatible(ab);
-  return 1;
+   two cannot be joined (see above). UTF-8 beside US-ASCII, both with high
+   bytes, is UTF-8, as sp_str_enc_step has it. */
+static int sp_str_cat_mode(const char *a, const char *b) {
+  int am = sp_str_encoding_mode_of(a);
+  if (sp_str_is_ascii7(b)) return am;
+  int bm = sp_str_encoding_mode_of(b);
+  if (SP_LIKELY(am == bm)) return am;
+  if (sp_str_ascii_only(b)) return am;
+  if (sp_str_ascii_only(a)) return bm;
+  if (am == SP_STR_BINARY || bm == SP_STR_BINARY) sp_str_enc_mismatch(am, bm);
+  return SP_STR_UTF8;
+}
+/* ...put on the fresh r, which holds their bytes */
+static inline void sp_str_cat_mark(char *r, int mode) {
+  if (SP_UNLIKELY(mode != SP_STR_UTF8)) {
+    if (mode == SP_STR_BINARY) sp_str_mark_binary(r);
+    else sp_str_apply_encoding(r, mode);
+  }
 }
 /* The result r of a substitution of rep into s: binary as s + rep is, since
    CRuby gives a substitution the encoding its receiver and replacement
@@ -377,7 +387,7 @@ static void sp_str_join_marks(char *r, const char *a, size_t la, const char *b, 
 static inline const char *sp_str_concat_bytes(const char *a, size_t la, const char *b, size_t lb) {
   char *r = sp_str_alloc(la + lb);
   memcpy(r, a, la); memcpy(r + la, b, lb);
-  if (sp_str_cat_binary(a, b)) sp_str_mark_binary(r);
+  sp_str_cat_mark(r, sp_str_cat_mode(a, b));
   sp_str_join_marks(r, a, la, b, lb);
   return r;
 }
@@ -394,11 +404,11 @@ const char *sp_str_prepend_concat(const char *a, const char *b) {
   SP_GC_ROOT_STR(a); SP_GC_ROOT_STR(b);
   if (!a) a = sp_str_empty;
   if (!b) b = sp_str_empty;
-  int bin = sp_str_cat_binary(b, a);
+  int mode = sp_str_cat_mode(b, a);
   size_t la = sp_str_byte_len(a), lb = sp_str_byte_len(b);
   char *r = sp_str_alloc(la + lb);
   memcpy(r, a, la); memcpy(r + la, b, lb);
-  if (bin) sp_str_mark_binary(r);
+  sp_str_cat_mark(r, mode);
   sp_str_join_marks(r, a, la, b, lb);
   return r;
 }
@@ -727,7 +737,7 @@ static void sp_str_bsp_span(const char*s,sp_int*beg,sp_int*len){
    result is BINARY. */
 int sp_str_splice_encoding(const char *s, const char *val) {
   sp_str_check_compatible_encoding(s, val);
-  return sp_str_cat_binary(s,val);
+  return sp_str_cat_mode(s, val) == SP_STR_BINARY;
 }
 int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,sp_int*vstart,sp_int*vlen){
   sp_str_bsp_span(s,start,len);sp_str_bsp_span(val,vstart,vlen);
@@ -2535,9 +2545,9 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   /* The source set selects the receiver's decoder. A replacement can
      change the output encoding without changing that decoder. */
   int sbin = sp_str_is_binary(s);
-  int input_bin = sp_str_cat_binary(s, from);
-  int output_bin = sp_str_cat_binary(s, to);
-  int bin = input_bin == output_bin ? input_bin : sp_str_cat_binary(from, to);
+  int input_bin = sp_str_cat_mode(s, from) == SP_STR_BINARY;
+  int output_bin = sp_str_cat_mode(s, to) == SP_STR_BINARY;
+  int bin = input_bin == output_bin ? input_bin : sp_str_cat_mode(from, to) == SP_STR_BINARY;
   int s_a7 = sp_str_ascii_only(s);
   int byte_input = (squeeze || !tbl) ? ((input_bin && bin) || sp_bytes_all_ascii(s, bl)) : (bin || s_a7);
   if (!sbin) sp_str_check_valid(s);

@@ -6313,7 +6313,7 @@ static int splat_pattern_or_block_name(const char *name) {
 }
 static int splat_block_each_count(const NodeTable *nt, const char *name, int blk) {
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
-  if (is_sum_name(name)) return 1;
+  if (is_sum_name(name) || sp_streq(name, "permutation") || sp_streq(name, "fill")) return 1;
   int bp = nt_ref(nt, blk, "parameters"), ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
   return splat_pattern_or_block_name(name) && (ps < 0 || nt_ref(nt, ps, "rest") < 0);
 }
@@ -15489,7 +15489,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "digits", 0, 1, 0 }, { "pow", 1, 2, 0 }, { "sample", 0, 1, 0 },
     { "pop", 0, 1, 0 }, { "shift", 0, 1, 0 }, { "round", 0, 1, 0 },
     { "floor", 0, 1, 0 }, { "ceil", 0, 1, 0 }, { "truncate", 0, 1, 0 },
-    { "max", 0, 1, 0 }, { "min", 0, 1, 0 },
+    { "max", 0, 1, 0 }, { "min", 0, 1, 0 }, { "tally", 0, 1, 0 }, { "permutation", 0, 1, 0 },
     /* none is the no-pattern form, one the pattern: the Array whole was
        taken as the pattern (`any?(*[])` asked `[] === e`) */
     { "all?", 0, 1, 0 }, { "any?", 0, 1, 0 }, { "none?", 0, 1, 0 }, { "one?", 0, 1, 0 },
@@ -15659,6 +15659,8 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if (!with_block && splat_find_name(name)) return 0;
   /* (the probe that makes the tables skips Kernel#display, which writes; one the program has may take any count) */
   if (sp_streq(name, "display") && an_name_binder_free(c, name)) l = 0, h = 1;
+  /* (fill takes its value from the block, and then a start and a length or a Range) */
+  else if (sp_streq(name, "fill") && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) l = 0, h = 2;
   else if (!builtin_name_arity_span(name, with_block, &l, &h)) return 0;
   else if (h < 0 || h > l + SPLAT_OPEN_COUNTS) {
     if (!nt_int(nt, id, "splat_rest_out", 0)) return 0;
@@ -16920,8 +16922,8 @@ static int splat_operand_read(Compiler *c, NodeTable *nt, const char *anm, long 
    a local typed first by one call may widen with another's argument (an
    Array of a Hash's value, `m("s")` typed it first), and its splat then
    spreads it. An Array or a boxed value reads as it is (the box through
-   sp_splat_to_array); anything else (a Hash, a Range, an object's to_a)
-   keeps the read. */
+   sp_splat_to_array); a Hash spreads as its pairs, `[*h]` too; anything
+   else (a Range, an object's to_a) keeps the read. */
 static int desugar_splat_view_scalars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16933,7 +16935,7 @@ static int desugar_splat_view_scalars(Compiler *c) {
     c->splat_views[r] = -1;
     int scalar = t == TY_INT || t == TY_BIGINT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL ||
                  t == TY_BOOL || t == TY_RATIONAL || t == TY_COMPLEX;
-    if (!scalar && t != TY_NIL) continue;
+    if (!scalar && t != TY_NIL && !ty_is_hash(t)) continue;
     int rd = nt_new_local_of(nt, "LocalVariableReadNode", id);
     nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
     int el = nt_new_node(nt, "SplatNode");
@@ -17486,6 +17488,8 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   NodeTable *nt = (NodeTable *)c->nt;
   Scope *sc = comp_scope_of(c, P->id);
   int id = P->id, argc = P->argc, sp_at = P->sp_at;
+  /* (the type of the receiver as written, ahead of its hold: asked only where keywords of the builtin's own wait on it) */
+  TyKind rt = P->recv >= 0 && P->cnm && builtin_name_takes_keywords(P->cnm) && nt_argv_kwh(nt, argv, argc) >= 0 ? infer_type(c, P->recv) : TY_VOID;
   int last_run = -1;
   for (int k = 0; k < argc; k++)
     if (k == sp_at ? !P->ex_local : !splat_leaf_node(nt, argv[k]) && !kwsplat_hash_locals(c, argv[k])) last_run = k;
@@ -17543,8 +17547,12 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   P->trow = has_kwh ? kwt_arm_row(c, id, P->cnm) : -1;
   /* (File.open's and File.new's keywords stay keywords: a Hash after the path would be the mode) */
   int file_kw = P->const_own && is_open_constructor(P->cnm) && nt_str_is(nt, nt_ref(nt, id, "receiver"), "name", "File");
-  if (!P->ukw && P->trow < 0 && !file_kw && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
-      argc > 1 && has_kwh) {
+  /* (nor those of `round(*a, **k)` on a value that may be a builtin, which takes them: a method of the program's gets
+     them as the Hash any call hands it) */
+  int own_kw = builtin_name_takes_keywords(P->cnm) && !is_new_name(P->cnm) &&
+               (nt_int(nt, id, "spl_recv_typed", 0) || rt == TY_POLY || rt == TY_UNKNOWN);
+  if (!P->ukw && P->trow < 0 && !file_kw && !own_kw &&
+      (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) && argc > 1 && has_kwh) {
     snprintf(P->knm, sizeof P->knm, "__splk%s", comp_node_tag(c, id));
     int ar = splat_operand_read(c, nt, P->anm, P->adepth, P->aview);
     int kv = nt_clone_subtree(nt, fargs[argc - 1]);
@@ -17594,11 +17602,15 @@ static int splat_disp_new_call(Compiler *c, const SplatDispPlan *P, int copy_loc
   return cl;
 }
 
+/* Is the split one call, tally(*a)'s (splat_dispatch_on_length)? */
+static int splat_disp_one_call(const SplatDispPlan *P) { return sp_streq(P->cnm, "tally") && P->nuser == 0 && P->argc == 1; }
 /* The else arm of a call that passed a method of the name over (npass), or that has a block at each count: `raise_arm`
    for a builtin value that has the method, and the call as written for any other, whose NoMethodError, method_missing or
-   own arity answers */
+   own arity answers. Of tally's one call, which every Enumerable answers, the whole split is raise_arm */
 static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *fargs, int raise_arm) {
   static const char *const vals[] = { "Integer", "Float", "String", "Symbol", "Array", "Hash", "Range", "Enumerator", NULL };
+  static const char *const enums[] = { "Enumerable", NULL };
+  const char *const *of = splat_disp_one_call(P) ? enums : vals;
   NodeTable *nt = (NodeTable *)c->nt;
   int args[32], test = -1;
   for (int k = 0; k < P->argc; k++) {
@@ -17613,10 +17625,10 @@ static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *
   nt_node_set_int(nt, call, "splat_rest_kept", 1);
   /* (a call desugar_iter_splat_args keeps stays kept, or the two would rewrite each other's without end) */
   if (nt_int(nt, P->id, "isp_kept", 0)) nt_node_set_int(nt, call, "isp_kept", 1);
-  for (int k = 0; vals[k]; k++) {
+  for (int k = 0; of[k]; k++) {
     int lo = 0, hi = 0; const char *le = NULL, *he = NULL;
-    if (!builtin_class_arity_spec(vals[k], P->cnm, &lo, &hi, &le, &he)) continue;
-    int one = te_call(nt, spl_recv_clone(c, nt, P->recv, P->frecv), "is_a?", te_args1(nt, te_class_test(nt, vals[k])), -1);
+    if (of == vals && !builtin_class_arity_spec(vals[k], P->cnm, &lo, &hi, &le, &he)) continue;
+    int one = te_call(nt, spl_recv_clone(c, nt, P->recv, P->frecv), "is_a?", te_args1(nt, te_class_test(nt, of[k])), -1);
     nt_mark_builtin_call(nt, one);
     if (test >= 0) {
       int both = nt_new_node(nt, "OrNode");
@@ -17630,7 +17642,7 @@ static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *
 }
 /* Is that call made, so that only a builtin value reaches the raise: for a receiver that may be a program object? */
 static int splat_disp_raise_builtin_only(Compiler *c, const SplatDispPlan *P) {
-  if ((!P->npass && !splat_block_each_count(c->nt, P->cnm, P->blk)) || P->recv < 0 || P->ctor >= 0 || P->variadic == 2) return 0;
+  if ((!P->npass && !splat_block_each_count(c->nt, P->cnm, P->blk) && !splat_disp_one_call(P)) || P->recv < 0 || P->ctor >= 0 || P->variadic == 2) return 0;
   TyKind rt = infer_type(c, P->frecv);
   return rt == TY_POLY || rt == TY_UNKNOWN || ty_is_object(rt);
 }
@@ -17642,6 +17654,7 @@ static int splat_disp_arm_block(NodeTable *nt, const SplatDispPlan *P, int own) 
 /* Build the fallback (else) arm for lengths outside lo..hi: either a kept
    splat call (variadic == 2) or the ArgumentError / NotImplementedError raise. */
 static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *fargs) {
+  int tally_raises = splat_disp_one_call(P) && splat_disp_raise_builtin_only(c, P);
   NodeTable *nt = (NodeTable *)c->nt;
   int id = P->id;
   P->is_bcall = cplan_builtin_call(c, id);
@@ -17724,8 +17737,9 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
   if (P->given_n >= 0 && P->recv >= 0 && !P->odyn && P->blk < 0 && P->fixed == P->argc - 1 && sp_streq(P->cnm, "[]"))
     P->raise_arm = arm;
   /* past the cap a method of the program's with a rest parameter takes the list whole; a receiver typed a builtin
-     that reaches none keeps the raise (desugar_builtin_splat_forward) */
-  if ((P->urest || P->npass) && P->recv >= 0 && P->ctor < 0 && !P->odyn && !P->is_bcall) {
+     that reaches none keeps the raise (desugar_builtin_splat_forward), and so does tally's, which only a builtin value
+     reaches: the one copy of the method is the split call's */
+  if ((P->urest || (P->npass && !tally_raises)) && P->recv >= 0 && P->ctor < 0 && !P->odyn && !P->is_bcall) {
     int args[32];
     for (int k = 0; k < P->argc; k++) {
       args[k] = k == P->sp_at ? nt_new_node(nt, "SplatNode") : nt_clone_subtree(nt, fargs[k]);
@@ -17836,11 +17850,17 @@ int splat_name_aliased(const Compiler *c, const char *nm) {
      target.equal?(Own) || target.is_a?(Bag) ? target.any?(*args, &block) : target.any?(*args, &block)
 
    the second marked to be split by its count (splat_disp_widen_user_scopes), and answered. -1 if not split. */
+/* Does call id to nm bring `**` keywords the builtin of the name takes (`round(*a, **k)`), for each count's call to hand
+   on? Written ones behind the lone splat are the boxed dispatch's own (spread_written_keywords). */
+static int splat_hands_keywords(const NodeTable *nt, int id, const char *nm) {
+  return nm && builtin_name_takes_keywords(nm) && spread_written_keywords(nt, id) < 0;
+}
 #define SPLAT_REST_OWNERS 16
 static int splat_rest_owner_split(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), kw = splat_sole_kwrest(c, id);
   const char *nm = nt_str(nt, id, "name");
+  if (kw != -2 && splat_hands_keywords(nt, id, nm)) kw = -2;
   if (kw == -1) return -1;
   /* (a dynamic send's arm is met before its receiver is typed) */
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
@@ -18008,7 +18028,7 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
     return 1;
   }
   int whole = !splat_disp_widen_user_scopes(c, &P);
-  if (whole || (P.npass && splat_sole_kwrest(c, id) != -2)) {
+  if (whole || (P.npass && splat_sole_kwrest(c, id) != -2 && !splat_hands_keywords(nt, id, P.cnm))) {
     if (whole) {
       /* (only where the call would then be split) */
       SplatDispPlan Q;
@@ -18034,11 +18054,33 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
   splat_disp_hold_operands(c, &P, argv, ex, fargs, pre, &npre);
   int head = P.recv != trecv;   /* (the receiver's hold is the first) */
   int arm = splat_disp_build_else_arm(c, &P, fargs);
-  if (splat_disp_raise_builtin_only(c, &P)) arm = splat_disp_else_as_written(c, &P, fargs, arm);
+  int apart = splat_disp_raise_builtin_only(c, &P);
+  if (apart && !splat_disp_one_call(&P)) arm = splat_disp_else_as_written(c, &P, fargs, arm);
   /* built from the longest count down, each arm the else of the next */
   int first_len = P.lo - P.fixed < 0 ? 0 : P.lo - P.fixed;
-  for (int len = P.hi - P.fixed; len >= first_len; len--) {
+  /* tally(*a) is one call, `tally(a.length == 0 ? {} : a[0])`: the call has one copy of the Enumerable method, which two
+     counts' calls would both need */
+  int one_call = splat_disp_one_call(&P);
+  if (one_call && P.own_blk) P.blk = -1, P.own_blk = P.fwd_blk = 0;   /* (tally takes no notice of a block) */
+  for (int len = P.hi - P.fixed; len >= (one_call ? 1 : first_len); len--) {
     int cl = splat_disp_build_len_arm(c, &P, fargs, len);
+    if (one_call) {
+      int an = nt_ref(nt, cl, "arguments"), n = 0, given = nt_arr(nt, an, "arguments", &n)[0], zero = ast_int(nt, 0);
+      int none = nt_new_node(nt, "HashNode");
+      nt_node_set_arr(nt, none, "elements", NULL, 0);
+      int count = sd_bcall(nt, "length", splat_operand_read(c, nt, P.anm, P.adepth, P.aview), NULL, 0);
+      int arg = sd_if(nt, sd_bcall(nt, "==", count, &zero, 1), none, given);
+      nt_node_set_arr(nt, an, "arguments", &arg, 1);
+      int cp = (int)nt_int(nt, id, "enum_copy", -1);
+      if (cp >= 0) {
+        nt_node_set_int(nt, cl, "enum_copy", cp);
+        if (nt_int(nt, cp, "enum_site", -1) == id) nt_node_set_int(nt, cp, "enum_site", cl);
+      }
+      int two = ast_int(nt, 2), size = sd_bcall(nt, "length", splat_operand_read(c, nt, P.anm, P.adepth, P.aview), NULL, 0);
+      arm = sd_if(nt, sd_bcall(nt, "<", size, &two, 1), cl, arm);
+      if (apart) arm = splat_disp_else_as_written(c, &P, fargs, arm);
+      break;
+    }
     int alen = sd_bcall(nt, "length", splat_operand_read(c, nt, P.anm, P.adepth, P.aview), NULL, 0);
     int lit = ast_int(nt, len);
     arm = sd_if(nt, sd_bcall(nt, "==", alen, &lit, 1), cl, arm);
@@ -18404,10 +18446,12 @@ int nt_recv_self_class(const NodeTable *nt, int r) {
 static void splat_wait_typed(Compiler *c, int id, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
-  /* (a call whose keywords may be none is parted by them first, but for the names of splat_builtin_arity) */
+  /* (a call whose keywords may be none is parted by them first, but for the names of splat_builtin_arity and a name whose
+     builtin takes keywords itself, `round(half: :even)`, which each count's call hands on) */
   int kwh = nt_argv_kwh(nt, argv, argc);
   if (nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) && !nt_int(nt, id, "spl_typed_wait", 0) &&
-      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && (kwh < 0 || nt_int(nt, id, "spl_kw_kept", 0) || kwh_never_empty(nt, kwh)))))
+      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && (kwh < 0 || nt_int(nt, id, "spl_kw_kept", 0) || kwh_never_empty(nt, kwh) ||
+                                                                                builtin_name_takes_keywords(name)))))
     nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? SPL_WAIT_BUILTIN : SPL_WAIT_CONCRETE_BUILTIN);
 }
 
@@ -34975,6 +35019,10 @@ static void an_presence_observe(Compiler *c, int id) {
       for (int i = pct ? 0 : 1; i < ac; i++) an_format_shown(c, id, av[i], named, pct);
     }
     if (!pct && ac > 0 && nt_kind(nt, av[0]) == NK_SplatNode) an_presence_node(c, id, nt_ref(nt, av[0], "expression"), OBS_INSPECT);
+  }
+  /* rb_obj_instance_variables: C may list an object of any class */
+  else if (nt_int(nt, id, "cext_ivars", 0)) {
+    for (int i = 0; i < c->nclasses; i++) an_presence_one(c, id, i, OBS_LIST, 0);
   }
   /* a call by a name computed at run time may be an inspect or a listing */
   else if (is_send_family(nm) && ac > 0) {

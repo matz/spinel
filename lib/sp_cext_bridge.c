@@ -1737,25 +1737,15 @@ static rb_encoding *encoding_of(VALUE value) {
     }
     rb_raise(rb_eArgError,"unknown encoding name");
 }
-/* A copy in the encoding: the bytes are kept, as CRuby keeps them between
- * UTF-8 and ASCII-8BIT for ASCII text; a non-ASCII byte raises as CRuby's
- * transcoder does. */
+/* A copy in the encoding, as String#encode makes it. */
+extern const char *sp_str_encode(const char *,int,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal);
 static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
     if(to!=&ascii8bit && to!=&utf8)rb_raise(rb_eNotImpError,"converting a String to %s is not supported",to->name);
-    rb_encoding *from=rb_enc_get(value);
-    const char *bytes=RSTRING_PTR(value);long len=RSTRING_LEN(value);
-    if(from!=to) {
-        for(long i=0;i<len;i++)if((unsigned char)bytes[i]>=0x80) {
-            char what[32];snprintf(what,sizeof what,"\\x%02X",(unsigned char)bytes[i]);
-            unsigned char lead=(unsigned char)bytes[i];
-            long w=1;
-            if(from==&utf8)w=lead>=0xF0?4:lead>=0xE0?3:lead>=0xC0?2:1;
-            if(i+w>len)w=len-i;
-            sp_enc_stage_info(from->name,to->name,bytes+i,(size_t)w,from==&ascii8bit,NULL,0);
-            sp_raise_cls("Encoding::UndefinedConversionError",sp_sprintf("\"%s\" from %s to %s",what,from->name,to->name));
-        }
-    }
-    return cext_str_new(bytes,len,to==&ascii8bit);
+    const char *bytes=RSTRING_PTR(value);
+    sp_RbVal none=sp_box_nil(),name={SP_TAG_ENCODING,0,{.s=to->name}};
+    if(rb_enc_get(value)!=to)bytes=sp_str_encode(bytes,1,name,none,none,none,none);
+    SP_GC_ROOT_STR(bytes);
+    return cext_str_new(bytes,(long)sp_str_byte_len(bytes),to==&ascii8bit);
 }
 rb_encoding *rb_to_encoding(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
@@ -2018,10 +2008,12 @@ VALUE rb_str_cat(VALUE v,const char *s,long len) {
 }
 VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
     if(!encoding)return rb_str_cat(value,bytes,len);
-    sp_String *dest=string(value);
     VALUE suffix=rb_enc_str_new(bytes,len,encoding);
-    sp_String_append_bin(dest,RSTRING_PTR(suffix));
-    return value;
+    rb_encoding *own=rb_enc_get(value);
+    /* (ASCII text fits each encoding: a long String is not read for it) */
+    rb_encoding *result=sp_str_ascii_only(RSTRING_PTR(suffix)) ? own : rb_enc_check(value,suffix);
+    rb_str_cat(value,RSTRING_PTR(suffix),RSTRING_LEN(suffix));
+    return result==own ? value : rb_enc_associate(value,result);
 }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 extern sp_RbVal sp_poly_str_shl_builtin(sp_RbVal,sp_RbVal);
@@ -2765,6 +2757,9 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
         return value;
     }
     return dispatch(2, name, receiver, 1, &value, NULL);
+}
+VALUE rb_obj_instance_variables(VALUE receiver) {
+    return dispatch(10, "instance_variables", receiver, 0, NULL, NULL);
 }
 VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, required_id_name(id)); }
 VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, required_id_name(id), value); }

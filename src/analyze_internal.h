@@ -667,6 +667,10 @@ void nn_inference_round(Compiler *c);
    local-write index, keyed by ivar name only. Callers confirm name (hash
    collisions), node kind, and defining class on each record. */
 int ivw_shared_first(Compiler *c, const char *name);
+int ivd_class(const Compiler *c, const Scope *s);
+int ivd_first(Compiler *c, const char *name, int cls);
+int ivd_node(int rec);
+int ivd_next(int rec);
 int ivw_shared_node(int rec);
 int ivw_shared_next(int rec);
 int ivar_never_set_in(Compiler *c, const char *name, int cls);   /* every read of the ivar in cls's methods is nil */
@@ -678,6 +682,10 @@ void rewrite_never_set_ivar_reads(Compiler *c);
 /* The body return type of a proc-creating node (proc/lambda CallNode literal,
    or a LambdaNode). The last statement of the block/lambda body is the value. */
 TyKind proc_node_ret(Compiler *c, int create);
+/* Is the Integer a proc's body answers never nil, at each of its exits? */
+int int_body_never_nil(Compiler *c, int body);
+/* What the proc or method of body `body`, curried, answers: an Integer that may be nil is boxed. */
+TyKind curry_body_ret(Compiler *c, int body);
 /* The body return type (`#call`'s result) of a proc-valued expression, or
    TY_UNKNOWN if not statically known. Resolves a literal directly, a local's
    recorded proc_ret, and a method call's recorded ret_proc_ret. */
@@ -1998,6 +2006,7 @@ int disp_builtin_params(NodeTable *nt, const char *owner, const char *name);
    send, which lists none of the three (dsend_candidates) (analyze_desugar.c) */
 int disp_send_behind_body(NodeTable *nt, int sup);
 int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords);
+int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy);
 int disp_raise_arity(Compiler *c, int given, int arity);
 int disp_raise_arity_text(Compiler *c, int given, const char *count);
 int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash);

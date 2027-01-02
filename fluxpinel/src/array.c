@@ -301,9 +301,8 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       return 1;
     }
     if (FX_IS("delete")) {
-      w = sp_poly_array_recv(r, name, 1);
-      *out = sp_PolyArray_delete(w, a);
-      sp_poly_arr_writeback(r, w);
+      /* delete checks for a match before it raises on a frozen Array. */
+      *out = sp_poly_delete_key(r, a);
       return 1;
     }
     if (FX_IS("flatten!")) {

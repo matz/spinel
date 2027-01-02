@@ -22,7 +22,18 @@ static VALUE make(VALUE self) {
     rb_ary_push(out, describe(rb_enc_associate(rb_str_new_cstr("bin"), enc)));
     return out;
 }
+static VALUE encode(VALUE self, VALUE str, VALUE binary) {
+    rb_encoding *to = RTEST(binary) ? rb_ascii8bit_encoding() : rb_utf8_encoding();
+    return rb_str_encode(str, rb_enc_from_encoding(to), 0, Qnil);
+}
+
+static VALUE append(VALUE self, VALUE to, VALUE bytes) {
+    return rb_enc_str_buf_cat(to, RSTRING_PTR(bytes), RSTRING_LEN(bytes), rb_usascii_encoding());
+}
+
 void Init_asciistr(void) {
     VALUE m = rb_define_module("AsciiStr");
     rb_define_module_function(m, "make", make, 0);
+    rb_define_module_function(m, "encode", encode, 2);
+    rb_define_module_function(m, "append", append, 2);
 }

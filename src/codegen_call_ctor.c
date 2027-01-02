@@ -1214,18 +1214,25 @@ static TyKind write_slot_ty_of(Compiler *c, int id, NodeKind kind) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, kind, w) {
     if (nt_ref(nt, w, "value") != id) continue;
-    if (kind == NK_InstanceVariableWriteNode || kind == NK_InstanceVariableOrWriteNode) {
-      Scope *ws = comp_scope_of(c, w);
-      if (!ws || ws->class_id < 0) return TY_UNKNOWN;
-    }
     HolderRef h;
-    return holder_of_node(c, w, &h) ? h.r.as_ty : TY_UNKNOWN;
+    TyKind t = holder_of_node(c, w, &h) ? h.r.as_ty : TY_UNKNOWN;
+    Scope *ws = comp_scope_of(c, w);
+    /* (no store follows that would have widened the slot by the default: `@h = {1 => 9}; @h &&= Hash.new(1.5)`) */
+    if ((kind == NK_InstanceVariableAndWriteNode || (nt_is_ivar_write_kind(kind) && ws && ws->class_id < 0)) &&
+        ty_is_hash(t) && ty_hash_val(t) != TY_POLY) {
+      int ac = 0;
+      const int *av = nt_kind(nt, id) == NK_CallNode && nt_str_is(nt, id, "name", "new") ? nt_call_args(nt, id, &ac) : NULL;
+      int dn = ac > 0 && nt_kind(nt, av[0]) != NK_KeywordHashNode ? av[0] : -1;   /* (with `capacity:` too) */
+      TyKind dt = hash_default_value_ty(c, dn);
+      if (dn >= 0 && nt_kind(nt, dn) != NK_NilNode && dt != TY_UNKNOWN && dt != ty_hash_val(t)) return TY_UNKNOWN;
+    }
+    return t;
   }
   return TY_UNKNOWN;
 }
 static TyKind write_slot_ty(Compiler *c, int id) {
   static const NodeKind kinds[] = {
-    NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+    NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode,
     NK_ClassVariableOrWriteNode, NK_GlobalVariableOrWriteNode };
   for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
     TyKind t = write_slot_ty_of(c, id, kinds[k]);

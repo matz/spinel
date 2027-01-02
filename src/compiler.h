@@ -1999,6 +1999,16 @@ typedef struct {
     int built;
   } ret_ix;
 
+  /* YieldNode chain, by the scope the yield is in; see comp_yield_first */
+  struct {
+    int *head;          /* [nscopes] first YieldNode id per scope */
+    int *next;          /* [count] next one in the same scope */
+    int nscopes, count;
+    unsigned version;   /* nt_kind_gen(NK_YieldNode) */
+    unsigned rewrites;
+    int built;
+  } yield_ix;
+
   /* variable-site chains by (kind, variable); see comp_vsite_first */
   struct {
     int *head;          /* [nbuckets] first entry of each (kind, variable) bucket */
@@ -2952,6 +2962,8 @@ int comp_bcall_first(Compiler *c, int scope_idx);
    version) */
 int comp_ret_first(Compiler *c, int scope_idx);
 int comp_ret_next(const Compiler *c, int u);
+int comp_yield_first(Compiler *c, int scope_idx);
+int comp_yield_next(const Compiler *c, int u);
 /* The class whose ivar table holds the ivar a read or write node names, by
    holder_ivar_side (an instance_eval block's receiver, a class method's or
    a class or module body's class, main's Toplevel), or -1. Its entry is
@@ -3531,7 +3543,7 @@ const char *exc_builtin_parent(Compiler *c, int ci);
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int        hash_new_direct_default_arg(Compiler *c, int recv); /* direct Hash.new(d) only: d node or -1 */
 int        hash_new_default_arg(Compiler *c, int recv); /* type evidence, also through a local */
-int        recv_hash_new_default_arg(Compiler *c, int recv); /* the same through a local or ivar READ node */
+TyKind     recv_hash_default_value_ty(Compiler *c, int recv); /* the value type the defaults of a local or ivar READ node add */
 TyKind     hash_default_value_ty(Compiler *c, int dn);      /* the value type a Hash.new(d) default contributes */
 int        hash_new_blockless(Compiler *c, int recv);  /* blockless Hash.new / {} literal */
 /* The receiver of a const_get family call, as a class id: >= 0 a class of the

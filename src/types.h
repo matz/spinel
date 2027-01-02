@@ -88,10 +88,11 @@ enum {
   PF_TRANGE = 1 << 10, /* TY_TIME_RANGE: a Range of Times (step with a block) */
   PF_ORANGE = 1 << 11, /* TY_OBJ_RANGE: a Range of the program's objects (step with a block) */
   PF_RATIONAL = 1 << 12, /* TY_RATIONAL: an owner beside Integer and Float for the names Numeric gives all three (step) */
-  PF_OWNERS = 0x1fff,
+  PF_BIGINT = 1 << 13, /* TY_BIGINT: a Bignum's step with a block */
+  PF_OWNERS = 0x3fff,
   PF_ARRAY_LIVE = 1 << 24, /* read a boxed Array across yields without copying its elements */
   PF_HASH_RECV  = 1 << 25, /* keep original boxed Hash receiver for KeyError */
-  PF_MUT      = 1 << 13,  /* mutates the receiver: the result is written back through the box */
+  PF_MUT      = 1 << 26,  /* mutates the receiver: the result is written back through the box */
   PF_STR_BANG = 1 << 14, /* String value-form bang: re-enter the plain name, nil when unchanged */
   PF_STR_SELF = 1 << 15, /* ... but a bang that answers self (succ!/next!): never nil */
   PF_ARGS_OWN = 1 << 16, /* the arguments must be of the owner's own kind (concat) */
@@ -228,6 +229,7 @@ static inline TyKind ty_poly_face_kind(unsigned owner) {
     case PF_TRANGE: return TY_TIME_RANGE;
     case PF_ORANGE: return TY_OBJ_RANGE;
     case PF_RATIONAL: return TY_RATIONAL;
+    case PF_BIGINT: return TY_BIGINT;
   }
   return TY_UNKNOWN;
 }

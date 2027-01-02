@@ -3001,8 +3001,14 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   nt->const_ver++;
   nt->version++; nt->edits++; nt_note_edited(nt, a); nt_note_edited(nt, b);
   nt_low_touch(nt, a); nt_low_touch(nt, b);
-  if (a < nt->elab_mark || b < nt->elab_mark) { nt->elab_ver++; nt->elab_touched = 1; }
-  else { nt_elab_touch(nt, a); nt_elab_touch(nt, b); }
+  /* (the two slots keep their places in the tree and exchange what they hold: each is an edited node of the
+     load record, and so is each child, whose parent changed; the record's incremental update re-derives them in
+     place or, where it cannot, walks) */
+  nt_elab_touch(nt, a); nt_elab_touch(nt, b);
+  for (int s = 0; s < 2; s++) {
+    int ch;
+    for (NtChildIter it = nt_children(nt, s ? b : a); nt_child_next(nt, &it, &ch); ) nt_elab_touch(nt, ch);
+  }
   nt_sof_touch(nt, a); nt_sof_touch(nt, b);
   nki_drop(nt);   /* the kind index lists ids by kind: rebuild it */
 }

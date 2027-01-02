@@ -9861,6 +9861,7 @@ static SP_O0_INLINE int sp_poly_dig_recv_ok(sp_RbVal v) {
   return sp_obj_struct_values_fn && sp_obj_struct_values_fn(v).tag != SP_TAG_NIL;
 }
 sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys);
+sp_RbVal sp_poly_dig_own_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys);
 /* The rest of a dig from the value a step answered: nil ends it, a container
    or a Struct goes on, a program object with its own #dig takes the keys
    left, and anything else is CRuby's TypeError. */

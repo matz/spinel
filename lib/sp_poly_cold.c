@@ -14031,7 +14031,9 @@ sp_int sp_array_fill_range(sp_Range r0, sp_int *n) {
   return s;
 }
 
-sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) {
+/* sp_poly_dig_n past the receiver's own #dig where `own` is set: the builtin's dig a super reaches (the values below
+   it are dug by theirs, as ever) */
+static sp_RbVal sp_poly_dig_walk(sp_RbVal recv, sp_int n, const sp_RbVal *keys, int own) {
   sp_ext_sub_recv(recv, "dig");
   /* the receiver and the keys are read after each step, which can allocate
      (a user #dig, a Hash's default block), as in sp_poly_values_at_n */
@@ -14042,12 +14044,14 @@ sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) {
      RECEIVER has no dig (#4485) */
   /* nor has any other receiver that cannot be dug: the call's NoMethodError,
      with the keys as its args (the TypeError below is a step's) */
-  { sp_RbVal r; if (n > 0 && sp_poly_user_dig(recv, n, keys, &r)) return r; }
+  { sp_RbVal r; if (n > 0 && !own && sp_poly_user_dig(recv, n, keys, &r)) return r; }
   if (!sp_poly_dig_recv_ok(recv)) sp_raise_nomethod(sp_nomethod_msg_args("dig", recv, n, (sp_RbVal *)keys));
   if (n == 0) sp_raise_arity(0, 1, -1, NULL);
   sp_poly_coll_chk(recv, "dig");
   return sp_poly_dig_from(sp_poly_dig_index(recv, keys[0]), n - 1, keys + 1);
 }
+sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) { return sp_poly_dig_walk(recv, n, keys, 0); }
+sp_RbVal sp_poly_dig_own_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) { return sp_poly_dig_walk(recv, n, keys, 1); }
 
 sp_RbVal sp_poly_dig_from(sp_RbVal cur, sp_int n, const sp_RbVal *keys) {
   SP_GC_ROOT_RBVAL(cur);

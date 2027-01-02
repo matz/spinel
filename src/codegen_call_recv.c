@@ -1132,9 +1132,10 @@ int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+/* (own: past the receiver's own #dig, for the builtin's that a super reaches) */
+static int emit_dig_splat_as(Compiler *c, int recv, int argc, const int *argv, int own, Buf *b) {
   Buf rb; int ch = hold_recv_open(c, recv, TY_POLY, b, &rb);
-  if (argc == 1) {
+  if (argc == 1 && !own) {
     /* the argument's hoists run after the rooted receiver, not in the
        caller's prelude, where they ran before the receiver expression */
     Buf pre = {0}, value = {0}; Buf *saved_pre = g_pre;
@@ -1150,11 +1151,14 @@ static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf 
     /* sp_poly_dig_n, as the boxed arm: a step onto a scalar is a TypeError
        naming its class, as CRuby raises, not an index into it */
     int tr = ++g_tmp;
-    buf_printf(b, " sp_RbVal _t%d = %s; sp_poly_dig_n(_t%d, _t%d->len, _t%d->data); })", tr, rb.p, tr, tk, tk);
+    buf_printf(b, " sp_RbVal _t%d = %s; sp_poly_dig_%s(_t%d, _t%d->len, _t%d->data); })", tr, rb.p, own ? "own_n" : "n", tr, tk, tk);
   }
   free(rb.p);
   if (ch) buf_puts(b, "; })");
   return 1;
+}
+static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  return emit_dig_splat_as(c, recv, argc, argv, 0, b);
 }
 
 /* A lookup or default block can observe side effects of the last key.
@@ -12322,7 +12326,7 @@ static int emit_struct_access_errors(Compiler *c, int id, ClassInfo *sc, const c
 static int emit_struct_dig(Compiler *c, int id, ClassInfo *sc, int recv,
                            int argc, const int *argv, TyKind rt, Buf *b, const NodeTable *nt, int *out) {
   if (nt_argv_has_splat(nt, argv, argc))
-    { *out = emit_dig_splat(c, recv, argc, argv, b); return 1; }
+    { *out = emit_dig_splat_as(c, recv, argc, argv, cplan_builtin_call(c, id), b); return 1; }
   /* Hold the receiver once. A fully literal path uses the same member
      read as a single key. Otherwise the remaining keys may run Ruby. */
   int single, *path = argc == 1 ? &single : sp_xmalloc(sizeof *path * (size_t)argc);

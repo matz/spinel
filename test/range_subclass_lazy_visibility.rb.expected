@@ -1,0 +1,7 @@
+undefined method 'lazy' for an instance of NoLazy
+undefined method 'lazy' for an instance of BelowNoLazy
+[2, 4, 6]
+[1, 2, 3]
+private method 'lazy' called for an instance of HiddenLazy
+[1, 2]
+[1, 2, 3]

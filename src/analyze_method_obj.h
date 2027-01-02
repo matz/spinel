@@ -6,7 +6,6 @@
 #include "analyze_internal.h"
 
 /* Defined in analyze.c */
-void new_call_conversions(Compiler *c, int id, int *capacity, int *encoding);
 int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                              int sp_at, int ex, const int *range);
 void split_kwsplat_calls(Compiler *c, int from);
@@ -16,7 +15,6 @@ int te_class_test(NodeTable *nt, const char *name);
 int te_const(NodeTable *nt, const char *name);
 int te_stmts1(NodeTable *nt, int s);
 int ts_arg_may_nil(Compiler *c, int a);
-int warn_category_may_convert(Compiler *c);
 
 /* Defined in analyze_method_obj.c */
 int an_reads_own_rest(Compiler *c, const Scope *s, int ex);

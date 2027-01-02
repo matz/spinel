@@ -1,0 +1,5 @@
+[false]
+Leaf
+[:node, 1, :node, 3, "2"]
+[:node, 1, :node, "2", 3]
+[Node, Integer]

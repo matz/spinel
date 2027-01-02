@@ -55,7 +55,8 @@ typedef struct AnUtilCaches {
   struct { ANameHash names; unsigned ver; int cnt; } lzw;
   struct { ANameHash memo; unsigned char *ans; unsigned ver; unsigned long edits; int cnt; } cwtv;
   struct { ANameHash memo; const LocalVar **ans; unsigned ver; unsigned long edits; int cnt, nconsts; } cvt;
-  struct { int *ans, *recv; unsigned *stamp; int cap; unsigned gen; unsigned long edits; } yci;
+  struct { int *ans, *recv, *dep, *ndep; unsigned *stamp; int cap; unsigned gen; unsigned long edits; ImemoDepPool pool; } yci;
+  struct { unsigned gen; unsigned long edits; ImemoDepPool pool; } bpm;   /* the owners of bp_method's kept answers */
   struct {
     unsigned gen;
     int nscopes, nclasses, cap, n;
@@ -89,6 +90,7 @@ static AnUtilCaches *an_util_caches(Compiler *c) {
     p->cwtv.cnt = -1;
     p->cvt.cnt = -1; p->cvt.nconsts = -1;
     p->yci.gen = 1; p->yci.edits = (unsigned long)-1;
+    p->bpm.gen = 1; p->bpm.edits = (unsigned long)-1;
     p->udm.nscopes = -1; p->udm.nclasses = -1; p->udm.sets_stale = 1;
     p->bpcc.gen = 1; p->bpcc.edits = (unsigned long)-1; p->bpcc.prov_gen = 1;
     p->iofc.nclasses = -1;
@@ -5959,20 +5961,31 @@ static int yvt_callee_index(Compiler *c, int cid) {
   if (edits != au->yci.edits || cid >= au->yci.cap) {
     if (cid >= au->yci.cap) {
       int cap = c->nt->count > cid + 1 ? c->nt->count : cid + 1;
-      free(au->yci.ans); free(au->yci.recv); free(au->yci.stamp);
+      free(au->yci.ans); free(au->yci.recv); free(au->yci.stamp); free(au->yci.dep); free(au->yci.ndep);
+      au->yci.dep = sp_xmalloc(sizeof(int) * (size_t)cap);
+      au->yci.ndep = sp_xmalloc(sizeof(int) * (size_t)cap);
       au->yci.ans = sp_xmalloc(sizeof(int) * (size_t)cap);
       au->yci.recv = sp_xmalloc(sizeof(int) * (size_t)cap);
       au->yci.stamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
       au->yci.cap = cap;
     }
     au->yci.edits = edits;
+    au->yci.pool.n = 0;
     if (++au->yci.gen == 0) { memset(au->yci.stamp, 0, sizeof(unsigned) * (size_t)au->yci.cap); au->yci.gen = 1; }
   }
-  if (au->yci.stamp[cid] == au->yci.gen) return au->yci.ans[cid];
+  if (au->yci.stamp[cid] == au->yci.gen) {
+    if (imemo_dep_on) imemo_deps_join(au->yci.pool.v + au->yci.dep[cid], au->yci.ndep[cid]);
+    return au->yci.ans[cid];
+  }
+  int dep[IMEMO_DEPS_MAX], rec = imemo_sub_open();
   int rmi = yvt_callee_index_scan(c, cid);
+  int ndep = imemo_sub_close(rec, dep);
   /* the scan's inferences may have moved the memo on (a type found, a
      local interned): an answer from before that is not kept */
-  if (infer_memo_edits(c) == au->yci.edits) { au->yci.ans[cid] = rmi; au->yci.recv[cid] = nt_ref(c->nt, cid, "receiver"); au->yci.stamp[cid] = au->yci.gen; }
+  if (infer_memo_edits(c) == au->yci.edits && cid < au->yci.cap) {
+    au->yci.ans[cid] = rmi; au->yci.recv[cid] = nt_ref(c->nt, cid, "receiver"); au->yci.stamp[cid] = au->yci.gen;
+    au->yci.dep[cid] = imemo_pool_keep(&au->yci.pool, dep, ndep); au->yci.ndep[cid] = ndep;
+  }
   return rmi;
 }
 /* The class `self.class`, or a class body's `self`, names at compile time; -1 for any other receiver. */
@@ -5984,8 +5997,10 @@ static int yvt_self_class_ci(Compiler *c, int recv) {
    asking each of the name's K sites do not read each site's fields. */
 static int yvt_kept_other(Compiler *c, int cid, int mi, int mi_init) {
   AnUtilCaches *au = c->an_util;
-  return au && !mi_init && cid < au->yci.cap && au->yci.stamp[cid] == au->yci.gen && infer_memo_usable() &&
-         infer_memo_edits(c) == au->yci.edits && au->yci.ans[cid] != mi;
+  if (!au || mi_init || cid >= au->yci.cap || au->yci.stamp[cid] != au->yci.gen || !infer_memo_usable() ||
+      infer_memo_edits(c) != au->yci.edits || au->yci.ans[cid] == mi) return 0;
+  if (imemo_dep_on) imemo_deps_join(au->yci.pool.v + au->yci.dep[cid], au->yci.ndep[cid]);
+  return 1;
 }
 /* The class a bare `new` in a class method builds, or one below it: the method's own. -1 for any other call, one in a
    block run on another self (instance_eval) included. */
@@ -7402,6 +7417,7 @@ static int bp_calls(Compiler *c, int mi, int *cut) {
   const NodeTable *nt = c->nt;
   const char *mn = c->scopes[mi].name;
   if (ic_core_callback(mn, c->scopes[mi].is_cmethod)) return BP_ANY;
+  imemo_dep_edits();   /* (a call of the name may be made in any scope) */
   int n = 0, bits = 0, *ids = an_scope_call_candidates(c, &c->scopes[mi], &n);
   for (int i = 0; i < n && bits != BP_ANY; i++) {
     if (nt_kind(nt, ids[i]) != NK_CallNode) continue;
@@ -7455,7 +7471,11 @@ static int bp_method(Compiler *c, int mi, int *cut) {
   Scope *m = &c->scopes[mi];
   int memo = infer_memo_usable(), own = 0;
   unsigned long ed = infer_memo_edits(c);
-  if (memo && m->bp_edits == ed + 1) return m->bp_bits;
+  AnUtilCaches *au = an_util_caches(c);
+  if (memo && m->bp_edits == ed + 1 && m->bp_gen == au->bpm.gen) {
+    if (imemo_dep_on) imemo_deps_join(au->bpm.pool.v + m->bp_dep, m->bp_ndep);
+    return m->bp_bits;
+  }
   /* A proc form takes its block as a proc its caller (a dispatch arm, a
      Method) hands it, NULL where that call gave no block: either may come,
      whatever the calls of the method it clones give. Answered from those
@@ -7467,10 +7487,16 @@ static int bp_method(Compiler *c, int mi, int *cut) {
     if (c->an.yvt_mi[i] == mi) { if (cut) *cut = 1; return BP_ANY; }
   if (c->an.yvt_depth >= MAX_YVT_DEPTH) { if (cut) *cut = 1; return BP_ANY; }
   c->an.yvt_mi[c->an.yvt_depth++] = mi;
+  int dep[IMEMO_DEPS_MAX], rec = memo ? imemo_sub_open() : -1;
   int bits = bp_calls(c, mi, &own);
+  int ndep = memo ? imemo_sub_close(rec, dep) : -1;
   c->an.yvt_depth--;
   if (own && cut) *cut = 1;
-  if (!own && memo && infer_memo_edits(c) == ed) { m->bp_edits = ed + 1; m->bp_bits = bits; }
+  if (!own && memo && infer_memo_edits(c) == ed) {
+    if (au->bpm.edits != ed) { au->bpm.edits = ed; au->bpm.gen++; au->bpm.pool.n = 0; }
+    m->bp_edits = ed + 1; m->bp_bits = bits;
+    m->bp_gen = au->bpm.gen; m->bp_ndep = ndep; m->bp_dep = imemo_pool_keep(&au->bpm.pool, dep, ndep);
+  }
   return bits;
 }
 int method_may_lack_block(Compiler *c, int mi) { return bp_method(c, mi, NULL) != BP_WITH; }
@@ -7702,6 +7728,7 @@ static int bp_callers_callable_walk(Compiler *c, int mi, int depth) {
     return 1;
   }
   if (ic_core_callback(m->name, m->is_cmethod)) return 0;
+  imemo_dep_edits();   /* (as bp_calls) */
   int n = 0, ok = 1, *ids = an_scope_call_candidates(c, (Scope *)m, &n);
   for (int i = 0; i < n && ok; i++) {
     if (nt_kind(nt, ids[i]) != NK_CallNode) continue;
@@ -13341,7 +13368,7 @@ static int ext_class_path_is(Compiler *c, int k, const char *path) {
    class whose Ruby leaf it is, whatever encloses it (`Sub` for
    ExtSub::Sub). Two classes of one leaf (A::Base and B::Base) are keyed
    by their paths in the table, so a name alone names both: the check of
-   the list (analyze.c) refuses it. */
+   the list (analyze_reach.c) refuses it. */
 static int ext_item_names(Compiler *c, const char *item, size_t len, int k) {
   char buf[512];
   if (len == 0 || len >= sizeof buf) return 0;
@@ -13773,7 +13800,8 @@ void analyze_util_caches_free(Compiler *c) {
     for (int i = 0; i < au->cvt.memo.n; i++) free((char *)au->cvt.memo.key[i]);
     anh_free(&au->cvt.memo);
     free(au->cvt.ans);
-    free(au->yci.ans); free(au->yci.recv); free(au->yci.stamp);
+    free(au->yci.ans); free(au->yci.recv); free(au->yci.stamp); free(au->yci.dep); free(au->yci.ndep); free(au->yci.pool.v);
+    free(au->bpm.pool.v);
     free(au->nkr.keep);
     for (int i = 0; i < au->udm.n; i++) free(au->udm.names[i]);
     free(au->udm.names); free(au->udm.ans); free(au->udm.next); free(au->udm.head);
@@ -15741,6 +15769,11 @@ int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *ou
    `def f(x, k:)` has one positional slot, not two. */
 void positional_arity(Compiler *c, Scope *m, int *required, int *total) {
   int pn = m ? nt_ref(c->nt, m->def_node, "parameters") : -1;
+  /* (a define_method's or define_singleton_method's list is its block's) */
+  if (pn < 0 && m && m->nparams > 0 && nt_kind(c->nt, m->def_node) == NK_CallNode) {
+    int bp = nt_ref(c->nt, nt_ref(c->nt, m->def_node, "block"), "parameters");
+    if (nt_kind(c->nt, bp) == NK_BlockParametersNode) pn = nt_ref(c->nt, bp, "parameters");
+  }
   if (pn >= 0) {
     int rn = 0, on = 0, postn = 0;
     nt_arr(c->nt, pn, "requireds", &rn);

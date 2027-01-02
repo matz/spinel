@@ -50,6 +50,8 @@ module OpenSSL
       else
         @rbuffer << chunk
       end
+    rescue EOFError
+      @eof = true
     end
 
     # `want` is a byte count, or -1 for "everything buffered". A nilable

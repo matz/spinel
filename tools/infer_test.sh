@@ -1694,6 +1694,11 @@ part_3c() {
     grep -q "$m" "$tmp/ork.c" || { echo "infer-test: FAIL (the right side of \`v || raise(...)\`, which gives no value, boxed it: $m)"; ok=0; };
   done;
   grep -q 'sp_RbVal sp_Own_at(' "$tmp/ork.c" || { echo "infer-test: FAIL (a raise the class defines was taken for Kernel's, which gives no value)"; ok=0; };
+  compile_c test/infer/or_write_raise_keeps_slot.rb owk.c || return 1
+  for m in 'sp_oint sp_Reg_local_at(' 'sp_int sp_Reg_ivar_at(' 'sp_int sp_Reg_hash_at(' 'sp_int sp_Reg_elem_at(' 'sp_int sp_Reg_attr_at('; do
+    grep -q "$m" "$tmp/owk.c" || { echo "infer-test: FAIL (the right side of \`x ||= raise(...)\`, which is never written, boxed the slot: $m)"; ok=0; };
+  done;
+  grep -q 'sp_RbVal sp_Own_own_at(' "$tmp/owk.c" || { echo "infer-test: FAIL (a raise the class defines was taken for Kernel's, and its value not written)"; ok=0; };
 }
 
 # Unified atomic-mkdir bounded worker pool.

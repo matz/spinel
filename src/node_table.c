@@ -672,8 +672,8 @@ static void par_retire(NodeTable *nt, int *p) {
 }
 static void par_drop(NodeTable *nt) {
   if (nt->par) par_retire(nt, nt->par);
-  free(nt->par_nref);
-  nt->par = nt->par_nref = NULL; nt->par_cap = 0; nt->par_ahead = 0;
+  free(nt->par_nref); free(nt->par_prev);
+  nt->par = nt->par_nref = nt->par_prev = NULL; nt->par_cap = 0; nt->par_ahead = 0;
 }
 /* the map covers the nodes below count: a new node is a root no slot holds yet */
 static void par_cover(NodeTable *nt) {
@@ -684,20 +684,22 @@ static void par_cover(NodeTable *nt) {
   int cap = nt->par_cap * 2 > nt->count ? nt->par_cap * 2 : nt->count;
   int *p = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   int *r = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
+  int *q = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   memcpy(p, nt->par, sizeof(int) * (size_t)nt->par_cap);
   memcpy(r, nt->par_nref, sizeof(int) * (size_t)nt->par_cap);
-  for (int i = nt->par_cap; i <= cap; i++) { p[i] = -1; r[i] = 0; }
+  memcpy(q, nt->par_prev, sizeof(int) * (size_t)nt->par_cap);
+  for (int i = nt->par_cap; i <= cap; i++) { p[i] = -1; r[i] = 0; q[i] = -1; }
   /* (not realloc: a caller may still read the map it borrowed before the growth) */
   par_retire(nt, nt->par);
-  free(nt->par_nref);
-  nt->par = p; nt->par_nref = r; nt->par_cap = cap;
+  free(nt->par_nref); free(nt->par_prev);
+  nt->par = p; nt->par_nref = r; nt->par_prev = q; nt->par_cap = cap;
 }
 static void nt_elab_touch(NodeTable *nt, int id);
 static void par_link(NodeTable *nt, int parent, int child) {
   if (!nt->par || child < 0) return;
   if (child >= nt->count) { if (!nt->par_ahead || child < nt->par_ahead) nt->par_ahead = child; return; }
   nt->par_nref[child]++;
-  if (nt->par[child] < parent) nt->par[child] = parent;
+  if (nt->par[child] < parent) { nt->par_prev[child] = nt->par[child]; nt->par[child] = parent; }
 }
 static int par_holds(const SpNode *nd, int child) {
   if (nd->rmask)
@@ -710,7 +712,16 @@ static int par_holds(const SpNode *nd, int child) {
 /* parent's slot no longer holds child; called after the slot is written */
 static void par_unlink(NodeTable *nt, int parent, int child) {
   if (!nt->par || child < 0 || child >= nt->count) return;
-  if (--nt->par_nref[child] <= 0) { nt->par_nref[child] = 0; nt->par[child] = -1; return; }
+  if (--nt->par_nref[child] <= 0) { nt->par_nref[child] = 0; nt->par[child] = nt->par_prev[child] = -1; return; }
+  /* (the one slot left is the holder par[child] replaced, when that still holds it: a copy of a node that takes
+     children of its own, made by replacing the ones it shared, hands each back without a rebuild) */
+  if (nt->par[child] == parent && nt->par_nref[child] == 1 && !par_holds(&nt->nodes[parent], child)) {
+    int q = nt->par_prev[child];
+    if (q >= 0 && q < nt->count && q != parent && par_holds(&nt->nodes[q], child)) {
+      nt->par[child] = q; nt->par_prev[child] = -1;
+      return;
+    }
+  }
   /* (another node holds it too, and which is the highest is not kept: the rebuild finds it) */
   if (nt->par[child] == parent && !par_holds(&nt->nodes[parent], child)) par_drop(nt);
 }
@@ -731,8 +742,9 @@ static const int *parents_build_stored(NodeTable *nt) {
   int cap = nt->count;
   nt->par = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   nt->par_nref = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
+  nt->par_prev = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   nt->par_cap = cap;
-  for (int i = 0; i <= cap; i++) { nt->par[i] = -1; nt->par_nref[i] = 0; }
+  for (int i = 0; i <= cap; i++) { nt->par[i] = -1; nt->par_nref[i] = 0; nt->par_prev[i] = -1; }
   for (int id = 0; id < nt->count; id++) {
     NT_WORK();   /* (a rebuilt map is a walk of the table, which the scale test counts) */
     par_node(nt, id);
@@ -2603,7 +2615,7 @@ void nt_free(NodeTable *nt) {
   free(nt->load_cands);
   free(nt->aux);
   free(nt->counts);
-  free(nt->par); free(nt->par_nref);
+  free(nt->par); free(nt->par_nref); free(nt->par_prev);
   for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
   free(nt->par_old);
   for (int i = 0; i < NT_CACHE_COUNT; i++)

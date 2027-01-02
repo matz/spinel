@@ -37676,19 +37676,21 @@ static int cs_type_params_site(Compiler *c, int create, const int *argv, int arg
 static int a_proc_forwarded_with_amp(Compiler *c, int create) {
   const NodeTable *nt = c->nt;
   Scope *cs = comp_scope_of(c, create);
-  const char *lname = NULL;
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-    if (nt_ref(nt, w, "value") != create) continue;
-    lname = nt_str(nt, w, "name");
-    break;
-  }
+  /* the local the literal is written to, `pr = proc { }`: the write is the literal's parent (every
+     LocalVariableWriteNode of the program was scanned for it, for each literal, every round) */
+  const int *par = nt_parents((NodeTable *)nt);
+  int w = par[create];
+  if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_ref(nt, w, "value") != create) return 0;
+  const char *lname = nt_str(nt, w, "name");
   if (!lname) return 0;
-  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
-    int ex = nt_ref(nt, ba, "expression");
-    if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
+  /* ...and its reads in the same scope, off the variable-site index: one under a `&` is the forward */
+  for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, lname, (int)(cs - c->scopes)); e >= 0; e = comp_vsite_next(c, e)) {
+    int ex = comp_vsite_node(c, e);
+    if (nt_kind(nt, ex) != NK_LocalVariableReadNode || comp_scope_of(c, ex) != cs) continue;
     const char *en = nt_str(nt, ex, "name");
     if (!en || !sp_streq(en, lname)) continue;
-    if (comp_scope_of(c, ex) == cs) return 1;
+    int ba = par[ex];
+    if (ba >= 0 && nt_kind(nt, ba) == NK_BlockArgumentNode && nt_ref(nt, ba, "expression") == ex) return 1;
   }
   return 0;
 }

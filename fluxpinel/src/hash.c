@@ -350,6 +350,12 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = fx_block_proc(&b);
     return 1;
   }
+  /* Like a compiled count(item), compare the [key, value] pairs. */
+  if (argc > 0 && FX_IS("count")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    *out = sp_box_int(sp_poly_count_val(r, argv[0]));
+    return 1;
+  }
   /* A store comes ahead of the poly copy below: it writes the receiver in
      place, and a copy for each store would take the time of all the
      entries. */

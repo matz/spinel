@@ -258,6 +258,9 @@ int cplan_class_reaches_object(Compiler *c, int id, const char *name);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
+/* The top-level def a send with a block runs for a boxed receiver whose class has none of the name (send_fallback),
+   a def that leaves the block unread; -1 for none. */
+int cplan_send_block_fallback(Compiler *c, int id, const char *name);
 /* Does a zero-argument boxed call's default arm split between the root method (cplan_root_default) and the builtin
    default: a builtin answers the name ahead of Object? (freeze has a guard of its own: emit_poly_obj_default_own_guard) */
 int cplan_root_split0(Compiler *c, int id, TyKind ret);

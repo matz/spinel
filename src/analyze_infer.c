@@ -13853,6 +13853,12 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
       }
     }
   }
+  /* (the same split where the call has a block the def leaves unread) */
+  if (blk >= 0 && recv >= 0 && nt_send_marks(nt, id, NT_CF_SEND_BLIND) && infer_type(c, recv) == TY_POLY &&
+      send_blind_recv_owns(c, id, recv, TY_POLY, name)) {
+    int smi = cplan_send_block_fallback(c, id, name);
+    if (smi >= 0) { an_user_call_record(c, id, smi, UC_POLY, -1); *out = TY_POLY; return 1; }
+  }
 
   return 0;
 }

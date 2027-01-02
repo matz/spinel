@@ -38262,7 +38262,7 @@ static int infer_param_types_opt(Compiler *c) {
    ivar's leaves them, as narrowing under one is not a case we have seen.
    An instance's ivar pin the class object's own writes do not fit drops
    first (rbs_ivar_pins_drop_class_side). */
-static int an_settle_seed_boxes(Compiler *c) {
+static int an_settle_seed_boxes_wave(Compiler *c) {
   if (rbs_ivar_pins_drop_class_side(c)) return 1;
   int held = 0;
   for (int s = 0; s < c->nscopes; s++) {
@@ -38313,6 +38313,28 @@ static int an_settle_seed_boxes(Compiler *c) {
   }
   free(pins);
   return dropped;
+}
+/* The seeds a wave drops leave boxes that may reach other seeds, which only
+   the next derivation shows: each wave asked for a whole derivation of the
+   program again (an_phase_infer_fixpoint's rounds and re-narrow), eight of
+   them on a 5,000-method web application, and a chain of declared
+   parameters a box reaches one link at a time kept its later links' types
+   after a few waves, taking a String through an Integer parameter as 0. The
+   passes that hold a seed against a box (writes, bindings, defaults, ivar
+   writes, returns) run again here instead, and each wave they reach is
+   dropped before the program derives again. */
+static int an_settle_seed_boxes(Compiler *c) {
+  int any = 0;
+  /* (each wave drops a seed or an ivar pin, and there are finitely many) */
+  while (an_settle_seed_boxes_wave(c)) {
+    any = 1;
+    infer_write_types(c);
+    infer_param_types(c);
+    infer_default_param_types(c);
+    infer_ivar_types(c);
+    infer_return_types(c);
+  }
+  return any;
 }
 
 /* The inference fixpoint: two rounds with the proc-form clones made between them, then the optimistic re-narrow of the slots a transient poly locked (analyze_program's steps, in their order) */

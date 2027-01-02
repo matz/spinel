@@ -1585,8 +1585,29 @@ VALUE rb_Integer(VALUE v) {
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
 extern sp_Time sp_timev_at_sec(sp_RbVal);
 extern int64_t sp_time_zone_val_off(sp_RbVal, int *);
+extern sp_Time sp_timev_add_sub_unit(sp_Time, sp_RbVal, int64_t);
+/* A Rational that sp_timev_add_sub_unit would read through a double, floored */
+static sp_RbVal whole_nanoseconds(sp_RbVal v) {
+    if (v.tag != SP_TAG_OBJ || !v.v.p) return v;
+    if (v.cls_id == SP_BUILTIN_RATIONAL) {
+        sp_Rational r = *(sp_Rational *)v.v.p;
+        if (r.den <= INT64_MAX / 1000000000) return v;
+        return sp_box_int(r.num / r.den - (r.num % r.den < 0));
+    }
+    if (v.cls_id != SP_BUILTIN_BIG_RATIONAL) return v;
+    SP_GC_ROOT_RBVAL(v);
+    sp_BigRational *r = v.v.p;
+    return sp_box_bigint(sp_bigint_div(r->num, r->den));
+}
 VALUE rb_time_num_new(VALUE seconds, VALUE offset) {
-    sp_Time time = sp_timev_at_sec(sp_cext_rbval(seconds));
+    sp_RbVal sec = sp_cext_rbval(seconds);
+    sp_Time time;
+    /* (as CRuby's rb_time_magnify: an object's own #* gives the nanoseconds) */
+    if (sec.tag == SP_TAG_OBJ && sec.cls_id >= 0) {
+        VALUE scale = INT2FIX(1000000000);
+        sec = sp_cext_rbval(dispatch(0, "*", seconds, 1, &scale, NULL));
+        time = sp_timev_add_sub_unit(sp_timev_at_sec(sp_box_int(0)), whole_nanoseconds(sec), 1000000000);
+    } else time = sp_timev_at_sec(sec);
     if (offset == Qundef) time = sp_timev_utc(time);
     else if (!NIL_P(offset)) {
         int utc;

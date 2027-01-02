@@ -668,6 +668,7 @@ invalid: {
 }
 
 int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out) {
+  if (z && strlen(z) != sp_str_byte_len(z)) sp_raise_cls("ArgumentError", "string contains null byte");
   int64_t n = sp_time_zone_read(z, is_utc_out);
   if (n <= -86400 || n >= 86400) sp_raise_cls("ArgumentError", "utc_offset out of range");
   return n;

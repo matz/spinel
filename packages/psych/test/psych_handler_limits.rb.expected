@@ -1,0 +1,24 @@
+seq 62: parsed docs=1
+seq 63: parsed docs=1
+seq 64: refused: too deep
+seq 30000: refused: too deep
+map 62: parsed docs=1
+map 63: parsed docs=1
+map 64: refused: too deep
+map 30000: refused: too deep
+stop seq 30000: refused: stop at 11 events=14 trace=stream,document,mapping:1,scalar:x,sequence:2,sequence:3,sequence:4,sequence:5,sequence:6,sequence:7,sequence:8,sequence:9,sequence:10,sequence:11
+stop map 30000: refused: stop at 11 events=23 trace=stream,document,mapping:1,scalar:x,mapping:2,scalar:a,mapping:3,scalar:a,mapping:4,scalar:a,mapping:5,scalar:a,mapping:6,scalar:a,mapping:7,scalar:a,mapping:8,scalar:a,mapping:9,scalar:a,mapping:10,scalar:a,mapping:11
+stop malformed deep: refused: stop at 11 events=14 trace=stream,document,mapping:1,scalar:x,sequence:2,sequence:3,sequence:4,sequence:5,sequence:6,sequence:7,sequence:8,sequence:9,sequence:10,sequence:11
+stop malformed shallow: syntax: line 1 events=8 trace=stream,document,mapping:1,scalar:x,sequence:2,scalar:1,sequence:3,scalar:2
+stop malformed first: syntax: line 1 events=1 trace=stream
+trace "x: 1\n": stream document:true map:nil:nil:true:1 scalar:"x":nil:nil:true:false:1 scalar:"1":nil:nil:true:false:1 end_map end_document:true end_stream
+trace "[a: b]\n": stream document:true seq:nil:nil:true:2 map:nil:nil:true:2 scalar:"a":nil:nil:true:false:1 scalar:"b":nil:nil:true:false:1 end_map end_seq end_document:true end_stream
+trace "[[1]: 2]\n": stream document:true seq:nil:nil:true:2 map:nil:nil:true:2 seq:nil:nil:true:2 scalar:"1":nil:nil:true:false:1 end_seq scalar:"2":nil:nil:true:false:1 end_map end_seq end_document:true end_stream
+trace "&a [1]: 2\n": stream document:true map:nil:nil:true:1 seq:"a":nil:true:2 scalar:"1":nil:nil:true:false:1 end_seq scalar:"2":nil:nil:true:false:1 end_map end_document:true end_stream
+trace "x: !t\n  a: 1\n": stream document:true map:nil:nil:true:1 scalar:"x":nil:nil:true:false:1 map:nil:"!t":false:1 scalar:"a":nil:nil:true:false:1 scalar:"1":nil:nil:true:false:1 end_map end_map end_document:true end_stream
+trace "a: !t [1, 2]\n": stream document:true map:nil:nil:true:1 scalar:"a":nil:nil:true:false:1 seq:nil:"!t":false:2 scalar:"1":nil:nil:true:false:1 scalar:"2":nil:nil:true:false:1 end_seq end_map end_document:true end_stream
+trace "[? a : b]\n": stream document:true seq:nil:nil:true:2 map:nil:nil:true:2 scalar:"a":nil:nil:true:false:1 scalar:"b":nil:nil:true:false:1 end_map end_seq end_document:true end_stream
+parse 500: doc=Psych::Nodes::Document depth=500 leaf=0
+load 500: depth=500 leaf=0
+handler 500: events=1008 max_depth=501
+syntax: line 1

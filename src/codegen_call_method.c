@@ -3523,8 +3523,13 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
                       mrk == NK_InstanceVariableReadNode || nt_is_const_ref_kind(mrk));
   /* (a super_method's Method may be nil: its own self is read, as below) */
   if (pure && !sup) {
+    /* (`pick::Inner.method(:m)` has run pick where it was taken) */
+    int ran = const_path_root(nt, mrecv) >= 0 && repr_as_ty(c, mrecv) == TY_CLASS;
+    int cls = ran ? const_node_class_index(c, mrecv) : -1;
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-    emit_expr(c, mrecv, b); buf_puts(b, ")");
+    if (cls >= 0) buf_printf(b, "((sp_Class){%d})", cls);
+    else emit_expr(c, mrecv, b);
+    buf_puts(b, ")");
     return 1;
   }
   /* An expression receiver (`Calc.new(3).method(:add)`) must not be

@@ -1870,6 +1870,19 @@ static inline int nt_paren_single(const NodeTable *nt, int n) {
   }
   return n;
 }
+/* The parent of constant path n, out of its parentheses (`(pick)::Inner`) */
+static inline int nt_path_parent(const NodeTable *nt, int n) { return nt_paren_single(nt, nt_ref(nt, n, "parent")); }
+/* What runs at the root of constant path n (`own(x)` of `own(x)::Inner::B`), or -1 where a constant, self or a variable
+   is read there: a path that names a class is a static value and does not run its root */
+static inline int const_path_root(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_ConstantPathNode) return -1;
+  while (n >= 0 && nt_kind(nt, n) == NK_ConstantPathNode) n = nt_path_parent(nt, n);
+  switch (nt_kind(nt, n)) {
+    case NK_NONE: case NK_ConstantReadNode: case NK_SelfNode: case NK_LocalVariableReadNode:
+    case NK_InstanceVariableReadNode: case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode: return -1;
+    default: return n;
+  }
+}
 /* Also look through synthetic `itself` readbacks, not calls in the source. */
 static inline int nt_value_unwrap(const NodeTable *nt, int n) {
   for (;;) {

@@ -94502,8 +94502,10 @@ int desugar_eval_block_self_param(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     {
       if (body >= 0 && (nt_kind(nt, body) != NK_StatementsNode || !nt_arr(nt, body, "body", NULL))) continue;
-      /* (the constant itself, not self: a reopened builtin's self is its reopening's class) */
-      int kv = exec ? nt_new_node(nt, "NilNode") : nt_clone_subtree(nt, recv);
+      /* (the constant itself, not self: a reopened builtin's self is its reopening's class; but self where the path
+         starts with a call, which the receiver has run) */
+      int kv = exec ? nt_new_node(nt, "NilNode") : const_path_root(nt, recv) >= 0 ? nt_new_node(nt, "SelfNode")
+                    : nt_clone_subtree(nt, recv);
       /* (`::K`: inside a reopening of K, a bare K names the reopening) */
       if (!exec && nt_kind(nt, recv) == NK_ConstantReadNode) {
         int top = nt_new_node(nt, "ConstantPathNode");

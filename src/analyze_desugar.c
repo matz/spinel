@@ -38715,6 +38715,9 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   else if (an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode)
     src = nt_ref(nt, blk, "expression");
   if (src < 0) return 0;
+  if (blk >= 0 || (dmp_literal_block(nt, src) < 0 && !(nt_kind(nt, src) == NK_CallNode && nt_str(nt, src, "name") &&
+                                                       str_in(nt_str(nt, src, "name"), (const char *const[]){ "instance_method", "method", NULL }))))
+    c->def_pos_apart = 1;
   /* (the value is stored ahead of the call, so ahead of the receiver's read: a variable receiver takes a local's
      value or a Proc literal only, neither of which can rebind it; a constant one any) */
   if (other && !nt_is_const_ref_kind(rk) && nt_kind(nt, src) != NK_LocalVariableReadNode && dmp_literal_block(nt, src) < 0)
@@ -73761,6 +73764,7 @@ static int cle_body(HdCtx *h, int ev, NodeTable **tmp) {
   *tmp = text ? sp_parse_snippet(text) : NULL;
   free(text);
   if (!*tmp) return -1;
+  h->c->def_pos_apart = 1;
   body = nt_ref(*tmp, (*tmp)->root_id, "statements");
   return cle_defs(*tmp, body) ? body : -1;
 }

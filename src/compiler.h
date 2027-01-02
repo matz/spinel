@@ -2079,6 +2079,8 @@ typedef struct {
      through a name that holds it (named_array_slot), as a constant's is */
   SP_TY_FIELD TyKind argv_type;
   int env_value_flows;   /* ENV is used as a value somewhere, so a boxed value may be ENV (an_env_value_flows) */
+  int def_pos_apart;   /* a method may stand at another position than its node: a define_method takes a Proc the program
+                          holds, or an eval's text has a file or line of its own (method_makers_stamped) */
   /* some store in the program can put a nil VALUE into a typed Hash of this
      Integer-valued kind (hash_vals_nullable, DESIGN.md D3b-ii) */
   unsigned char hash_vnil_str_int, hash_vnil_int_int;

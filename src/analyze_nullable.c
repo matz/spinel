@@ -6380,6 +6380,12 @@ static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv) 
 static int nil_key_given(Compiler *c, int v, void *ud) {
   return v < 0 ? !((NilKeyWalk *)ud)->elems : for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, ud);
 }
+/* ...or a String one (iv) that no `initialize` sets, which is nil until the program writes it. A Struct's member is
+   given (nil_key_given) */
+static int nil_key_ivar_unset(Compiler *c, int cls, int iv, const char *ivn) {
+  const ClassInfo *ci = &c->classes[cls];
+  return ci->ivar_types[iv] == TY_STRING && !ci->is_struct && !ci->is_data && !comp_class_is_module(c, ci) && !ivar_assigned_in_initialize(c, cls, ivn);
+}
 static int nil_key_ivar(NilKeyWalk *k, int v) {
   Compiler *c = k->c;
   const char *ivn = NULL;
@@ -6392,7 +6398,7 @@ static int nil_key_ivar(NilKeyWalk *k, int v) {
     SP_VEC_ENSURE(k->iseen, k->icap, k->ni + 1, 16);
     k->iseen[k->ni][0] = cls;
     k->iseen[k->ni++][1] = 2 * iv + k->elems;
-    hit = ivar_given_values(c, cls, ivn, nil_key_given, k);
+    hit = (!k->elems && nil_key_ivar_unset(c, cls, iv, ivn)) || ivar_given_values(c, cls, ivn, nil_key_given, k);
   }
   ivar_slots_free(&sl);
   return hit;

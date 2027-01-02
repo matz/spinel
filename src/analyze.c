@@ -35691,22 +35691,22 @@ static void an_phase_desugar_register(Compiler *c) {
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
   AN_STEP_V("desugar_flip_flop", desugar_flip_flop(c));   /* x if a..b -> a local of the method holds whether it is on */
-  AN_STEP_V("desugar_attr_flag", desugar_attr_flag(c));   /* attr :x, true -> attr_accessor :x */
+  LowerCtx lc;
+  lower_begin(c, &lc);
+  lower_run(c, &lc, LW_ATTR_FLAG);   /* attr :x, true -> attr_accessor :x */
   desugar_missing_to_hash(c);            /* a to_hash only method_missing answers gets its def */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("desugar_method_singleton_define", desugar_method_singleton_define(c));   /* singleton_class.send(:define_method, n) { } in a method -> singleton_class.define_method(n) { } */
   AN_STEP_V("refine_literal_target_raises", refine_literal_target_raises(c));   /* refine 1 do: TypeError */
   AN_STEP_V("rf_raise_conditional", rf_raise_conditional(c));   /* a refine in a branch: NotImplementedError where it runs */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
-  AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* define_method(:m) { it } -> { |_1| _1 } */
-  AN_STEP_V("desugar_errpos_gvar", desugar_errpos_gvar(c));   /* $@ -> $!&.backtrace */
+  lower_run(c, &lc, LW_DEFINE_METHOD_NUMBERED_PARAMS);   /* define_method(:m) { it } -> { |_1| _1 } */
+  lower_run(c, &lc, LW_ERRPOS_GVAR);   /* $@ -> $!&.backtrace */
   AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
   AN_STEP_V("desugar_singleton_method_copy", desugar_singleton_method_copy(c));   /* T.define_singleton_method(:m, B.method(:x)) -> class << T; alias m x; end */
   desugar_def_operand_parens(c);   /* m((f; :a), def b = 1) -> m((f; :a), (def b = 1)), ahead of LW_SEQ_OPERAND */
-  LowerCtx lc;
-  lower_begin(c, &lc);
   lower_run(c, &lc, LW_DEF_SEND_DECL);             /* def add(n) = send(:attr_accessor, n) -> def add(n) = attr_accessor(n) */
   /* `&:name` -> `{ |_spx| _spx.name }`, `def m(...)` with bare `super` in a
      Hash/Array subclass -> `def m(*__fwd_r, &__fwd_b)`, and Forwardable
@@ -36038,7 +36038,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG);     /* define_method(:m, -> { }) -> define_method(:m) { } */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG_EVAL); /* the same in a `K.class_eval do .. end` */
-  AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* ...and the blocks the two rows above made */
+  lower_run(c, &lc, LW_DEFINE_METHOD_NUMBERED_PARAMS);   /* ...and the blocks the two rows above made */
   /* (and its dead rescue LoadError dropped once here, ahead of the scope walk: a module_function of a method one
      def of which is in the clause took the clause's for a second live def and was refused) */
   desugar_dead_load_error_rescue(c);

@@ -1290,13 +1290,28 @@ another region before them. `--dump-load-graph` prints the
 files and what each require resolves to. What the load model does not
 compile it refuses by name (`prog_refuse_loads`).
 
-How the load stage's lowerings (`lower_run`, `src/analyze_lower.c`) and
-splices place the nodes they make in the record is described when that
-work lands. So is how the record answers implicit calls, the methods the
-language calls for a node.
+## Lowering code inserted during the load
+
+The load walk can add Ruby code after a rewrite has run. For example,
+`class_eval 'attr :value, true'` inserts an `attr` call that the initial
+walk could only see as text. It needs the same conversion to `attr_accessor`
+as a call written directly in the class body.
+
+For a rewrite of one node, register its node kinds, visit and matching
+predicate in `lowerings` in `src/analyze_lower.c`. Run the row with
+`lower_run` in `an_phase_desugar_register`. The stage's `LowerCtx` tracks
+which rows have run. When a step inserts statements, `lower_span` applies
+those rows in table order to the inserted code.
+
+The stage expands numbered method parameters early and again after
+converting proc arguments to blocks. A span visits each row once, so its
+numbered-parameter row follows both proc conversions.
 
 ## Checks
 
+- `SPINEL_LOWER_CHECK=1 bin/spinel test/class_eval_text_early_lowerings.rb -S`
+  checks for shapes left behind and for rows that change the tree on a
+  second run. It reports findings on stderr and stops before emitting C.
 - `SPINEL_ELAB_CHECK=1` makes the record check itself as it compiles,
   and reports on stderr in `spinel-elab-check:` lines, each family's
   count at the end (`family="..." asked=N differ=M`): `prog_order` and

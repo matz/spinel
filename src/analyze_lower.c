@@ -75,6 +75,10 @@ typedef struct {
    one row. Where a row must come before another, the order is in the
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
+  [LW_ATTR_FLAG] = { "desugar_attr_flag", 0, { NK_CallNode },
+    desugar_attr_flag_at, desugar_attr_flag_left, "`attr :name, true` or `attr :name, false` in a class body" },
+  [LW_ERRPOS_GVAR] = { "desugar_errpos_gvar", 0, { NK_GlobalVariableReadNode },
+    desugar_errpos_gvar_at, desugar_errpos_gvar_left, "a read of `$@`" },
   [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode, NK_SuperNode },
     desugar_define_method_zsuper_at, desugar_define_method_zsuper_left, "a `super` in a `define_method` block" },
   [LW_SEQ_OPERAND] = { "desugar_seq_operand", 0, { NK_ParenthesesNode, NK_BeginNode },
@@ -233,6 +237,11 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_define_method_proc_arg_at, NULL, "`define_method(:m, proc)` in a body" },
   [LW_DEFINE_METHOD_PROC_ARG_EVAL] = { "desugar_define_method_proc_arg_eval", 0, { NK_CallNode },
     desugar_define_method_proc_arg_eval_at, NULL, "`define_method(:m, proc)` in a `K.class_eval` block" },
+  /* A span runs each row once. Expand numbered parameters after both
+     rows that turn a Proc argument into a block. */
+  [LW_DEFINE_METHOD_NUMBERED_PARAMS] = { "desugar_define_method_numbered_params", 0, { NK_CallNode },
+    desugar_define_method_numbered_params_at, desugar_define_method_numbered_params_left,
+    "a `define_method` or `define_singleton_method` block with numbered parameters or `it`" },
   [LW_DEFINE_METHOD_CAPTURES] = { "desugar_define_method_captures", LF_FRAMES, { NK_ProgramNode, NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_define_method_captures_at, NULL, "a body local a define_method block captures" },
   [LW_DEFINE_METHOD_KEYWORDS] = { "desugar_define_method_keywords", LF_STMT | LF_FRAMES, { NK_SingletonClassNode, NK_ProgramNode },
@@ -382,6 +391,7 @@ static void lower_scratch_reset(LowerCtx *lc) {
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
     for (int i = 0; i < 6; i++) lc->prog_memo[i] = -1;
+    lc->attr_flag_taken = -1;
     lc->send_defined[0] = lc->send_defined[1] = 0;
     lc->send_scanned[0] = lc->send_scanned[1] = 0;
   }

@@ -2799,15 +2799,11 @@ UTF-8 agree on every one. What differs:
 (1.to_s + "x").encoding
                      # CRuby: US-ASCII      Spinel: UTF-8
 1.chr.inspect        # CRuby: "\x01"        Spinel: "\u0001"
-"abc".encode(Encoding::US_ASCII).encoding
-                     # CRuby: US-ASCII      Spinel: UTF-8
-"abc".dup.force_encoding("US-ASCII").encoding
-                     # CRuby: US-ASCII      Spinel: UTF-8
 ```
 
-`encode` and `force_encoding` naming US-ASCII keep the bytes CRuby keeps
-(`invalid:`, `undef:` and `replace:` drop or replace the non-ASCII ones as
-CRuby's do); only the encoding they report differs.
+`encode` and `force_encoding` naming US-ASCII give a String that reports it,
+and `+`, `sum`, `join`, a slice and the like keep the name as CRuby does. An
+interpolation of such Strings alone (`"#{a}#{a}"`) answers UTF-8.
 
 The encoding's name, and `inspect`'s escape form for a non-printable byte.
 Normalization can also affect object identity. A boxed `Symbol#name` can

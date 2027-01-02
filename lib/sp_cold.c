@@ -11375,8 +11375,15 @@ const char *sp_StrArray_sum_str(sp_StrArray *a, const char *init) {SP_GC_ROOT(a)
   }
   char *r = sp_str_alloc(n); size_t o = 0;
   if (init) { o = sp_str_byte_len(init); memcpy(r, init, o); }
-  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) { size_t l = sp_str_byte_len((a->data[i]->data)); memcpy(r + o, (a->data[i]->data), l); o += l; }
-  r[o] = 0; sp_str_set_len(r, o); return r;
+  int st = init ? sp_str_encoding_mode_of(init) : SP_STR_UTF8;
+  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) {
+    const char *e = a->data[i]->data;
+    size_t l = sp_str_byte_len(e);
+    st = sp_str_enc_step(st, r, o, e, l, sp_str_encoding_mode_of(e));
+    memcpy(r + o, e, l); o += l;
+  }
+  r[o] = 0; sp_str_set_len(r, o);
+  return st == SP_STR_UTF8 ? r : sp_str_apply_encoding(r, st);
 }
 sp_RbVal sp_StrArray_uniq_bangq(sp_StrArray *a) {SP_GC_ROOT(a);
   if (!a) return sp_box_nil();

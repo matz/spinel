@@ -9699,12 +9699,22 @@ static void delegated_cond_probe(Compiler *c, int id, void *ctx, Buf *b) {
   if (*(const TyKind *)ctx == TY_VOID) { buf_puts(b, "("); emit_expr_for_effect(c, id, b); buf_puts(b, ", 0)"); }
   else emit_cond(c, id, b);
 }
+/* See codegen_internal.h. */
+TyKind delegated_eq_type(Compiler *c, int id, int cls, const char *name, int mi) {
+  TyKind ret = c->scopes[mi].ret;
+  if (is_eqeq_name(name) && cplan_object_equality(c, id, ty_object(cls), name, 0, 0).kept) {
+    int pf = c->scopes[mi].yields ? scope_proc_form_of(c, mi) : mi;
+    if (pf < 0 || c->scopes[pf].pf_compare_only || ty_is_unknown_or_void(dispatch_ret_over(c, cls, name, 0, -1, ret, id))) return TY_UNKNOWN;
+  }
+  return dispatch_ret_over(c, cls, name, 0, mi, ret, id);
+}
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b) {
   const CallPlan p = cplan_user(c, id);
   if (p.mi < 0 || p.chain || p.via != UC_INST || !p.delegate || !is_equality_name(p.delegate)) return 0;
-  /* (a call bound to one method answers as that one, whatever a class below has) */
-  TyKind er = p.dispatch < CP_SWITCH ? c->scopes[p.mi].ret
-            : dispatch_ret_over(c, p.owner_ci, p.delegate, 0, p.mi, c->scopes[p.mi].ret, id);
+  /* (a call bound to one method answers as that one, whatever a class below has,
+     unless Comparable's == below kept the superclass's yielding/raising ==) */
+  TyKind er = delegated_eq_type(c, id, p.owner_ci, p.delegate, p.mi);
+  if (p.dispatch < CP_SWITCH && er != TY_UNKNOWN) er = c->scopes[p.mi].ret;
   int recv = nt_ref(c->nt, id, "receiver"), argc;
   const int *argv = call_args(c->nt, id, &argc);
   if (negate && cplan_ne_asks_comparable(c, id, p.owner_ci, p.mi)) return 0;

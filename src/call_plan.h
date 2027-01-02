@@ -706,6 +706,14 @@ int cplan_object_side_answers(Compiler *c, int id, const char *name, unsigned fl
    inherited method is any subclass's instance), so the call is a poly
    dispatch, and its value what the arms answer. */
 int cplan_subclass_dispatch(Compiler *c, int id, int cls, const char *name);
+/* Is name, called on an instance of class k by call id (-1: no call), the == of Comparable, derived from k's <=>? No
+   method scope stands for it, so no dispatch by class has an arm for k: the run time's compare (sp_poly_eq) asks
+   k's <=>. */
+int cplan_eq_by_comparable(Compiler *c, int id, int k, const char *name);
+/* ...and is == that on an instance of a class below cls, where cls itself asks no <=>: it answers by a method of the
+   program's, or by identity (BasicObject's ==, or Comparable's with no <=>)? Not at the == an alias stands for
+   (alias_eq, desugar_object_method_aliases), which a class below does not redefine. */
+int cplan_eq_by_comparable_below(Compiler *c, int id, int cls);
 /* The scope that receives a block through a chain of bare `target(...)`
    bodies, or -1 if the chain cannot be followed to a yielding method or
    one with a named block parameter. */
@@ -4691,9 +4699,12 @@ typedef enum { CNE_BUILTIN, CNE_OBJECT, CNE_NUMERIC } CplanNilEq;
 CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq);
 
 /* Equality after protocol delegation. A boxed comparison consults the
-   receiver's == hook, a direct comparison uses the requested operator. */
+   receiver's == hook, a direct comparison uses the requested operator.
+   kept: the class or one below answers == by Comparable's, but the hook does
+   not run each class's as the call would (eq_table_runs_each), so the
+   program's methods are called, on the objects of that class too. */
 typedef struct {
-  int boxed;
+  int boxed, kept;
   int mi, def_class;
 } CplanObjectEq;
 CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *name,

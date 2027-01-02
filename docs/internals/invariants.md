@@ -306,6 +306,11 @@ boxed receiver compared with nil, it selects a nil test, a program
 object hook or the numeric hook that also handles objects. The renderer
 uses that choice once, including when the argument has side effects.
 
+Where a class below the receiver's answers `==` by Comparable's, the plan
+selects the run-time comparison, which asks the class the object is of.
+It checks first whether each such class has an arm in the runtime table
+that takes any operand (`eq_table_runs_each`).
+
 For a direct call to a reopened numeric comparison, a receiver that
 can be nil retains its nil flag until dispatch. When the method returns
 a boolean or a boxed value, the plan can select the builtin NilClass

@@ -460,8 +460,11 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
   if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
       !cplan_has_method(c, id, xc, name, 0) &&
       !(is_eqeq_name(name) && cplan_object_equality(c, id, rt, name, 0, repr_of(c, id).kind == RK_BOXED).boxed) &&
-      !(mk != EXCM_EXCEPTION && is_eqeq_name(name) && class_is_comparable(c, xc) &&
-        cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
+      /* (a class that includes Comparable and defines <=> answers == by it, xc or one below: that module comes
+         before Exception) */
+      !(mk != EXCM_EXCEPTION && is_eqeq_name(name) &&
+        ((class_is_comparable(c, xc) && cplan_has_method(c, id, xc, "<=>", CT_METHODS)) ||
+         cplan_eq_by_comparable_below(c, id, xc)))) {
     if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
     int t = ++g_tmp;
     Buf pr = {0}, vr = {0}, pa = {0}, va = {0};

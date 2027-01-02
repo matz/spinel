@@ -9443,6 +9443,7 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
    (nt_implied_calls), the rows the load record reads and the survey makes
    the entries of (call_node_implied_names) */
 static int ct_implied_row(Compiler *c, int id, const char *name, int op, unsigned sides) {
+  if (op == NTI_NONE) return 0;
   /* (the == a call's own != asks its receiver, call_node_names) */
   if (nt_kind(c->nt, id) == NK_CallNode && op >= 0 && op == nt_ref(c->nt, id, "receiver") && (sides & NTS_INST))
     for (const char *d = builtin_operator_delegate(nt_str(c->nt, id, "name")); d; d = builtin_operator_delegate(d)) if (sp_streq(d, name)) return 1;
@@ -15251,8 +15252,13 @@ int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned
    subtree (cid + all descendants). >1 means a self/obj call needs runtime
    dispatch. A subclass's alias may name another method of the class that
    defines `name`, so the methods are told apart, not only their classes. */
+/* Number of distinct implementations of call `call`'s `name` across cid's
+   subtree (cid + all descendants). >1 means a self/obj call needs runtime
+   dispatch. A subclass's alias may name another method of the class that
+   defines `name`, so the methods are told apart, not only their classes.
+   Comparable's == is one more beside the methods, where there are any. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
-  int impls[256], mis[256], n = 0;
+  int impls[256], mis[256], n = 0, cmp = 0;
   if (cid < 0 || cid >= c->nclasses) return 0;
   /* cid and its descendants (comp_descendants, less the unreferenced ones
      is_descendant leaves out), not every class with its parent chain: the
@@ -15262,6 +15268,7 @@ int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
   for (int di = -1; di < nd; di++) {
     int k = di < 0 ? cid : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
+    if (cplan_eq_by_comparable(c, call, k, name)) { cmp = 1; continue; }
     MethodLookup ml = { .def_class = -1 };
     int mi = cplan_method_target(c, call, k, name, 0, &ml);
     if (mi < 0) continue;
@@ -15269,7 +15276,7 @@ int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
     for (int j = 0; j < n; j++) if (impls[j] == ml.def_class && mis[j] == mi) seen = 1;
     if (!seen && n < 256) { impls[n] = ml.def_class; mis[n++] = mi; }
   }
-  return n;
+  return n ? n + cmp : 0;
 }
 
 /* The scope whose function a call of method mi with no block runs where the call is not spliced in (a runtime
@@ -17123,6 +17130,79 @@ int cplan_subclass_dispatch(Compiler *c, int id, int cls, const char *name) {
   return !call_answers(c, id, cls, name, 0, NULL) &&
          !cplan_builtin_call(c, id) && comp_subclass_answers(c, cls, name) &&
          (!c->classes[cls].is_native_class || native_self_dispatches(c, id, cls));
+}
+/* See call_plan.h. */
+int cplan_eq_by_comparable(Compiler *c, int id, int k, const char *name) {
+  /* (a String subclass keeps String#==, which comes ahead of Comparable's) */
+  return sp_streq(name, "==") && class_is_comparable(c, k) && !c->classes[k].ary_str &&
+         cplan_implied_target(c, id, -1, k, name, 0, NULL) < 0;
+}
+/* See call_plan.h. */
+int cplan_eq_by_comparable_below(Compiler *c, int id, int cls) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  /* (alias_eq: `alias same? ==` names the method cls had there, whatever class the object is of) */
+  if (nd == 0 || (id >= 0 && nt_int(c->nt, id, "alias_eq", 0))) return 0;
+  /* (Comparable's on cls itself: with a <=> there, the compare dispatches that by class) */
+  int own = cplan_eq_by_comparable(c, id, cls, "==");
+  if (own && cplan_implied_target(c, id, -1, cls, "<=>", 0, NULL) >= 0) return 0;
+  for (int i = 0; i < nd; i++)
+    if (!c->classes[ds[i]].unreferenced && cplan_eq_by_comparable(c, id, ds[i], "==") &&
+        (!own || cplan_implied_target(c, id, -1, ds[i], "<=>", 0, NULL) >= 0)) return 1;
+  return 0;
+}
+/* Which parameter of m receives positional argument 0 of a 1-arg call without keywords (mirrors arm_arg_param)? */
+static int eq_arg_param(Compiler *c, Scope *m) {
+  if (!m || m->nparams == 0) return -1;
+  scope_param_shape(c, m);
+  int lim = m->rest_idx >= 0 ? 1 - m->npost_rest : 1;
+  for (int i = 0; i < m->nparams; i++) {
+    const char *pn = m->pnames ? m->pnames[i] : NULL;
+    if (i == m->kwrest_idx || (m->ps_nkw > 0 && pn && callee_param_is_declared_kwarg(c, m, pn))) continue;
+    if (i == m->rest_idx) continue;
+    if (m->rest_idx >= 0 && i > m->rest_idx && i <= m->rest_idx + m->npost_rest) {
+      if (1 - m->npost_rest + (i - m->rest_idx - 1) == 0) return i;
+      continue;
+    }
+    if (m->rest_idx >= 0 && i > m->rest_idx) continue;
+    if (arg_slot_for_param(c, m, i, 1) == 0 && 0 < lim) return i;
+  }
+  return -1;
+}
+/* Does sp_user_binop_dispatch's arm for class k's op accept any boxed operand (mirrors user_binop_arm_takes(..., TY_POLY, 0))? */
+static int eq_arm_takes_poly(Compiler *c, int k, const char *op) {
+  if (k < 0 || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return 0;
+  mtab_enter(c);   /* (the dispatcher's arm for class k: no call's question) */
+  int mi = cplan_op_hook(c, k, op, 1).mi;
+  mtab_leave(c);
+  if (mi < 0) return 0;
+  Scope *m = &c->scopes[mi];
+  if (!m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) return 0;
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return 0;
+  m = &c->scopes[mi];
+  if (m->nparams < 1) return 0;
+  int api = eq_arg_param(c, m);
+  if (api < 0) return 1;
+  LocalVar *p = m->pnames && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+  return !p || p->type == TY_UNKNOWN || repr_of_slot(c, p).as_ty == TY_POLY;
+}
+/* Does the run time's compare run the == of the class its object is of, cls or one below it, as call id would? It takes
+   any operand and no block: a method whose parameter a signature types, the <=> that Comparable's asks too, answers
+   false there for an operand of any other class, and one that yields has only its proc form, handed no block.
+   *below is set where a class below cls answers by a method of the program's, not by Comparable's. */
+static int eq_table_runs_each(Compiler *c, int id, int cls, int *below) {
+  int nd = 0, gives = nt_ref(c->nt, id, "block") >= 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i], cmp = cplan_eq_by_comparable(c, id, k, "==");
+    int mi = c->classes[k].instantiated ? cplan_implied_target(c, id, -1, k, cmp ? "<=>" : "==", 0, NULL) : -1;
+    if (mi < 0) continue;
+    if (!eq_arm_takes_poly(c, k, cmp ? "<=>" : "==")) return 0;
+    if (gives && !cmp && (c->scopes[mi].yields || c->scopes[mi].blk_param)) return 0;
+    if (i >= 0 && !cmp) *below = 1;
+  }
+  return 1;
 }
 
 
@@ -26362,6 +26442,23 @@ static int ct_below_arms(Compiler *c, int id, const CallPlan *p, const char *nam
 
 /* set when an answer was CPT_UNKNOWN for a receiver not yet typed: that answer is not held */
 static int g_ct_unsettled;
+/* A == that plan p sends to the class of its object runs, on one that answers it by Comparable's, that class's <=>:
+   adds those to the n methods in out. */
+static int ct_comparable_below(Compiler *c, int id, const CallPlan *p, int *out, int n) {
+  const char *name = p->delegate ? p->delegate : nt_str(c->nt, id, "name");
+  if (p->via != UC_INST || !name || !sp_streq(name, "==")) return n;
+  int nd = 0;
+  const int *ds = comp_descendants(c, p->owner_ci, &nd);
+  for (int i = 0; i < nd; i++) {
+    if (c->classes[ds[i]].unreferenced || !cplan_eq_by_comparable(c, id, ds[i], name)) continue;
+    int mi = cplan_implied_target(c, id, -1, ds[i], "<=>", 0, NULL), seen = mi < 0;
+    for (int j = 0; j < n && !seen; j++) seen = out[j] == mi;
+    if (seen) continue;
+    if (n == CPT_MAX) return CPT_UNKNOWN;
+    out[n++] = mi;
+  }
+  return n;
+}
 static int ct_resolve_in(Compiler *c, int id, int *out, PolyBlockMembers *blk) {
   int text = ct_exception_text(c, id, out);
   if (text != -2) return text;
@@ -26439,7 +26536,7 @@ static int ct_resolve_in(Compiler *c, int id, int *out, PolyBlockMembers *blk) {
       out[n++] = k;
     }
   }
-  return n;
+  return ct_comparable_below(c, id, &plan, out, n);
 }
 static int ct_resolve(Compiler *c, int id, int *out) {
   PolyBlockMembers blk;
@@ -47569,8 +47666,11 @@ static int eq_differs_below(Compiler *c, int id, int cls, int eq, int *any) {
   for (int q = 0; q < nd; q++) {
     int mi = call_target(c, id, ds[q], "==", 0, NULL);
     if (mi == eq) continue;
-    if (differs < 2) differs = mi < 0 && comp_comparable_precedes(c, id, ds[q], "==") ? 2 : 1;
-    if (mi >= 0 && !eq_table_takes_any(c, mi)) *any = 0;
+    int cmp = mi < 0 && comp_comparable_precedes(c, id, ds[q], "==");
+    if (differs < 2) differs = cmp ? 2 : 1;
+    if (mi >= 0 ? !eq_table_takes_any(c, mi)
+                : (cmp && c->classes[ds[q]].instantiated && cplan_implied_target(c, id, -1, ds[q], "<=>", 0, NULL) >= 0 &&
+                   !eq_arm_takes_poly(c, ds[q], "<=>"))) *any = 0;
   }
   return differs;
 }
@@ -47613,14 +47713,28 @@ CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *
   if (!ty_is_object(rt) || (boxed_operands && !boxed_result && sp_streq(name, "eql?"))) return p;
   int cls = ty_object_class(rt), value = comp_ty_value_obj(c, rt);
   MethodLookup ml = { .def_class = -1 };
-  int ne = sp_streq(name, "!=");
+  int ne = sp_streq(name, "!="), below = 0;
+  /* (a class below cls answers == by Comparable's: the run time's compare asks the class the object is of. A != of
+     cls's own answers there too, as Comparable has none. The == found here for the call is given up only for a compare
+     that runs each) */
+  if (!value && (ne ? call_target(c, id, cls, name, 0, NULL) < 0 : sp_streq(name, "==")) &&
+      cplan_eq_by_comparable_below(c, id, cls)) {
+    p.kept = call_target(c, id, cls, "==", 0, NULL) >= 0 && !eq_table_runs_each(c, id, cls, &below);
+    if (!p.kept) { p.boxed = 1; return p; }
+  }
   /* A boxed operand always compares through ==. A boxed result alone
      needs that route if the receiver has no == (including Struct#eql?
      sharing the equality emitter). Value objects have no boxed hook. */
   int eq = -1;
   if (!value && (boxed_operands || boxed_result || ne || sp_streq(name, "=="))) {
     eq = call_target(c, id, cls, "==", 0, &ml);
-    if (!ne && eq < 0 && (boxed_result || descendant_finds_eq(c, id, cls, 0))) p.boxed = 1;
+    /* (a != and a ===, which are other names, find a superclass's == past Comparable's; and no boxed result tells a ===
+       of a class below with its own ==) */
+    int own = (ne || sp_streq(name, "==")) && cplan_eq_by_comparable(c, id, cls, "==");
+    int by_cmp = own && eq_table_runs_each(c, id, cls, &below);
+    if (by_cmp) eq = -1;
+    if (own && eq >= 0) p.kept = 1;
+    if (!ne && eq < 0 && (boxed_result || (by_cmp && below) || descendant_finds_eq(c, id, cls, 0))) p.boxed = 1;
   }
   if (p.boxed || (!value && sp_streq(name, "=="))) {
     p.mi = eq;

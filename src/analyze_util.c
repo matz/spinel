@@ -8004,6 +8004,11 @@ TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int 
        widen the answer, or a call the plan binds to the one method left
        answered that method's object as a boxed value) */
     if (c->classes[ds[i]].unreferenced) continue;
+    /* (Comparable's ==, ahead of the base's there: a boolean) */
+    if (base_mi >= 0 && !cmeth && cplan_eq_by_comparable(c, call_id, ds[i], name)) {
+      r = ty_unify(r, TY_BOOL);
+      continue;
+    }
     int kmi = call_target(c, call_id, ds[i], name, cmeth ? CT_CMETHOD : 0, NULL);
     if (kmi < 0 || kmi == base_mi) continue;
     TyKind kr = call_id >= 0 && c->scopes[kmi].yields ? method_call_ret(c, kmi, call_id) : (TyKind)c->scopes[kmi].ret;

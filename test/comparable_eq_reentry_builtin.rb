@@ -5,11 +5,10 @@
 class Value
   attr_reader :n
   def initialize(n) = @n = n
+  def eq(o) = [self == o, self != o, self === o]
   def with(o) = yield(self, o)
   def on(o, &b) = with(o, &b)
 end
-
-def all(a, b) = [a == b, a != b, a === b]
 
 class Including < Value
   include Comparable
@@ -158,5 +157,5 @@ end
  Searched, Sent, Bound, Looked, Written, Shown, Coerced].each do |k|
   a = k.new(2)
   b = [k.new(1), k.new(2)]
-  p [k, all(a, b[1]), all(a, b[0]), all(a, a), a != b[1], b.include?(a)]
+  p [k, a.eq(b[1]), a.eq(b[0]), a.eq(a), a != b[1], b.include?(a)]
 end

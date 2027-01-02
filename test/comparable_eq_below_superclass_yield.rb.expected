@@ -1,0 +1,35 @@
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+"no block given (yield)"
+[true, false, true]
+[false, true, false]
+true
+false
+[true, false, true]
+[false, true, false]
+true
+false
+true
+false
+true
+false
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[true, false, true]
+1
+true

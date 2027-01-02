@@ -59881,6 +59881,7 @@ static int oma_named_elsewhere(const NodeTable *nt, const char *nm, int skip, in
   }
   return 0;
 }
+static int comparable_eq_at(const NodeTable *nt, int m, const char *cls, int body, int k, int n0);
 int desugar_object_method_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -59928,6 +59929,10 @@ int desugar_object_method_aliases(Compiler *c) {
         int fb = nt_ref(nt, fd, "body"), fbn = 0;
         const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
         if (fbn == 1) { int sf = fwd_new_node_like(nt, s, "SelfNode"); nt_node_set_ref(nt, fbb[0], "receiver", sf); }
+        /* (the alias of a == that is not Comparable's stays that one on an object of a class below that has
+           Comparable's: cplan_eq_by_comparable_below) */
+        if (fbn == 1 && sp_streq(odc, "==") && !comparable_eq_at(nt, m, cls, body, k, n0))
+          nt_node_set_int(nt, fbb[0], "alias_eq", 1);
       }
       if (branch >= 0) {
         nt_node_set_arr(nt, branch, "body", &fd, 1);

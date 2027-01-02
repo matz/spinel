@@ -1,7 +1,26 @@
 # spinel: share
-# As comparable_eq_reentry_method.rb, where the <=> that asks == again is a
-# class's below the one a signature types: that one is Comparable itself, and its
-# own <=> asks nothing.
+# As comparable_eq_reentry_method.rb, where a class above has the text that asks
+# == again and the <=> is a class's below: a method that names the ==, which
+# finds the superclass's there, and a call on what a signature types as one.
+class Value
+  attr_reader :n
+  def initialize(n) = @n = n
+  def ==(o) = @n == o.n
+  def same?(o) = self == o
+  def eq(o) = [self == o, self != o, self === o]
+end
+
+class Ordered < Value
+  include Comparable
+  def <=>(o) = same?(o) ? 0 : @n <=> o.n
+end
+
+a = Ordered.new(1)
+b = Ordered.new(1)
+p a.eq(b), a.eq(a), a.eq(Ordered.new(2)), a == b, a != b, a.same?(b), a.same?(a), [a].include?(b)
+p Value.new(1).eq(Value.new(1)), Value.new(1).same?(Value.new(2)), a <=> b, a <=> Ordered.new(0)
+
+# the class above is Comparable itself, and its own <=> asks nothing
 class Counted
   include Comparable
   attr_reader :n

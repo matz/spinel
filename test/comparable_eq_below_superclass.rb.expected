@@ -1,0 +1,65 @@
+[Base, [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, true]]
+[Base, [true, false, true]]
+[Sub, [true, false, true], [false, true, false], [true, false, true], [false, true, false], [false, true, false], [false, true, false]]
+[Sub, [true, false, true]]
+[Own, [false, true, false], [false, true, false], [false, true, false], [true, false, true], [false, true, false], [false, true, false]]
+[Own, [false, true, true]]
+[Before, [false, true, false], [false, true, false], [false, true, false], [true, false, true], [false, true, false], [false, true, false]]
+[Before, [false, true, true]]
+[After, [false, true, false], [false, true, false], [false, true, false], [false, true, false], [false, true, false], [false, true, false]]
+[After, [false, true, true]]
+[Ne, [false, :own_ne, false], [false, :own_ne, false], [false, :own_ne, false], [false, :own_ne, false], [false, :own_ne, false], [false, :own_ne, false]]
+[Ne, [true, :own_ne, true]]
+[None, [false, true, false], [false, true, false], [false, true, false], [false, true, false], [false, true, false], [false, true, false]]
+[None, [true, false, true]]
+[Deep, [false, true, false], [false, true, false], [true, false, true], [false, true, false], [false, true, false], [false, true, false]]
+[Deep, [true, false, true]]
+[DeepEq, [false, true, false], [false, true, false], [false, true, false], [true, false, true], [false, true, false], [false, true, false]]
+[DeepEq, [false, true, true]]
+[Plain, [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, true]]
+[Plain, [true, false, true]]
+[true, false, true, false, false, false]
+[false, true, false, true, true, true]
+[true, true, true, false, true, true]
+[true, true, true, true, true, true]
+[:own_ne, :own_ne, :own_ne, :own_ne, :own_ne, :own_ne]
+[true, true, false, true, true, true]
+[true, false]
+[true, false]
+[false, true]
+[[false, false], [false, true], [false, false], [false, true], [false, true], [false, true]]
+[Base, true, false, true, false]
+[Sub, true, false, false, true]
+[Sub, false, true, false, true]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[:named, false, :eq]
+[:named, false, :eq]
+[true, false, :eq]
+[false, true, :ne]
+true
+true
+false
+true
+[true, true]
+[false, false]
+[true, true]
+[true, false, true]
+asked
+false
+asked
+true
+asked
+false
+[true, false, true]
+"compared with 3"
+"compared with 3"
+"compared with \"s\""
+[true, false, true]
+[false, true, false]

@@ -680,6 +680,10 @@ typedef struct {
      settled answer (pf_settle_blk_cell_clones): b is no cell, every call
      splices the source, and nothing runs the clone (proc_form_live) */
   unsigned char pf_blk_cell_only;
+  /* a proc-form clone of a == made for the run time's compare alone, which
+     runs it on the objects no class below answers for by Comparable's: a
+     call the plan keeps from that compare has nothing to run */
+  unsigned char pf_compare_only;
   /* Is the `&b` of this yielding method read by a block of its body
      (make_yield_proc_forms' blk_captured)? No call splices it then: every
      call runs the proc-form clone, whose answer is the call's. */

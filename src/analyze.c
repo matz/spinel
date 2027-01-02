@@ -35707,6 +35707,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_def_operand_parens(c);   /* m((f; :a), def b = 1) -> m((f; :a), (def b = 1)), ahead of LW_SEQ_OPERAND */
   LowerCtx lc;
   lower_begin(c, &lc);
+  lower_run(c, &lc, LW_DEF_SEND_DECL);             /* def add(n) = send(:attr_accessor, n) -> def add(n) = attr_accessor(n) */
   /* `&:name` -> `{ |_spx| _spx.name }`, `def m(...)` with bare `super` in a
      Hash/Array subclass -> `def m(*__fwd_r, &__fwd_b)`, and Forwardable
      `def_delegator(s)` -> forwarding defs, all ahead of class_eval grafting

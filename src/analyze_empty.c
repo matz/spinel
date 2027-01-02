@@ -1626,8 +1626,7 @@ static int mark_empty_hash_key_ctx_mode(Compiler *c, int pre_infer) {
          that carries the default boxed, instead of casting the string into
          the Integer constructor and stopping the C build. Same rule the global
          and constant slots apply. */
-      { int dn = recv_hash_new_default_arg(c, recv);
-        if (dn >= 0) wv = ty_unify(wv, hash_default_value_ty(c, dn)); }
+      wv = ty_unify(wv, recv_hash_default_value_ty(c, recv));
       /* There is no Int->poly variant, so a non-Int/String value falls back to
          TY_POLY_POLY_HASH for Integer keys (TY_STR_POLY_HASH for String keys). */
       want = (wv == TY_INT || wv == TY_STRING)

@@ -222,6 +222,7 @@ module CextRecord
     rb_check_frozen rb_error_frozen_object rb_error_frozen rb_io_taint_check
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_obj_instance_variables
     rb_vsprintf rb_str_catf rb_str_vcatf
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export rb_str_export_to_enc rb_str_freeze
     rb_str_tmp_new
@@ -409,6 +410,8 @@ module CextRecord
         pairs.concat(%w[respond_to? to_str].product([0, 1]))
       when "rb_str_format"   # (its format converts as rb_str_to_str does, its arguments as String#%'s)
         names.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        names << "singleton_methods"
+        pairs << ["singleton_methods", 0]
         arities.concat([0, 1, 2])
         pairs.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?].product([0, 1, 2]))
       when "rb_str_scrub"
@@ -550,6 +553,8 @@ module CextRecord
         end
       when "rb_String", "rb_str_to_str"
         names.concat(%w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        names << "singleton_methods"
+        pairs << ["singleton_methods", 0]
         names << "to_s" if t == "rb_String"
         arities.concat([0, 1, 2])
         conversion = %w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?]
@@ -1121,6 +1126,7 @@ module CextRecord
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["link_flags"] = weak_flags unless weak_flags.empty?
       manifest["struct_alloc"] = true if undefined.include?("rb_struct_alloc")
+      manifest["ivar_list"] = true if undefined.include?("rb_obj_instance_variables")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       manifest["checked_sends"] = true if undefined.include?("rb_check_funcall")
       structs = events.select { _1["kind"] == "struct" }
@@ -1252,6 +1258,7 @@ module CextRecord
         lines << "__cext_stub(3, #{name.dump}, 0)"
       end
     end
+    lines << '__cext_stub(10, "instance_variables", 0)' if manifest["ivar_list"]
     # Keep the class-value allocation path reachable even for a class only C builds.
     lines << '__cext_stub(4, "at_exit(&block)", 0)' if manifest["end_proc"]
     CHECKED_STUBS.each { |code, argc| lines << "__cext_stub(4, #{code.dump}, #{argc})" } if manifest["checked_sends"]

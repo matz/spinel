@@ -28,14 +28,42 @@ module UnicodeNormalize  # :nodoc:
   REGEXP_D = Regexp.compile(REGEXP_D_STRING, Regexp::EXTENDED)
   REGEXP_C = Regexp.compile(REGEXP_C_STRING, Regexp::EXTENDED)
   REGEXP_K = Regexp.compile(REGEXP_K_STRING, Regexp::EXTENDED)
-  NF_HASH_D = Hash.new do |hash, key|
-                         hash.shift if hash.length>MAX_HASH_LENGTH # prevent DoS attack
-                         hash[key] = nfd_one(key)
-                       end
-  NF_HASH_C = Hash.new do |hash, key|
-                         hash.shift if hash.length>MAX_HASH_LENGTH # prevent DoS attack
-                         hash[key] = nfc_one(key)
-                       end
+  # spinel: CRuby's two Hashes fill themselves from a default block, under its
+  # global lock. Threads run at once here, so a table is read and written
+  # between Lock.lock and Lock.unlock, one operation at a time and with no
+  # call of a method there (sp_sched_table_lock), and the form is made outside.
+  NF_HASH_D = {"a" => "a"}
+  NF_HASH_C = {"a" => "a"}
+  module Lock
+    native_func :lock,   [], :void, "sp_sched_table_lock"
+    native_func :unlock, [], :void, "sp_sched_table_unlock"
+  end
+
+  def self.nfd_of(key)
+    Lock.lock
+    form = NF_HASH_D[key]
+    Lock.unlock
+    return form if form
+    form = nfd_one(key)
+    Lock.lock
+    NF_HASH_D.shift if NF_HASH_D.length>MAX_HASH_LENGTH # prevent DoS attack
+    NF_HASH_D[key] = form
+    Lock.unlock
+    form
+  end
+
+  def self.nfc_of(key)
+    Lock.lock
+    form = NF_HASH_C[key]
+    Lock.unlock
+    return form if form
+    form = nfc_one(key)
+    Lock.lock
+    NF_HASH_C.shift if NF_HASH_C.length>MAX_HASH_LENGTH # prevent DoS attack
+    NF_HASH_C[key] = form
+    Lock.unlock
+    form
+  end
 
   ## Constants For Hangul
   # for details such as the meaning of the identifiers below, please see
@@ -134,13 +162,13 @@ module UnicodeNormalize  # :nodoc:
     when Encoding::UTF_8
       case form
       when :nfc then
-        string.gsub REGEXP_C, NF_HASH_C
+        string.gsub(REGEXP_C) { |match| nfc_of(match) }
       when :nfd then
-        string.gsub REGEXP_D, NF_HASH_D
+        string.gsub(REGEXP_D) { |match| nfd_of(match) }
       when :nfkc then
-        string.gsub(REGEXP_K, KOMPATIBLE_TABLE).gsub(REGEXP_C, NF_HASH_C)
+        string.gsub(REGEXP_K, KOMPATIBLE_TABLE).gsub(REGEXP_C) { |match| nfc_of(match) }
       when :nfkd then
-        string.gsub(REGEXP_K, KOMPATIBLE_TABLE).gsub(REGEXP_D, NF_HASH_D)
+        string.gsub(REGEXP_K, KOMPATIBLE_TABLE).gsub(REGEXP_D) { |match| nfd_of(match) }
       else
         raise ArgumentError, "Invalid normalization form #{form}."
       end
@@ -160,12 +188,12 @@ module UnicodeNormalize  # :nodoc:
       case form
       when :nfc then
         string.scan REGEXP_C do |match|
-          return false  if NF_HASH_C[match] != match
+          return false  if nfc_of(match) != match
         end
         true
       when :nfd then
         string.scan REGEXP_D do |match|
-          return false  if NF_HASH_D[match] != match
+          return false  if nfd_of(match) != match
         end
         true
       when :nfkc then

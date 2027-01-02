@@ -72,3 +72,39 @@ class Swap < Once
   def run = super((@target = Named.new("new")), &@target.method(:say))
 end
 p Swap.new.run
+
+# a module's method, its arguments acting: the block operand runs once, after them
+module Picks
+  def run(a) = super(*a, &pick)
+  def keyed(h) = super(**h, &pick)
+  def pick = (puts "pick"; method(:q))
+  def q(a) = [:q, a]
+end
+class Twice
+  def run(a) = [yield(a), yield(a)]
+  def keyed(k:) = [yield(k), yield(k)]
+end
+class Picked < Twice
+  include Picks
+end
+class Spread
+  def to_a = (puts "to_a"; [1])
+  def to_hash = (puts "to_hash"; { k: 2 })
+end
+p Picked.new.run(Spread.new)
+p Picked.new.keyed(Spread.new)
+
+# under `defined?` the super is asked about, in parentheses too, and its operands do not run
+module Asks
+  def run(a) = [defined?(super(a.to_a, &pick)), defined?((super(a.to_a, &pick))), defined?(((super(a.to_a, &pick))))]
+  def gone(a) = [defined?(super(a.to_a, &pick)), defined?((super(a.to_a, &pick)))]
+  def pick = (puts "pick"; method(:p))
+end
+class Asked < Twice
+  include Asks
+end
+class Below < Twice
+  def run(a) = defined?((super(a.to_a, &pick)))
+  def pick = (puts "pick"; method(:p))
+end
+p Asked.new.run(Spread.new), Asked.new.gone(Spread.new), Below.new.run(Spread.new)

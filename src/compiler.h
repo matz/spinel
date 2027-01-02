@@ -1138,7 +1138,8 @@ typedef struct {
                                       pushes do not show why */
   int nivars, civars;
   unsigned char *ivar_obj_may_nil; /* the nil fact per ivar (analyze_nil.c,
-                                     #7444), indexed as ivars was when the
+                                     #7444), where its nil comes from (NFW_*)
+                                     or 0, indexed as ivars was when the
                                      analysis computed it, so read by name
                                      (nil_fact_ivar); n_ivar_obj_may_nil
                                      entries */
@@ -1860,6 +1861,8 @@ typedef struct {
                    /* the sends given the names their method's callers write, how many each has, and the bodies
                       taken back in by then (dsend_param_names_again) */
                    struct { int id, n; } *by_param; int nby_param, by_param_cap, woken; } dsn;
+  /* --ext-class: the ivars that a method of class cls reads and the program never sets (ext_ivar_read_unset) */
+  struct { int cls; char *name; } *ext_unset_ivars; int n_ext_unset_ivars, ext_unset_ivars_cap;
   ANameHash enum_again;   /* the names of methods whose super with no block is an Enumerator that calls them again (lower_builtin_supers) */
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
@@ -1940,6 +1943,8 @@ typedef struct {
     int *next;          /* [count] next write id sharing the bucket */
     int nbuckets, count;
     unsigned version;   /* nt->lvw_ver the index was built for */
+    unsigned edit_ver;  /* nt->lvw_edit_ver then: while it stands, the writes appended since are added */
+    int nwrites;        /* the writes in the chains */
     NtStamp stamp;
     int built;
   } lvw;
@@ -1950,8 +1955,12 @@ typedef struct {
     int *next;          /* [count] next write id sharing the bucket */
     int nbuckets, count;
     unsigned version;   /* nt->lvw_ver the index was built for */
+    unsigned edit_ver;  /* nt->lvw_edit_ver then: while it stands, the writes appended since are added */
+    int nwrites;        /* the writes in the chains */
     NtStamp stamp;
     unsigned rewrites;  /* (nscope_rewrites when it was built) */
+    int *ws, *ws_sc;    /* the writes in the chains, each with the scope it was bucketed under (lvws_resettle) */
+    int nws, ws_cap;
     int built;
   } lvws;
 
@@ -1998,6 +2007,16 @@ typedef struct {
     unsigned rewrites;
     int built;
   } ret_ix;
+
+  /* YieldNode chain, by the scope the yield is in; see comp_yield_first */
+  struct {
+    int *head;          /* [nscopes] first YieldNode id per scope */
+    int *next;          /* [count] next one in the same scope */
+    int nscopes, count;
+    unsigned version;   /* nt_kind_gen(NK_YieldNode) */
+    unsigned rewrites;
+    int built;
+  } yield_ix;
 
   /* variable-site chains by (kind, variable); see comp_vsite_first */
   struct {
@@ -2079,6 +2098,8 @@ typedef struct {
      through a name that holds it (named_array_slot), as a constant's is */
   SP_TY_FIELD TyKind argv_type;
   int env_value_flows;   /* ENV is used as a value somewhere, so a boxed value may be ENV (an_env_value_flows) */
+  int def_pos_apart;   /* a method may stand at another position than its node: a define_method takes a Proc the program
+                          holds, or an eval's text has a file or line of its own (method_makers_stamped) */
   /* some store in the program can put a nil VALUE into a typed Hash of this
      Integer-valued kind (hash_vals_nullable, DESIGN.md D3b-ii) */
   unsigned char hash_vnil_str_int, hash_vnil_int_int;
@@ -2794,6 +2815,8 @@ static inline int comp_node_plain(const Compiler *c, int id) {
 extern int g_cmr_opt;
 void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept through such a loop: forgotten, */
 int psb_no_hold(Compiler *c);    /* and whether each still holds */
+void psb_no_carry(void);         /* those found to hold, handed to the next such loop */
+void psb_no_begin(void);         /* which starts with them, or with none */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_turn(Compiler *c, int opt);
@@ -2830,19 +2853,16 @@ enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
 Compiler *comp_new(const NodeTable *nt);
 void comp_free(Compiler *c);
+/* Register an optional per-Compiler cleanup hook (e.g. codegen caches) run by comp_free. */
+void comp_register_cleanup(void (*fn)(Compiler *));
 /* the dynamic send's candidate memo and literal set (Compiler.dsn), dropped (analyze_desugar.c) */
 void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
-void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
-void codegen_caches_free(Compiler *c);             /* codegen.c */
-void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
-void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
 void poll_plan_free(Compiler *c);                  /* poll_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
-void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
 /* Is `name` one of the n strings in `list`? (0 for a NULL name) */
 int name_list_has(char **list, int n, const char *name);
 void comp_def_asked_add(Compiler *c, const char *name);   /* a fold answered a definition query of name (def_asked) */
@@ -2951,6 +2971,8 @@ int comp_bcall_first(Compiler *c, int scope_idx);
    version) */
 int comp_ret_first(Compiler *c, int scope_idx);
 int comp_ret_next(const Compiler *c, int u);
+int comp_yield_first(Compiler *c, int scope_idx);
+int comp_yield_next(const Compiler *c, int u);
 /* The class whose ivar table holds the ivar a read or write node names, by
    holder_ivar_side (an instance_eval block's receiver, a class method's or
    a class or module body's class, main's Toplevel), or -1. Its entry is
@@ -3530,7 +3552,7 @@ const char *exc_builtin_parent(Compiler *c, int ci);
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int        hash_new_direct_default_arg(Compiler *c, int recv); /* direct Hash.new(d) only: d node or -1 */
 int        hash_new_default_arg(Compiler *c, int recv); /* type evidence, also through a local */
-int        recv_hash_new_default_arg(Compiler *c, int recv); /* the same through a local or ivar READ node */
+TyKind     recv_hash_default_value_ty(Compiler *c, int recv); /* the value type the defaults of a local or ivar READ node add */
 TyKind     hash_default_value_ty(Compiler *c, int dn);      /* the value type a Hash.new(d) default contributes */
 int        hash_new_blockless(Compiler *c, int recv);  /* blockless Hash.new / {} literal */
 /* The receiver of a const_get family call, as a class id: >= 0 a class of the
@@ -3855,6 +3877,9 @@ int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);
 LocalVar  *ext_fwd_param_of(Compiler *c, int class_id, int si, int p);
 LocalVar  *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p);
 int        ext_param_ty_checked(TyKind t);
+int        ext_ivar_read_unset(Compiler *c, int ci, int i);
+int ivar_never_set_in(Compiler *c, const char *name, int cls);   /* every read of the ivar in cls's methods is nil */
+void       ext_unset_ivar_note(Compiler *c, int cls, const char *nm);
 int        comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at);
 /* Is method mi (the one the plan answered for a call, -1 for none) an
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?
@@ -3905,7 +3930,6 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core);
    its builtin `new` hands the arguments to the program's initialize. */
 int cls_fact_may_hold_any_builtin(Compiler *c, int node);
 void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the builtin classes that answer a send's name */
-void root_kinds_free(Compiler *c);   /* codegen_call_poly.c: the memo of the kinds of value a split default gives the root method */
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
@@ -4129,6 +4153,8 @@ int        builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm
 /* Does path ID read the builtin's IO::SEEK_DATA, SEEK_HOLE or File::Separator, whatever constant of the name an included
    module or the top level has? */
 int        io_const_path_kept(Compiler *c, int id);
+int const_path_on_builtin_own(Compiler *c, int id);   /* is the path a builtin's own constant (Float::DIG), ahead of its modules' */
+TyKind const_class_builtin_type(Compiler *c, int k, const char *nm);   /* the type of the constant NM class K's builtin owns, TY_UNKNOWN for none */
 const char *const_get_io_const(Compiler *c, int recv, const int *argv, int argc, const char *nm);   /* the class whose own constant it reads */
 int        builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt);   /* analyze_infer.c: the builtins whose own constant nm a Class value reads */
 const char *local_static_builtin(Compiler *c, int node);   /* analyze_util.c: the builtin every write of a local assigns (`x = Float`), or NULL */
@@ -4586,6 +4612,8 @@ void analyze_pass_caches_free(Compiler *c);         /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
+/* Is class k equal to anc or a subclass of anc via parent links (including unreached classes)? */
+int comp_class_at_or_below(const Compiler *c, int k, int anc);
 /* The classes whose parent link names cls, by parent link alone (more
    than is_descendant answers for a class no code names, never fewer):
    for (k = comp_class_first_kid(c, cls); k >= 0; k = comp_class_next_kid(c, k)).

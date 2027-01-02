@@ -641,7 +641,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     /* the clusters of \X (re.c); each_grapheme_cluster with a block is in
        fx_str_iter */
     if (FX_IS("grapheme_clusters") || FX_IS("each_grapheme_cluster")) {
-      sp_RbVal a = fx_re_graphemes(sp_poly_recv_s(r, name));
+      sp_RbVal a = sp_box_poly_array(sp_str_gclusters_poly(sp_poly_recv_s(r, name)));
       SP_GC_ROOT_RBVAL(a);
       *out = name[0] == 'g' ? a : fx_send(a, "each", 0, NULL);
       return 1;

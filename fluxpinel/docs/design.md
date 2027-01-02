@@ -417,13 +417,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     `partition`, `rpartition` and `start_with?`.
 
   A MatchData answers most methods through the generated wrappers.
-- **`\X`.** The engine refuses a grapheme cluster: spinel carries no
-  grapheme-break tables. Fluxpinel spells `\X` out before the compile,
-  from the tables that the engine has and a few ranges (`src/re.c`), and
-  `String#grapheme_clusters` scans with the same pattern. The answer is
-  that of CRuby for combining marks, emoji ZWJ sequences, flags, skin
-  tones, Hangul jamo and CR LF. The Prepend and Indic conjunct rules of
-  UAX #29 are not in it: an accepted difference.
+- **`\X`.** The engine reads a grapheme cluster without the grapheme
+  tables, and the Prepend and Indic conjunct rules of UAX #29 are not in
+  it (docs/limitations.md of spinel). `String#grapheme_clusters` uses the
+  tables of the runtime, and its answer is that of CRuby.
 - **Registers.** `$~`, `$1` and the other match globals read the registers
   of the runtime. A method whose body has a Regexp literal or a call of the
   match family saves the registers of its caller and puts them back on
@@ -1315,11 +1312,12 @@ such method from the source, and runs it on the native object.
   object through the table, and other filled methods. It reads an
   instance variable through the table of the default `inspect`
   (section 5.1).
-- **A write of an instance variable.** The interpreter has no conversion
-  to the C type of the field. A write of a variable that the native
-  class names raises `NotImplementedError`. A filled method that writes
-  one is in the list with a note. A variable that the native class does
-  not name has no field, and the interpreter keeps it (section 5.1).
+- **A write of an instance variable.** A variable that the native class
+  names is a field of a C type. The interpreter writes the field when
+  the value fits that type, and raises for each other value
+  (section 5.1). A filled method that writes one is in the list with a
+  note. A variable that the native class does not name has no field,
+  and the interpreter keeps it (section 5.1).
 - **Two copies of a private method.** Native code calls the native
   copy. A filled method calls the copy of the interpreter. The source is
   the same.
@@ -1637,9 +1635,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - a variable of the last match, such as `$1`
   - a global variable that the two sides do not share (section 3.3.19)
   - a class variable
-  - an assignment of an instance variable: the interpreter reads an
-    instance variable of an object of the compiled part, and does not
-    write it
+  - an assignment of an instance variable: the write raises for a
+    value that does not fit the field (section 5.1)
   - a `def`, a class body or an assignment of a constant
   - a call of `binding`, `local_variables` or `eval`, with no receiver
     or on `self` or `Kernel`
@@ -1834,8 +1831,9 @@ spinel refuses. spinel compiles the rest of the program. With no
   - These cases stop with an error:
     - `return` (`LocalJumpError`)
     - a class variable (`NameError`)
-    - a write of an instance variable that the compiled class names
-      (`NotImplementedError`)
+    - a write of an instance variable that the compiled class names,
+      with a value that does not fit the field (`TypeError`, or
+      `NotImplementedError` for a field with no write, section 5.1)
     - a call of a private method or a protected method of the class,
       or of a method of the top level, before the first `load` of a
       file (`NoMethodError`). That `load` defines these methods in the
@@ -2850,8 +2848,27 @@ owns the socket, and gives each line to the session.
   - An ivar that the object has not set reads as nil, as in CRuby.
   - A class that defines its own `inspect` has no row, so its ivars are a
     gap.
-  - A write of an ivar with a field raises `NotImplementedError`: it
-    needs a conversion to the type of the field.
+  - A write of an ivar with a field goes to `sp_ext_ivar_set` of the
+    kernel. It has one function for each class, which finds the field by
+    the name, makes the checks of an attr writer and stores the value.
+    - A value of the type of the field is stored. So is an Integer for a
+      Float field, as the Float of `Integer#to_f`. Another value raises
+      `TypeError`, and the field keeps its value.
+    - An Array or a Hash in another C representation is stored as a copy.
+    - nil is stored only where the kernel may have nil in the field
+      (`nil_fact_ivar_own`): elsewhere its calls do not look for nil, so
+      nil raises `TypeError`. A field of an object that is nil only until
+      a method other than `initialize` sets it does not take nil either:
+      `NotImplementedError`.
+    - An ivar that the kernel reads and never sets has no field, and the
+      kernel takes it as nil. A write of it raises `NotImplementedError`.
+    - A field of any value takes each value. The compiled code tests
+      the class of such a value at each use. A field that the compiled
+      code fills with objects of 2 classes only has a closed list of
+      classes: a call on an object of a third class raises
+      `NoMethodError`.
+    - A frozen object raises `FrozenError` before these checks.
+    - `docs/limitations.md` of spinel has the rule for the user.
   - An ivar that the kernel does not name has no field. A script writes
     such an ivar, for example `@user ||= find_user` in a method of a
     loaded file. The ivar lives in the table of the object in the

@@ -993,7 +993,7 @@ extern CgFaceLive g_face_live;
    `return` to a single exit (g_method_pr_label) that pops the frame, storing
    the value in g_method_pr_var; a returning proc's body longjmps to the home
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
-int cmethod_takes_self_cls(Compiler *c, const Scope *s);
+/* cmethod_takes_self_cls and CM_SELF_LIST are declared in analyze.h. */
 int cmethod_needs_specialization(Compiler *c, int mi, int ci, int def_cls, int *has_new);   /* analyze_scope.c */
 int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok);            /* analyze_scope.c */
 int cmethod_copy_for_new_only(Compiler *c, int mi, int ci, int def_cls);                    /* analyze_scope.c */
@@ -1010,7 +1010,6 @@ int cm_fold_marks_call(int id);   /* a call the comparison of the two marks */
 /* The bare `new` at id of a fold host built class k in an arm of its switch on the receiving class */
 void cm_fold_new_arm(int id, int k);
 void cm_fold_new_arms_undo(int id);
-enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 int self_is_vptr(Compiler *c, int cid, const char *selfptr);
@@ -1417,7 +1416,11 @@ int nested_enumerator_class_super(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
+int const_eqq_reopened(Compiler *c, int node);
 int next_value_emitted_boxed(Compiler *c, int id);
+/* The C value txt as what the slot var is assigned: where txt always raises, whose own C type may be another than the
+   slot's (an untyped call's sp_RbVal), a zero of the slot's type after it. boxed: the slot is an sp_RbVal */
+void emit_slot_value_text(const char *txt, const char *var, int boxed, Buf *b);
 int poly_binop_answers_boxed(const char *op);
 int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b);
 void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);
@@ -1632,6 +1635,7 @@ int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, const char *val_dst);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
+void emit_isa_class_arg(Compiler *c, int arg, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
@@ -1890,8 +1894,7 @@ int program_freezes_class(Compiler *c);
    poly_rhs_unbox_fn, poly_sink_unbox_fn, token_unbox_fmt are declared in types.h. */
 void ty_traits_dump(Compiler *c);
 int ty_traits_check(Compiler *c);
-/* A node of such a type may hold NULL: not a literal, not self. */
-int node_may_be_null_nil(Compiler *c, int node);
+/* node_may_be_null_nil is declared in analyze.h. */
 int nil_class_test_asks(Compiler *c, const char *cn, int mod, int exact);
 int class_test_null_nil(Compiler *c, int node, TyKind t);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
@@ -1987,6 +1990,9 @@ int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
 int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
+/* The suffix of the sp_String_set_bin that writes String#prepend's text: its encoding too, but not where a file's
+   literals are in another encoding than UTF-8, which the text does not tell */
+static inline const char *prepend_enc(Compiler *c) { return c->nt->other_encoding ? "" : "_enc"; }
 int scope_is_quantifier_body(Compiler *c, const Scope *m);
 const char *pattern_eqq_fn(void);
 int scope_match_is_callers(const Compiler *c, const Scope *m);   /* a Method's wrapper of a builtin, whose matches are its caller's `$~` */
@@ -2054,12 +2060,10 @@ int nameset_has(NameSet *s, const char *nm);
 static inline int cg_is_captured(const char *nm) {
   return g_cg.fn.cap_struct && g_cg.fn.cap_names && nm && nameset_has(g_cg.fn.cap_names, nm);
 }
-int builtin_display_any(Compiler *c);
+/* builtin_display_any / builtin_display_has_to_s / builtin_display_has are declared in analyze.h. */
 /* Write the test that the boxed v is of a builtin class that reaches Object's method mi of the name, no builtin's
    method being ahead of it; 0, writing nothing, where the classes are too many to list. */
 int emit_root_builtin_test(Compiler *c, const char *name, int mi, const char *v, Buf *b);
-int builtin_display_has_to_s(Compiler *c, const char *cls);
-int builtin_display_has(Compiler *c, const char *cls, int inspect);
 /* does pp print a record of class cid by its layout, not by the class's
    own #inspect; does a pp print through sp_pp_inspect (codegen.c) */
 int record_pp_skips_inspect(Compiler *c, int site, int cid);
@@ -2614,12 +2618,14 @@ void emit_word_self_key(Compiler *c, int id, Buf *b);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */
 #define MC_MAX 240   /* mc's longest result, the same way */
-/* A method scope is shadowed (and must not be emitted) when a later
-   scope redefines the same (class, name, is_cmethod) -- a reopened class
-   where the last definition wins, matching comp_method_in_class. A top-level
-   `def` is shadowed by a later top-level `def` of the same name. */
-int scope_is_shadowed(Compiler *c, int s);
+/* scope_is_shadowed is declared in analyze.h. */
 int  scope_needs_proc_form(Compiler *c, int s);   /* call_plan.c */
+void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
+void codegen_caches_free(Compiler *c);             /* codegen.c */
+void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
+void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
+void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
+void root_kinds_free(Compiler *c);                 /* codegen_call_poly.c */
 /* scope_proc_form_of is declared in compiler.h. */
 int  expr_is_held_ref(Compiler *c, int node);   /* a read of a held object: no root needed */
 /* Reads kept by their existing frame slot across later argument evaluation. */
@@ -3708,6 +3714,7 @@ void emit_member_get_by_name(Compiler *c, int k, const char *objp, const char *s
 int  emit_object_ivar_get_computed(Compiler *c, int id, const char *objp, int recv, int cid, int arg, Buf *b);
 void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
+void emit_ivar_field_store(Compiler *c, int k, int iv, const char *obj, const char *val, Buf *b);
 void emit_member_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);

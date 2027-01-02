@@ -428,6 +428,7 @@ static CgPolyPlanCaches *cg_poly_plan_caches(Compiler *c) {
     CgPolyPlanCaches *p = sp_xcalloc(1, sizeof *p);
     p->slp_nclasses = -1;
     c->cg_poly_plan = p;
+    comp_register_cleanup(codegen_poly_plan_caches_free);
   }
   return c->cg_poly_plan;
 }
@@ -1866,7 +1867,7 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
         int k = pc[ki].cls;
         /* a reopened builtin (Hash, Array, String...) is never `.new`ed, and its arm runs too */
         if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-        int mi = zero_arg ? pc[ki].mi : cplan_method_target(c, id, k, name, 0, NULL);
+        int mi = cplan_method_target(c, id, k, name, 0, NULL);
         if (mi < 0) continue;
         Scope *cm = &c->scopes[mi];
         /* a yielding candidate is reachable through its proc form; a reopened builtin's arm calls the proc form
@@ -1948,6 +1949,9 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
      yield. */
   const int bblk = ps->own ? -1 : blk_tmp0;   /* the block a builtin's arm drives */
   { const char *pen_op = bblk >= 0 ? poly_enum_op_for(name) : NULL;
+    /* (an entry's arm pinned to the program's own def in the reopened Array or Hash: that def answers the builtin
+       receiver, in the dispatch below) */
+    if (pen_op && cplan_ver_pinned_core_reopen(c, id)) pen_op = NULL;
     if (pen_op) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_PROC, -1, TY_UNKNOWN, PC_SAME);
       char pcall[160];
@@ -2010,7 +2014,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
   };
   const PolyNameArm *ba = bblk >= 0 ? POLY_NAME_FIND(k_pre0_blk, name) : NULL;
   /* (not the class the program opens again with the name: the switch below has an arm for its method) */
-  if (ba && cplan_iter_arm_reopened(c, id, name)) ba = NULL;
+  if (ba && (cplan_iter_arm_reopened(c, id, name) || cplan_ver_pinned_core_reopen(c, id))) ba = NULL;
   if (ba) {
     switch (ba->op) {
     case PB0_SYNC: {

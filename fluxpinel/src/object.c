@@ -1164,7 +1164,9 @@ static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *ar
   FxMethod *rt = fx_find_hook(v, "respond_to?");
   if (!fx_check_respond_to(v, meth)) return 0;
   if (fx_find_hook(v, meth) || fx_env_responds(v, meth) ||
-      (!strcmp(meth, "coerce") && fx_is_numeric_obj(v) && !fx_undef_hides(v, sp_sym_intern(meth)))) {
+      ((!strcmp(meth, "coerce") ? fx_is_numeric_obj(v)
+                                : !strcmp(meth, "to_a") && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA) &&
+       !fx_undef_hides(v, sp_sym_intern(meth)))) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
@@ -3479,7 +3481,8 @@ static void fx_arysub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *
   for (sp_int i = 0; i < n; i++) sp_PolyArray_push(&s->a, sp_poly_arr_get(plain, i));
 }
 
-/* The entries and the default of the Hash from into the instance to. */
+/* The entries and the default of the Hash from into the instance to; one with no entries yet takes them as stored,
+   with no hash of a key computed again. */
 static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   SP_GC_ROOT_RBVAL(to);
   SP_GC_ROOT_RBVAL(from);
@@ -3490,7 +3493,20 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   h->dproc = o->dproc;
   h->dproc_self = o->dproc_self;
   h->ident = o->ident;
-  for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+  if (h->len) {
+    for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+    return;
+  }
+  while (h->cap < sp_hash_cap_for(SP_HLEN(o))) sp_PolyPolyHash_grow(h);
+  for (sp_int i = 0; i < SP_HLEN(o); i++) {
+    sp_int from_i = o->order[i], at = (sp_int)(o->hs[from_i] & h->mask);
+    while (h->occ[at]) at = (at + 1) & h->mask;
+    h->keys[at] = o->keys[from_i];
+    h->vals[at] = o->vals[from_i];
+    h->hs[at] = o->hs[from_i];
+    h->occ[at] = TRUE;
+    SP_HORD_APPEND(h, at, at);
+  }
 }
 
 /* Hash#initialize on an instance: the default of Hash.new with the same
@@ -3752,21 +3768,19 @@ static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self) {
 static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(self);
   SP_GC_ROOT_RBVAL(v);
-  /* An object of the kernel keeps an ivar that the kernel names in a
-     field of a C type. The walker has no conversion to that type, so a
-     method that the walker runs on such an object does not write such an
-     ivar. An ivar with no field goes to the table of the object. A class
-     with an inspect of its own has no row, so the walker does not know
-     its fields. */
+  /* An object of the kernel keeps an ivar that the kernel names in a field
+     of a C type. The kernel stores the value in it (sp_ext_ivar_set): one
+     of another type raises TypeError, and an Integer is converted for a
+     Float. An ivar with no field goes to the table of the object. The
+     kernel refuses an object that it holds by value, and an ivar that its
+     methods read and never set, which they take as nil. */
 #ifdef FX_KERNEL
   if (self.tag == SP_TAG_OBJ && fx_kernel_cls(self.cls_id)) {
-#ifdef FX_KERNEL_IVARS
-    const sp_insp_cls *d = self.v.p && self.cls_id < FX_KERNEL_NINSP ? sp_insp_tab[self.cls_id] : NULL;
-    if (d && !fx_kernel_iv_field(d, name)) {
-      sp_bivar_set(self, name, v);
-      return;
-    }
-#endif
+    if (sp_poly_frozen(self)) fx_raise_frozen(self);
+    int stored = -1;
+    FX_UNLOCKED(stored = sp_ext_ivar_set(self, sp_sym_to_s(name), v));
+    if (stored == 0) sp_bivar_set(self, name, v);
+    if (stored >= 0) return;
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("the interpreter does not write %s of a native %s", sp_sym_to_s(name),
                             sp_poly_class_name(self)));

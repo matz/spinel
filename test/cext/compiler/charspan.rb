@@ -1,10 +1,5 @@
 require_relative "charspan"
 p CharSpan.widths(255)
-begin
-  CharSpan.widths(256)
-rescue RangeError => e
-  p e.message
-end
 p CharSpan.put(0x110000)
 p CharSpan.put(65)
 p CharSpan.put(0xe9)

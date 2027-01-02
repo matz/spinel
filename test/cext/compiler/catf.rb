@@ -61,3 +61,22 @@ end
 ["%p", "%22p", "%-22p|", "%022p"].each { |format| [0, 255].each { |value| p Catf.format_pointer(format, value) } }
 ["%s", "%+s", "%+.2s", "%06s", "%-6s|", "%.600s", "%600s"].each { |format| ["", "abc", "y" * 700].each { |value| p Catf.format_text(format, value) } }
 ["% li\v", "% .0li\v", "% 9li\v", "%+li\v"].each { |format| ["a\0b", "a\n\"é", "é", nil].each { |value| p Catf.format_value(format, value) } }
+
+# the text so far is freed where a to_s or a bad directive raises
+class RaisingText
+  def to_s = raise("no text")
+end
+def resident_megabytes = `ps -o rss= -p #{$$}`.to_i / 1024
+before = resident_megabytes
+raised = 0
+400.times do
+  Catf.wide_value(RaisingText.new)
+rescue RuntimeError
+  raised += 1
+end
+400.times do
+  Catf.wide_bad
+rescue ArgumentError
+  nil
+end
+p raised, resident_megabytes - before < 500

@@ -809,14 +809,9 @@ static int bam_obj_may_lack(Compiler *c, const char *sym) {
   if (sp_requires_non_boot_feature() || g_require_unread) return 0;
   return 1;
 }
-/* Does no object have a method `name`, wherever and whenever it is asked:
-   no core class or module has it (an instance method of any, or a class's
-   singleton method), and the program can make it nowhere
-   (bam_poly_may_lack)? Then `recv.method(:name)` is CRuby's NameError on
-   any receiver. A writer's name is also made by an accessor or a Struct /
-   Data member of its base name (`attr_accessor :state` makes `state=`). */
-int an_name_never_made(Compiler *c, const char *name) {
-  if (!name || !name[0] || core_method_name_any(name) || bop_core_name(name) || !bam_poly_may_lack(c, name, 1)) return 0;
+/* Can the program make a method `name` nowhere (bam_poly_may_lack)? */
+int an_name_unmade(Compiler *c, const char *name) {
+  if (!name || !name[0] || !bam_poly_may_lack(c, name, 1)) return 0;
   size_t n = strlen(name);
   if (n > 1 && name[n - 1] == '=') {
     char base[256];
@@ -826,6 +821,15 @@ int an_name_never_made(Compiler *c, const char *name) {
     if (!an_name_binder_free(c, base)) return 0;
   }
   return 1;
+}
+/* Does no object have a method `name`, wherever and whenever it is asked:
+   no core class or module has it (an instance method of any, or a class's
+   singleton method), and the program can make it nowhere
+   (bam_poly_may_lack)? Then `recv.method(:name)` is CRuby's NameError on
+   any receiver. A writer's name is also made by an accessor or a Struct /
+   Data member of its base name (`attr_accessor :state` makes `state=`). */
+int an_name_never_made(Compiler *c, const char *name) {
+  return name && !core_method_name_any(name) && !bop_core_name(name) && an_name_unmade(c, name);
 }
 
 /* `recv.method(:sym)` over a BUILTIN receiver (string/int/array/...) has no
@@ -3233,7 +3237,7 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
   if (!p->owner_name && p->root_owner) p->owner_name = p->root_owner;
   if (p->native_ci < 0 && !bsm && p->sub_bcls && ty_is_object(rt) && !builtin_method_known(bcls, sym)) {
     const char *so = builtin_super_owner(bcls, sym, 0);
-    if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct"))) p->owner_name = so;
+    if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct") || is_builtin_exception_name(so))) p->owner_name = so;
   }
   if (op_owner) {
     p->owner_name = op_owner;

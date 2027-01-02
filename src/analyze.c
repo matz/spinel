@@ -1932,6 +1932,153 @@ static int qc_program_defines_class(const NodeTable *nt, const char *leaf) {
     }
   return 0;
 }
+/* const_set call id is given `(t = [<list>]; ::Kernel.raise(::ArgumentError, "...") if t.size != 2; t[0])` and `t[1]`
+   for its arguments; with lead 1, the call's first argument stays and t holds the value alone. */
+static int const_set_split_args(Compiler *c, int id, const int *list, int nl, int lead) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char t[64];
+  snprintf(t, sizeof t, "__cs%s", comp_node_tag(c, id));
+  Buf text; memset(&text, 0, sizeof text);
+  buf_printf(&text, "(%s = [nil]; ::Kernel.raise(::ArgumentError, \"wrong number of arguments (given #{%s.size%s}, expected 2)\") "
+                    "if %s.size != %d; %s[0])\n%s[1]\n", t, t, lead ? " + 1" : "", t, 2 - lead, t, t);
+  SnipFrame sf = { .line = 1, .site_line = nt_int(nt, id, "node_line", 0), .site_file = nt_int(nt, id, "node_file", 0) };
+  NodeTable *tmp = sp_parse_snippet_in(text.p, &sf);
+  free(text.p);
+  if (!tmp) return 0;
+  int tn = 0, before = nt->count;
+  const int *ts = nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &tn);
+  int args[2] = { -1, -1 };
+  if (tn == 2) {
+    args[0] = comp_import_subtree(c, tmp, ts[0]);
+    if (!lead) args[1] = comp_import_subtree(c, tmp, ts[1]);
+  }
+  nt_free(tmp);
+  if (args[0] < 0 || (!lead && args[1] < 0)) return 0;
+  for (int x = before, n1 = nt->count; x < n1; x++) {
+    if (nt_kind(nt, x) == NK_CallNode) nt_mark_builtin_call(nt, x);
+    if (nt_kind(nt, x) == NK_LocalVariableWriteNode) nt_node_set_arr(nt, nt_ref(nt, x, "value"), "elements", list, nl);
+  }
+  if (lead) { args[1] = args[0]; args[0] = nt_call_args(nt, id, &tn)[0]; }
+  nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", NULL, 0);
+  nt_node_set_ref(nt, id, "arguments", ast_args(nt, args, 2));
+  return 1;
+}
+/* const_set call id, a splat among its arguments that only the run counts, is given two:
+     M.const_set((t = [*a]; raise ArgumentError, "..." if t.size != 2; t[0]), t[1])
+     M.const_set(:N, (t = [*v]; raise ArgumentError, "..." if t.size != 1; t[0]))
+   The caller has made sure that the call is Module#const_set. */
+static int const_set_splat_split(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int an = 0, list[32]; const int *av = nt_call_args(nt, id, &an);
+  if (!nt_argv_has_splat(nt, av, an) || nt_ref(nt, id, "block") >= 0 || an > 32) return 0;
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode ? nt_ref(nt, av[i], "expression") < 0 : nt_is_nonpos_arg_kind(k)) return 0;
+    list[i] = av[i];
+  }
+  int lead = vis_arg_name(nt, av[0]) != NULL;
+  return const_set_split_args(c, id, list + lead, an - lead, lead);
+}
+/* Is self a class or a module where the receiverless node id runs: a class body, or a method of a class's own?
+   2 where a block stands between, which may run with another self. */
+static int const_set_self_is_module(const NodeTable *nt, const int *par, int id) {
+  int in_block = 0;
+  for (int p = id, q = par[id]; q >= 0; p = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_BlockNode || k == NK_LambdaNode) in_block = 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return p == nt_ref(nt, q, "body") ? 1 + in_block : 0;
+    if (k != NK_DefNode) continue;
+    int rv = nt_ref(nt, q, "receiver");
+    if (rv >= 0) return nt_kind(nt, rv) == NK_SelfNode ? 1 + in_block : 0;
+    for (q = par[q]; q >= 0 && nt_kind(nt, q) != NK_SingletonClassNode; q = par[q])
+      if (nt_kind(nt, q) == NK_DefNode || nt_is_class_or_mod_kind(nt_kind(nt, q))) return 0;
+    return q >= 0 && nt_kind(nt, nt_ref(nt, q, "expression")) == NK_SelfNode ? 1 + in_block : 0;
+  }
+  return 0;
+}
+/* Does the program give a constant of the name a value, which may be an object, beside the class that has it?
+   (`module Ns; A = Opts.new; end` beside `class A`: the type of `Ns::A` tells, desugar_class_value_const_set_splat) */
+static int const_set_name_has_value(const NodeTable *nt, const char *nm) {
+  if (iua_prog_has_const_write(nt, nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *w = an > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (w && sp_streq(w, nm)) return 1;
+  }
+  return 0;
+}
+/* `M.const_set(*[:N, v])` is `M.const_set(:N, v)`, and a splat whose length only the run knows is counted there
+   (const_set_splat_split), where the source shows the receiver to be a class or a module. Ahead of every pass that
+   reads what a const_set writes, so each sees the call as it would be written without the splat. Any other receiver
+   keeps a splat of the second kind: it may be an object, which answers by a const_set or a method_missing of its own
+   or raises NoMethodError whatever the count is. */
+void desugar_const_set_splat(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, own = -1, missing = 0;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0, out[64], m; const int *av = nt_call_args(nt, id, &an);
+    if (!nt_argv_has_splat(nt, av, an)) continue;
+    while ((m = literal_splat_spread(nt, av, an, out, 64)) >= 0) {
+      /* (the literal gives its elements up: a node held twice is read by its other parent) */
+      int at = 0;
+      while (nt_kind(nt, av[at]) != NK_SplatNode) at++;
+      nt_node_set_arr(nt, nt_ref(nt, av[at], "expression"), "elements", NULL, 0);
+      nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out, m);
+      av = nt_call_args(nt, id, &an);
+    }
+  }
+  /* (every literal list first: one of a later call may name the constant a receiver here reads) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (!nt_argv_has_splat(nt, av, an)) continue;
+    if (own < 0) {
+      par = nt_parents_pin(nt);
+      own = ct_method_defined_for_class_values(nt, par, "const_set");
+      NT_FOREACH_KIND(nt, NK_DefNode, d)
+        missing |= nt_str_is(nt, d, "name", METHOD_MISSING_NAME) || nt_str_is(nt, d, "name", "const_set");
+    }
+    if (own) continue;
+    int rv = nt_ref(nt, id, "receiver"), module = 0;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+      int in = const_set_self_is_module(nt, par, id);
+      module = in == 1 || (in == 2 && !missing);
+    } else if (nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      const char *nm = nt_str(nt, rv, "name");
+      module = nm && (is_object_base_name(nm) || qc_program_defines_class(nt, nm)) && !const_set_name_has_value(nt, nm);
+    }
+    if (module) const_set_splat_split(c, id);
+  }
+  if (par) nt_parents_unpin(nt);
+}
+/* The same for a receiver whose type says it is a class or a module (`k = Reg; k.const_set(*a)`) */
+int desugar_class_value_const_set_splat(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0, own = -1;
+  for (int id = an_calls_named_first(c, "const_set"); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0, rv = nt_ref(nt, id, "receiver"); const int *av = nt_call_args(nt, id, &an);
+    if (rv < 0 || !nt_argv_has_splat(nt, av, an) || infer_type(c, rv) != TY_CLASS) continue;
+    /* (beside a const_set of the program's, a class written as a constant is still taken for one: rtconst_call) */
+    if (c->rtc_own_def || an_user_defines_method(c, "const_set")) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+      if (own < 0) own = ct_method_defined_for_class_values(nt, comp_parent_map(c), "const_set");
+      if (own) continue;
+    }
+    int base = nt->count;
+    if (!const_set_splat_split(c, id)) continue;
+    comp_grow_node_arrays(c);
+    for (int x = base; x < nt->count; x++)
+      if (nt_kind(nt, x) == NK_LocalVariableWriteNode) scope_local_intern(comp_scope_of(c, id), nt_str(nt, x, "name"));
+    comp_stamp_nodes_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
 /* `M.const_set(:N, v)` with a literal name sets M's constant N and answers
    v, as `M::N = v` does; `const_set(:N, v)` or `self.const_set(:N, v)` in a
    class or module body sets the body's own, as `N = v` there does. Written
@@ -3700,6 +3847,28 @@ static int module_extends_self(const NodeTable *nt, int mod) {
   }
   return 0;
 }
+/* Is def d, written in module mod's body, a module function: under a bare `module_function` that no later visibility word
+   ends, in one's argument (`module_function def m`), or named by one? Its self is the module, or the includer of the
+   private copy, and a call on self reaches it from both. */
+static int module_function_def(const NodeTable *nt, const int *par, int mod, int d) {
+  int body = nt_ref(nt, mod, "body"), n = 0, on = 0, here = -1;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  const char *dn = nt_str(nt, d, "name");
+  int held = par[d] >= 0 && nt_kind(nt, par[d]) == NK_ArgumentsNode ? par[par[d]] : d;
+  for (int i = 0; i < n; i++) {
+    if (st[i] == held) here = on;
+    const char *w = nt_kind(nt, st[i]) == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 ? nt_str(nt, st[i], "name") : NULL;
+    if (!w) continue;
+    int ac = 0; const int *av = nt_call_args(nt, st[i], &ac);
+    int mf = sp_streq(w, "module_function");
+    if (!ac && (mf || visibility_of_name(w))) on = mf;
+    for (int j = 0; mf && j < ac; j++) {
+      const char *an = nt_kind(nt, av[j]) == NK_SymbolNode ? nt_str(nt, av[j], "value") : NULL;
+      if (av[j] == d || (an && dn && sp_streq(an, dn))) return 1;
+    }
+  }
+  return here > 0;
+}
 /* The method whose self call `id` is written in, when that self is a class or module; -1 for none. (A block may be run
    on another self.) */
 static int class_self_def(const NodeTable *nt, const int *par, int id) {
@@ -3714,7 +3883,7 @@ static int class_self_def(const NodeTable *nt, const int *par, int id) {
   if (recv >= 0) return nt_kind(nt, recv) == NK_SelfNode ? d : -1;
   if (encl < 0) return -1;
   if (nt_kind(nt, encl) == NK_SingletonClassNode) return d;
-  return nt_kind(nt, encl) == NK_ModuleNode && module_extends_self(nt, encl) ? d : -1;
+  return nt_kind(nt, encl) == NK_ModuleNode && (module_extends_self(nt, encl) || module_function_def(nt, par, encl, d)) ? d : -1;
 }
 /* Is constant read `r` a class or module of the program with a class method m written in its body? */
 static int const_class_defines(const NodeTable *nt, const int *par, int r, const char *m) {
@@ -3727,7 +3896,7 @@ static int const_class_defines(const NodeTable *nt, const int *par, int r, const
     if (encl < 0 || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) continue;
     if (recv < 0) {
       if (nt_kind(nt, encl) == NK_SingletonClassNode) encl = par[encl] >= 0 ? par[par[encl]] : -1;
-      else if (nt_kind(nt, encl) != NK_ModuleNode || !module_extends_self(nt, encl)) continue;
+      else if (nt_kind(nt, encl) != NK_ModuleNode || !(module_extends_self(nt, encl) || module_function_def(nt, par, encl, d))) continue;
     }
     if (encl < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, encl))) continue;
     const char *dn = class_def_bare_name(nt, encl);
@@ -6041,6 +6210,22 @@ static int to_enum_builtin_of(TyKind rt, int ary, const char *m, int extra) {
          ((any || ty_is_hash(rt)) && str_in(m, hashes)) || ((any || rt == TY_STRING) && str_in(m, strs));
 }
 
+/* Have class ci's objects a size, a method's (one that needs an argument too, which raises when asked) or an
+   attr_reader's? Not where a class nearer than the one that gives it undefines it, unless that class prepends one. */
+static int te_class_sized(Compiler *c, int ci) {
+  if (call_target(c, -1, ci, "size", CT_METHODS, NULL) < 0 && !call_attr_target(c, -1, ci, "size", CT_ATTR, NULL)) return 0;
+  int sized = -1;
+  mtab_enter(c);   /* (every class is asked by design, no call's question) */
+  for (int k = ci; sized < 0 && k >= 0 && comp_is_undeffed_in_chain(c, k, "size"); k = c->classes[k].parent) {
+    int own = comp_method_in_class(c, k, "size");
+    if (own >= 0 && c->scopes[own].is_prepend_copy) sized = 1;
+    else if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, "size")) sized = 0;
+    else if (comp_is_reader(&c->classes[k], "size")) sized = 1;
+  }
+  mtab_leave(c);
+  return sized != 0;
+}
+
 /* Synthesize, on each user class whose yielding instance method `m` is the
    target of a `to_enum(:m)`/`enum_for(:m)` call, a lazy generator helper
 
@@ -6121,7 +6306,7 @@ static void synth_to_enum_generators(Compiler *c) {
 
   /* Collect (class, method-name, def_node) triples: a yielding instance method
      whose name is a to_enum target. Snapshot before synthesis grows c->scopes. */
-  int ntr = 0, ctr = c->nscopes;
+  int ntr = 0, ctr = c->nscopes + c->nclasses;
   int *tc = sp_xmalloc(sizeof(int) * (size_t)ctr);
   int *tdef = sp_xmalloc(sizeof(int) * (size_t)ctr);
   char **tm = sp_xmalloc(sizeof(char *) * (size_t)ctr);
@@ -6157,6 +6342,19 @@ static void synth_to_enum_generators(Compiler *c) {
     if (dup) continue;
     tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = sp_xstrdup(m->name); ntr++;
   }
+  /* ...and a class that adds a size to the each it inherits, or undefines the size it inherits, for the two helpers
+     that read the size (win and hand below) */
+  int nown = ntr;
+  for (int k = 0; k < c->nclasses; k++) {
+    int up = c->classes[k].parent, at = -1;
+    if (up < 0 || c->classes[k].is_native_class || comp_class_is_module(c, &c->classes[k]) ||
+        te_class_sized(c, k) == te_class_sized(c, up)) continue;
+    int e = call_target(c, -1, k, "each", CT_METHODS, NULL);
+    for (int i = 0; e >= 0 && i < nown && at < 0; i++)
+      if (tc[i] != k && tc[i] == c->scopes[e].class_id && sp_streq(tm[i], "each")) at = i;
+    if (at < 0) continue;
+    tc[ntr] = k; tdef[ntr] = tdef[at]; tm[ntr] = sp_xstrdup("each"); ntr++;
+  }
 
   int windows = an_calls_named_first(c, "each_slice") >= 0 || an_calls_named_first(c, "each_cons") >= 0;
   for (int kk = 0; kk < 4 * ntr + (range_def >= 0); kk++) {
@@ -6164,6 +6362,7 @@ static void synth_to_enum_generators(Compiler *c) {
     int ci = range_walk ? range : tc[k];
     int source_def = range_walk ? range_def : tdef[k];
     const char *m = range_walk ? "each" : tm[k];
+    if (k >= nown && !range_walk && !win && !hand) continue;
     /* the second helper, `__to_sized_enum#m(..., __sz)`, for a call with a
        size block: Enumerator.new(__sz), whose size calls the block
        (desugar_to_enum hands it on as a lambda). A prefix of its own: under
@@ -6177,19 +6376,21 @@ static void synth_to_enum_generators(Compiler *c) {
     /* the third, `__to_win_enum#each`, for a blockless each_slice or
        each_cons on a class with a size of its own: Enumerator.new(-> { size }),
        which the windows are counted from (enum_source_helper). to_enum(:each)
-       itself has no size. */
-    if (win) {
+       itself has no size. A class that undefines the size has one without, in front of the one it inherits. */
+    int up = win && !range_walk && ci >= 0 ? c->classes[ci].parent : -1;
+    int gone = up >= 0 && sp_streq(m, "each") && !te_class_sized(c, ci) && te_class_sized(c, up);
+    if (gone && !windows) continue;
+    if (win && !gone) {
       if (!windows || ci < 0 || !sp_streq(m, "each") || struct_walks_members(c, ci)) continue;
-      int sz = call_target(c, -1, ci, "size", CT_METHODS, NULL);
-      if (sz < 0 ? !c->classes[ci].is_struct && !call_attr_target(c, -1, ci, "size", CT_ATTR, NULL) : c->scopes[sz].nrequired > 0) continue;   /* (a Struct has one) */
+      if (!c->classes[ci].is_struct && !te_class_sized(c, ci)) continue;   /* (a Struct has one) */
     }
     /* the fourth, `__to_args_enum#each(__ea)`, hands #each the argument of each_with_index(n) and each_entry(n) */
     if (hand && (!handed || ci < 0 || !sp_streq(m, "each"))) continue;
     int own_size = -1;   /* (its Enumerator has the object's size, as those two answer) */
-    if (hand && !struct_walks_members(c, ci)) own_size = call_target(c, -1, ci, "size", CT_METHODS, NULL);
-    if (own_size >= 0 && c->scopes[own_size].nrequired > 0) own_size = -1;
+    int unsized = hand && !te_class_sized(c, ci);
+    if (hand && !unsized && !struct_walks_members(c, ci)) own_size = call_target(c, -1, ci, "size", CT_METHODS, NULL);
     /* (an attr_reader :size gives it as a method does) */
-    int size_reader = hand && own_size < 0 && !struct_walks_members(c, ci) && call_attr_target(c, -1, ci, "size", CT_ATTR, NULL);
+    int size_reader = hand && !unsized && own_size < 0 && !struct_walks_members(c, ci) && call_attr_target(c, -1, ci, "size", CT_ATTR, NULL);
     char hname[160]; snprintf(hname, sizeof hname, range_walk ? "__to_range_walk#%s" : hand ? "__to_args_enum#%s" :
                               sized ? "__to_sized_enum#%s" : win ? "__to_win_enum#%s" : "__to_enum#%s", m);
     if ((sized || win || hand || range_walk) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
@@ -6245,7 +6446,7 @@ static void synth_to_enum_generators(Compiler *c) {
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
     int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
-    if (range_walk || win || own_size >= 0 || size_reader) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
+    if (range_walk || (win && !gone) || own_size >= 0 || size_reader) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
     int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
     /* (it inspects as the call: `#<Enumerator: obj:m(1, 2)>`) */
     if (hand) {
@@ -6343,7 +6544,7 @@ static int fresh_hash_merge_recv(const NodeTable *nt, int recv) {
   return rn && (sp_streq(rn, "merge") || is_hash_merge_bang(rn)) &&
          fresh_hash_merge_recv(nt, nt_ref(nt, recv, "receiver"));
 }
-static int lit_name_is(const NodeTable *nt, int n, const char *nm) {
+int lit_name_is(const NodeTable *nt, int n, const char *nm) {
   NodeKind k = nt_kind(nt, n);
   const char *s = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
   return s && sp_streq(s, nm);
@@ -6355,7 +6556,7 @@ static int lit_name_is(const NodeTable *nt, int n, const char *nm) {
    is a `prepend M` in a `class Hash` by now) */
 /* Call `call` is an alias_method or define_method that may bind `nm`: of
    that name, or of a name not written out. */
-static int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm) {
+int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm) {
   const char *cn = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
   if (!cn || (!sp_streq(cn, "alias_method") && !sp_streq(cn, "define_method"))) return 0;
   int an; const int *av = nt_call_args(nt, call, &an);
@@ -8559,7 +8760,91 @@ static void sym_proc_call_stamp(NodeTable *nt, int call, const char *name) {
   nt_set_vis_enforce(nt, call, 1);
   nt_set_ignore_visibility(nt, call, 0);
 }
+enum { SPM_BLOCK = 1, SPM_KEYWORDS = 2 };
+/* Which of a block and keywords the program calls a proc with, where that proc may be a Symbol's (SPM_*). (Not the one a
+   literal's to_proc answers, called in place: desugar_sym_to_proc_call_at. builtins/ calls none so.) */
+static int sym_proc_called_with_more(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const names[] = { "call", "yield", NULL };
+  int *calls, n = an_calls_named_any(c, names, nt->count, &calls), more = 0;
+  for (int q = 0; q < n && more != (SPM_BLOCK | SPM_KEYWORDS); q++) {
+    int id = calls[q], r = nt_ref(nt, id, "receiver"), an = 0;
+    if (nt_kind(nt, id) != NK_CallNode || r < 0) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    int with = (nt_ref(nt, id, "block") >= 0 ? SPM_BLOCK : 0) | (nt_argv_kwh(nt, av, an) >= 0 ? SPM_KEYWORDS : 0);
+    if (!with) continue;
+    if (nt_kind(nt, r) == NK_CallNode && is_to_proc_name(nt_str(nt, r, "name")) && nt_ref(nt, r, "receiver") >= 0 &&
+        nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SymbolNode) continue;
+    more |= with;
+  }
+  free(calls);
+  return more;
+}
+/* |r, *a, **kw, &b| r.name(*a, **kw, &b): what a Symbol's lambda `lam` (sym_proc_lambda) is called with is handed on, as
+   Symbol#to_proc's is (a trailing Hash stays in *a): the keywords and the block, those `more` names (SPM_*). A name's
+   call is kept as it was where neither is given (`split`), `b.nil? && kw.empty? ? r.name(*a) : r.name(*a, **kw, &b)`:
+   it is made after the calls that spread a list beside them were taken apart. */
+static void sym_proc_hand_on(Compiler *c, int lam, int more, int split) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, lam, "block"), prm = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
+  int body = nt_ref(nt, blk, "body"), n = 0;
+  const int *bs = nt_arr(nt, body, "body", &n);
+  int call = n == 1 ? bs[0] : -1;
+  if (call < 0 || nt_ref(nt, call, "arguments") < 0) return;
+  char pk[64], pb[64];
+  snprintf(pk, sizeof pk, "__svp_k_%s", comp_node_tag(c, lam));
+  snprintf(pb, sizeof pb, "__svp_b_%s", comp_node_tag(c, lam));
+  int bare = split ? nt_clone_subtree(nt, call) : -1, none[2], nnone = 0;
+  if (more & SPM_BLOCK) {
+    int bp = nt_new_node(nt, "BlockParameterNode");
+    nt_node_set_str(nt, bp, "name", pb);
+    nt_node_set_int(nt, bp, "desugared_param", DPN_NONE);   /* (Proc#parameters lists [[:req], [:rest]]) */
+    nt_node_set_ref(nt, prm, "block", bp);
+    int ba = nt_new_node(nt, "BlockArgumentNode");
+    nt_node_set_ref(nt, ba, "expression", ast_lvar_read(nt, pb));
+    nt_node_set_ref(nt, call, "block", ba);
+    if (bare >= 0) none[nnone++] = ast_call(nt, ast_lvar_read(nt, pb), "nil?", -1);
+  }
+  if (more & SPM_KEYWORDS) {
+    int kp = nt_new_node(nt, "KeywordRestParameterNode");
+    nt_node_set_str(nt, kp, "name", pk);
+    nt_node_set_int(nt, kp, "desugared_param", DPN_NONE);
+    nt_node_set_ref(nt, prm, "keyword_rest", kp);
+    int args = nt_ref(nt, call, "arguments"), na = 0, nav[9];
+    const int *av = nt_arr(nt, args, "arguments", &na);
+    for (int k = 0; k < na && k < 8; k++) nav[k] = av[k];
+    int as = nt_new_node(nt, "AssocSplatNode");
+    nt_node_set_ref(nt, as, "value", ast_lvar_read(nt, pk));
+    int kh = nt_new_node(nt, "KeywordHashNode");
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    nav[na] = kh;
+    nt_node_set_arr(nt, args, "arguments", nav, na + 1);
+    if (bare >= 0) none[nnone++] = ast_call(nt, ast_lvar_read(nt, pk), "empty?", -1);
+  }
+  if (nnone) {
+    for (int k = 0; k < nnone; k++) nt_mark_builtin_call(nt, none[k]);
+    int pred = none[0];
+    if (nnone == 2) {
+      pred = nt_new_node(nt, "AndNode");
+      nt_node_set_ref(nt, pred, "left", none[0]);
+      nt_node_set_ref(nt, pred, "right", none[1]);
+    }
+    int els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &call, 1));
+    nt_node_set_ref(nt, ifn, "predicate", pred);
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &bare, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    nt_node_set_arr(nt, body, "body", &ifn, 1);
+  }
+  comp_grow_node_arrays(c);
+  Scope *sc = comp_scope_of(c, lam);
+  LocalVar *lk = sc && (more & SPM_KEYWORDS) ? scope_local_intern(sc, pk) : NULL;
+  if (lk) lk->is_block_param = 1;
+  LocalVar *lb = sc && (more & SPM_BLOCK) ? scope_local_intern(sc, pb) : NULL;
+  if (lb) lb->is_block_param = 1;
+}
 static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg) {
+  int more = name_arg >= 0 || (!is_binary_operator(name) && !is_match_operator(name)) ? sym_proc_called_with_more(c) : 0;
   NodeTable *nt = (NodeTable *)c->nt;
   char pa[64], rn[64];
   snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, id));
@@ -8592,7 +8877,7 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
        A binary operator (the equalities and =~ among them) and !~ ignore
        a block, so the call is the one without it, counted by the method
        as CRuby counts it */
-    if (!is_binary_operator(name) && !is_match_operator(name))
+    if (!more && !is_binary_operator(name) && !is_match_operator(name))
       nt_node_set_int(nt, id, "stp_block_arity", 1);
   }
   int body = ast_stmts(nt, &call, 1);
@@ -8606,6 +8891,12 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   nt_pass_flag_set(nt, id, NT_PF_STP_ARITY);   /* Symbol#to_proc is -2 (#3053) */
   if (name_arg < 0) nt_node_set_str(nt, id, "stp_name", name);   /* (#inspect's `(&:name)`) */
   comp_grow_node_arrays(c);
+  /* (a name builtins alone answer, and none of them with a block, or with a keyword, which a Hash at the end of *a is) */
+  if (more && name_arg < 0 && !an_user_defines_method_any_side(c, name)) {
+    if (builtin_name_ignores_block(name)) more &= ~SPM_BLOCK;
+    if (builtin_name_kwless(name)) more &= ~SPM_KEYWORDS;
+  }
+  if (more) sym_proc_hand_on(c, id, more, name_arg < 0);
 }
 
 /* The class or module body, or the def outside any, node n stands in, looking through the defs of a class body;
@@ -8648,6 +8939,8 @@ static int proc_off_its_classes(Compiler *c, int id) {
   }
   return 1;
 }
+/* Is call id the proc, lambda or at_exit lower_super_call made of a `super` with a plain block? */
+static int super_made_kernel_call(const NodeTable *nt, int id) { return nt_int(nt, id, "super_kfn", 0); }
 /* Is call id Kernel's proc or lambda, or Proc.new, with nothing but its block? The Proc it answers to a lambda's is the
    block itself. */
 static int block_makes_proc_call(Compiler *c, int id) {
@@ -8656,6 +8949,7 @@ static int block_makes_proc_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   nt_call_args(nt, id, &ac);
   if (!nm || ac > 0 || nt_safe_nav(nt, id)) return 0;
+  if (super_made_kernel_call(nt, id)) return is_proc_constructor(nm);
   if (sp_streq(nm, "proc") || sp_streq(nm, "lambda"))
     return (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL))) &&
            ((!an_user_defines_method_any_side(c, nm) && !ct_method_defined(nt, nm)) || (recv < 0 && proc_off_its_classes(c, id)));
@@ -8716,7 +9010,7 @@ static int splat_pattern_or_block_name(const char *name) {
 }
 static int splat_block_each_count(const NodeTable *nt, const char *name, int blk) {
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
-  if (is_sum_name(name)) return 1;
+  if (is_sum_name(name) || sp_streq(name, "permutation") || sp_streq(name, "fill")) return 1;
   int bp = nt_ref(nt, blk, "parameters"), ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
   return splat_pattern_or_block_name(name) && (ps < 0 || nt_ref(nt, ps, "rest") < 0);
 }
@@ -11809,6 +12103,7 @@ static int desugar_std_stream_bare_input(Compiler *c) {
     nt_node_set_int(nt, ifn, "node_line", nt_int(nt, id, "node_line", 0));
     nt_node_set_int(nt, ifn, "node_file", nt_int(nt, id, "node_file", 0));
     an_replace_child(c, up, id, ifn);
+    dyn_arm_carry(nt, id, ifn);
     comp_stamp_scope_from(c, first, id);
     changed = 1;
   }
@@ -23739,6 +24034,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "key?", 1, 1, 0 }, { "has_key?", 1, 1, 0 }, { "include?", 1, 1, 0 },
     { "member?", 1, 1, 0 }, { "value?", 1, 1, 0 }, { "has_value?", 1, 1, 0 },
     { "index", 0, 2, 0 }, { "rindex", 0, 2, 0 }, { "count", 0, 8, 1 }, { "squeeze", 0, 8, 1 }, { "squeeze!", 0, 8, 1 },
+    { "strip", 0, 8, 2 }, { "lstrip", 0, 8, 2 }, { "rstrip", 0, 8, 2 },
     { "split", 0, 2, 0 }, { "join", 0, 1, 0 }, { "match", 1, 2, 0 }, { "match?", 1, 2, 0 },
     { "start_with?", 0, 8, 2 }, { "end_with?", 0, 8, 2 },
     { "tr", 2, 2, 0 }, { "tr_s", 2, 2, 0 },
@@ -23751,7 +24047,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "digits", 0, 1, 0 }, { "pow", 1, 2, 0 }, { "sample", 0, 1, 0 },
     { "pop", 0, 1, 0 }, { "shift", 0, 1, 0 }, { "round", 0, 1, 0 },
     { "floor", 0, 1, 0 }, { "ceil", 0, 1, 0 }, { "truncate", 0, 1, 0 },
-    { "max", 0, 1, 0 }, { "min", 0, 1, 0 },
+    { "max", 0, 1, 0 }, { "min", 0, 1, 0 }, { "tally", 0, 1, 0 }, { "permutation", 0, 1, 0 },
     /* none is the no-pattern form, one the pattern: the Array whole was
        taken as the pattern (`any?(*[])` asked `[] === e`) */
     { "all?", 0, 1, 0 }, { "any?", 0, 1, 0 }, { "none?", 0, 1, 0 }, { "one?", 0, 1, 0 },
@@ -23830,12 +24126,16 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
         other = to[k] >= 0 && (c->scopes[to[k]].entry != ENTRY_NONE || c->scopes[to[k]].nparams != h || l != h);
       if (!other) continue;
     }
-    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
-    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || kn > 0) return 1;
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, nkw = 0;
+    if (pn >= 0) nt_arr(nt, pn, "keywords", &nkw);
+    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkw > 0) return 1;
     int req = 0;
     for (int p = 0; p < s->nparams; p++) if (s->pdefault && s->pdefault[p] < 0) req++;
-    if (req != l || s->nparams != h) return 1;
+    if (req == l && s->nparams == h) continue;
+    /* (an instance method of a class of the program's own that takes some of the builtin's counts is reached by their
+       arms too, and refuses the others there; a builtin's reopened one is not) */
+    const char *kn = s->class_id >= 0 && !s->is_cmethod ? c->classes[s->class_id].name : NULL;
+    if (!kn || is_builtin_reopen(kn) || is_builtin_module_name(kn) || req < l || s->nparams > h) return 1;
   }
   return 0;
 }
@@ -23917,6 +24217,8 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if (!with_block && splat_find_name(name)) return 0;
   /* (the probe that makes the tables skips Kernel#display, which writes; one the program has may take any count) */
   if (sp_streq(name, "display") && an_name_binder_free(c, name)) l = 0, h = 1;
+  /* (fill takes its value from the block, and then a start and a length or a Range) */
+  else if (sp_streq(name, "fill") && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) l = 0, h = 2;
   else if (!builtin_name_arity_span(name, with_block, &l, &h)) return 0;
   else if (h < 0 || h > l + SPLAT_OPEN_COUNTS) {
     if (!nt_int(nt, id, "splat_rest_out", 0)) return 0;
@@ -24462,13 +24764,22 @@ static int conv_soft_pair(NodeTable *nt, int strict, int complex, const int *arg
   nt_node_set_ref(nt, any, "right", sd_bcall(nt, "!", known, NULL, 0));
   return sd_if(nt, any, nt_new_node(nt, "NilNode"), bg);
 }
+static int splat_own_block_param(NodeTable *nt, int id);
+/* See analyze_internal.h. */
+int conv_block_unused(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  return blk < 0 || (splat_own_block_param((NodeTable *)c->nt, id) && !splat_blk_other_local(c, id, blk));
+}
 int desugar_conv_keywords(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "Integer", "Float", "Rational", "Complex", NULL };
   int *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls), changed = 0;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    /* (a public_send raises for the private method, but not Kernel's own) */
+    if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_recv", 0) && !cplan_builtin_call(c, id)) continue;
+    if (!conv_block_unused(c, id)) continue;
     char name[16];
     snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
     /* (a program's own conversion binds its own keywords) */
@@ -24476,6 +24787,7 @@ int desugar_conv_keywords(Compiler *c) {
     int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, args[4], kw[4];
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     if (n < 2 || n > 3 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode || nt_argv_has_splat(nt, av, n)) continue;
+    nt_node_set_ref(nt, id, "block", -1);   /* (the method's own `&b`: a conversion calls no block) */
     for (int i = 0; i < n; i++) args[i] = av[i];
     const int *el = nt_arr(nt, args[n - 1], "elements", &en);
     int k0 = en == 1 && nt_kind(nt, el[0]) == NK_AssocNode ? nt_ref(nt, el[0], "key") : -1, v = -1;
@@ -24600,13 +24912,14 @@ static int kwb_clone_split(Compiler *c, int call, Scope *sc) {
     nt_node_set_ref(nt, as, "value", lit);
     if (bind) nt_node_set_ref(nt, arms[i], "receiver", kwb_lv(nt, sc, rn, -1));
   }
-  int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
+  int v1 = kwb_lv(nt, sc, vn, -1), v2 = kwb_lv(nt, sc, vn, -1);
   int cn = sd_call(nt, "to_s", sd_call(nt, "class", kwb_lv(nt, sc, vn, -1), NULL, 0), NULL, 0);
   int ra[2] = { kwb_const(nt, "ArgumentError"), sd_call(nt, "+", nt_new_frozen_str_like(nt, -1, "unexpected value for freeze: "), &cn, 1) };
   int rz = sd_call(nt, "raise", -1, ra, 2);
+  /* (the option is true or false itself: no value's own == is asked) */
   int ch = sd_if(nt, sd_call(nt, "nil?", kwb_lv(nt, sc, vn, -1), NULL, 0), bare,
-                 sd_if(nt, sd_call(nt, "==", kwb_lv(nt, sc, vn, -1), &tn, 1), arms[0],
-                       sd_if(nt, sd_call(nt, "==", kwb_lv(nt, sc, vn, -1), &fn, 1), arms[1], rz)));
+                 sd_if(nt, sd_bcall(nt, "equal?", nt_new_node(nt, "TrueNode"), &v1, 1), arms[0],
+                       sd_if(nt, sd_bcall(nt, "equal?", nt_new_node(nt, "FalseNode"), &v2, 1), arms[1], rz)));
   if (sn) {
     int g[2] = { vs, ch };
     ch = sd_if(nt, sd_call(nt, "nil?", kwb_lv(nt, sc, rn, -1), NULL, 0), nt_new_node(nt, "NilNode"), kwb_seq(nt, g, 2));
@@ -25178,8 +25491,8 @@ static int splat_operand_read(Compiler *c, NodeTable *nt, const char *anm, long 
    a local typed first by one call may widen with another's argument (an
    Array of a Hash's value, `m("s")` typed it first), and its splat then
    spreads it. An Array or a boxed value reads as it is (the box through
-   sp_splat_to_array); anything else (a Hash, a Range, an object's to_a)
-   keeps the read. */
+   sp_splat_to_array); a Hash spreads as its pairs, `[*h]` too; anything
+   else (a Range, an object's to_a) keeps the read. */
 static int desugar_splat_view_scalars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -25191,7 +25504,7 @@ static int desugar_splat_view_scalars(Compiler *c) {
     c->splat_views[r] = -1;
     int scalar = t == TY_INT || t == TY_BIGINT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL ||
                  t == TY_BOOL || t == TY_RATIONAL || t == TY_COMPLEX;
-    if (!scalar && t != TY_NIL) continue;
+    if (!scalar && t != TY_NIL && !ty_is_hash(t)) continue;
     int rd = nt_new_local_of(nt, "LocalVariableReadNode", id);
     nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
     int el = nt_new_node(nt, "SplatNode");
@@ -25744,6 +26057,8 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   NodeTable *nt = (NodeTable *)c->nt;
   Scope *sc = comp_scope_of(c, P->id);
   int id = P->id, argc = P->argc, sp_at = P->sp_at;
+  /* (the type of the receiver as written, ahead of its hold: asked only where keywords of the builtin's own wait on it) */
+  TyKind rt = P->recv >= 0 && P->cnm && builtin_name_takes_keywords(P->cnm) && nt_argv_kwh(nt, argv, argc) >= 0 ? infer_type(c, P->recv) : TY_VOID;
   int last_run = -1;
   for (int k = 0; k < argc; k++)
     if (k == sp_at ? !P->ex_local : !splat_leaf_node(nt, argv[k]) && !kwsplat_hash_locals(c, argv[k])) last_run = k;
@@ -25801,8 +26116,12 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   P->trow = has_kwh ? kwt_arm_row(c, id, P->cnm) : -1;
   /* (File.open's and File.new's keywords stay keywords: a Hash after the path would be the mode) */
   int file_kw = P->const_own && is_open_constructor(P->cnm) && nt_str_is(nt, nt_ref(nt, id, "receiver"), "name", "File");
-  if (!P->ukw && P->trow < 0 && !file_kw && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
-      argc > 1 && has_kwh) {
+  /* (nor those of `round(*a, **k)` on a value that may be a builtin, which takes them: a method of the program's gets
+     them as the Hash any call hands it) */
+  int own_kw = builtin_name_takes_keywords(P->cnm) && !is_new_name(P->cnm) &&
+               (nt_int(nt, id, "spl_recv_typed", 0) || rt == TY_POLY || rt == TY_UNKNOWN);
+  if (!P->ukw && P->trow < 0 && !file_kw && !own_kw &&
+      (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) && argc > 1 && has_kwh) {
     snprintf(P->knm, sizeof P->knm, "__splk%s", comp_node_tag(c, id));
     int ar = splat_operand_read(c, nt, P->anm, P->adepth, P->aview);
     int kv = nt_clone_subtree(nt, fargs[argc - 1]);
@@ -25852,11 +26171,15 @@ static int splat_disp_new_call(Compiler *c, const SplatDispPlan *P, int copy_loc
   return cl;
 }
 
+/* Is the split one call, tally(*a)'s (splat_dispatch_on_length)? */
+static int splat_disp_one_call(const SplatDispPlan *P) { return sp_streq(P->cnm, "tally") && P->nuser == 0 && P->argc == 1; }
 /* The else arm of a call that passed a method of the name over (npass), or that has a block at each count: `raise_arm`
    for a builtin value that has the method, and the call as written for any other, whose NoMethodError, method_missing or
-   own arity answers */
+   own arity answers. Of tally's one call, which every Enumerable answers, the whole split is raise_arm */
 static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *fargs, int raise_arm) {
   static const char *const vals[] = { "Integer", "Float", "String", "Symbol", "Array", "Hash", "Range", "Enumerator", NULL };
+  static const char *const enums[] = { "Enumerable", NULL };
+  const char *const *of = splat_disp_one_call(P) ? enums : vals;
   NodeTable *nt = (NodeTable *)c->nt;
   int args[32], test = -1;
   for (int k = 0; k < P->argc; k++) {
@@ -25871,10 +26194,10 @@ static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *
   nt_node_set_int(nt, call, "splat_rest_kept", 1);
   /* (a call desugar_iter_splat_args keeps stays kept, or the two would rewrite each other's without end) */
   if (nt_int(nt, P->id, "isp_kept", 0)) nt_node_set_int(nt, call, "isp_kept", 1);
-  for (int k = 0; vals[k]; k++) {
+  for (int k = 0; of[k]; k++) {
     int lo = 0, hi = 0; const char *le = NULL, *he = NULL;
-    if (!builtin_class_arity_spec(vals[k], P->cnm, &lo, &hi, &le, &he)) continue;
-    int one = te_call(nt, spl_recv_clone(c, nt, P->recv, P->frecv), "is_a?", te_args1(nt, te_class_test(nt, vals[k])), -1);
+    if (of == vals && !builtin_class_arity_spec(vals[k], P->cnm, &lo, &hi, &le, &he)) continue;
+    int one = te_call(nt, spl_recv_clone(c, nt, P->recv, P->frecv), "is_a?", te_args1(nt, te_class_test(nt, of[k])), -1);
     nt_mark_builtin_call(nt, one);
     if (test >= 0) {
       int both = nt_new_node(nt, "OrNode");
@@ -25888,7 +26211,7 @@ static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *
 }
 /* Is that call made, so that only a builtin value reaches the raise: for a receiver that may be a program object? */
 static int splat_disp_raise_builtin_only(Compiler *c, const SplatDispPlan *P) {
-  if ((!P->npass && !splat_block_each_count(c->nt, P->cnm, P->blk)) || P->recv < 0 || P->ctor >= 0 || P->variadic == 2) return 0;
+  if ((!P->npass && !splat_block_each_count(c->nt, P->cnm, P->blk) && !splat_disp_one_call(P)) || P->recv < 0 || P->ctor >= 0 || P->variadic == 2) return 0;
   TyKind rt = infer_type(c, P->frecv);
   return rt == TY_POLY || rt == TY_UNKNOWN || ty_is_object(rt);
 }
@@ -25900,6 +26223,7 @@ static int splat_disp_arm_block(NodeTable *nt, const SplatDispPlan *P, int own) 
 /* Build the fallback (else) arm for lengths outside lo..hi: either a kept
    splat call (variadic == 2) or the ArgumentError / NotImplementedError raise. */
 static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *fargs) {
+  int tally_raises = splat_disp_one_call(P) && splat_disp_raise_builtin_only(c, P);
   NodeTable *nt = (NodeTable *)c->nt;
   int id = P->id;
   P->is_bcall = cplan_builtin_call(c, id);
@@ -25982,8 +26306,9 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
   if (P->given_n >= 0 && P->recv >= 0 && !P->odyn && P->blk < 0 && P->fixed == P->argc - 1 && sp_streq(P->cnm, "[]"))
     P->raise_arm = arm;
   /* past the cap a method of the program's with a rest parameter takes the list whole; a receiver typed a builtin
-     that reaches none keeps the raise (desugar_builtin_splat_forward) */
-  if ((P->urest || P->npass) && P->recv >= 0 && P->ctor < 0 && !P->odyn && !P->is_bcall) {
+     that reaches none keeps the raise (desugar_builtin_splat_forward), and so does tally's, which only a builtin value
+     reaches: the one copy of the method is the split call's */
+  if ((P->urest || (P->npass && !tally_raises)) && P->recv >= 0 && P->ctor < 0 && !P->odyn && !P->is_bcall) {
     int args[32];
     for (int k = 0; k < P->argc; k++) {
       args[k] = k == P->sp_at ? nt_new_node(nt, "SplatNode") : nt_clone_subtree(nt, fargs[k]);
@@ -26094,11 +26419,17 @@ int splat_name_aliased(const Compiler *c, const char *nm) {
      target.equal?(Own) || target.is_a?(Bag) ? target.any?(*args, &block) : target.any?(*args, &block)
 
    the second marked to be split by its count (splat_disp_widen_user_scopes), and answered. -1 if not split. */
+/* Does call id to nm bring `**` keywords the builtin of the name takes (`round(*a, **k)`), for each count's call to hand
+   on? Written ones behind the lone splat are the boxed dispatch's own (spread_written_keywords). */
+static int splat_hands_keywords(const NodeTable *nt, int id, const char *nm) {
+  return nm && builtin_name_takes_keywords(nm) && spread_written_keywords(nt, id) < 0;
+}
 #define SPLAT_REST_OWNERS 16
 static int splat_rest_owner_split(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), kw = splat_sole_kwrest(c, id);
   const char *nm = nt_str(nt, id, "name");
+  if (kw != -2 && splat_hands_keywords(nt, id, nm)) kw = -2;
   if (kw == -1) return -1;
   /* (a dynamic send's arm is met before its receiver is typed) */
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
@@ -26266,7 +26597,7 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
     return 1;
   }
   int whole = !splat_disp_widen_user_scopes(c, &P);
-  if (whole || (P.npass && splat_sole_kwrest(c, id) != -2)) {
+  if (whole || (P.npass && splat_sole_kwrest(c, id) != -2 && !splat_hands_keywords(nt, id, P.cnm))) {
     if (whole) {
       /* (only where the call would then be split) */
       SplatDispPlan Q;
@@ -26292,11 +26623,33 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
   splat_disp_hold_operands(c, &P, argv, ex, fargs, pre, &npre);
   int head = P.recv != trecv;   /* (the receiver's hold is the first) */
   int arm = splat_disp_build_else_arm(c, &P, fargs);
-  if (splat_disp_raise_builtin_only(c, &P)) arm = splat_disp_else_as_written(c, &P, fargs, arm);
+  int apart = splat_disp_raise_builtin_only(c, &P);
+  if (apart && !splat_disp_one_call(&P)) arm = splat_disp_else_as_written(c, &P, fargs, arm);
   /* built from the longest count down, each arm the else of the next */
   int first_len = P.lo - P.fixed < 0 ? 0 : P.lo - P.fixed;
-  for (int len = P.hi - P.fixed; len >= first_len; len--) {
+  /* tally(*a) is one call, `tally(a.length == 0 ? {} : a[0])`: the call has one copy of the Enumerable method, which two
+     counts' calls would both need */
+  int one_call = splat_disp_one_call(&P);
+  if (one_call && P.own_blk) P.blk = -1, P.own_blk = P.fwd_blk = 0;   /* (tally takes no notice of a block) */
+  for (int len = P.hi - P.fixed; len >= (one_call ? 1 : first_len); len--) {
     int cl = splat_disp_build_len_arm(c, &P, fargs, len);
+    if (one_call) {
+      int an = nt_ref(nt, cl, "arguments"), n = 0, given = nt_arr(nt, an, "arguments", &n)[0], zero = ast_int(nt, 0);
+      int none = nt_new_node(nt, "HashNode");
+      nt_node_set_arr(nt, none, "elements", NULL, 0);
+      int count = sd_bcall(nt, "length", splat_operand_read(c, nt, P.anm, P.adepth, P.aview), NULL, 0);
+      int arg = sd_if(nt, sd_bcall(nt, "==", count, &zero, 1), none, given);
+      nt_node_set_arr(nt, an, "arguments", &arg, 1);
+      int cp = (int)nt_int(nt, id, "enum_copy", -1);
+      if (cp >= 0) {
+        nt_node_set_int(nt, cl, "enum_copy", cp);
+        if (nt_int(nt, cp, "enum_site", -1) == id) nt_node_set_int(nt, cp, "enum_site", cl);
+      }
+      int two = ast_int(nt, 2), size = sd_bcall(nt, "length", splat_operand_read(c, nt, P.anm, P.adepth, P.aview), NULL, 0);
+      arm = sd_if(nt, sd_bcall(nt, "<", size, &two, 1), cl, arm);
+      if (apart) arm = splat_disp_else_as_written(c, &P, fargs, arm);
+      break;
+    }
     int alen = sd_bcall(nt, "length", splat_operand_read(c, nt, P.anm, P.adepth, P.aview), NULL, 0);
     int lit = ast_int(nt, len);
     arm = sd_if(nt, sd_bcall(nt, "==", alen, &lit, 1), cl, arm);
@@ -26616,21 +26969,91 @@ static int keep_yielder_args(Compiler *c, int id) {
   return 1;
 }
 
-/* Is call id, bare or on self in the body of an instance method and in no block there (whose self an instance_eval may
-   move), of a method its class has from the program (`def count(*a)`, `def many(*a) = count(*a)`)? The method takes
-   the splat as it is: read into a builtin's counts of the name, an empty list was handed on as one nil. */
+/* May a block around call id, inside its def or class body, run with another object as self: one an instance_eval or
+   Class.new runs, or, where the program hands some block on to such a call (`o.instance_exec(&b)`), a proc or lambda or
+   one given to a method of the program that takes a block by name? A method that only yields leaves self as it is. */
+static int splat_self_may_move(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int hands = 0;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, b) {
+    const char *to = par[b] >= 0 && nt_kind(nt, par[b]) == NK_CallNode ? nt_str(nt, par[b], "name") : NULL;
+    hands |= !to || is_self_rebinding_call(to) || is_new_name(to) || is_send_family(to) || sp_streq(to, "define_method");
+  }
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+    if (k != NK_BlockNode && k != NK_LambdaNode) continue;
+    int u = par[p];
+    const char *cn = k == NK_BlockNode && u >= 0 && nt_kind(nt, u) == NK_CallNode ? nt_str(nt, u, "name") : NULL;
+    if (k == NK_LambdaNode || (cn && (sp_streq(cn, "proc") || sp_streq(cn, "lambda")))) {
+      if (hands) return 1;
+      continue;
+    }
+    if (!cn || is_self_rebinding_call(cn) || is_new_name(cn) || sp_streq(cn, "define_method") || sp_streq(cn, "define")) return 1;
+    if (!hands) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      int ps = sp_streq(nt_str(nt, d, "name"), cn) ? nt_ref(nt, d, "parameters") : -1;
+      if (ps >= 0 && (nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, nt_ref(nt, ps, "keyword_rest")) == NK_ForwardingParameterNode)) return 1;
+    }
+  }
+  return 0;
+}
+/* Does self of class k, the class itself with cm, answer call id's name by a method of the program's? 2 for one that
+   takes a rest */
+static int splat_self_answers(Compiler *c, int id, int k, const char *name, int cm) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, k, name, cm ? CT_CMETHOD : 0, &ml);
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  /* (one that may not be there yet leaves a name to the builtin only under a builtin class) */
+  if (mi < 0 || (ml.unsure && (cm || (root && !is_object_root(root)))) || ml.def_class < 0 || c->classes[ml.def_class].core_slot >= 0) return 0;
+  return c->scopes[mi].rest_idx >= 0 ? 2 : 1;
+}
+/* Is call id, bare or on self, of a method its self has from the program (`def count(*a)`, `def many(*a) = count(*a)`):
+   an instance of the class around it, the class or module itself in a method or a body of its own, or, in a module's
+   instance method, one of every class that includes the module? Not in a block whose self may be another
+   (splat_self_may_move). The method takes the splat as it is: read into a builtin's counts of the name, a list passed on
+   only its first elements, and an empty one a nil. */
 static int splat_own_class_method(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || id >= c->node_cap) return 0;
   Scope *s = comp_scope_of(c, id);
-  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
-  const int *par = comp_parent_map(c);
-  for (int a = par[id]; a >= 0 && nt_kind(nt, a) != NK_DefNode; a = par[a]) if (nt_is_block_kind(nt_kind(nt, a))) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, s->class_id, name, 0, &ml);
-  return mi >= 0 && !ml.unsure && ml.def_class >= 0 && c->classes[ml.def_class].core_slot < 0 &&
-         c->scopes[mi].rest_idx >= 0;
+  int body = s && !s->name ? self_class_body(c, id) : -1;
+  int k = body >= 0 ? body : s && s->name ? s->class_id : -1, cm = body >= 0 || (k >= 0 && s->is_cmethod);
+  if (k < 0 || splat_self_may_move(c, id)) return 0;
+  int own = splat_self_answers(c, id, k, name, cm);
+  if (cm || !comp_class_is_module(c, &c->classes[k])) return own == 2;
+  int rest = own == 2;
+  for (int i = 0; i < c->nclasses; i++) {
+    if (i == k || comp_class_is_module(c, &c->classes[i]) || !class_includes_module(c, i, k)) continue;
+    int a = splat_self_answers(c, id, i, name, 0);
+    /* (the module's own method is ahead of what is above the class, but not of a builtin class's that is reopened) */
+    if (!a && (!own || c->classes[i].core_slot >= 0)) return 0;
+    rest |= a == 2;
+  }
+  return rest;
+}
+/* May the bare call id in method s be of a method of the program's that the class takes from above it, from a class below
+   or by a mixin, none of them on record yet, or one of whatever self a block runs with? A name splat_builtin_arity reads
+   to a count, which some class or module of the program defines and which is no function of Kernel's, in a program where no class under a
+   builtin could be self here. */
+static int splat_name_from_above(Compiler *c, const Scope *s, const char *name) {
+  if (splat_builtin_arity(name) < 0 || core_method_vis("Kernel", name, 0, NULL) == 4) return 0;
+  int some = 0;
+  for (int i = 0; i < c->nscopes && !some; i++) {
+    const Scope *d = &c->scopes[i];
+    some = d->name && d->class_id >= 0 && c->classes[d->class_id].core_slot < 0 && sp_streq(d->name, name);
+  }
+  if (!some) return 0;
+  if (s->is_cmethod) return 1;
+  int mod = comp_class_is_module(c, &c->classes[s->class_id]);
+  for (int i = 0; i < c->nclasses; i++) {
+    if (i != s->class_id && !mod) continue;
+    const char *root = comp_class_is_module(c, &c->classes[i]) ? NULL : comp_super_builtin_root(c, i, NULL);
+    if (root && !is_object_root(root)) return 0;
+  }
+  return 1;
 }
 /* A bare call with a splat in an instance method of a class under Array, Hash or String, of a name the builtin answers
    (`def go(*a, &b) = each_with_index(*a, &b)`): the self it is a call on, written out, so that it is spread into the
@@ -26640,8 +27063,8 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_ref(nt, id, "receiver") >= 0 || nt_int(nt, id, "kernel_recv", 0) || id >= c->node_cap) return;
   Scope *s = comp_scope_of(c, id);
-  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return;
-  if (!splat_class_leaves_builtin(c, id, s->class_id, name)) return;
+  if (!s || !s->name || s->class_id < 0 || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return;
+  if (!splat_name_from_above(c, s, name) && (s->is_cmethod || !splat_class_leaves_builtin(c, id, s->class_id, name))) return;
   int base = nt->count, self = nt_new_node(nt, "SelfNode");
   nt_node_set_ref(nt, id, "receiver", self);
   nt_node_set_int(nt, id, "self_call", 1);
@@ -26662,10 +27085,12 @@ int nt_recv_self_class(const NodeTable *nt, int r) {
 static void splat_wait_typed(Compiler *c, int id, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
-  /* (a call whose keywords may be none is parted by them first, but for the names of splat_builtin_arity) */
+  /* (a call whose keywords may be none is parted by them first, but for the names of splat_builtin_arity and a name whose
+     builtin takes keywords itself, `round(half: :even)`, which each count's call hands on) */
   int kwh = nt_argv_kwh(nt, argv, argc);
   if (nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) && !nt_int(nt, id, "spl_typed_wait", 0) &&
-      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && (kwh < 0 || nt_int(nt, id, "spl_kw_kept", 0) || kwh_never_empty(nt, kwh)))))
+      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && (kwh < 0 || nt_int(nt, id, "spl_kw_kept", 0) || kwh_never_empty(nt, kwh) ||
+                                                                                builtin_name_takes_keywords(name)))))
     nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? SPL_WAIT_BUILTIN : SPL_WAIT_CONCRETE_BUILTIN);
 }
 
@@ -26719,6 +27144,12 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     }
     if (splat_own_class_method(c, id, cnm)) continue;
     splat_bare_builtin_self(c, id, cnm);
+    /* (a name of one count, strftime, has no arm per length that waits for self's class: the method takes the list) */
+    if (splat_builtin_arity(cnm) >= 0 && !splat_builtin_range(cnm, NULL, NULL, NULL) && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode &&
+        id < c->node_cap) {
+      const Scope *in = comp_scope_of(c, id);
+      if (in && in->name && in->class_id >= 0 && !is_binary_operator(cnm) && splat_name_from_above(c, in, cnm)) continue;
+    }
     if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
     /* A yielder checks its own push count after spreading the arguments.
        The general boxed dispatch falls back to one argument on a miss. */
@@ -26952,6 +27383,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       nt_node_set_int(nt, ix, "value", i);
       int ia = ast_args(nt, &ix, 1);
       int cl = ast_call(nt, rd, "[]", ia);
+      sd_builtin(nt, cl);   /* (the Array's own element, whatever `[]` the program gives Array) */
       comp_grow_node_arrays(c);
       c->nscope[rd] = c->nscope[id];
       c->nscope[ix] = c->nscope[id];
@@ -28132,8 +28564,13 @@ static int bo_convert(NodeTable *nt, int e) {
   return un;
 }
 
+/* Does a `defined?` ask about node id, in parentheses (`defined?((super(a, &f)))`) or as a receiver too? */
 static int bo_in_defined(const NodeTable *nt, int id) {
-  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) return 1;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d)
+    for (int v = nt_paren_single(nt, nt_ref(nt, d, "value")); v >= 0; v = nt_paren_single(nt, nt_ref(nt, v, "receiver"))) {
+      if (v == id) return 1;
+      if (nt_kind(nt, v) != NK_CallNode) break;
+    }
   return 0;
 }
 
@@ -28142,6 +28579,207 @@ static int bo_in_defined(const NodeTable *nt, int id) {
 static int bo_spreads_held(Compiler *c) {
   for (int s = an_scopes_named_first(c, "to_hash"); s >= 0; s = an_scopes_named_next(c, "to_hash", s))
     if (!c->scopes[s].is_cmethod && scope_always_raises(c, s)) return 0;
+  return 1;
+}
+/* Hold in temps, ahead of the `&expr` of stage id, what CRuby runs before it: the chain's source and the arguments of
+   the stages below, where they act and the expression, or the ArgumentError for a nil there, could tell. The statements go to st; their count is answered. */
+static int lazy_block_arg_ahead(Compiler *c, int id, int e, int nil, int *st, int cap) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  const char *local = nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+  int links[32], nl = 0, ns = 0;
+  for (int r = nt_ref(nt, id, "receiver"); r >= 0 && nt_kind(nt, r) == NK_CallNode && nl < 32; r = nt_ref(nt, r, "receiver")) {
+    links[nl++] = r;
+    if (is_lazy_name(nt_str(nt, r, "name"))) break;
+  }
+  for (int k = nl - 1; k >= 0; k--) {
+    int src = is_lazy_name(nt_str(nt, links[k], "name")) ? nt_ref(nt, links[k], "receiver") : -1, an = 0;
+    const int *av0 = nt_call_args(nt, links[k], &an);
+    int *av = sp_xmalloc(sizeof *av * (size_t)(an + 1)), held = 0;
+    for (int a = 0; a < an; a++) av[a] = av0[a];
+    for (int a = src >= 0 ? -1 : 0; a < an && ns < cap; a++) {
+      int v = a < 0 ? src : av[a], rd;
+      if (!bo_may_act(c, v) || (local && !nil && !rr_writes_var(nt, v, "LocalVariable", local))) continue;
+      if (nt_kind(nt, v) == NK_SplatNode || nt_kind(nt, v) == NK_KeywordHashNode) continue;
+      char tn[64];
+      snprintf(tn, sizeof tn, "__lzs%d_%s", ns, comp_node_tag(c, id));
+      st[ns++] = sbo_hold(nt, sc, tn, v, &rd);
+      if (a < 0) nt_node_set_ref(nt, links[k], "receiver", rd);
+      else { av[a] = rd; held = 1; }
+    }
+    if (held) nt_node_set_arr(nt, nt_ref(nt, links[k], "arguments"), "arguments", av, an);
+    free(av);
+  }
+  return ns;
+}
+static int lazy_nil_if(NodeTable *nt, int test, int then, int other) {
+  int f = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &other, 1));
+  nt_node_set_ref(nt, f, "predicate", test);
+  nt_node_set_ref(nt, f, "statements", ast_stmts(nt, &then, 1));
+  nt_node_set_ref(nt, f, "subsequent", el);
+  return f;
+}
+/* May the `&expr` be a nil, which gives no block? Not a lambda, a proc or a Method made there. */
+static int lazy_block_may_be_nil(const NodeTable *nt, int e) {
+  static const char *const makes[] = { "proc", "lambda", "method", NULL };
+  e = nt_paren_single(nt, e);
+  if (nt_kind(nt, e) == NK_LambdaNode) return 0;
+  return !(nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 && str_in(nt_str(nt, e, "name"), makes));
+}
+static NtWalkAction lazy_live_parent_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  int ch, *par = ud;
+  (void)depth;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) par[ch] = id;
+  return NT_WALK_CONTINUE;
+}
+/* (a call an earlier rewrite dropped still names its receiver: the parents of the live tree, made once for a pass) */
+static void lazy_parents_make(const NodeTable *nt, LazyParents *m) {
+  m->par = sp_xrealloc(m->par, sizeof *m->par * (size_t)nt->count);
+  m->n = nt->count;
+  for (int i = 0; i < m->n; i++) m->par[i] = -1;
+  for (int r = 0; r < nt_nroots(nt); r++) nt_walk_preorder(nt, nt_root(nt, r), lazy_live_parent_cb, m->par);
+}
+/* (...and after a rewrite that gave statement or parentheses `at` its children anew) */
+static void lazy_parents_renew(const NodeTable *nt, LazyParents *m, int up, int at, const int *st, int n) {
+  m->par = sp_xrealloc(m->par, sizeof *m->par * (size_t)nt->count);
+  for (int i = m->n; i < nt->count; i++) m->par[i] = -1;
+  m->n = nt->count;
+  if (at != up) { m->par[at] = up; lazy_live_parent_cb(nt, at, 0, m->par); at = nt_ref(nt, at, "body"); }
+  for (int i = 0; i < n; i++) { m->par[st[i]] = at; nt_walk_preorder(nt, st[i], lazy_live_parent_cb, m->par); }
+}
+static int lazy_runs_past(const char *nm) {
+  return sp_streq(nm, "include?") || sp_streq(nm, "member?") || sp_streq(nm, "find_index") || sp_streq(nm, "eager");
+}
+/* Is stage id, whose chain is used at top, left as it is? A chain of literal blocks runs on past the item include?, member?
+   or find_index finds and the ones eager's caller takes, one over self is collected first, and one with a flat_map has no
+   value a local may hold. So is one with an operand no temp can hold ahead of the nil's error. */
+static int lazy_block_arg_left(Compiler *c, int id, int top, int nil, const int *par) {
+  const NodeTable *nt = c->nt;
+  /* (a find_index with a block takes the chain as its argument by then) */
+  const char *on = nt_kind(nt, par[top]) == NK_ArgumentsNode ? nt_str(nt, par[par[top]], "name") : NULL;
+  if (on && strncmp(on, "__enum_find_index__", 19) == 0) return 1;
+  int chain = top, src = -1;
+  if (nt_kind(nt, top) == NK_LocalVariableWriteNode) {
+    const char *nm = nt_str(nt, top, "name");
+    chain = nt_ref(nt, top, "value");
+    for (int n = chain; nt_kind(nt, n) == NK_CallNode; n = nt_ref(nt, n, "receiver"))
+      if (sp_streq(nt_str(nt, n, "name"), "flat_map") || sp_streq(nt_str(nt, n, "name"), "collect_concat")) return 1;
+    int *calls, nc = an_calls_named_if(c, lazy_runs_past, nt->count, &calls), hit = 0;
+    for (int k = 0; k < nc && !hit; k++) {
+      int r = calls[k];
+      while (nt_kind(nt, r) == NK_CallNode) r = nt_ref(nt, r, "receiver");
+      hit = nt_kind(nt, r) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, r, "name"), nm);
+    }
+    free(calls);
+    if (hit) return 1;
+  }
+  for (int n = chain; n >= 0 && n != id && nt_kind(nt, n) == NK_CallNode; n = nt_ref(nt, n, "receiver"))
+    if (lazy_runs_past(nt_str(nt, n, "name"))) return 1;
+  for (int n = nt_ref(nt, id, "receiver"); nt_kind(nt, n) == NK_CallNode; n = nt_ref(nt, n, "receiver")) {
+    int an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    for (int a = 0; nil && a < an; a++)
+      if ((nt_kind(nt, av[a]) == NK_SplatNode || nt_kind(nt, av[a]) == NK_KeywordHashNode) && bo_may_act(c, av[a])) return 1;
+    if (is_lazy_name(nt_str(nt, n, "name"))) { src = nt_ref(nt, n, "receiver"); break; }
+  }
+  /* (an earlier pass wrote the collecting) */
+  if (nt_kind(nt, src) == NK_CallNode && sp_streq(nt_str(nt, src, "name"), "__enum_to_a")) src = nt_ref(nt, src, "receiver");
+  return src < 0 || nt_kind(nt, src) == NK_SelfNode;
+}
+/* `src.lazy.map(&b).first(2)` -> `(t = proc(&b); src.lazy.map { |*r| t.call(*r) }.first(2))`: a lazy chain is
+   fused into the call that forces it, a stage at a time from its literal block, and a Proc handed on is none. The Proc
+   is read where the chain is made: ahead of the calls on it, or of the write of a local that holds it. */
+int lazy_block_arg_one(Compiler *c, int id, LazyParents *m) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (m->n != nt->count) lazy_parents_make(nt, m);
+  const int *par = m->par;
+  int base = nt->count, top = id;
+  while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_CallNode && nt_ref(nt, par[top], "receiver") == top) top = par[top];
+  if (par[top] >= 0 && nt_kind(nt, par[top]) == NK_LocalVariableWriteNode) top = par[top];
+  int up = par[top], at = up;
+  Scope *sc = comp_scope_of(c, id);
+  if (up < 0 || !sc) return 0;
+  char tn[64], pn[64];
+  snprintf(tn, sizeof tn, "__lzb_%s", comp_node_tag(c, id));
+  snprintf(pn, sizeof pn, "__lzr_%s", comp_node_tag(c, id));
+  int barg = nt_ref(nt, id, "block"), e = nt_ref(nt, barg, "expression"), nil = lazy_block_may_be_nil(nt, e);
+  const char *nm = nt_str(nt, id, "name");
+  int uniq = sp_streq(nm, "uniq");
+  /* (a later pass finds the chain rewritten) */
+  if (nt_int(nt, id, "lazy_arg_left", 0) || lazy_block_arg_left(c, id, top, nil, par)) {
+    nt_node_set_int(nt, id, "lazy_arg_left", 1);
+    return 0;
+  }
+  int pr = nt_new_node(nt, "CallNode"), rd;
+  nt_node_set_str(nt, pr, "name", "proc");
+  nt_node_set_ref(nt, pr, "receiver", -1);
+  nt_node_set_ref(nt, pr, "arguments", -1);
+  nt_node_set_ref(nt, pr, "block", barg);
+  nt_mark_builtin_call(nt, pr);
+  int pre[20], np = lazy_block_arg_ahead(c, id, e, nil, pre, 16);
+  if (nil) {
+    char vn[64], msg[96];
+    int vr, none;
+    snprintf(vn, sizeof vn, "__lzv_%s", comp_node_tag(c, id));
+    pre[np++] = sbo_hold(nt, sc, vn, e, &vr);
+    nt_node_set_ref(nt, barg, "expression", ast_lvar_read(nt, vn));
+    if (uniq) none = nt_new_node(nt, "NilNode");
+    else {
+      snprintf(msg, sizeof msg, "tried to call lazy %s without a block",
+               sp_streq(nm, "collect") ? "map" : sp_streq(nm, "collect_concat") ? "flat_map" :
+               sp_streq(nm, "filter") || sp_streq(nm, "find_all") ? "select" : nm);
+      int ra[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, msg) };
+      none = ast_call(nt, -1, "raise", ast_args(nt, ra, 2));
+      nt_node_set_ref(nt, none, "block", -1);
+      nt_mark_builtin_call(nt, none);
+    }
+    int test = ast_call(nt, vr, "nil?", -1);
+    nt_node_set_ref(nt, test, "block", -1);
+    pr = lazy_nil_if(nt, test, none, pr);
+  }
+  pre[np++] = sbo_hold(nt, sc, tn, pr, &rd);
+  int rest = nt_new_node(nt, "RestParameterNode"), splat = nt_new_node(nt, "SplatNode");
+  nt_node_set_str(nt, rest, "name", pn);
+  nt_node_set_ref(nt, splat, "expression", ast_lvar_read(nt, pn));
+  int params = nt_new_node(nt, "ParametersNode"), bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, params, "rest", rest);
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int call = ast_call(nt, rd, "call", ast_args(nt, &splat, 1));
+  nt_node_set_ref(nt, call, "block", -1);
+  int bn = nt_new_node(nt, "BlockNode");
+  if (nil && uniq) {
+    /* (without a block uniq compares the item) */
+    int zero = ast_int(nt, 0), item = ast_call(nt, ast_lvar_read(nt, pn), "[]", ast_args(nt, &zero, 1));
+    int isnil = ast_call(nt, ast_lvar_read(nt, tn), "nil?", -1);
+    nt_node_set_ref(nt, isnil, "block", -1);
+    call = lazy_nil_if(nt, isnil, item, call);
+  }
+  nt_node_set_ref(nt, bn, "parameters", bparams);
+  nt_node_set_ref(nt, bn, "body", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, id, "block", bn);
+  int n = 0; const int *st = nt_kind(nt, up) == NK_StatementsNode ? nt_arr(nt, up, "body", &n) : NULL;
+  if (st) {
+    int *all = sp_xmalloc(sizeof *all * (size_t)(n + np)), w = 0;
+    for (int i = 0; i < n; i++) {
+      for (int k = 0; k < np && st[i] == top; k++) all[w++] = pre[k];
+      all[w++] = st[i];
+    }
+    nt_node_set_arr(nt, up, "body", all, w);
+    free(all);
+    pre[np++] = top;
+  }
+  else {
+    int wrap = at = nt_new_node(nt, "ParenthesesNode");
+    pre[np++] = top;
+    an_replace_child(c, up, top, wrap);
+    nt_node_set_ref(nt, wrap, "body", ast_stmts(nt, pre, np));
+  }
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, base, id);
+  LocalVar *lv = scope_local_intern(sc, pn);
+  if (lv) lv->is_block_param = 1;
+  lazy_parents_renew(nt, m, up, at, pre, np);
   return 1;
 }
 
@@ -29974,9 +30612,9 @@ static void psb_collect_named(Compiler *c, const char *name, int elems, PsbSyms 
       if (sp_streq(nt_str(nt, w, "name"), name)) psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
 }
 
-/* The builtins that answer a part of the receiver, or a container of its parts: the part of the receiver at the path
-   elems of call node's answer */
-static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
+/* The builtins that answer a part of the receiver, or a container of its parts: the part of receiver rv at the path
+   elems of the answer of call node, which runs nm with the an arguments av */
+static void psb_collect_part(Compiler *c, int node, const char *nm, int rv, const int *av, int an, int elems, PsbSyms *s, int depth) {
   static const char *const elem[] = { "[]", "sample", "fetch", "at", "delete", "delete_at", "dig", NULL };
   static const char *const item[] = { "first", "last", "pop", "shift", "find", "detect", "min", "max", "min_by", "max_by", NULL };
   /* the same container (and the same value, `v.tap { }`) */
@@ -29989,10 +30627,7 @@ static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, 
   static const char *const walk[] = { "each", "each_pair", "map", "collect", "flat_map", "filter_map", "each_entry", "reverse_each",
     "select", "filter", "reject", "partition", "group_by", "sort_by", "lazy", NULL };
   const NodeTable *nt = c->nt;
-  char nb[64];
-  int rv, an, st = elems & 15, in = elems >> 4;
-  const int *av;
-  const char *nm = psb_call_parts(nt, node, nb, sizeof nb, &rv, &av, &an);
+  int st = elems & 15, in = elems >> 4;
   if (!nm || rv < 0) return;
   if (str_in(nm, elem)) {
     int in_all = ps_cat(PS_ELEM, elems);
@@ -30025,6 +30660,13 @@ static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, 
     for (int k = 0; k < an; k++)
       if (at < PS_AT0 || at == ps_at(k + 1)) psb_collect(c, av[k], ps_cat(PS_ITEM, in >> 4), s, depth + 1);
   }
+}
+static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
+  char nb[64];
+  int rv, an;
+  const int *av;
+  const char *nm = psb_call_parts(c->nt, node, nb, sizeof nb, &rv, &av, &an);
+  psb_collect_part(c, node, nm, rv, av, an, elems, s, depth);
 }
 /* ...and of an Array or Hash literal */
 static void psb_collect_literal(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
@@ -30240,7 +30882,15 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       const int *mv = mc && (sp_streq(mc, "method") || sp_streq(mc, "public_method")) ? nt_call_args(nt, mr, &mn) : NULL;
       if (mv && (pt == TY_METHOD || (pt == TY_UNKNOWN && !an_user_defines_or_reads(c, mc))) && mn == 1 && nt_kind(nt, mv[0]) == NK_SymbolNode) {
         const char *mb = nt_str(nt, mv[0], "bam_sym");   /* (the name as written, where a wrapper's stands for it) */
-        psb_collect_by_name(c, mb ? mb : nt_str(nt, mv[0], "value"), node, elems, s, depth);
+        const char *mnm = mb ? mb : nt_str(nt, mv[0], "value");
+        int ca = 0;
+        const int *cv = nt_call_args(nt, node, &ca);
+        psb_collect_by_name(c, mnm, node, elems, s, depth);
+        /* (a builtin's Method: `h.method(:[]).call(:k)` answers what `h[:k]` does) */
+        if (!elems && is_symbol_conversion(mnm)) { if (!s->spec) s->dyn = 1; return; }
+        psb_collect_part(c, node, mnm, nt_ref(nt, mr, "receiver"), cv, ca, elems, s, depth);
+        if (mnm && sp_streq(mnm, "fetch") && ca == 2 && nt_kind(nt, cv[1]) != NK_KeywordHashNode)
+          psb_collect(c, cv[1], elems, s, depth + 1);
         return;
       }
       if (!elems && (pt == TY_PROC || pt == TY_METHOD)) { psb_unread(s); return; }
@@ -30390,19 +31040,32 @@ int psb_may_be_symbol(Compiler *c, int node) {
    only puts off what it would do: from its second time on a no is kept, and asked afresh where the loop ends
    (cmr_opt_exit), which goes on with none kept where a Symbol may come by then. (Not for an asker that acts on a no, as
    psb_writer_never_symbol's does: that is not undone.) */
-static struct { const Compiler *c; int *id; int *times; int n, cap; } psb_no;
-void psb_no_drop(void) { psb_no.n = 0; psb_no.c = NULL; }
+static struct { const Compiler *c; int *id; int *times; int n, cap, carried; } psb_no;   /* (times past 2: answered from here in this loop) */
+void psb_no_drop(void) { psb_no.n = psb_no.carried = 0; psb_no.c = NULL; }
 int psb_no_hold(Compiler *c) {
   for (int i = 0; psb_no.c == c && i < psb_no.n; i++)
-    if (psb_no.times[i] > 1 && psb_may_be_symbol(c, psb_no.id[i])) return 0;
+    if (psb_no.times[i] > 2 && psb_may_be_symbol(c, psb_no.id[i])) return 0;
   return 1;
+}
+/* (the loop that ended has just asked again each it answered from here, and the next asks again each it does: to forget
+   them had every loop walk for the same no three times) */
+void psb_no_carry(void) {
+  int n = 0;
+  for (int i = 0; i < psb_no.n; i++)
+    if (psb_no.times[i] > 2) { psb_no.id[n] = psb_no.id[i]; psb_no.times[n++] = 2; }
+  psb_no.n = n;
+  psb_no.carried = 1;
+}
+void psb_no_begin(void) {
+  if (!psb_no.carried) psb_no_drop();
+  psb_no.carried = 0;
 }
 static int psb_may_be_symbol_kept(Compiler *c, int node) {
   if (!g_cmr_opt) return psb_may_be_symbol(c, node);
   if (psb_no.c != c) { psb_no_drop(); psb_no.c = c; }
   int at = 0;
   while (at < psb_no.n && psb_no.id[at] != node) at++;
-  if (at < psb_no.n && psb_no.times[at] > 1) return 0;
+  if (at < psb_no.n && psb_no.times[at] > 1) { psb_no.times[at] = 3; return 0; }
   int r = psb_may_be_symbol(c, node);
   if (r) { if (at < psb_no.n) psb_no.times[at] = 0; return r; }
   if (at == psb_no.n) {
@@ -30933,6 +31596,13 @@ static int psb_block_unused(Compiler *c, int id) {
   return cplan_builtin_call(c, id) || comp_builtin_kind_reopen_mi(c, id, rt, nm) < 0;
 }
 
+/* The local that holds the Symbol of a block argument, under which desugar_symbol_var_block_arg sends it */
+static const char psb_sym_prefix[] = "__psym_";
+/* Is node that local, boxed by now? */
+static int psb_sym_local_widened(Compiler *c, int node) {
+  return nt_kind(c->nt, node) == NK_LocalVariableReadNode &&
+         !strncmp(nt_str(c->nt, node, "name"), psb_sym_prefix, sizeof psb_sym_prefix - 1) && infer_type(c, node) == TY_POLY;
+}
 static int desugar_poly_symbol_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -30951,7 +31621,9 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (k != NK_CallNode && k != NK_SuperNode) continue;
     int ba = nt_ref(nt, id, "block");
     if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode) continue;
-    if (nt_int(nt, ba, "psb_done", 0)) continue;   /* its own value reads the Symbols again */
+    /* its own value reads the Symbols again. But a Symbol that was sent by its local's name, and whose local has since
+       been widened (an instance variable that may be unset is a Symbol in the optimistic rounds), has no send yet */
+    if (nt_int(nt, ba, "psb_done", 0) && !psb_sym_local_widened(c, nt_ref(nt, ba, "expression"))) continue;
     if (dsend_block_source(nt, ba) >= 0) continue;
     if (nt_str(nt, id, "mixin_bad_arg")) continue;   /* (it raises where it stands, a statement of the body) */
     /* `r&.m(&v)` evaluates v only when r is not nil, and the parentheses
@@ -31033,7 +31705,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
        inject run no Proc block argument */
     if (nv && et == TY_SYMBOL && !mk) syms.n = 0;
     char vn[128], bn[128];
-    snprintf(vn, sizeof vn, "__psym_%s", comp_node_tag(c, id));
+    snprintf(vn, sizeof vn, "%s%s", psb_sym_prefix, comp_node_tag(c, id));
     snprintf(bn, sizeof bn, "%s%s", psb_blk_prefix, comp_node_tag(c, id));
     int stm[3 + 16], ns = 0;
     if (an > 0) {
@@ -31303,50 +31975,13 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
     if (ln) nt_node_set_int(nt, lam, "node_line", ln);
     comp_stamp_scope_from(c, first, id);
     sym_proc_lambda(c, lam, "public_send", psb_local(nt, "LocalVariableReadNode", vn));
-    char pa[64], pr2[64], pk[64], pb[64];
+    char pa[64], pr2[64];
     snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
     snprintf(pr2, sizeof pr2, "__svp_r_%s", comp_node_tag(c, lam));
-    snprintf(pk, sizeof pk, "__svp_k_%s", comp_node_tag(c, lam));
-    snprintf(pb, sizeof pb, "__svp_b_%s", comp_node_tag(c, lam));
-    /* |r, *a, **kw, &b| r.public_send(t, *a, **kw, &b): the keywords and
-       the block the proc is called with are handed on, as Symbol#to_proc's
-       are (a trailing Hash stays in *a) */
-    {
-      int blk = nt_ref(nt, lam, "block");
-      int prm = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
-      int kp = nt_new_node(nt, "KeywordRestParameterNode");
-      nt_node_set_str(nt, kp, "name", pk);
-      nt_node_set_int(nt, kp, "desugared_param", DPN_NONE);   /* (Proc#parameters lists [[:req], [:rest]]) */
-      int bp = nt_new_node(nt, "BlockParameterNode");
-      nt_node_set_str(nt, bp, "name", pb);
-      nt_node_set_int(nt, bp, "desugared_param", DPN_NONE);
-      nt_node_set_ref(nt, prm, "keyword_rest", kp);
-      nt_node_set_ref(nt, prm, "block", bp);
-      int n = 0;
-      const int *bs = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &n);
-      int call = n == 1 ? bs[0] : -1, args = call >= 0 ? nt_ref(nt, call, "arguments") : -1;
-      int na = 0;
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &na) : NULL;
-      if (args >= 0 && na < 8) {
-        int nav[9];
-        for (int j = 0; j < na; j++) nav[j] = av[j];
-        int as = nt_new_node(nt, "AssocSplatNode");
-        nt_node_set_ref(nt, as, "value", ast_lvar_read(nt, pk));
-        int kh = nt_new_node(nt, "KeywordHashNode");
-        nt_node_set_arr(nt, kh, "elements", &as, 1);
-        nav[na] = kh;
-        nt_node_set_arr(nt, args, "arguments", nav, na + 1);
-        int ba = nt_new_node(nt, "BlockArgumentNode");
-        nt_node_set_ref(nt, ba, "expression", ast_lvar_read(nt, pb));
-        nt_node_set_ref(nt, call, "block", ba);
-      }
-      comp_stamp_scope_from(c, first, id);
-      comp_grow_node_arrays(c);
-    }
+    sym_proc_hand_on(c, lam, (SPM_BLOCK | SPM_KEYWORDS) & ~sym_proc_called_with_more(c), 0);
+    comp_stamp_scope_from(c, first, id);
     LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
     LocalVar *lr = scope_local_intern(sc, pr2); if (lr) lr->is_block_param = 1;
-    LocalVar *lk = scope_local_intern(sc, pk); if (lk) lk->is_block_param = 1;
-    LocalVar *lb = scope_local_intern(sc, pb); if (lb) lb->is_block_param = 1;
     proc_param_syms_intern(c, lam);
     int tp = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "to_proc", -1);
     nt_node_set_int(nt, tp, "sp2p_done", 1);
@@ -33048,7 +33683,10 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
        desugar_kernel_recv leaves `Kernel.format(x)` as) */
     arysub_set_call(c, n, kfn ? -1 : self, mn, args, blk);
     nt_mark_builtin_call((NodeTable *)c->nt, n);
-    if (kfn) nt_node_set_int((NodeTable *)c->nt, n, "kernel_recv", 1);
+    if (kfn) {
+      nt_node_set_int((NodeTable *)c->nt, n, "kernel_recv", 1);
+      if (kfn == 2) nt_node_set_int((NodeTable *)c->nt, n, "super_kfn", 1);   /* (into proc, lambda or at_exit) */
+    }
     /* (transform_keys's mapping is a block, as the load lowered a call the
        program wrote with one: this call is made after that) */
     if ((sp_streq(mn, "transform_keys") || sp_streq(mn, "transform_keys!")) && lower_transform_keys_mapping(c, n, 2) &&
@@ -33306,6 +33944,80 @@ static int kfn_kwless_args(Compiler *c, int id, int args, const char **k) {
   for (int i = n0; i < nt->count; i++) c->nscope[i] = c->nscope[id];
   return kn ? arysub_args(c, id, keep, kn) : -1;
 }
+/* Node n, made `raise ::ArgumentError, text` */
+static void super_set_argerr(Compiler *c, int at, int n, int text) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ra[2] = { arysub_node(c, "ConstantPathNode", at), text };
+  if (ra[0] < 0 || ra[1] < 0) return;
+  nt_node_set_str(nt, ra[0], "name", "ArgumentError");
+  arysub_set_call(c, n, -1, "raise", arysub_args(c, at, ra, 2), -1);
+  nt_mark_builtin_call(nt, n);
+}
+/* What the Kernel function name raises with no block, a call that has no other form, or NULL */
+static const char *kfn_blockless_error(const char *name) {
+  return is_proc_constructor(name) ? "tried to create Proc object without a block" : sp_streq(name, "at_exit") ? "called without a block" : NULL;
+}
+static void super_set_blockless(Compiler *c, int at, int n, const char *name) {
+  int t = arysub_node(c, "StringNode", at);
+  if (t < 0) return;
+  nt_node_set_str((NodeTable *)c->nt, t, "content", kfn_blockless_error(name));
+  super_set_argerr(c, at, n, t);
+}
+/* `n = val` in Scope s, n a local of the prefix pre for call id, whose name goes to nm */
+static int super_set_local(Compiler *c, int id, Scope *s, const char *pre, int val, char *nm, size_t cap) {
+  snprintf(nm, cap, "%s%s", pre, comp_node_tag(c, id));
+  scope_local_intern(s, nm);
+  int wr = arysub_node(c, "LocalVariableWriteNode", id);
+  if (wr < 0) return -1;
+  nt_node_set_str((NodeTable *)c->nt, wr, "name", nm); nt_node_set_int((NodeTable *)c->nt, wr, "depth", 0);
+  nt_node_set_ref((NodeTable *)c->nt, wr, "value", val);
+  return wr;
+}
+/* The nodes st, one after another, as one value */
+static int super_seq(Compiler *c, int id, const int *st, int n) {
+  int body = arysub_node(c, "StatementsNode", id), seq = arysub_node(c, "ParenthesesNode", id);
+  nt_node_set_arr((NodeTable *)c->nt, body, "body", st, n);
+  nt_node_set_ref((NodeTable *)c->nt, seq, "body", body);
+  return seq;
+}
+/* `recv.name(arg)` (arg -1: none) as the builtin's own, whatever the program defines */
+static int super_own_call(Compiler *c, int id, int recv, const char *name, int arg) {
+  int n = arysub_new_call(c, id, recv, name, arg >= 0 ? arysub_args(c, id, &arg, 1) : -1, -1);
+  if (n >= 0) nt_mark_builtin_call((NodeTable *)c->nt, n);
+  return n;
+}
+/* `super(a, *b)` into a Kernel function that takes a block alone -> `(n = [a, *b].size; n > 0) ? raise(ArgumentError, ...) :
+   super()`: the id of that last call, or -1. */
+static int super_count_args(Compiler *c, int id, Scope *s, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0;
+  const int *av = nt_arr(nt, args, "arguments", &an);
+  int *el = sp_xmalloc(sizeof *el * (size_t)(an ? an : 1));
+  memcpy(el, av, sizeof *el * (size_t)an);
+  char nm[64];
+  int list = arysub_node(c, "ArrayNode", id), zero = arysub_node(c, "IntegerNode", id), ten = arysub_node(c, "IntegerNode", id);
+  int t0 = arysub_node(c, "StringNode", id), t1 = arysub_node(c, "StringNode", id);
+  int bad = arysub_node(c, "CallNode", id), rest = arysub_node(c, "CallNode", id);
+  nt_node_set_arr(nt, list, "elements", el, an);
+  free(el);
+  int st[2];
+  st[0] = super_set_local(c, id, s, "__sargc", super_own_call(c, id, list, "size", -1), nm, sizeof nm);
+  nt_node_set_int(nt, zero, "value", 0);
+  nt_node_set_int(nt, ten, "value", 10);
+  nt_node_set_str(nt, t0, "content", "wrong number of arguments (given ");
+  nt_node_set_str(nt, t1, "content", ", expected 0)");
+  /* (with its base: a count held boxed, in promote mode, is then written by no to_s of the program's) */
+  int num = super_own_call(c, id, zsuper_read(c, id, nm), "to_s", ten);
+  super_set_argerr(c, id, bad, super_own_call(c, id, super_own_call(c, id, t0, "+", num), "+", t1));
+  st[1] = super_own_call(c, id, zsuper_read(c, id, nm), ">", zero);
+  arysub_set_if(c, id, super_seq(c, id, st, 2), bad, rest);
+  return rest;
+}
+/* Is the block blk of a super in method s none, a literal one or the method's own (by `&` or its parameter)? */
+static int super_block_plain(const NodeTable *nt, int blk, const Scope *s) {
+  int x = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return x < 0 || (nt_kind(nt, x) == NK_LocalVariableReadNode && s->blk_param && nt_str_is(nt, x, "name", s->blk_param));
+}
 /* Node id, a `super` into a builtin (the plan's bowner, or Array's
    initialize), as the builtin's call: mname on self marked builtin_only, with
    args, and the block it passes. init: 1 in initialize, 2 in the class's own
@@ -33316,6 +34028,12 @@ static int kfn_kwless_args(Compiler *c, int id, int args, const char **k) {
    was given (resolve_forwarded_block). `super(&nil)` passes none. */
 static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, int init, int args, int blk, int kfn, int own_block_only) {
   const NodeTable *nt = c->nt;
+  int blocked = kfn && kfn_blockless_error(mname) && super_block_plain(nt, blk, s), given = 0;
+  /* (`super(&x)` of another x into proc or lambda is a call whose block's use is not known) */
+  int takes = kfn && kernel_fn_takes_block(mname) && (blocked || !is_proc_constructor(mname));
+  if (blocked) kfn = 2;
+  if (blocked && args >= 0) nt_arr(nt, args, "arguments", &given);
+  if (given > 0) { id = super_count_args(c, id, s, args); args = -1; }
   /* (`super(**k)` with nothing ahead: Array.new reads an empty one as its argument) */
   if (init == 2 && args >= 0 && comp_ary_is_array_proper(c, s->class_id)) {
     int an = 0;
@@ -33338,7 +34056,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
                    nt_str(nt, bx, "name") && sp_streq(nt_str(nt, bx, "name"), s->blk_param)))
     blk = -1;
   /* (a Kernel function that takes no block leaves a local's unread) */
-  if (kfn && blk >= 0 && !kernel_fn_takes_block(mname) && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+  if (kfn && blk >= 0 && !takes && nt_kind(nt, blk) == NK_BlockArgumentNode &&
       (nt_ref(nt, blk, "expression") < 0 || nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_LocalVariableReadNode)) blk = -1;
   if (blk >= 0) { arysub_super_into(c, id, id, mname, init, args, blk, kfn); return; }
   /* (a Kernel function but loop and the like ignores a block: the call takes none, and so does a
@@ -33361,7 +34079,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
     }
     mtab_leave(c);
   }
-  if ((kfn && !kernel_fn_takes_block(mname)) || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
+  if ((kfn && !takes) || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
     int kwless = kfn ? kfn_kwless_args(c, id, args, &ks) : -2;
     if (kwless == -2) { arysub_super_into(c, id, id, mname, init, args, -1, kfn); return; }
     /* `super(*a, **k)`: an empty `**` passes nothing, any other the Hash */
@@ -33415,7 +34133,8 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   int bg = arysub_node(c, "CallNode", id);
   if (with < 0 || without < 0 || bg < 0) return;
   arysub_super_into(c, id, with, mname, init, args, fwd, kfn);
-  arysub_super_into(c, id, without, mname, init, args, -1, kfn);
+  if (blocked) super_set_blockless(c, id, without, mname);
+  else arysub_super_into(c, id, without, mname, init, args, -1, kfn);
   arysub_set_call(c, bg, -1, "block_given?", -1, -1);
   nt_mark_builtin_call(wnt, bg);
   arysub_set_if(c, id, bg, with, without);
@@ -33702,7 +34421,7 @@ static int class_or_below_defines(Compiler *c, int ci, const char *m) {
   return has;
 }
 /* Does Enumerable's method mn, given argc arguments and no block, answer an Enumerator of its own call? */
-static int enum_blockless_enumerates(const char *mn, int argc) {
+int enum_blockless_enumerates(const char *mn, int argc) {
   static const char *const none[] = { "each_with_index", "reverse_each", "find_index", "find_all", "select", "filter",
     "filter_map", "reject", "collect", "map", "flat_map", "collect_concat", "partition", "group_by", "minmax_by",
     "sort_by", "take_while", "drop_while", "find", "detect", "min_by", "max_by", NULL };
@@ -33765,13 +34484,46 @@ static void enum_super_calls_again(Compiler *c, int id, int n, const char *mn) {
   comp_stamp_nodes_from(c, base, id);
   if (!anh_has(&c->enum_again, mn)) anh_add(&c->enum_again, sp_xstrdup(mn));
 }
-/* May the Enumerator of a blockless super in s call the method again (enum_super_calls_again)? Not in what stands behind
-   another method until that one's include or extend has run, which is Enumerable's own; nor in an object's own method,
-   which must stay one that is spliced in: its function hands a call ahead of its def or extend on only to a method
-   behind it of the same parameters, and has no other answer than NoMethodError. */
-static int super_may_call_again(Compiler *c, const Scope *s) {
-  return s->class_id >= 0 && !s->super_behind && !c->classes[s->class_id].is_singleton_of &&
-         !(s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0)) && comp_enum_reaches(c, s->class_id);
+/* Does the statement of method s, an object's own (`def o.map`, or one in `class << o`), run at the top level ahead of
+   every call that may reach it? A call in a method, a loop or a block has no place of its own, nor has a send of a name
+   the run gives: 0 there. */
+static int sg_def_ahead_of_calls(Compiler *c, const Scope *s, const char *m) {
+  const NodeTable *nt = c->nt;
+  int np = 0;
+  const int *up = elab_node_parents(c, &np);
+  if (s->def_node < 0 || s->def_node >= np || s->origin_module_ci) return 0;
+  for (int p = up[s->def_node]; p >= 0 && p < np; p = up[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_StatementsNode && k != NK_SingletonClassNode && k != NK_ProgramNode) return 0;
+  }
+  LoadPoint at = elab_point_of(c, s->def_node);
+  if (at.region < 0) return 0;
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    const char *nm = nt_str(nt, id, "name");
+    int an = 0;
+    int by_name = nm && (is_send_family(nm) || is_method_object_maker(nm) || sp_streq(nm, "to_enum") || sp_streq(nm, "enum_for"));
+    const int *av = by_name ? nt_call_args(nt, id, &an) : NULL;
+    const char *asked = an > 0 ? an_literal_name(nt, av[0]) : nm;
+    if (!nm || (asked && !sp_streq(asked, m)) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER)) continue;
+    if (elab_cmp(elab_point_of(c, id), at) != PROG_AFTER) return 0;
+  }
+  for (int id = comp_kind_first(c, NK_BlockArgumentNode); id >= 0; id = comp_kind_next(c, id)) {
+    int x = nt_ref(nt, id, "expression");
+    if (x >= 0 && nt_kind(nt, x) == NK_SymbolNode && sp_streq(nt_str(nt, x, "value"), m) &&   /* (`&:map`) */
+        elab_cmp(elab_point_of(c, id), at) != PROG_AFTER) return 0;
+  }
+  return 1;
+}
+/* May the Enumerator of a blockless super in s, whose builtin's name is m, call the method again
+   (enum_super_calls_again)? Not in what stands behind another method until that one's include or extend has run, which
+   is Enumerable's own. An object's own method is then no longer spliced in, and its function hands a call ahead of its
+   def or extend on only to a method behind it of the same parameters (sg_delegate_scope), or raises NoMethodError: it
+   may where there is one, or where no call is ahead. */
+static int super_may_call_again(Compiler *c, const Scope *s, const char *m) {
+  if (s->class_id < 0 || s->super_behind || (s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0)) ||
+      !comp_enum_reaches(c, s->class_id)) return 0;
+  return !c->classes[s->class_id].is_singleton_of || an_mixin_behind(c, s) >= 0 || an_enum_stream_behind(c, s) >= 0 ||
+         sg_def_ahead_of_calls(c, s, m);
 }
 /* Is blk, the block of a super in s, the method's own (`&`, or `&b` for its `&b`, never assigned)? */
 static int super_hands_own_block(Compiler *c, const Scope *s, int blk) {
@@ -33818,7 +34570,10 @@ static int struct_enum_super(Compiler *c, const Scope *st, const char *mname) {
   static const char *const left[] = { "to_a", "to_h", "each_with_index", "lazy", NULL };
   if (!st || st->class_id < 0 || core_method_vis("Enumerable", mname, 0, NULL) != 1) return 0;
   for (int i = 0; left[i]; i++) if (sp_streq(left[i], mname)) return 0;
-  int rec = 0, n = 0;
+  int rec = 0, n = 0, up = c->classes[st->class_id].parent;
+  /* (a member's reader) */
+  if (refl_member_of_struct_superclass(c, st->class_id, mname) ||
+      (up >= 0 && up != st->class_id && call_attr_target(c, -1, up, mname, CT_ATTR, NULL))) return 0;
   for (int k = st->class_id; k >= 0 && k < c->nclasses && n < c->nclasses && !rec; k = c->classes[k].parent, n++) {
     rec = c->classes[k].is_struct && !c->classes[k].is_data;
     if (k == c->classes[k].parent) break;
@@ -34128,7 +34883,7 @@ static void lower_builtin_supers(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     /* (the method's own block, which it may have been given none of: the call with none is an Enumerator's) */
-    int calls_again = enum_super && !reopen_enum && !prog_enum && super_may_call_again(c, st) &&
+    int calls_again = enum_super && !reopen_enum && !prog_enum && super_may_call_again(c, st, mname) &&
                       (enum_blockless_enumerates(mname, 0) || enum_blockless_enumerates(mname, 1)) &&
                       (sp_streq(mname, comp_scope_user_name(st)) || class_or_below_defines(c, st->class_id, mname));
     if (calls_again && super_hands_own_block(c, s, blk)) blk = -1;
@@ -35386,6 +36141,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
   AN_STEP_V("desugar_flip_flop", desugar_flip_flop(c));   /* x if a..b -> a local of the method holds whether it is on */
+  AN_STEP_V("desugar_attr_flag", desugar_attr_flag(c));   /* attr :x, true -> attr_accessor :x */
   desugar_missing_to_hash(c);            /* a to_hash only method_missing answers gets its def */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("desugar_method_singleton_define", desugar_method_singleton_define(c));   /* singleton_class.send(:define_method, n) { } in a method -> singleton_class.define_method(n) { } */
@@ -35401,6 +36157,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_def_operand_parens(c);   /* m((f; :a), def b = 1) -> m((f; :a), (def b = 1)), ahead of LW_SEQ_OPERAND */
   LowerCtx lc;
   lower_begin(c, &lc);
+  lower_run(c, &lc, LW_DEF_SEND_DECL);             /* def add(n) = send(:attr_accessor, n) -> def add(n) = attr_accessor(n) */
   /* `&:name` -> `{ |_spx| _spx.name }`, `def m(...)` with bare `super` in a
      Hash/Array subclass -> `def m(*__fwd_r, &__fwd_b)`, and Forwardable
      `def_delegator(s)` -> forwarding defs, all ahead of class_eval grafting
@@ -35451,6 +36208,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_object_hook_builtins", desugar_object_hook_builtins(c));   /* class Object; def method_missing -> + class Integer; end; class String; end ... */
   AN_STEP_V("desugar_object_kernel_def_supers", desugar_object_kernel_def_supers(c));   /* class Object; def puts(*a) = super(*a) -> Kernel.puts(*a) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
+  AN_STEP_V("desugar_blockless_definers", desugar_blockless_definers(c));   /* define_method(:m) with no block -> raise ArgumentError */
   AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
   AN_STEP_V("desugar_sclass_self_calls", desugar_sclass_self_calls(c));   /* class << self; p x; end, x a class method -> p raise NameError */
@@ -35797,6 +36555,7 @@ static void an_phase_desugar_register(Compiler *c) {
   if (g_opt_warn_conditional_def) elab_note_conditional_defs(c);
   AN_STEP_V("desugar_feat_name_checks", desugar_feat_name_checks(c));   /* o.instance_variable_set(n, v) beside an expanded Concern hook -> n in a check */
   AN_STEP_V("expand_static_splat_args", expand_static_splat_args(c, 0, c->nt->count));
+  AN_STEP_V("desugar_object_extends", desugar_object_extends(c));   /* x = C.new.extend(M) -> x = C.new; x.extend(M); M.extended(x) */
   AN_STEP_V("register_singleton_defs", register_singleton_defs(c));   /* def CONST.m / def x.m -> synthesized subclass */
   register_structs(c);
   desugar_struct_index_ctor(c);
@@ -38398,6 +39157,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_multi_yield_map_param, ANPF_NONE),  /* multi-yield each: map's |x| takes the 1st */
   FP_MUT(desugar_ewi_pack_values, ANPF_NONE),  /* multi-yield each: each_with_index packs */
   FP_MUT(desugar_zip_splat_args, ANPF_NONE),  /* zip(*a) { } -> a.length > 0 ? zip(*a) { } : zip { } */
+  FP_MUT(desugar_zip_walk, ANPF_NONE),  /* a.zip(b).sum { |x, y| } -> (0...a.size).sum { |i| x = a[i]; y = b[i]; } */
   FP_MUT(desugar_enum_walk_calls, ANPF_NONE),  /* enum.map { break } -> __enumw_map(enum) { } */
   FP_MUT(desugar_quant_callable_pattern, ANPF_NONE),  /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
@@ -38444,6 +39204,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_INF(widen_shared_cmp_params, ANPF_NONE),  /* multi-class <=> takes its operand boxed */
   FP_INF(widen_dig_walk_params, ANPF_NONE),  /* a dig a walk may reach takes its keys boxed */
   FP_INF(widen_default_cmp_eq_params, ANPF_NONE),  /* a default <=> calls == with its operand */
+  FP_INF(widen_pattern_eq_params, ANPF_NONE),  /* nil as a pattern hands its == any value */
   FP_MUT(desugar_reduce_splat_args, ANPF_NONE),  /* inject(*a) -> by a.length */
   FP_MUT(desugar_splat_view_scalars, ANPF_NONE),  /* h.fetch(*k), k an Integer -> the arms read [k] */
   FP_MUT(desugar_reduce_proc_arg, ANPF_NONE),  /* reduce(&pr) -> reduce { |a,b| pr.call(a,b) } */
@@ -38494,6 +39255,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_kernel_method_block_arg, ANPF_NONE),  /* m(&method(:Integer)) -> m { |x| Integer(x) } */
   FP_TREE(desugar_empty_block_body),  /* m { } -> m { nil } */
   FP_MUT(desugar_hash_block_arg, ANPF_NONE),  /* m(&hash) -> m { |x| hash[x] } */
+  FP_MUT(desugar_class_value_const_set_splat, ANPF_NONE),  /* k.const_set(*a), k a class -> const_set((t = [*a]; ...; t[0]), t[1]) */
   FP_MUT(desugar_send_splat_name, ANPF_NONE),  /* r.send(*list, x) -> r.send((all = [*list, x])[0], *all.drop(1)) */
   FP_TREE(desugar_method_call_runtime_name),  /* method(var).call(a) -> send(var, a) */
   FP_MUT(desugar_method_missing_super, ANPF_NONE),  /* super in the one method_missing -> raise NoMethodError naming the call */
@@ -38671,14 +39433,21 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   int backstop_ran = 0, bam_open_ran = 0;
   int fp_opt = cmr_opt_begin(c);
+  /* The passes settle once each has run with nothing changed since: a round in which nothing changed yet ends at the
+     pass that made the round before's last change (upto), for the ones past it ran after that change and made none.
+     A round after anything but a round (a turned mode, a step where the loop ends, a body taken back in) runs whole. */
+  const int npass = (int)(sizeof(an_fp_passes) / sizeof(an_fp_passes[0]));
+  int upto = npass - 1, woken = 0;
   for (int iter = 0; iter < rc.cap; iter++) {
-    cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     an_reach_live_update(c, g_fixpoint_total_rounds == 1);   /* (the methods this round infers: an_reach_skips) */
-    int ch = 0, mmch = 0;
-    for (size_t pi = 0; pi < sizeof(an_fp_passes) / sizeof(an_fp_passes[0]); pi++) {
+    if (an_reach_woken() != woken) upto = npass - 1;
+    woken = an_reach_woken();
+    if (upto == npass - 1) cmr_opt_iter(fp_opt);
+    int ch = 0, mmch = 0, last = npass - 1;
+    for (int pi = 0; pi < npass && (ch || pi <= upto); pi++) {
       const AnFixpointPass *p = &an_fp_passes[pi];
       int skip = (infer_only && (p->flags & ANPF_MUTATES_AST)) ||
                  ((p->flags & ANPF_SKIP_IF_GWP) && c->an.infer_getter_write_pending) ||
@@ -38687,7 +39456,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         if (p->flags & ANPF_VOID) {
           AN_PASS_V(p->name, p->vfn(c));
         } else {
-          int tree_slot = (p->flags & ANPF_TREE_ONLY) ? (int)pi : -1;
+          int tree_slot = (p->flags & ANPF_TREE_ONLY) ? pi : -1;
           AnPassFrame pf;
           int pe = an_pass_enter(c, p->name, tree_slot, &pf);
           int r = pe ? AN_STEP(p->name, p->fn(c)) : 0;
@@ -38703,6 +39472,11 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
                widest hash the way any yielding method's does */
             AN_PASS_V("mark_empty_literal_args", mark_empty_literal_args(c));
           }
+          if (r || an_reach_woken() != woken) {
+            last = pi;
+            woken = an_reach_woken();
+            cmr_opt_iter(fp_opt);   /* (what the loop's end checks was read since) */
+          }
         }
       }
       if (p->flags & ANPF_FLUSH_MM) {
@@ -38716,6 +39490,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       ch = 1;
       if (iter + 1 == rc.cap) rc.cap++;
     }
+    upto = ch ? last : npass - 1;
     if (!ch) {
       /* Converged with the ambiguous guesses held at bottom. Clear the flag
          and keep going: a slot whose evidence never arrived is genuinely
@@ -38747,6 +39522,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         ch = desugar_builtin_method_obj(c);
         c->an.bam_open_recv_boxed = 0;
       }
+      int settled = !ch;
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may
          need further rounds. Only programs that deferred a getter write
@@ -38757,7 +39533,9 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       }
       /* (a join whose value a settled type shows where the class facts do not) */
       if (!ch) ch |= AN_PASS("cls_fact_join_verify", cls_fact_join_verify(c));
-      if (!ch && (infer_only || !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c)))) {
+      /* (beside a change of the two above as well: the rounds it asks for are the ones theirs do) */
+      if (settled && !infer_only) ch |= AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c));
+      if (!ch) {
         if (cmr_opt_exit(c, &fp_opt)) break;
         if (iter + 1 == rc.cap) rc.cap++;
         continue;
@@ -38972,6 +39750,7 @@ static int renarrow_run_iter_passes(Compiler *c, int *ch_other) {
   RN_PASS("widen_shared_cmp_params", widen_shared_cmp_params(c));
   RN_PASS("widen_dig_walk_params", widen_dig_walk_params(c));
   RN_PASS("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c));
+  RN_PASS("widen_pattern_eq_params", widen_pattern_eq_params(c));
   RN_PASS("widen_block_key_cmp_params", widen_block_key_cmp_params(c));
   RN_PASS("infer_cvar_types", infer_cvar_types(c, 0));
 #undef RN_PASS
@@ -42646,6 +43425,22 @@ static int native_str_handle_read(Compiler *c, int a) {
   return 0;
 }
 
+/* could operand n set local ln: a write of it, a closure, binding or eval */
+static int native_str_operand_sets(const NodeTable *nt, int n, const char *ln, int depth) {
+  if (n < 0) return 0;
+  if (depth > 200) return 1;   /* (too deep to tell: it may) */
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 1;
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOperatorWriteNode ||
+       k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) && ln && sp_streq(nt_str(nt, n, "name"), ln)) return 1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && (sp_streq(cn, "binding") || sp_streq(cn, "eval") || sp_streq(cn, "local_variable_set"))) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (native_str_operand_sets(nt, ch, ln, depth + 1)) return 1;
+  return 0;
+}
 static void mark_native_str_operands(Compiler *c) {
   const NodeTable *nt = c->nt;
   int fibers;
@@ -42662,14 +43457,32 @@ static void mark_native_str_operands(Compiler *c) {
     if (fibers && fi >= 0 && c->ffi_funcs[fi].offload) continue;
     int argc; const int *argv = nt_call_args(nt, n, &argc);
     int plain = 1, any = 0;
-    for (int i = 0; i < argc && plain; i++) {
+    for (int i = 0; i < argc; i++) {
       int h = native_str_handle_read(c, argv[i]);
       any |= h;
-      plain = h || native_str_operand_plain(c, argv[i]) || native_str_bytesize(c, argv[i]);
+      if (!h && !native_str_operand_plain(c, argv[i]) && !native_str_bytesize(c, argv[i])) plain = 0;
     }
-    if (!plain || !any) continue;
-    for (int i = 0; i < argc; i++)
-      if (native_str_handle_read(c, argv[i])) c->ffi_str_raw[argv[i]] = 1;
+    if (!any) continue;
+    for (int i = 0; i < argc; i++) {
+      if (!native_str_handle_read(c, argv[i])) continue;
+      /* beside operands that run code: a local's String is borrowed after them (the C reads it last), where none of
+         them writes the local or makes a closure that could; an ivar's, which their code could set, only beside plain
+         ones */
+      int ok = plain;
+      if (!ok && nt_kind(nt, argv[i]) == NK_LocalVariableReadNode) {
+        const char *ln = nt_str(nt, argv[i], "name");
+        /* (a closure made anywhere in the method could write it, called by an operand) */
+        Scope *ls = comp_scope_of(c, argv[i]);
+        int params = ls && ls->def_node >= 0 ? nt_ref(nt, ls->def_node, "parameters") : -1;
+        ok = ln && ls && !an_guard_writes_local(nt, params, ln, 1) && !an_guard_writes_local(nt, ls->body, ln, 1);
+        /* (a read inside a block or lambda may be of a local captured from outside it: it keeps the copy) */
+        const int *par = ok ? comp_parent_map(c) : NULL;
+        for (int u = ok ? par[argv[i]] : -1, d = 0; u >= 0 && d < 4096 && nt_kind(nt, u) != NK_DefNode; u = par[u], d++)
+          if (nt_kind(nt, u) == NK_BlockNode || nt_kind(nt, u) == NK_LambdaNode) { ok = 0; break; }
+        for (int j = 0; j < argc && ok; j++) if (j != i && native_str_operand_sets(nt, argv[j], ln, 0)) ok = 0;
+      }
+      if (ok) c->ffi_str_raw[argv[i]] = 1;
+    }
   }
 }
 
@@ -43067,6 +43880,10 @@ static void an_presence_observe(Compiler *c, int id) {
       for (int i = pct ? 0 : 1; i < ac; i++) an_format_shown(c, id, av[i], named, pct);
     }
     if (!pct && ac > 0 && nt_kind(nt, av[0]) == NK_SplatNode) an_presence_node(c, id, nt_ref(nt, av[0], "expression"), OBS_INSPECT);
+  }
+  /* rb_obj_instance_variables: C may list an object of any class */
+  else if (nt_int(nt, id, "cext_ivars", 0)) {
+    for (int i = 0; i < c->nclasses; i++) an_presence_one(c, id, i, OBS_LIST, 0);
   }
   /* a call by a name computed at run time may be an inspect or a listing */
   else if (is_send_family(nm) && ac > 0) {
@@ -45676,6 +46493,7 @@ void analyze_program(Compiler *c) {
   g_an_nsh = 0;
   g_an_tree_nt = NULL;
   g_join_c = c;
+  desugar_const_set_splat(c);   /* M.const_set(*[:N, v]) -> M.const_set(:N, v), ahead of every reader of the names it sets */
   rtconst_note_reads(c);   /* (before a pass folds a const_defined? or binds a read) */
   drop_define_method_block_beside_body(c);
   /* Capture source IDs before a Symbol block becomes a named call. */

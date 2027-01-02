@@ -2047,6 +2047,7 @@ static int const_class_value_share(const Compiler *c, int id) {
     all = repr_of_slot(c, &c->consts[cands[i]]).handle;
   }
   free(cands);
+  for (int k = 0; k < c->nclasses && all && seen; k++) all = const_class_builtin_type(mc, k, nm) == TY_UNKNOWN;
   LocalVar *top = comp_const(mc, nm);
   if (top && all) {
     all = repr_of_slot(c, top).handle;

@@ -1,0 +1,14 @@
+5
+6
+3
+5
+true
+false
+false
+[:a, :b, :hide, :x, :x=, :y, :y=, :z]
+true
+3
+5
+7
+9
+attr [:x, true]

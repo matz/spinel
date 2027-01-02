@@ -6370,7 +6370,11 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
       /* an append answers the array: like a sort result it must land
          in a modeled consumer, or a chained `a.push(x).push(y)` pushes
          an element no slot sees */
-      if (!oa_is_value_ok(c, ctx, id)) sl[S].alive = 0;
+      /* (`a << x << y`, `(a << x).size`: the value is the slot's array, and the call on it is judged as one on a read of
+         the slot, oa_call_value_uses. A push on such a value is no value a method or a write is read to take.) */
+      int up = ctx->par && id < ctx->nc && !oa_par_shared(nt, id) ? ctx->par[id] : -1;
+      if (up >= 0 && up < ctx->nc && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id) oa_set_call_ret(ctx, id, S);
+      else if (!oa_is_value_ok(c, ctx, id) || (read_slot[recv] < 0 && !oa_value_dropped(c, id))) sl[S].alive = 0;
     }
     /* concat(a, ...): each operand is an array whose elements join the
        slot's, as a value written into it is (a literal of rows built as the
@@ -7280,8 +7284,7 @@ static void oa_classify_const_writes(Compiler *c, OaCtx *ctx) {
       if (S < 0) continue;
       if (ty_k == NK_ConstantTargetNode && oa_masgn_call_of(nt, ctx->par, id) >= 0) continue;   /* (step 5f) */
       int v = nt_ref(nt, id, "value");
-      if (!((ty_k == NK_ConstantWriteNode || ty_k == NK_ConstantPathWriteNode) && oa_is_value_ok(c, ctx, id)) ||
-          is_empty_array_literal(nt, v, c->node_cap)) {
+      if (!((ty_k == NK_ConstantWriteNode || ty_k == NK_ConstantPathWriteNode) && oa_is_value_ok(c, ctx, id))) {
         sl[S].alive = 0;
         continue;
       }
@@ -8816,6 +8819,8 @@ static void oa_stamp_inputs(Compiler *c, OAS *root, int member, TyKind ty) {
   for (const OaInput *e = root->sources; e; e = e->next) {
     int src = e->node;
     if (src >= c->node_cap) continue;
+    /* (a boxed table's empty literal another pass asked for boxed: the request stands, or the two take turns) */
+    if (ty == TY_UNKNOWN && c->arr_want[src] == TY_POLY_ARRAY && is_empty_array_literal(c->nt, src, c->node_cap)) continue;
     comp_set_arr_want(c, src, ty);
     if (table && nt_kind(c->nt, src) == NK_ArrayNode) oa_mark_table_literal(src);
   }

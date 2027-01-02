@@ -1,0 +1,15 @@
+List first: [false, true, true, false]
+Gone first: [false, false, true, true]
+Fault first: [false, true, false]
+Alone first: [true, false, true]
+Row first: [false, true, true]
+Spot first: [false, false, false]
+Oops first: [false, false, false]
+List and others: [true, false, false]
+List later: [false, false, true, false]
+Gone later: [false, false, true, true]
+Fault later: undefined method '==' for an instance of Fault
+Alone later: undefined method '==' for an instance of Alone
+Row later: undefined method '==' for an instance of Row
+Spot later: [true, false]
+Oops later: [true, false]

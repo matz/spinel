@@ -3677,9 +3677,11 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int argc; const int *argv = call_args(nt, id, &argc);
-  /* (a statement has no reader for the value: emit_stmt marks it) */
-  if (g_arm.effect_id == id || id == g_cg.fn.setter_stmt_id || argc != 1 || !name || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id))
+  /* (a statement has no reader for the value: emit_stmt marks it. A `&.` tests its class first, and the call in that
+     test's arm has the assignment's type even in a statement) */
+  if (g_arm.effect_id == id || (id == g_cg.fn.setter_stmt_id && g_cg.arm.sn_skip != id) || argc != 1 || !name ||
+      nt_ref(nt, id, "block") >= 0 || nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id) ||
+      sn_guard_pending(c, id))
     return 0;
   const CallPlan pl = cplan_user(c, id);
   if (pl.mi < 0 || pl.via != UC_CMETH || !c->scopes[pl.mi].is_cmethod) return 0;
@@ -4053,6 +4055,8 @@ static void emit_ffi_fixed_arg(Compiler *c, int fi, const char *rcmod, int ai, i
     buf_puts(&B->call, "))");
   }
   int hold = hold_strs && ffi_str_arg_fresh(c, fi, ai, argv, fixed_argc, is_vararg);
+  /* (a borrowed String stays in the call: read there, after the temps of the operands that run code) */
+  if (use_temps && ai < fixed_argc && ffi_spec_is_str(spec) && c->ffi_str_raw[argv[ai]] && !hold) return;
   if (use_temps)
     ffi_arg_to_temp(&B->call, arg_at, &B->pre, as ? as_ctype : ffi_c_type(spec), tb, ai,
                     hold || (root_strs && ffi_spec_is_str(spec) && ffi_str_arg_collectable(c, argv[ai])));
@@ -4123,7 +4127,15 @@ static int emit_ffi_func_call(Compiler *c, int id, const char *rcmod, const char
       root_strs = (ai < fixed_argc ? ffi_spec_is_str(c->ffi_funcs[fi].args[ai])
                                    : is_vararg && repr_as_ty(c, argv[ai]) == TY_STRING) &&
                   ffi_str_arg_collectable(c, argv[ai]);
-  int use_temps = blocking || iob_temps || nstr_args >= 2 || root_strs;
+  /* (a borrowed String beside an operand that runs code is read last: the others go to temps ahead of the call) */
+  int raw_late = 0;
+  for (int ai = 0; ai < argc && ai < fixed_argc && !raw_late; ai++)
+    if (ffi_spec_is_str(c->ffi_funcs[fi].args[ai]) && c->ffi_str_raw[argv[ai]])
+      for (int aj = 0; aj < argc && !raw_late; aj++) {
+        NodeKind kj = nt_kind(c->nt, argv[aj]);
+        if (aj != ai && !c->ffi_str_raw[argv[aj]] && !(nt_is_read_or_lit_kind(kj) && kj != NK_ClassVariableReadNode && kj != NK_ConstantPathNode)) raw_late = 1;
+      }
+  int use_temps = blocking || iob_temps || nstr_args >= 2 || root_strs || raw_late;
   int hold_strs = !root_strs && ffi_str_arg_beside_alloc(c, fi, argc, argv, fixed_argc, is_vararg);
   FfiCallBufs B = {0};
   int tb = use_temps || hold_strs ? ++g_tmp : 0;
@@ -4149,7 +4161,8 @@ static int emit_ffi_func_call(Compiler *c, int id, const char *rcmod, const char
         free(B.call.p); free(B.pre.p); free(B.base.p); free(B.hold.p); free(B.rel.p);
         unsupported(c, argv[ai], "ffi variadic argument (needs a concrete int/float/str type)");
       }
-      if (root_strs)
+      /* (beside a borrowed String read last, a variadic operand runs ahead of the call too) */
+      if (root_strs || raw_late)
         ffi_arg_to_temp(&B.call, arg_at, &B.pre,
                         at == TY_STRING ? "const char *" : at == TY_FLOAT ? "double" : at == TY_POLY ? "long long" : "sp_int",
                         tb, ai, at == TY_STRING && ffi_str_arg_collectable(c, argv[ai]));
@@ -8862,6 +8875,25 @@ static void emit_bare_cmethod_new_body(Compiler *c, int id, const NodeTable *nt,
 static void emit_bare_cmethod_new_arm(Compiler *c, int id, const NodeTable *nt, Scope *encl,
                                       int new_cls, const char *skey, const char *scls,
                                       int argc, const int *argv, Buf *b) {
+  /* ...and boxing it where the call's value is boxed: the class method
+     spliced into a caller whose result holds more than one class (nokogiri's
+     DocumentFragment.parse, for XML's and HTML4's). The object may be a
+     subclass's, so its own class id boxes it; an exception carries its
+     class's name in place of an id, and a builtin's subclass (Array, Hash,
+     String...) is boxed as its builtin: the boxing of its type does both. */
+  if (repr_of(c, id).kind == RK_BOXED && !c->classes[new_cls].is_value_type) {
+    Buf inner = {0};
+    emit_bare_cmethod_new_body(c, id, nt, encl, new_cls, skey, scls, argc, argv, &inner);
+    if (class_is_exc_subclass(c, new_cls) || c->classes[new_cls].ary_root > 0) {
+      emit_boxed_text(c, ty_object(new_cls), inner.p ? inner.p : "NULL", b);
+    } else {
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_%s *_t%d = %s; _t%d ? sp_box_obj(_t%d, _t%d->cls_id) : sp_box_nil(); })",
+                 c->classes[new_cls].c_name, t, inner.p ? inner.p : "NULL", t, t, t);
+    }
+    free(inner.p);
+    return;
+  }
   TyKind nt_ty = repr_as_ty(c, id);
   int sc = ty_is_object(nt_ty) ? ty_object_class(nt_ty) : -1;
   int below = 0;
@@ -9149,10 +9181,11 @@ static void emit_obj_class_single_cmethod(Compiler *c, int id, const NodeTable *
   TyKind want = wr.as_ty;
   const char *dc = dcb.p ? dcb.p : "";
   if (g_arm.effect_id == id) buf_puts(b, dc);
-  else if (method_is_void(ms) && !ty_is_unknown_or_void(want) && !comp_value_dropped(c, id)) {
+  else if (method_is_void(ms) && !ty_is_unknown_or_void(want)) {
     /* the one implementation answers nothing (a raise-only body): the
        call runs for its effect and reads as nil in the slot the
-       inference gave it (#8645) */
+       inference gave it (#8645). A dropped one too: what stands around it
+       (a String handle's read, a safe navigation's slot) still takes that type */
     buf_printf(b, "((void)(%s), %s)", dc,
                wr.kind == RK_BOXED ? "sp_box_nil()" : nil_value(want) ? nil_value(want) : default_value_from_compiler(c, want));
   }
@@ -9234,6 +9267,8 @@ static void emit_obj_class_multi_cmethod(Compiler *c, int id, int cid, const Cpl
 static int emit_obj_class_method_switch_arm(Compiler *c, int id, const NodeTable *nt,
                                             const char *name, int recv, int argc,
                                             const int *argv, Buf *b) {
+  /* (the builtin arm of a class held boxed, `x&.class&.m`, stands beside the arms of the program's classes) */
+  if (g_arm.builtin_arm) return 0;
   int robj = nt_ref(nt, recv, "receiver");
   TyKind rrt = robj >= 0 ? repr_as_ty(c, robj) : TY_UNKNOWN;
   if (!ty_is_object(rrt)) return 0;

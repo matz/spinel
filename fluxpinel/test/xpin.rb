@@ -145,16 +145,15 @@ def section_aot(checks, root, prefix, sources)
   probe = 'p Tally.instance_method(:words).source_location&.last, Tally.instance_method(:total).source_location'
   out, err, st = run(built, "-e", probe, dir: dir)
   checks << ["fill: a private method is Ruby in the binary", st.success? && out == "67\nnil\n", out + err]
-  relabel = 't = Tally.new("a"); begin; t.send(:relabel, "b"); rescue NotImplementedError => e; puts e.message; end; p t.name'
+  relabel = 't = Tally.new("a"); t.send(:relabel, "b"); p t.name'
   out, err, st = run(built, "-e", relabel, dir: dir)
-  checks << ["fill: a write of an instance variable raises",
-             st.success? && out == "the interpreter does not write @name of a native Tally\n\"a\"\n", out + err]
+  checks << ["fill: a write of an instance variable goes to the field", st.success? && out == "\"b\"\n", out + err]
   top = 'p tally_of(%w[a b a]).count("a"), Object.private_method_defined?(:tally_of), method(:tally_of).source_location&.last'
   out, err, st = run(built, "-e", top, dir: dir)
   checks << ["fill: a method of the top level is Ruby in the binary", st.success? && out == "2\ntrue\n89\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
   list = "3 methods of the native part run in the interpreter:\n  Tally#words (lib/tally.rb:67)\n" \
-         "  Tally#relabel (lib/tally.rb:71): it writes an instance variable, so a call raises NotImplementedError\n" \
+         "  Tally#relabel (lib/tally.rb:71): it writes an instance variable, so a call raises for a value that does not fit the field\n" \
          "  Object#tally_of (lib/tally.rb:89)\n"
   checks << ["fill: xpin check lists the methods", st.success? && out.include?(list), out + err]
   record = File.read(File.join(dir, "build/xpin/built"))
@@ -1255,7 +1254,8 @@ def section_select(checks, root, _prefix, _sources)
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "erbed", "bin/erb.rb", "-o", "erb", dir: dir)
   note = "the interpreter runs the template of the ERB (the template has copies of the locals, and does not see " \
          "the name of the method, the global variables and the class variables of the program, and " \
-         "before the first load of a file not its private methods; it does not write an instance variable)\n"
+         "before the first load of a file not its private methods; " \
+         "it writes an instance variable only with a value that fits the field)\n"
   places = [16, 21, 24, 29, 33, 47].map { |n| "xpin: bin/erb.rb:#{n}: #{note}" }.join +
            "xpin: built erb with the interpreter for those 6 places in "
   checks << ["select: a program with ERBs that take a binding", st.success? && err.start_with?(places), err]
@@ -1352,9 +1352,30 @@ def section_select(checks, root, _prefix, _sources)
   checks << ["select: the binary with those variables gives that output with the stress of the collector",
              st.success? && out == want_memo && err.empty?, out + err]
   out, err, st = run(File.join(dir, "memo"), "memo_field", dir: dir)
-  checks << ["select: a write of a variable that the compiled class names raises NotImplementedError",
-             st.success? && out == "200\nthe interpreter does not write @status of a native Request\n200\n" && err.empty?,
-             out + err]
+  checks << ["select: a write of a variable that the compiled class names goes to the field, with the output of CRuby",
+             st.success? && out == "200\n404\n/b\n" && err.empty?, out + err]
+  # bin/nils.rb: nil for a variable of a compiled object, by each form of
+  # a store. Where the program never has nil in it, that is a TypeError and
+  # the variable stays; elsewhere the output is the one of CRuby.
+  want_nils, = Open3.capture2("ruby", "bin/nils.rb", chdir: dir)
+  holds = { "list" => %w[Array 3], "text" => %w[String 3], "table" => %w[Hash 1], "time" => %w[Time 1970],
+            "regexp" => %w[Regexp true], "other" => %w[Other 5] }
+  want_nils = want_nils.lines.map do |line|
+    late = "Started other instance_variable_set: "
+    next "#{late}NotImplementedError: the interpreter does not write @other of a native Started; 5\n" if line.start_with?(late)
+    next "Member: TypeError: nil for list of Member, which the compiled code holds as Array and never as nil; 3\n" if line.start_with?("Member: ")
+    kind, value = holds[line[/\APlain (\w+)/, 1]]
+    next line unless kind
+    name = line[/\APlain (\w+)/, 1]
+    "#{line[/\A[^:]*/]}: TypeError: nil for @#{name} of Plain, which the compiled code holds as #{kind} and never as nil; #{value}\n"
+  end.join
+  _, err, st = run(XPIN, "compile", "--select", "bin/nils.rb", "-o", "nils", dir: dir)
+  checks << ["select: a program whose loaded file gives nil to variables of a compiled object", st.success?, err]
+  [{}, { "SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1" }].each do |env|
+    out, err, st = Open3.capture3(ENV_OF_RUN.merge(env), File.join(dir, "nils"), chdir: dir)
+    checks << ["select: nil is stored only where the compiled program may have it #{env}",
+               st.success? && out == want_nils && err.empty?, out + err]
+  end
   # bin/names.rb: the file that the interpreter runs reads constants of
   # the program and calls methods of its top level
   want_names, = Open3.capture2("ruby", "bin/names.rb", chdir: dir)

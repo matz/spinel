@@ -11,6 +11,7 @@
 #include "sp_iobuffer.h"
 #include "sp_string.h"
 #include "sp_io.h"       /* the IO integration: sp_File, the readiness parks */
+#include "sp_exc.h"      /* sp_exc_cls_matches, sp_syserr_kind */
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -1342,15 +1343,31 @@ sp_int sp_IOBuffer_read_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int of
   sp_io_leave(f);
   return n < 0 ? -(sp_int)errno : (sp_int)n;
 }
+static void iob_flush_pending_run(void *p) {
+  sp_io_flush_pending((sp_File *)p);
+}
 sp_int sp_IOBuffer_write_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int offset) {
   SP_GC_ROOT(b); SP_GC_ROOT_RBVAL(io);
   sp_File *f = iob_io(io);
+  SP_GC_ROOT(f);
   uint8_t *at = iob_io_span(b, &length, offset, 0);
   if (length == 0) return 0;
-  /* a buffered write still in stdio would land after this one */
-  int r = fflush(sp_io_enter(f));
-  sp_io_leave(f);
-  if (r != 0) return -(sp_int)errno;
+  /* a buffered write still in wbuf or stdio would land after this one */
+  sp_exc_guard_state flush_st;
+  if (sp_exc_call_guarded(iob_flush_pending_run, f, &flush_st)) {
+    if (flush_st.uw_kind == 0 && !flush_st.stack_overflow && flush_st.cls &&
+        sp_exc_cls_matches(flush_st.cls, "SystemCallError")) {
+      sp_int err = 0;
+      if (flush_st.obj && ((sp_Exception *)flush_st.obj)->xkey.tag == SP_TAG_INT)
+        err = ((sp_Exception *)flush_st.obj)->xkey.v.i;
+      else if (sp_syserr_kind(flush_st.cls, &err) != SP_SYSERR_NUM)
+        err = errno;
+      if (err > 0) return -err;
+    }
+    sp_exc_replay(&flush_st);
+  }
+  at = iob_io_span(b, &length, offset, 0);
+  if (length == 0) return 0;
   for (;;) {
     ssize_t n = write(fileno(sp_io_enter(f)), at, (size_t)length);
     sp_io_leave(f);

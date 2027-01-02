@@ -45207,12 +45207,11 @@ static int sg_def_takes_block(const NodeTable *nt, int def) {
   return (ps >= 0 && nt_ref(nt, ps, "block") >= 0) || (body >= 0 && nt_subtree_yields(nt, body, 1));
 }
 /* Does a call of def a's name mean the same to def b, whatever arguments it passes: the same counts and keywords, each
-   omitted one read as the same value? */
-static int def_params_agree(const NodeTable *nt, int a, int b) {
+   omitted one read as the same value? (params_agree: of their parameters nodes, or -1, and the values
+   only where defaults is set) */
+static int params_agree(const NodeTable *nt, int pa, int pb, int defaults) {
   static const char *const refs[] = { "rest", "keyword_rest", NULL };
   static const char *const arrs[] = { "requireds", "optionals", "posts", "keywords", NULL };
-  int pa = nt_ref(nt, a, "parameters"), pb = nt_ref(nt, b, "parameters");
-  if (sg_def_takes_block(nt, a) != sg_def_takes_block(nt, b)) return 0;
   for (int i = 0; refs[i]; i++)
     if ((pa >= 0 && nt_ref(nt, pa, refs[i]) >= 0) != (pb >= 0 && nt_ref(nt, pb, refs[i]) >= 0)) return 0;
   for (int i = 0; arrs[i]; i++) {
@@ -45222,10 +45221,13 @@ static int def_params_agree(const NodeTable *nt, int a, int b) {
     for (int k = 0; k < na; k++) {
       if (nt_kind(nt, va[k]) != nt_kind(nt, vb[k])) return 0;
       if (i == 3 && !sp_streq(nt_str(nt, va[k], "name"), nt_str(nt, vb[k], "name"))) return 0;
-      if ((i & 1) && !nt_nodes_equal(nt, nt_ref(nt, va[k], "value"), nt_ref(nt, vb[k], "value"))) return 0;
+      if (defaults && (i & 1) && !nt_nodes_equal(nt, nt_ref(nt, va[k], "value"), nt_ref(nt, vb[k], "value"))) return 0;
     }
   }
   return 1;
+}
+static int def_params_agree(const NodeTable *nt, int a, int b) {
+  return sg_def_takes_block(nt, a) == sg_def_takes_block(nt, b) && params_agree(nt, nt_ref(nt, a, "parameters"), nt_ref(nt, b, "parameters"), 1);
 }
 /* The defs of the program's class and module bodies by name, each with the class's name (NULL for one with none) */
 typedef struct { const char *name, *cls; int def, in; } SgClassDef;
@@ -73568,12 +73570,28 @@ static int od_body_class(const NodeTable *nt, const int *par, int id) {
   }
   return -1;
 }
+static int od_def_elsewhere_at(const NodeTable *nt, const int *par, int n0, int d, int cls, int depth);
+/* Does an include, prepend or extend of the program name module node m, or something only the run tells? With cls, one
+   that may be for that class (od_def_elsewhere). */
+static int sd_module_mixed(const NodeTable *nt, int m, const int *par, int n0, int cls, int depth) {
+  const char *mn = nt_str(nt, nt_ref(nt, m, "constant_path"), "name");
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    int an = 0;
+    if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) continue;
+    const int *av = nt_call_args(nt, k, &an);
+    for (int i = 0; i < an; i++) if ((!mn || !nt_is_const_ref_kind(nt_kind(nt, av[i])) || sp_streq(nt_str(nt, av[i], "name"), mn)) &&
+                                     (cls < 0 || depth > 16 || !od_def_elsewhere_at(nt, par, n0, k, cls, depth + 1))) return 1;
+  }
+  return 0;
+}
 /* Is definition d (a def, an alias or a definer call) one that the class or module cls never has: in the body of a
-   class of another name, where cls has no superclass? */
-static int od_def_elsewhere(const NodeTable *nt, const int *par, int n0, int d, int cls) {
+   module nothing mixes in, or of a class of another name, where cls has no superclass? */
+static int od_def_elsewhere_at(const NodeTable *nt, const int *par, int n0, int d, int cls, int depth) {
   int r = nt_ref(nt, d, "receiver"), at = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? -1 : od_body_class(nt, par, d);
   const char *dn = at >= 0 && nt_kind(nt, at) == NK_ClassNode ? nt_str(nt, nt_ref(nt, at, "constant_path"), "name") : NULL;
   const char *cn = nt_str(nt, nt_ref(nt, cls, "constant_path"), "name");
+  if (cn && at >= 0 && nt_kind(nt, at) == NK_ModuleNode && nt_kind(nt, cls) == NK_ClassNode && r < 0 && !sd_module_mixed(nt, at, par, n0, cls, depth)) return 1;
   if (!dn || !cn || sp_streq(dn, cn)) return 0;
   static const char *const above[] = { "Object", "BasicObject", "Module", "Class", NULL };
   for (int i = 0; above[i]; i++) if (sp_streq(dn, above[i])) return 0;
@@ -73595,6 +73613,7 @@ static int od_def_elsewhere(const NodeTable *nt, const int *par, int n0, int d, 
   }
   return 1;
 }
+static int od_def_elsewhere(const NodeTable *nt, const int *par, int n0, int d, int cls) { return od_def_elsewhere_at(nt, par, n0, d, cls, 0); }
 /* Has the program a method of this name of its own: a def, an alias, or an alias_method, define_method or
    define_singleton_method of the literal name? With cls, one the class or module cls may have (od_def_elsewhere). */
 static int od_binds_for(const NodeTable *nt, const int *par, int n0, const char *name, int cls) {
@@ -73624,7 +73643,7 @@ static int od_binds_name(const NodeTable *nt, int n0, const char *name) { return
    Left as it was, its block became a class method nobody asked for, and the call answered nil. */
 int desugar_object_definers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, *par = NULL, own[4] = { 0 };
+  int n0 = nt->count, changed = 0, any = 0, *par = NULL, own[4] = { 0 };
   OdFacts f; memset(&f, 0, sizeof f);
   static const char *const names[] = { "define_singleton_method", "send", "__send__", "public_send", NULL };
   for (int q = 0; names[q]; q++)
@@ -73637,13 +73656,18 @@ int desugar_object_definers(Compiler *c) {
       if (at && (!lit || !sp_streq(lit, names[0]))) continue;
       if (at && !own[q]) own[q] = od_binds_name(nt, n0, names[q]) ? 1 : 2;   /* (a send of the program's own) */
       if (!par) {
-        if (od_binds_name(nt, n0, names[0])) return 0;
+        any = od_binds_name(nt, n0, names[0]);   /* (a method of the name that the program has) */
         par = an_build_parent_index(nt, n0);
         if (!par) return 0;
         f.nt = nt; f.par = par; f.n0 = n0; f.own_new = od_binds_name(nt, n0, "new");
         od_read_classes(&f);
       }
       if (!od_self_is_object(&f, id) || own[q] == 1) continue;
+      if (any) {
+        int cls = id;
+        while (cls >= 0 && nt_kind(nt, cls) != NK_ClassNode && nt_kind(nt, cls) != NK_ModuleNode) cls = par[cls];
+        if (cls < 0 || od_binds_for(nt, par, n0, names[0], cls)) continue;
+      }
       int *st = sp_xmalloc(sizeof(int) * (size_t)(an + 3)), ns = 0, base = nt->count, blk = nt_ref(nt, id, "block");
       int nsplat = 0, seen = 0;
       for (int k = at; k < an; k++) nsplat += nt_kind(nt, av[k]) == NK_SplatNode;
@@ -91552,7 +91576,7 @@ static int sat_name_elsewhere(Compiler *c, int id, const char *nm, const char *w
   int hit = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (dn && !nt_int(nt, d, "sg_self_attr", 0) && (sp_streq(dn, wn) || sp_streq(dn, "method_missing"))) return 1;
+    if (dn && !nt_int(nt, d, "sg_self_attr", 0) && !nt_int(nt, d, "sg_self_def", 0) && (sp_streq(dn, wn) || sp_streq(dn, "method_missing"))) return 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     const char *cn = nt_str(nt, k, "name");
@@ -91567,6 +91591,314 @@ static int sat_name_elsewhere(Compiler *c, int id, const char *nm, const char *w
     }
   }
   return hit;
+}
+/* ---- a method an object's own method gives it: `def self.m`, `class << self; def m; end; end` or
+   define_singleton_method(:m) { } in an instance method ----
+   Spelled as the second, and given as the accessors are (register_self_accessors). Taken where no other such statement of
+   the class, or of one above or below it, defines the name, which is none every object has, and the method calls no super. */
+/* The `next`s of definer block body id, which leave the method: made returns where make is set. 0 where one, or a break or
+   redo, is in a loop or stands for something else. */
+static int sd_nexts(NodeTable *nt, int id, int make, int loop) {
+  if (id < 0) return 1;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || nt_is_module_body_kind(k)) return 1;
+  if (k == NK_BreakNode || k == NK_RedoNode) return loop;
+  if (k == NK_NextNode) {
+    if (loop) return 1;
+    if (make) {
+      int args = nt_ref(nt, id, "arguments");
+      nt_node_reset_keep_loc(nt, id, "ReturnNode");
+      nt_node_set_ref(nt, id, "arguments", args);
+    }
+    return 1;
+  }
+  loop |= nt_is_while_or_until_kind(k) || k == NK_ForNode;
+  for (int i = 0; i < nt_num_refs(nt, id); i++) if (!sd_nexts(nt, nt_ref_at(nt, id, i), make, loop)) return 0;
+  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
+    int n = 0;
+    for (int j = 0; nt_arr_at(nt, id, i, &n) && j < n; j++) if (!sd_nexts(nt, nt_arr_at(nt, id, i, &n)[j], make, loop)) return 0;
+  }
+  return 1;
+}
+typedef struct { int sup; } SdBody;
+static NtWalkAction sd_body_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  SdBody *b = ud;
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  const char *ty = nt_type(nt, id);
+  /* (nor one that defines methods itself) */
+  if (depth > 0 && (k == NK_DefNode || k == NK_SingletonClassNode || (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "define_singleton_method")))) return b->sup = 1, NT_WALK_STOP;
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode || (ty && !strncmp(ty, "ClassVariable", 13))) return b->sup = 1, NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+/* May def or definer call d, of the name nm, be given to the object? */
+static int sd_ok(Compiler *c, int d, const char *nm) {
+  const NodeTable *nt = c->nt;
+  SdBody b = { 0 };
+  if (!nm || !sca_attr_name(nm) || strlen(nm) > 200 || is_object_method_name(nm) || sat_object_default(nm) || sp_streq(nm, "method_missing") ||
+      sp_streq(nm, "initialize") || sp_streq(nm, "respond_to_missing?")) return 0;
+  nt_walk_preorder(nt, d, sd_body_cb, &b);
+  int body = nt_kind(nt, d) == NK_CallNode ? nt_ref(nt, nt_ref(nt, d, "block"), "body") : -1;   /* (a yield there is the method's around it) */
+  return !b.sup && (body < 0 || (!nt_subtree_yields(nt, body, 1) && sd_nexts((NodeTable *)nt, body, 0, 0)));
+}
+/* The defs statement id gives its object, in d[0..n); 0 where it is none of the forms, or one cannot be taken */
+static int sd_defs(Compiler *c, int id, int *d) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int n = 0;
+  if (k == NK_DefNode) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || nt_kind(nt, nt_paren_single(nt, r)) != NK_SelfNode) return 0;
+    d[n++] = id;
+  }
+  else if (k == NK_CallNode) {
+    int an = 0, blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+    const int *av = nt_call_args(nt, id, &an);
+    if (an != 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+        (nt_ref(nt, blk, "parameters") >= 0 && nt_kind(nt, nt_ref(nt, blk, "parameters")) != NK_BlockParametersNode) || !sym_or_str_literal(nt, av[0]) || an_block_captures(nt, blk, 0) ||
+        (r >= 0 && nt_kind(nt, nt_paren_single(nt, r)) != NK_SelfNode)) return 0;
+    d[n++] = id;
+  }
+  else if (k == NK_SingletonClassNode) {
+    int body = nt_ref(nt, id, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (nt_kind(nt, nt_ref(nt, id, "expression")) != NK_SelfNode) return 0;
+    for (int i = 0; i < bn; i++) {
+      if (nt_kind(nt, bb[i]) != NK_DefNode || nt_ref(nt, bb[i], "receiver") >= 0 || n == 32) return 0;
+      d[n++] = bb[i];
+    }
+  }
+  return n;
+}
+static const char *sd_name(const NodeTable *nt, int d) {
+  int an = 0;
+  const int *av = nt_kind(nt, d) == NK_CallNode ? nt_call_args(nt, d, &an) : NULL;
+  return av ? an > 0 ? sym_or_str_literal(nt, av[0]) : NULL : nt_str(nt, d, "name");
+}
+/* Can objects of the classes called name take a class of their own (sg_self_class_ok, as the source has it): each is the
+   program's, under none but such classes? */
+static int sd_class_ok(const NodeTable *nt, const char *name, int depth) {
+  int any = 0;
+  if (!name || depth > 32 || is_builtin_class_name(name) || is_builtin_module_name(name) || is_builtin_exception_name(name)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *cn = nt_str(nt, nt_ref(nt, k, "constant_path"), "name");
+    int sup = nt_ref(nt, k, "superclass");
+    if (!cn || !sp_streq(cn, name)) continue;
+    any = 1;
+    if (sup < 0) continue;
+    const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+    if (!sn || (!sp_streq(sn, "Object") && !sd_class_ok(nt, sn, depth + 1))) return 0;
+  }
+  return any;
+}
+/* The class the method around node id is in, and its name */
+static int sd_class_node(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = id;
+  while (p >= 0 && nt_kind(nt, p) != NK_ClassNode) p = par[p];
+  return p;
+}
+/* Is statement id in the body of an instance method itself, in no other def, definer or `class << x` there, nor in a
+   block that may run with another self? */
+static int sd_in_instance_def(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int defs = 0;
+  for (int p = par[id]; p >= 0 && nt_kind(nt, p) != NK_ClassNode; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    const char *nm = k == NK_CallNode ? nt_str(nt, p, "name") : NULL;
+    if (k == NK_SingletonClassNode || (nm && (sp_streq(nm, "define_singleton_method") || sp_streq(nm, "define_method")))) return 0;
+    if (nm && is_send_family(nm) && nt_ref(nt, p, "block") >= 0) return 0;
+    if (k == NK_DefNode && (defs++ || nt_ref(nt, p, "receiver") >= 0)) return 0;
+  }
+  return defs == 1 && !block_self_is_another(c, id);
+}
+/* Does a `class << x` name nm in an attr_*? (desugar_self_accessors gives the object that one.) */
+static int sd_accessor(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  size_t nl = strlen(nm) - (nm[strlen(nm) - 1] == '=');
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    int an = 0, p = k;
+    if (!cn || strncmp(cn, "attr", 4)) continue;
+    while (p >= 0 && nt_kind(nt, p) != NK_SingletonClassNode && !nt_is_class_mod_def_kind(nt_kind(nt, p))) p = par[p];
+    if (p < 0 || nt_kind(nt, p) != NK_SingletonClassNode) continue;
+    const int *av = nt_call_args(nt, k, &an);
+    for (int i = 0; i < an; i++) {
+      const char *a = sym_or_str_literal(nt, av[i]);
+      if (!a || (strlen(a) == nl && !strncmp(a, nm, nl))) return 1;
+    }
+  }
+  return 0;
+}
+static const char *sd_class_name(Compiler *c, int id) {
+  int p = sd_class_node(c, id);
+  return p >= 0 ? nt_str(c->nt, nt_ref(c->nt, p, "constant_path"), "name") : NULL;
+}
+/* The topmost class of the program above the class called name (sd_class_ok has seen the chain end) */
+static const char *sd_class_root(const NodeTable *nt, const char *name) {
+  for (int d = 0, up = 1; up && d <= 32; d++) {
+    up = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      int sup = nt_ref(nt, k, "superclass");
+      const char *cn = sup >= 0 ? nt_str(nt, nt_ref(nt, k, "constant_path"), "name") : NULL, *sn = cn ? nt_str(nt, sup, "name") : NULL;
+      if (!sn || !sp_streq(cn, name) || sp_streq(sn, "Object")) continue;
+      name = sn, up = 1;
+      break;
+    }
+  }
+  return name;
+}
+/* Can sg_guard_params hand on the parameters ps of a def? */
+static int sd_params_pass(const NodeTable *nt, int ps) {
+  static const char *const arrs[] = { "requireds", "posts" };
+  int on = 0, kn = 0, kopt = 0;
+  if (ps < 0) return 1;
+  for (int i = 0; i < 2; i++) {
+    int n = 0;
+    const int *v = nt_arr(nt, ps, arrs[i], &n);
+    for (int k = 0; k < n; k++) if (nt_kind(nt, v[k]) != NK_RequiredParameterNode) return 0;
+  }
+  nt_arr(nt, ps, "optionals", &on);
+  const int *kv = nt_arr(nt, ps, "keywords", &kn);
+  for (int k = 0; k < kn; k++) kopt += nt_kind(nt, kv[k]) == NK_OptionalKeywordParameterNode;
+  int rest = nt_ref(nt, ps, "rest"), kr = nt_ref(nt, ps, "keyword_rest");
+  return on <= 3 && kopt <= 1 && !(on && kopt) && (rest < 0 || nt_str(nt, rest, "name")) &&
+         (kr < 0 || (nt_kind(nt, kr) == NK_KeywordRestParameterNode && nt_str(nt, kr, "name")));
+}
+/* May a builtin module the program mixes in give objects a method nm? (Kernel's functions are every object's.) */
+static int sd_builtin_gives(const NodeTable *nt, const char *nm) {
+  if (is_kernel_module_function(nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    int an = 0;
+    if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) continue;
+    const int *av = nt_call_args(nt, k, &an);
+    for (int i = 0; i < an; i++) {
+      const char *m = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? nt_str(nt, av[i], "name") : NULL;
+      if (!m || (is_enumerable_module_name(m)   ? name_is_enumerable_module_method(nm)
+                 : is_comparable_module_name(m) ? is_comparable_module_method(nm)
+                                                : is_builtin_module_name(m))) return 1;
+    }
+  }
+  return 0;
+}
+/* How many parameters ps has where each is a required one in front; -1 for any other */
+static int sd_only_required(const NodeTable *nt, int ps) {
+  int n = 0, o = 0, q = 0, k = 0;
+  if (ps < 0) return 0;
+  nt_arr(nt, ps, "requireds", &n); nt_arr(nt, ps, "optionals", &o); nt_arr(nt, ps, "posts", &q); nt_arr(nt, ps, "keywords", &k);
+  return o || q || k || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ? -1 : n;
+}
+/* Until the statement has run, a call of nm, which def or definer call d gives, runs the class's own: does each the
+   object may have take what d takes, and can d hand it on? (An argument left out is handed on as left out.) */
+static int sd_over_ok(Compiler *c, int d, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  const char *root = sd_class_root(nt, sd_class_name(c, d));
+  int call = nt_kind(nt, d) == NK_CallNode, blk = call ? nt_ref(nt, d, "block") : -1, bp = call ? nt_ref(nt, blk, "parameters") : -1;
+  int ps = !call ? nt_ref(nt, d, "parameters") : bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, over = 0;
+  int takes = call ? ps >= 0 && nt_ref(nt, ps, "block") >= 0 : sg_def_takes_block(nt, d);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *n = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int attr = k == NK_CallNode && n && !strncmp(n, "attr", 4), an = 0, hit = 0;
+    if (!n || id == d) continue;
+    if (k == NK_DefNode ? nt_ref(nt, id, "receiver") >= 0 || !(sp_streq(n, nm) || sp_streq(n, "method_missing"))
+                        : !attr && !sp_streq(n, "define_method") && !sp_streq(n, "alias_method")) continue;
+    int p = par[id];
+    while (p >= 0 && nt_kind(nt, p) != NK_SingletonClassNode && !nt_is_class_mod_def_kind(nt_kind(nt, p))) p = par[p];
+    if (p >= 0 && (nt_kind(nt, p) == NK_SingletonClassNode || (nt_kind(nt, p) == NK_ModuleNode && !sd_module_mixed(nt, p, NULL, 0, -1, 0)) ||
+                   (nt_kind(nt, p) == NK_ClassNode && !sp_streq(sd_class_root(nt, nt_str(nt, nt_ref(nt, p, "constant_path"), "name")), root)))) continue;
+    if (k == NK_DefNode) {
+      if (sp_streq(n, nm) && (sg_def_takes_block(nt, id) != takes || !params_agree(nt, ps, nt_ref(nt, id, "parameters"), 0))) return 0;
+      over = 1;
+      continue;
+    }
+    const int *av = nt_call_args(nt, id, &an);
+    size_t nl = strlen(nm) - (nm[strlen(nm) - 1] == '=');
+    for (int a = 0; a < an && !hit; a++) {
+      const char *t = sat_name(nt, av[a]);
+      hit = !t || sp_streq(t, nm) || (attr && strlen(t) == nl && !strncmp(t, nm, nl));
+    }
+    /* (an accessor takes nothing, or a writer one value; what another definer's takes is not told here) */
+    if (hit && (!attr || takes || sd_only_required(nt, ps) != (nm[nl] ? 1 : 0))) return 0;
+    over |= hit;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) { const char *t = sat_name(nt, nt_ref(nt, al, "new_name")); if (!t || sp_streq(t, nm)) return 0; }
+  return !over || sd_params_pass(nt, ps);
+}
+int desugar_self_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, nc = 0, cap = 0, changed = 0, *cand = NULL;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int d[32];
+    if ((k != NK_DefNode && k != NK_SingletonClassNode && (k != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "define_singleton_method"))) ||
+        !sd_defs(c, id, d) || !sat_in_method(c, id, NULL) || !sd_in_instance_def(c, id) || !sd_class_ok(nt, sd_class_name(c, id), 0)) continue;
+    if (k == NK_CallNode && od_binds_for(nt, comp_parent_map(c), n0, "define_singleton_method", sd_class_node(c, id))) continue;
+    SP_VEC_ENSURE(cand, cap, nc + 1, 8);
+    cand[nc++] = id;
+  }
+  if (nc && (od_binds_name(nt, n0, "singleton_method_added"))) nc = 0;
+  for (int i = 0; i < nc; i++) {
+    int d[32], n = sd_defs(c, cand[i], d), ok = c->n_self_attrs < 32;
+    for (int j = 0; j < n && ok; j++) {
+      const char *nm = sd_name(nt, d[j]);
+      ok = sd_ok(c, d[j], nm) && !sd_accessor(c, nm) && !sd_builtin_gives(nt, nm) && sd_over_ok(c, d[j], nm);
+      for (int q = 0; q < nc && ok; q++) {
+        int e[32], o = abs(cand[q]);
+        int en = sp_streq(sd_class_root(nt, sd_class_name(c, o)), sd_class_root(nt, sd_class_name(c, cand[i]))) ? sd_defs(c, o, e) : 0;
+        for (int x = 0; x < en && ok; x++) ok = e[x] == d[j] || !sp_streq(sd_name(nt, e[x]), nm);
+      }
+    }
+    if (!ok) cand[i] = -cand[i];   /* (still one that defines its names) */
+  }
+  for (int i = 0; i < nc; i++) {
+    int id = cand[i], d[32], n = id >= 0 && c->n_self_attrs < 32 ? sd_defs(c, id, d) : 0, sc = id;
+    if (!n) continue;
+    if (nt_kind(nt, id) != NK_SingletonClassNode) {
+      const char *nm = sd_name(nt, id);
+      int nd;
+      if (nt_kind(nt, id) == NK_DefNode) {
+        nd = nt_clone_subtree(nt, id);
+        nt_node_set_ref(nt, nd, "receiver", -1);
+      }
+      else {
+        int blk = nt_ref(nt, id, "block"), bp = nt_ref(nt, blk, "parameters"), ln = 0;
+        nd = ma_def(nt, nm, 0, 0, nt_new_node(nt, "NilNode"), nt_int(nt, id, "node_line", 0));
+        nt_rekey_scope(nt, blk, blk, nd);   /* (a caller's `k:` goes by the name written) */
+        sd_nexts(nt, nt_ref(nt, blk, "body"), 1, 0);
+        nt_node_set_ref(nt, nd, "body", nt_ref(nt, blk, "body"));
+        nt_node_set_ref(nt, nd, "parameters", bp >= 0 ? nt_ref(nt, bp, "parameters") : -1);
+        const char *const *ls = nt_scope_locals(nt, blk, &ln);
+        nt_scope_locals_set(nt, nd, ls, ln);
+      }
+      int sym = ast_sym(nt, nm), st[2];
+      sc = nt_new_node(nt, "SingletonClassNode");
+      nt_node_set_ref(nt, sc, "expression", nt_new_node(nt, "SelfNode"));
+      nt_node_set_ref(nt, sc, "body", ast_stmts(nt, &nd, 1));
+      nt_copy_loc(nt, sc, id);
+      st[0] = sc; st[1] = sym;
+      int body = ast_stmts(nt, st, 2);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", body);
+      d[0] = nd;
+    }
+    for (int j = 0; j < n; j++) nt_node_set_int(nt, d[j], "sg_self_def", 1);
+    nt_node_set_int(nt, sc, "sg_self_attrs", ++c->n_self_attrs);
+    changed = 1;
+  }
+  free(cand);
+  if (changed) comp_grow_node_arrays(c);
+  /* (until the statement has run, a method of the name that the class has answers) */
+  if (changed)
+    for (int id = 0; id < nt->count; id++)
+      if (nt_kind(nt, id) == NK_DefNode && nt_int(nt, id, "sg_self_def", 0) && sat_name_elsewhere(c, id, nt_str(nt, id, "name"), nt_str(nt, id, "name")))
+        sg_guard_params(c, id, 0, SG_GUARD_PARAMS);
+  return changed;
 }
 int desugar_self_accessors(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

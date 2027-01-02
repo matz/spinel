@@ -1466,6 +1466,7 @@ int desugar_attr_const_splat(Compiler *c);
 int attr_splat_may_name(Compiler *c, int call, int splat, const char *name);
 int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
+int desugar_self_defs(Compiler *c);
 int desugar_self_accessors(Compiler *c);
 void mark_self_accessors(Compiler *c);
 int desugar_protocol_readers(Compiler *c);

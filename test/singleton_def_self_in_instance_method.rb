@@ -1,7 +1,5 @@
 # `def self.m` inside an instance method defines a method on the one
-# instance that runs it, which a compiled class cannot hold: refused where
-# the method's body is emitted, instead of compiling to a class method that
-# no call on the instance reaches (#11157).
+# instance that runs it (#11157).
 class Box
   def initialize(v)
     @v = v

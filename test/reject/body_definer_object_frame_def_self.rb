@@ -1,5 +1,5 @@
-# spinel: reject-subclass: singleton method on self inside an instance method
-# An instance method's def self.x is the object's singleton method, not the class side's: the walk reads the frame as an object's, with no class pending on the class's header, after another class's method body has defined a method. The program is refused as before, not aborted by the record's own check.
+# spinel: reject-subclass: unsupported call
+# An instance method's def self.x is the object's singleton method, not the class side's: the walk reads the frame as an object's, with no class pending on the class's header, after another class's method body has defined a method. The program is refused for the word on the inherited x, not aborted by the record's own check.
 class C
   def self.mkc = define_method(:a) { 1 }
 end

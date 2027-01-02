@@ -635,9 +635,11 @@ spinel: test/reject/body_definer_hook.rb:7: Module#define_method in a method bod
 == test/reject/body_definer_hook.rb [promote] rc=1
 spinel: test/reject/body_definer_hook.rb:7: Module#define_method in a method body is not supported where a method_added or singleton_method_added hook of the program may observe it: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/body_definer_object_frame_def_self.rb [default] rc=1
-spinel: test/reject/body_definer_object_frame_def_self.rb:22: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
+spinel: test/reject/body_definer_object_frame_def_self.rb:14: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/body_definer_object_frame_def_self.rb [promote] rc=1
-spinel: test/reject/body_definer_object_frame_def_self.rb:22: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
+spinel: test/reject/body_definer_object_frame_def_self.rb:14: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/body_definer_object_frame_def_self_uncalled.rb [default] rc=1
 spinel: test/reject/body_definer_object_frame_def_self_uncalled.rb:14: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
@@ -5690,28 +5692,12 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/singleton_class_declaration_in_method.rb:5: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
 spinel: test/reject/singleton_class_declaration_in_method.rb:8: a call of the class method 'x=' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
-== test/reject/singleton_class_self_in_instance_method.rb [default] rc=1
-spinel: test/reject/singleton_class_self_in_instance_method.rb:19: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
-== test/reject/singleton_class_self_in_instance_method.rb [promote] rc=1
-spinel: test/reject/singleton_class_self_in_instance_method.rb:19: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/singleton_def_on_computed_path_new.rb [default] rc=1
 spinel: test/reject/singleton_def_on_computed_path_new.rb:11: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
 spinel: 1 refusal, nothing written
 == test/reject/singleton_def_on_computed_path_new.rb [promote] rc=1
 spinel: test/reject/singleton_def_on_computed_path_new.rb:11: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
 spinel: 1 refusal, nothing written
-== test/reject/singleton_def_self_in_instance_method.rb [default] rc=1
-spinel: test/reject/singleton_def_self_in_instance_method.rb:18: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
-== test/reject/singleton_def_self_in_instance_method.rb [promote] rc=1
-spinel: test/reject/singleton_def_self_in_instance_method.rb:18: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
-== test/reject/singleton_def_self_in_subclass_bare_call.rb [default] rc=1
-spinel: test/reject/singleton_def_self_in_subclass_bare_call.rb:7: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
-== test/reject/singleton_def_self_in_subclass_bare_call.rb [promote] rc=1
-spinel: test/reject/singleton_def_self_in_subclass_bare_call.rb:7: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
-== test/reject/singleton_def_self_shadows_instance_method.rb [default] rc=1
-spinel: test/reject/singleton_def_self_shadows_instance_method.rb:14: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
-== test/reject/singleton_def_self_shadows_instance_method.rb [promote] rc=1
-spinel: test/reject/singleton_def_self_shadows_instance_method.rb:14: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/singleton_define_runtime_name_seen.rb [default] rc=1
 spinel: test/reject/singleton_define_runtime_name_seen.rb:4: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
 == test/reject/singleton_define_runtime_name_seen.rb [promote] rc=1

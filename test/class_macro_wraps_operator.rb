@@ -63,3 +63,15 @@ class Plain
 end
 y = Plain.new
 p y == y, y == 1
+
+# the backtick
+class Shell
+  def self.logged(n)
+    plain = instance_method(n)
+    define_method(n) { |s| "[#{plain.bind_call(self, s)}]" }
+  end
+  def `(s) = s.upcase
+  logged :`
+  def run = `ls`
+end
+p Shell.new.run

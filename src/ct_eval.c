@@ -1973,7 +1973,7 @@ static int ct_self_new(const NodeTable *nt, CtEnv *e, int v) {
 /* Is s a name of a method: a word, or an operator? */
 static int ct_method_word(const char *s) {
   return mv_sym_plain(s) || str_in(s, (const char *const[]){ "==", "!=", "===", "=~", "!~", "<=>", "<", "<=", ">", ">=", "+", "-", "*",
-                                                             "/", "%", "**", "<<", ">>", "&", "|", "^", "~", "!", "[]", "[]=", "+@", "-@", NULL });
+                                                             "/", "%", "**", "<<", ">>", "&", "|", "^", "~", "!", "[]", "[]=", "+@", "-@", "`", NULL });
 }
 /* Is node v `instance_method(name)` on self, Module's, with a name the run knows (*name)? */
 static int ct_self_instance_method(const NodeTable *nt, CtEnv *e, int v, Mv *name) {

@@ -20831,6 +20831,7 @@ static int dtb_route_most(Compiler *c, int id, int recv, const char *sn, int com
   char **left = sp_xmalloc(sizeof *left * (size_t)nuse);
   for (int k = 0; k < nuse && nk <= DTB_KEPT_NAMES; k++) {
     if (!dtb_name_unshared(c, use[k])) left[nl++] = use[k];
+    else if (strchr(use[k], '\n')) { free(left); return 0; }   /* (dtb_kept lists the names one to a line) */
     else if (nk++ < DTB_KEPT_NAMES) kept[nk - 1] = k;
   }
   if (!nk || nk > DTB_KEPT_NAMES || !nl || !dtb_route(c, id, recv, sn, computed, left, nl, 1)) { free(left); return 0; }
@@ -20841,15 +20842,19 @@ static int dtb_route_most(Compiler *c, int id, int recv, const char *sn, int com
   Buf names = {0};
   for (int k = 0; k < nk; k++) {
     const char *nm = use[kept[k]];
-    int sym = ast_sym(nt, nm), is = te_call(nt, nt_clone_subtree(nt, argv[0]), "==", ast_args(nt, &sym, 1), -1);
     comp_sym_intern(c, nm);
-    nt_mark_builtin_call(nt, is);
     buf_printf(&names, "%s\n", nm);
-    if (test < 0) { test = is; continue; }
-    int either = nt_new_node(nt, "OrNode");
-    nt_node_set_ref(nt, either, "left", test);
-    nt_node_set_ref(nt, either, "right", is);
-    test = either;
+    /* (the name may be a String by the last round of the types) */
+    int as[2] = { ast_sym(nt, nm), ast_str(nt, nm) };
+    for (int i = 0; i < 2; i++) {
+      int is = te_call(nt, nt_clone_subtree(nt, argv[0]), "==", ast_args(nt, &as[i], 1), -1);
+      nt_mark_builtin_call(nt, is);
+      if (test < 0) { test = is; continue; }
+      int either = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, either, "left", test);
+      nt_node_set_ref(nt, either, "right", is);
+      test = either;
+    }
   }
   nt_node_set_str(nt, own, "dtb_kept", names.p);
   free(names.p);
@@ -22347,8 +22352,24 @@ int desugar_send_block_slots(Compiler *c) {
   return changed;
 }
 
+/* A send of a computed name that was given its arms while its receiver was known for an object of one class
+   (dsend_one_class) has none for the other classes' names, nor for a method_missing of theirs: once the receiver may
+   hold any value, its arms are made again. */
+static void dsend_widened_again(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int f = 0; send_family_names[f]; f++)
+    for (int id = an_calls_named_first(c, send_family_names[f]); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_ref(nt, id, "receiver");
+      if (!nt_int(nt, id, "dsend_one_class", 0) || recv < 0 || infer_type(c, recv) != TY_POLY) continue;
+      nt_node_set_int(nt, id, "dsend_one_class", 0);
+      nt_node_set_arr(nt, id, "dyn_send_arms", NULL, 0);
+      nt_pass_flag_clear(nt, id, NT_PF_DYN_SEND_COMPLETE);
+    }
+}
+
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  dsend_widened_again(c);
   int n0 = nt->count, changed = 0;
   int *scalls = NULL, nscalls = 0;
   if (!dsend_has_pending_site(c, nt, n0, &scalls, &nscalls)) return 0;
@@ -22465,6 +22486,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       changed = 1;
       continue;
     }
+    if (st.computed && recv >= 0) nt_node_set_int(nt, id, "dsend_one_class", ty_is_object(infer_type(c, recv)));
     int top_h = -1;
     if (st.sock_name) { st.use = &st.sock_name; st.nuse = 1; }
     for (int k = 0; k < st.nrest; k++) st.rest[k] = argv[k + 1];

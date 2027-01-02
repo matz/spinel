@@ -1629,11 +1629,13 @@ part_3c() {
   compile_c test/infer/zip_walk_keeps_numbers.rb zwk.c || return 1
   grep -q 'sp_int sp_dot(' "$tmp/zwk.c" && grep -q 'sp_int sp_same(' "$tmp/zwk.c" && grep -q 'sp_int sp_Vec__star(' "$tmp/zwk.c" && ! grep -q 'sp_IntArray_box_elem' "$tmp/zwk.c" || { echo "infer-test: FAIL (\`a.zip(b).sum { |x, y| ... }\` over two Arrays of numbers built its pairs)"; ok=0; };
   compile_c test/zip_walk.rb zwa.c || return 1
-  [ "$(grep -cE '^ *sp_int lv___zw_[A-Za-z0-9_]*_i = 0;' "$tmp/zwa.c")" -eq 22 ] || { echo "infer-test: FAIL (the number of calls in test/zip_walk.rb that walk their Arrays by index is no longer 22)"; ok=0; };
+  [ "$(grep -cE '^ *sp_int lv___zw_[A-Za-z0-9_]*_i = 0;' "$tmp/zwa.c")" -eq 23 ] || { echo "infer-test: FAIL (the number of calls in test/zip_walk.rb that walk their Arrays by index is no longer 23)"; ok=0; };
   for t in each own hidden enumerable prepend; do
     compile_c test/zip_walk_$t.rb zwg.c || return 1
     ! grep -q 'lv___zw_' "$tmp/zwg.c" || { echo "infer-test: FAIL (test/zip_walk_$t.rb walks by index past a method the program gives a builtin)"; ok=0; };
   done
+  compile_c test/infer/table_walk_row_types.rb twr.c || return 1
+  ! grep -qE 'sp_IntArray_box_elem|sp_RbVal lv_[A-Za-z0-9_]*_(r|c|x)[; =]' "$tmp/twr.c" || { echo "infer-test: FAIL (the rows a map of a parameter's table walks, or their elements, are boxed)"; ok=0; };
   compile_c test/infer/nil_narrowing_operands.rb nno.c
   grep -q 'lv_s = (lv_a.v > 1LL);' "$tmp/nno.c" || { echo "infer-test: FAIL (a local an Integer operator took still tests for nil)"; ok=0; };
   grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_b, ">"), _t[0-9]*_r = 1LL;' "$tmp/nno.c" || { echo "infer-test: FAIL (a local after == lost its nil test)"; ok=0; };

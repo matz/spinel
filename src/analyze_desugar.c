@@ -56484,6 +56484,17 @@ static int zip_walk_in_closure(Compiler *c, int n) {
   }
   return 0;
 }
+/* The pair's two names are variables the block writes while the walk reads the
+   Arrays, typed by those writes, and its parameters otherwise. A round that
+   saw the rows boxed typed the parameters so, which only ever widen. */
+static void zip_pair_bound_by(Compiler *c, const ZipPair *pr, int walk) {
+  for (int k = 0; k < 2; k++) {
+    LocalVar *lv = scope_local(comp_scope_of(c, pr->blk), k ? pr->y : pr->x);
+    if (!lv || lv->is_param || lv->rbs_seeded || lv->is_block_param == !walk) continue;
+    lv->is_block_param = !walk;
+    if (walk) lv_set_type(lv, TY_UNKNOWN);
+  }
+}
 /* A walk of the indexes whose Arrays have since widened, as a parameter's do when a later round finds another call, or
    whose block now meets an object: the call as it was written again, for good. It is read back from the walk itself, as a
    copy of the method holds one too. */
@@ -56515,6 +56526,7 @@ static int undo_zip_walk(Compiler *c, int id) {
   nt_node_set_int(nt, id, "zip_walk", -1);
   nt_clear_builtin_call(nt, id);
   comp_stamp_scope_from(c, base, id);
+  zip_pair_bound_by(c, &pr, 0);
   return 1;
 }
 /* The two parameters of a block that takes a pair apart and nothing else */
@@ -56607,6 +56619,7 @@ int desugar_zip_walk(Compiler *c) {
     scope_local_intern(s, on);
     LocalVar *iv = scope_local_intern(comp_scope_of(c, body), in);
     if (iv) iv->is_block_param = 1;
+    zip_pair_bound_by(c, &pr, 1);
     changed = 1;
   }
   free(calls);

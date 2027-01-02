@@ -422,7 +422,7 @@ int an_def_value_only(const NodeTable *nt, int def);   /* body and defaults run 
 int scope_calls_super(Compiler *c, int s);   /* analyze_reach.c */
 /* The expressions whose value method scope mi answers (its body's and each
    `return`'s; see analyze_pass.c). Answers the count, or -1. */
-enum { VL_NIL = 1 };
+enum { VL_NIL = 1, VL_PART = 2 };
 int comp_method_leaves(Compiler *c, int mi, int *out, int cap, int opts, int *has_nil_out);
 int method_value_leaves(Compiler *c, int mi, int *out, int cap);
 int method_returns_node(Compiler *c, int mi, int id);

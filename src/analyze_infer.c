@@ -14346,6 +14346,14 @@ static int cpx_plain_class(Compiler *c, int k) {
   }
   return class_builtin_superclass(c, r) == -116;
 }
+/* Has class k a to_c of its own (a def or a reader)? */
+static int cpx_class_has_to_c(Compiler *c, int k) {
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && c->scopes[s].name && sp_streq(c->scopes[s].name, "to_c")) return 1;
+  for (int r = 0; r < c->classes[k].nreaders; r++)
+    if (c->classes[k].readers[r] && sp_streq(c->classes[k].readers[r], "to_c")) return 1;
+  return 0;
+}
 /* Can no to_c of the program's reach a builtin value? Every def of to_c, and every reader or member of the name, is
    a plain class's instance method (cpx_plain_class), the program defines no method_missing, and no Symbol or String
    names to_c (an alias, alias_method, define_method, define_singleton_method, a send: each may give the name to
@@ -14358,8 +14366,35 @@ static int cpx_to_c_plain_only(Compiler *c) {
     if (sc->is_cmethod || !cpx_plain_class(c, sc->class_id)) return 0;
   }
   const NodeTable *nt = c->nt;
+  /* (the calls that give a class a method by a name, or call one by a name, with a name other than a plain Symbol
+     literal: one the run builds, `:"to_#{x}"` or `"to_" "c"`, may be to_c) */
+  static const char *const namers[] = { "alias_method", "define_method", "define_singleton_method", "instance_method",
+    "method", "public_method", "singleton_method", "send", "__send__", "public_send", "instance_variable_get", NULL };
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      int named = 0;
+      for (int i = 0; cn && namers[i] && !named; i++) named = sp_streq(cn, namers[i]);
+      if (named) {
+        int an = 0;
+        const int *av = nt_call_args(nt, id, &an);
+        for (int i = 0; i < an && i < 2; i++)
+          if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
+      }
+    }
+    if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      if (nn < 0 || nt_kind(nt, nn) != NK_SymbolNode) return 0;
+    }
+    /* (a class whose constant a write sets, `A = [].class`, may be a builtin: `class A` reopens it) */
+    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
+      const char *wn = k == NK_ConstantWriteNode ? nt_str(nt, id, "name") : NULL;
+      int tg = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
+      if (!wn && tg >= 0) wn = nt_str(nt, tg, "name");
+      for (int q = 0; wn && q < c->nclasses; q++)
+        if (c->classes[q].name && sp_streq(c->classes[q].name, wn) && cpx_class_has_to_c(c, q)) return 0;
+    }
     if ((k == NK_SymbolNode && sp_streq(nt_str(nt, id, "value"), "to_c")) ||
         (k == NK_StringNode && sp_streq(nt_str(nt, id, "content"), "to_c")) ||
         (k == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 && sp_streq(nt_str(nt, id, "name"), "to_c")))

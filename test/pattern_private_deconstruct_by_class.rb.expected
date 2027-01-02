@@ -56,6 +56,7 @@ false
 1
 1
 NoMatchingPatternError
+1
 -- 11
 true
 -- 12
@@ -69,4 +70,11 @@ false
 -- 14
 false
 -- 15
+false
+-- 16
+true
+true
+true
+true
+false
 false

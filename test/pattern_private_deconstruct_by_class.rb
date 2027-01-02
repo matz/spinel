@@ -227,6 +227,7 @@ r = (case y
     in [1, 3] then :a
     in [1, 2] then :b
     end) rescue p($!.class)
+p y.n
 
 puts "-- 11"
 module MX1; def deconstruct = [1]; end
@@ -289,3 +290,40 @@ end
 x = CY2.new
 p((x in [1]))
 class CY2; include MY2; end
+
+# a first private def that runs after the match leaves the match before it alone
+puts "-- 16"
+class PZ1; def deconstruct = [1]; end
+class CZ1 < PZ1; end
+x = CZ1.new
+p((x in [1]))
+class CZ1
+  private def deconstruct = [1]
+end
+SZ1 = Struct.new(:a)
+sz = SZ1.new(1)
+p((sz in [1]))
+class SZ1
+  private def deconstruct = [1]
+end
+module MZ1; end
+class CZ2 < PZ1; include MZ1; end
+x = CZ2.new
+p((x in [1]))
+module MZ1
+  private def deconstruct = [1]
+end
+module MZ2; def deconstruct_keys(k) = {a: 1}; end
+class CZ3; include MZ2; end
+x = CZ3.new
+p((x in {a: 1}))
+class CZ3
+  protected def deconstruct_keys(k) = {a: 1}
+end
+class CZ4; end
+x = CZ4.new
+p((x in [1]))
+class CZ4
+  private def deconstruct = [1]
+end
+p((x in [1]))

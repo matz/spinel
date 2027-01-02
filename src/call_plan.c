@@ -14493,6 +14493,28 @@ static int pattern_inherited_word(Compiler *c, int cls, const char *name) {
 /* Is def entry v, with entry w behind it, the copy of an inherited method or a module's that visibility word w gives the
    class (made by a pass, so later in the tree than the word)? */
 static int pattern_word_copy(const LrDef *v, const LrDef *w) { return w && w->kind == LR_VIS && v->node > w->node; }
+/* Has class k a method `name` (a pattern's) behind its modules: a superclass's, or a core class's? */
+static int pattern_behind(Compiler *c, int k, const char *name) {
+  int p = c->classes[k].parent;
+  if (p >= 0 && call_target(c, -1, p, name, CT_METHODS | CT_SHARED, NULL) >= 0) return 1;
+  for (int n = 0; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++)
+    if (c->classes[k].is_struct || c->classes[k].is_data || c->classes[k].ary_root > 0) return 1;
+  return 0;
+}
+/* Did class or module k's objects answer name (a pattern's) ahead of k's own first def of it: by what stands behind k's
+   modules, by one of those, or for a module by what a class that mixes it in has? */
+static int pattern_answered(Compiler *c, int k, const char *name) {
+  int mod = comp_class_is_module(c, &c->classes[k]), made;
+  if (!mod && pattern_behind(c, k, name)) return 1;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == k) continue;
+    int dm = comp_class_is_module(c, &c->classes[d]);
+    if (!mod && dm && comp_includes_module(c, k, d) && elab_own_entry(c, d, name, 0, &made)) return 1;
+    if (mod && !dm && comp_includes_module(c, d, k) &&
+        (elab_own_entry(c, d, name, 0, &made) || pattern_answered(c, d, name))) return 1;
+  }
+  return 0;
+}
 /* Does class or module cls's own history of a pattern's `name` keep a cell: a visibility word may run after an object
    of the class is made, or not run? 1 where it does, 0 where every entry is settled ahead of the objects, -1 where a
    later def, undef or remove changes what no cell tells. *init: the cell's value ahead of those words
@@ -14512,7 +14534,7 @@ static int pattern_own_cell(Compiler *c, int cls, const char *name, int *init) {
       int nm;
       /* (what stands above a word's copy tells until the word runs) */
       if (pattern_word_copy(v, elab_own_entry(c, cls, name, k + 1, &nm))) continue;
-      if (!made && (late || gone || (*init && *init != v->vis + 1))) return -1;
+      if (!made && (late || gone || (*init ? *init != v->vis + 1 : v->vis != SP_VIS_PUBLIC && pattern_answered(c, cls, name)))) return -1;
       *init = v->vis + 1;
       gone = 0;
     }
@@ -14545,14 +14567,6 @@ static int pattern_mixin_late(Compiler *c, int k, int d) {
     for (int i = 0; i < n; i++) if (elab_mixin_module(c, &m[i]) == d && elab_mixin_may_not_run(&m[i]) &&
                                     elab_class_mixin_repeats(c, o, i) != ELAB_YES) return 1;
   }
-  return 0;
-}
-/* Has class k a method `name` (a pattern's) behind its modules: a superclass's, or a core class's? */
-static int pattern_behind(Compiler *c, int k, const char *name) {
-  int p = c->classes[k].parent;
-  if (p >= 0 && call_target(c, -1, p, name, CT_METHODS | CT_SHARED, NULL) >= 0) return 1;
-  for (int n = 0; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++)
-    if (c->classes[k].is_struct || c->classes[k].is_data || c->classes[k].ary_root > 0) return 1;
   return 0;
 }
 /* The module of class k's whose `name` stands behind k's own (held: k has one from before its objects, which no include

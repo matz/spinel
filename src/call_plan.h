@@ -4981,4 +4981,21 @@ int *refl_md_callers(Compiler *c, int *n);
 int refl_md_undef_settled(Compiler *c, int k, const char *qm, const int *ids, int n);
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
 void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name));
+
+
+/* Class-body self query, mutable String lvalue check, and builtin arity
+   refusal queries shared between frontend and codegen. */
+int emit_self_class_body(Compiler *c, int id);
+int str_mut_var_recv(Compiler *c, int recv);
+int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
+int toplevel_def(Compiler *c, int id, const char *name);
+int arity_call_args(Compiler *c, int id, int *argc, int *kwh);
+int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv, int *given);
+enum { POLY_ARITY_BUILTINS = 22, POLY_ARITY_EVERY = 9, POLY_ARITY_MAX = POLY_ARITY_BUILTINS + 7 };
+int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
+                    char exps[][32], char ntst[][64]);
+int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
+                    const char **tests, char exps[][32], char ntst[][64]);
+int builtin_arity_violation(Compiler *c, int id, int non_nil);
+int builtin_count_refused_boxed(Compiler *c, int id);
 #endif

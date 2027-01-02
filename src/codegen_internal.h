@@ -300,7 +300,7 @@ int str_bang_frozen_first(const char *n);
 int str_bang_args_staged(Compiler *c, int id);
 int str_bang_args_then_freeze(Compiler *c, int id, int tsb, int nil_due, Buf *pre, int indent);
 int strbuf_recv_handle_due(Compiler *c, int id, int recv, int *nil_due, Buf *out);
-int str_mut_var_recv(Compiler *c, int recv);
+int str_const_path_is_slot(Compiler *c, int recv);
 int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b);
 /* Why a box's form can differ from the one repr_of predicts for its node
    (--repr-check, codegen.c): what at the site explains it */
@@ -668,10 +668,6 @@ int builtin_instance_name_known(const char *m);
 int node_may_own_to_int(Compiler *c, int node);   /* ...or a boxed value that may be one */
 int node_num_own_to_int(Compiler *c, int node);   /* codegen.c: a Rational or Complex whose class the program gives its own #to_int */
 int builtin_instance_method_known(const char *cls, const char *m);
-int builtin_arity_violation(Compiler *c, int id, int non_nil);   /* non_nil: a `&.` call's non-nil arm */
-/* Does every builtin class a boxed receiver of call id can be refuse its
-   count, a method_missing of the program aside (which may answer it)? */
-int builtin_count_refused_boxed(Compiler *c, int id);
 /* Does CRuby refuse the arguments call id gives the method of op, a
    library's IO row (io/console's winsize given one), a keyword hash
    counted as the call plan says? A boxed handle's dispatch raises its
@@ -753,9 +749,6 @@ int call_is_field_read(Compiler *c, int id);
 /* Is the receiverless call a class's own attr reader, lowered to a plain
    read of self's slot? codegen_call.c */
 int implicit_self_is_field_read(Compiler *c, int id);
-/* The class a receiverless call dispatches on when it names an attr reader
-   there (and no def overrides it), else -1. codegen_call.c */
-int implicit_self_reader_cid(Compiler *c, int id);
 /* Typed-array headers cached across an innermost loop (codegen_stmt.c, see
    emit_while). hc_array / hc_string answer 1 and the names of the cached
    header locals when the receiver is cached in the loop being emitted;
@@ -929,8 +922,6 @@ int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs);
 /* The C expression for `self` (a pointer). Overridden while inlining an
    instance method at a call site (where there is no real `self` param). */
 void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int node);
-/* When emitting class/module body statements, the class index (-1 outside). */
-int emit_self_class_body(Compiler *c, int id);
 void emit_class_frozen_call(Compiler *c, int id, int recv, int body, int freeze, Buf *b);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
@@ -1090,7 +1081,6 @@ extern int g_line_map;
 /* the directives the line map wrote or would have written (codegen_stmt.c) */
 extern unsigned long g_lm_moves;
 void emit_current_line_directive(Compiler *c, Buf *b);
-extern int g_debug;
 extern int g_check_stores;
 extern int g_gate_raise;  /* codegen has started: the unresolved-call gate
                              raises NoMethodError (codegen_program) */
@@ -1375,7 +1365,6 @@ void emit_expr_slot(Compiler *c, int node, TyKind slot, Buf *b);
 void emit_tail_value(Compiler *c, int node, Buf *b);
 void emit_typed_sink_text(Compiler *c, int node, TyKind slot, const char *text, Buf *b);
 /* The store check (--check-stores): see codegen_util.c. */
-TyKind store_value_kind(Compiler *c, int node);
 int store_fits(Compiler *c, TyKind from, TyKind to);
 void store_check(Compiler *c, int node, TyKind slot, const char *what, Buf *b);
 /* How emit_coerce may convert (CO_HOLD, CO_CONVERT in repr.h): see codegen_util.c. */
@@ -1773,7 +1762,6 @@ int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv);
    the expected range (max < 0 for no upper bound), the whole message, the
    callee's "; required keyword(s): ..." suffix, and the run-time raise and
    check of a count only the run time knows (sp_raise_arity). */
-void arity_expected(char *out, size_t n, int min, int max);
 void arity_message(char *out, size_t n, int given, int min, int max, const char *kw);
 void arity_kw_suffix(const Compiler *c, int params, char *out, size_t n);
 void scope_arity_kw_suffix(Compiler *c, const Scope *m, char *out, size_t n);
@@ -2661,7 +2649,6 @@ int iter_value_answers_recv(Compiler *c, int id);
 int iter_fwd_proc_to_driver(Compiler *c, int id);
 int fwd_typed_ary_to_driver(Compiler *c, int id);
 void emit_fwd_proc_nil_check(int proc, const char *name, Buf *b);
-int sn_guard_pending(Compiler *c, int id);
 int emit_takewhile_with_index(Compiler *c, int id, Buf *b);
 int emit_transform_hash_expr(Compiler *c, int id, Buf *b);
 int emit_bsearch_expr(Compiler *c, int id, Buf *b);
@@ -3970,7 +3957,6 @@ const char *hash_order_oval(TyKind t, int tr, int ti);
 int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const char *name,
                           const char *rs, Buf *b, int indent, int *tr, int *torig, int *twp);
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b);
-TyKind yield_site_type(Compiler *c, int node);
 void emit_int_expr(Compiler *c, int node, Buf *b);
 /* `sp_int _t<tk> = ` an index ahead of a cached bounds compare; `redo` is
    what the compare's out-of-range arm runs first, "" or the checked sum of
@@ -4106,7 +4092,6 @@ int proc_body_node(Compiler *c, int create);
 int proc_body_has_yield(Compiler *c, int id);
 int proc_body_calls_block(Compiler *c, int id);   /* a yield, or a call of the method's own &blk */
 int scope_creates_returning_proc(Compiler *c, int si);
-int fiber_body_uses_self(Compiler *c, int id);
 /* Does the visibility check a call of a guarded name writes read self as the caller's class (dedit_caller)? */
 int dedit_site_reads_self(Compiler *c, int id);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
@@ -4313,7 +4298,6 @@ void emit_node_file_as_source(Compiler *c, int node, Buf *b);   /* a Proc litera
 void emit_native_ctor_head(Compiler *c, const char *csym, int ci, Buf *b);
 int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth);
 void emit_ctor_block_value(Compiler *c, int id, Buf *b);
-int block_arg_typed_nil(Compiler *c, int id);
 int ctor_block_fresh(Compiler *c, int id);
 void emit_ctor_block_hold_open(Buf *b); /* root a fresh block, close with ")" */
 int np_check_ahead_ok(Compiler *c, int id, int fe);

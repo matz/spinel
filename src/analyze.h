@@ -2194,6 +2194,12 @@ int dedit_edit_used(Compiler *c);
 int dedit_shape(Compiler *c, int id, const char *name);
 int dedit_vis_any(Compiler *c);
 int dedit_undef_any(Compiler *c);
+/* A receiver dependency in the node itself. A visibility guard added
+   during emission can require a capture even for an explicit receiver. */
+static inline int an_node_uses_self(const NodeTable *nt, int id, NodeKind k) {
+  return nt_is_ivar_kind(k) || nt_is_super_kind(k) || k == NK_SelfNode ||
+         (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0);
+}
 int an_recv_reads_self(const NodeTable *nt, int recv);
 int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);
@@ -2939,6 +2945,8 @@ void anh_free(ANameHash *st);
 void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
 void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
 const char *cext_numeric_to_int_route(Compiler *c, const char *cn, int bit);
+int fiber_body_uses_self(Compiler *c, int id);
+int block_arg_typed_nil(Compiler *c, int id);
 
 /* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
    takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile

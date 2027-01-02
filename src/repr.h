@@ -471,4 +471,9 @@ int io_read_nonblock_outbuf(Compiler *c, int id);
    new String when nil): output buffer argument position, or -1. */
 int strbuf_io_outbuf(Compiler *c, int id);
 
+int implicit_self_reader_cid(Compiler *c, int id);
+int sn_guard_pending(Compiler *c, int id);
+TyKind yield_site_type(Compiler *c, int node);
+TyKind store_value_kind(Compiler *c, int node);
+
 #endif

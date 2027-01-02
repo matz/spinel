@@ -124,10 +124,10 @@ static inline ReprQueryCtx repr_ctx_plain(void) {
 
 static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
   return (ReprQueryCtx){
-    .ie_class_id = g_cg.self.ie_class_id,
-    .ie_nil_ivars = g_cg.self.ie_nil_ivars,
-    .class_body_id = g_cg.self.class_body_id,
-    .sn_skip = g_cg.arm.sn_skip,
+    .ie_class_id = sp_be_ie_class_id(),
+    .ie_nil_ivars = sp_be_ie_nil_ivars(),
+    .class_body_id = sp_be_class_body_id(),
+    .sn_skip = sp_be_sn_skip(),
     .io_skip_node = c->io_builtin_node,
     .pd_skip = g_arm.builtin_arm ? g_arm.pd_skip : -1,
     .arm_cls = g_arm.arm_cls,
@@ -136,8 +136,8 @@ static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
 }
 
 static int repr_cg_ctx_is_plain(const Compiler *c, int node) {
-  return g_cg.self.ie_class_id < 0 && !g_cg.self.ie_nil_ivars && g_cg.self.class_body_id < 0 &&
-         g_cg.arm.sn_skip < 0 && comp_node_plain(c, node) && !g_arm.builtin_arm && !g_arm.arm_cls;
+  return sp_be_ie_class_id() < 0 && !sp_be_ie_nil_ivars() && sp_be_class_body_id() < 0 &&
+         sp_be_sn_skip() < 0 && comp_node_plain(c, node) && !g_arm.builtin_arm && !g_arm.arm_cls;
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
@@ -1417,7 +1417,7 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
 
 static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
-         g_cg.yield.block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
+         sp_be_yield_block_id() < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
          !imemo_dep_on && !ivs_in_flight(c) && comp_ty_edits != 0;
 }
 
@@ -2882,4 +2882,87 @@ int strbuf_io_outbuf(Compiler *c, int id) {
   int targets[CPT_MAX];
   if (rr.kind == RK_BOXED && !g_arm.builtin_arm && cplan_boxed_own_arm(c, name, argc)) return -1;
   return g_arm.builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0 ? ob : -1;
+}
+
+int implicit_self_reader_cid(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || nt_ref(nt, id, "receiver") >= 0) return -1;
+  Scope *self = comp_scope_of(c, id);
+  int ie_cid = sp_be_ie_class_id();
+  if (!self || (self->is_cmethod && ie_cid < 0)) return -1;
+  int emit_cid = sp_be_emitting_class_id();
+  int dispatch_cid = (ie_cid >= 0) ? ie_cid
+                   : (emit_cid >= 0) ? emit_cid : self->class_id;
+  if (dispatch_cid < 0) return -1;
+  if (!call_attr_target(c, id, dispatch_cid, name, 0, NULL)) return -1;
+  return dispatch_cid;
+}
+
+int sn_guard_pending(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (sp_be_sn_skip() == id) return 0;
+  if (!nt_safe_nav(nt, id)) return 0;
+  int recv0 = nt_ref(nt, id, "receiver");
+  if (recv0 < 0) return 0;
+  int src = an_lazy_sn_guard_src(c, id);
+  int recv = src >= 0 ? src : recv0;
+  Repr rr = repr_of(c, recv);
+  if (rr.kind == RK_BOXED) return 1;
+  TyKind rt = rr.as_ty;
+  for (int k = id; src < 0 && k >= 0 && nt_kind(nt, k) == NK_CallNode; k = nt_ref(nt, k, "receiver"))
+    if (nt_name_is(nt, k, SYM_LAZY)) return 0;
+  if ((ty_is_object(rt) && rr.kind != RK_VOBJ) || ty_is_string(rt) ||
+      ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv)) ||
+      ty_is_array(rt) || ty_is_hash(rt) || rt == TY_BIGINT ||
+      rt == TY_PROC || rt == TY_CURRY || rt == TY_METHOD || rt == TY_IO ||
+      rt == TY_TIME || rt == TY_FIBER || rt == TY_MATCHDATA ||
+      rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM || (rt == TY_CLASS && node_may_be_null_nil(c, recv)))
+    return 1;
+  while (nt_kind(nt, recv) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, recv, "body"), bn = 0;
+    const int *bv = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (!bv || bn < 1) break;
+    recv = bv[bn - 1];
+  }
+  return nt_kind(nt, recv) == NK_CallNode && sn_guard_pending(c, recv);
+}
+
+TyKind yield_site_type(Compiler *c, int node) {
+  TyKind u = repr_as_ty(c, node);
+  const NodeTable *nt = c->nt;
+  int blk_id = sp_be_yield_block_id();
+  if (node < 0 || nt_kind(nt, node) != NK_YieldNode || blk_id < 0) return u;
+  { TyKind vt; if (sp_be_view_type_top(node, &vt)) return vt; }
+  int body = nt_ref(nt, blk_id, "body");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return u;
+  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+  if (!st || n <= 0) return u;
+  switch (nt_kind(nt, st[n - 1])) {
+    case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
+    case NK_BeginNode: case NK_NextNode: case NK_BreakNode: case NK_ReturnNode:
+    case NK_RescueModifierNode: case NK_StatementsNode:
+      return u;
+    default: break;
+  }
+  TyKind t = repr_as_ty(c, st[n - 1]);
+  return (ty_is_nil_void_or_unknown(t)) ? u : t;
+}
+
+TyKind store_value_kind(Compiler *c, int node) {
+  if (node < 0) return TY_UNKNOWN;
+  TyKind t = yield_site_type(c, node);
+  if (t == TY_UNKNOWN && nt_kind(c->nt, node) == NK_ParenthesesNode) {
+    int in = nt_paren_single(c->nt, node);
+    if (in != node) return store_value_kind(c, in);
+  }
+  NodeKind k = nt_kind(c->nt, node);
+  if (t == TY_UNKNOWN && (k == NK_ArrayNode || k == NK_HashNode)) {
+    int n = 0;
+    nt_arr(c->nt, node, "elements", &n);
+    if (n == 0 && k == NK_HashNode) return TY_STR_POLY_HASH;
+    TyKind fn_rt = sp_be_fn_ret_type();
+    if (n == 0) return ty_is_array(fn_rt) && array_kind(fn_rt) ? fn_rt : TY_INT_ARRAY;
+  }
+  return t;
 }

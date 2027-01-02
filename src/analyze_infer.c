@@ -14333,9 +14333,36 @@ int an_complex_operand_object(Compiler *c, TyKind t) {
   return !(num >= 0 && is_descendant(c, ty_object_class(t), num));
 }
 
-int an_complex_operand_other_builtin(TyKind t) {
+/* Is class k a plain class of the program: no module, no reopened builtin, and below Object alone (not an
+   exception, Struct or Data class, nor a builtin's subclass)? */
+static int cpx_plain_class(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  int r = k;
+  for (int d = 0; d < 64; d++) {
+    const ClassInfo *ci = &c->classes[r];
+    if (comp_class_is_module(c, ci) || ci->is_builtin_const || is_builtin_reopen(ci->name) || ci->is_native_class) return 0;
+    if (ci->parent < 0) break;
+    r = ci->parent;
+  }
+  return class_builtin_superclass(c, r) == -116;
+}
+/* Can no to_c of the program's reach a builtin value? Every def of to_c, and every reader or member of the name, is
+   a plain class's (cpx_plain_class), and the program defines no method_missing */
+static int cpx_to_c_plain_only(Compiler *c) {
+  if (an_user_defines_method(c, "method_missing")) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->is_cmethod || !sp_streq(sc->name, "to_c")) continue;
+    if (!cpx_plain_class(c, sc->class_id)) return 0;
+  }
+  for (int k = 0; k < c->nclasses; k++)
+    for (int r = 0; r < c->classes[k].nreaders; r++)
+      if (c->classes[k].readers[r] && sp_streq(c->classes[k].readers[r], "to_c") && !cpx_plain_class(c, k)) return 0;
+  return 1;
+}
+int an_complex_operand_other_builtin(Compiler *c, TyKind t) {
   return !ty_is_untyped(t) && !ty_is_nil_or_void(t) && t != TY_BOOL && !ty_is_numeric(t) && t != TY_STRING &&
-         t != TY_COMPLEX && t != TY_RATIONAL && !ty_is_object(t);
+         t != TY_COMPLEX && t != TY_RATIONAL && !ty_is_object(t) && t != TY_OPENSTRUCT && cpx_to_c_plain_only(c);
 }
 
 int an_complex_operand_no_number(Compiler *c, TyKind t) {
@@ -14444,7 +14471,7 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
   if (sp_streq(name, "Rational") && an_rational_conv_maybe(c) && an_rational_operand_conv_free(c, a0)) return 1;
   if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0) ||
-       an_complex_operand_other_builtin(a0)) &&
+       an_complex_operand_other_builtin(c, a0)) &&
       sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   /* an empty `[]` or `{}`, whose type reads untyped (node_is_empty_container) */

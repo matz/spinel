@@ -165,6 +165,8 @@ typedef struct {
                                             the block picks, else what ifnone's call answers
                                             (SP_ENUM_FIND_IFNONE_OP) */
   sp_RbVal ifnone;
+  void *sized_of;                        /* the Enumerator this one is a copy of, with a size of its own (sp_enum_sized):
+                                            rewinding the copy rewinds it; NULL otherwise */
 } sp_Enumerator;
 
 /* What a materialized e's #next run was fed or answered, forgotten: its next run starts over (a blockless
@@ -411,6 +413,8 @@ static inline sp_Enumerator *sp_enum_size_nil(sp_Enumerator *e) {
 }
 
 sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e, sp_RbVal ifnone);
+sp_Enumerator *sp_enum_sized(sp_Enumerator *e, sp_RbVal block);
+sp_RbVal sp_poly_enum_sized(sp_RbVal e, sp_RbVal block);
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
 /* What a cycle over a program object is long, made of the size s of the object (lib/sp_poly_cold.c) */
 sp_RbVal sp_enum_own_size(sp_Enumerator *e);

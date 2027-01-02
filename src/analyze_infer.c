@@ -394,6 +394,15 @@ void imemo_deps_join(const int *dep, int n) {
   ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
   if (n < 0) up->n = -1; else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
 }
+/* See compiler.h. */
+int imemo_pool_keep(ImemoDepPool *p, const int *dep, int n) {
+  int at = p->n;
+  if (n <= 0) return at;
+  SP_VEC_ENSURE(p->v, p->cap, at + n, 256);
+  memcpy(p->v + at, dep, sizeof *dep * (size_t)n);
+  p->n += n;
+  return at;
+}
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {
   if (g_imemo_rec_n <= 0) return;
@@ -15388,6 +15397,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     { TyKind ed; if (infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
     if (argc >= 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
     if ((argc == 3 || argc == 4) && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
+    if (argc == 2 && sp_streq(name, "__enum_sized")) return infer_type(c, argv[0]);
     if (argc == 0 && sp_streq(name, "__enum_each_answer")) {
       LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
       return sv ? sv->type : TY_UNKNOWN;

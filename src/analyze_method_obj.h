@@ -6,14 +6,12 @@
 #include "analyze_internal.h"
 
 /* Defined in analyze.c */
-void new_call_conversions(Compiler *c, int id, int *capacity, int *encoding);
 int te_args1(NodeTable *nt, int a);
 int te_call(NodeTable *nt, int recv, const char *name, int argsnode, int block);
 int te_class_test(NodeTable *nt, const char *name);
 int te_const(NodeTable *nt, const char *name);
 int te_stmts1(NodeTable *nt, int s);
 int ts_arg_may_nil(Compiler *c, int a);
-int warn_category_may_convert(Compiler *c);
 
 /* Defined in analyze_method_obj.c */
 int an_reads_own_rest(Compiler *c, const Scope *s, int ex);

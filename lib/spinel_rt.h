@@ -3504,6 +3504,7 @@ static SP_O0_INLINE const char *sp_str_aset_rep_at(sp_String *s, sp_RbVal val, i
   return sp_poly_arg_str_chk(val);
 }
 sp_RbVal sp_system_arg_box(sp_RbVal v);
+sp_RbVal sp_process_command_strings(sp_RbVal cmd, sp_PolyArray *args);
 /* String#split's separator slot: the one String slot CRuby documents nil in
    (nil = whitespace mode). NULL preserves that answer, where the loose form
    above stringifies nil to "" and turns the call into a character split; a

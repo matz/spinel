@@ -1949,6 +1949,9 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
      yield. */
   const int bblk = ps->own ? -1 : blk_tmp0;   /* the block a builtin's arm drives */
   { const char *pen_op = bblk >= 0 ? poly_enum_op_for(name) : NULL;
+    /* (an entry's arm pinned to the program's own def in the reopened Array or Hash: that def answers the builtin
+       receiver, in the dispatch below) */
+    if (pen_op && cplan_ver_pinned_core_reopen(c, id)) pen_op = NULL;
     if (pen_op) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_PROC, -1, TY_UNKNOWN, PC_SAME);
       char pcall[160];
@@ -2011,7 +2014,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
   };
   const PolyNameArm *ba = bblk >= 0 ? POLY_NAME_FIND(k_pre0_blk, name) : NULL;
   /* (not the class the program opens again with the name: the switch below has an arm for its method) */
-  if (ba && cplan_iter_arm_reopened(c, id, name)) ba = NULL;
+  if (ba && (cplan_iter_arm_reopened(c, id, name) || cplan_ver_pinned_core_reopen(c, id))) ba = NULL;
   if (ba) {
     switch (ba->op) {
     case PB0_SYNC: {

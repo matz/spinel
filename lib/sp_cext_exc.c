@@ -20,6 +20,9 @@ const char *sp_exc_cur_cls(void);
 const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *, const char *, void *);
+#ifndef SP_TLS_GROUP
+extern SP_TLS void *sp_inflight_cause;
+#endif
 int sp_cext_handled_push(void *);
 void sp_cext_handled_restore(int);
 void sp_cext_resume_unwind(void);
@@ -31,6 +34,9 @@ VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_DEFINE_ERROR(var, name) VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DEFINE_ERROR)
+#undef SP_CEXT_DEFINE_ERROR
 #define errinfo sp_cext_errinfo
 static int initialized;
 void (*sp_cext_warn_fn)(const char *) = NULL;
@@ -43,6 +49,9 @@ static VALUE named_class(const char *name) {
 void sp_cext_exceptions_init(void) {
     if (initialized) return;
     initialized = 1;
+#define SP_CEXT_INIT_ERROR(var, name) var = named_class(&("\xff" name)[1]);
+    SP_CEXT_STANDARD_ERRORS(SP_CEXT_INIT_ERROR)
+#undef SP_CEXT_INIT_ERROR
     rb_eException = named_class(&("\xff" "Exception")[1]);
     rb_eStandardError = named_class(&("\xff" "StandardError")[1]);
     rb_eRuntimeError = named_class(&("\xff" "RuntimeError")[1]);
@@ -448,6 +457,9 @@ void rb_category_warn(rb_warning_category_t category, const char *fmt, ...) {
 void rb_category_warning(rb_warning_category_t category, const char *fmt, ...) {
     (void)category; (void)fmt;
 }
+void rb_notimplement(void) {
+    rb_raise(rb_eNotImpError, "function is unimplemented on this machine");
+}
 void rb_error_arity(int argc, int min, int max) {
     if (min == max) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, min);
     if (max == UNLIMITED_ARGUMENTS) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d+)", argc, min);
@@ -475,6 +487,8 @@ static int unwind_tag(int kind) {
 /* rb_protect; a throw, a break or a return that left the body is in *left */
 static VALUE protect(VALUE (*body)(VALUE), VALUE argument, int *state, sp_unwind_state *left) {
     sp_cext_exceptions_init();
+    void *cause = sp_inflight_cause;
+    SP_GC_ROOT(cause);
     const int roots = sp_gc_nroots, handled = sp_rescue_sp;
     left->kind = SP_UNWIND_NONE;
     /* The body may store handles in the caller's struct for cleanup. The
@@ -499,6 +513,7 @@ static VALUE protect(VALUE (*body)(VALUE), VALUE argument, int *state, sp_unwind
     sp_cext_arena_restore(checkpoint);
     sp_gc_nroots = roots;
     sp_rescue_sp = handled;
+    sp_inflight_cause = cause;
     if (left->kind != SP_UNWIND_NONE) {
         sp_cext_jumped = (sp_cext_jump){left->kind, left->target, left->exc_top, left->home};
         *state = unwind_tag(left->kind);

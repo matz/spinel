@@ -34,3 +34,5 @@ p r.alphanumeric(0), r.alphanumeric(-3), r.hex(2.7).size
 p r.uuid_v7(extra_timestamp_bits: 12) =~ /\A\h{8}-\h{4}-7\h{3}-[89ab]\h{3}-\h{12}\z/
 p r.uuid_v7(extra_timestamp_bits: 5) =~ /\A\h{8}-\h{4}-7\h{3}-[89ab]\h{3}-\h{12}\z/
 p r.urlsafe_base64(16, true).end_with?("=="), Random.urlsafe_base64(16).size
+# (the part of the millisecond is scaled: no value of it may overflow, in a 32-bit program too)
+p Array.new(40) { r.uuid_v7(extra_timestamp_bits: 12) }.all? { |u| u.size == 36 }

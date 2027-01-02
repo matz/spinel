@@ -1,0 +1,17 @@
+{}
+{}
+{"a" => 1}
+{"a" => [1]}
+{"kid" => "k", "2" => nil}
+{kid: ["k"], 2 => [nil]}
+nil
+nil
+{"a" => 1}
+{"b" => "c"}
+2
+1
+nil
+{a: "1"}
+{"a" => ""}
+nil
+undefined method 'transform_values' for an instance of Integer

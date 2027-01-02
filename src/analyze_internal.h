@@ -418,7 +418,7 @@ int scope_body_value(Compiler *c, int mi);
 /* The block can run in a custom new, its initialize, or both. */
 int an_new_block_target(Compiler *c, int id, int *several);
 int an_def_value_only(const NodeTable *nt, int def);   /* body and defaults run no user code or ivar reads */
-int scope_calls_super(Compiler *c, int s);   /* analyze.c */
+int scope_calls_super(Compiler *c, int s);   /* analyze_reach.c */
 /* The expressions whose value method scope mi answers (its body's and each
    `return`'s; see analyze_pass.c). Answers the count, or -1. */
 enum { VL_NIL = 1 };
@@ -1264,6 +1264,11 @@ int elab_node_in_unentered_deferred_file(Compiler *c, int node);
    visibility in a class method before node, or -1. */
 int elab_inherited_word_vis(Compiler *c, int cls, const char *name, int node);
 int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p);
+/* Does every visibility word and undef the program gives `name` on cls surely run where it stands (none under a
+   condition, in a block or a method body, or past a throw)? 1 where there is none. */
+int elab_body_words_sure(Compiler *c, int cls, const char *name);
+/* Do all the visibility words the program gives `name` on cls (`private :m`), one at least, run after point p for sure? */
+int elab_vis_words_all_after(Compiler *c, int cls, const char *name, LoadPoint p);
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_with_object_index(Compiler *c);
@@ -1462,6 +1467,8 @@ int desugar_handle_ivars(Compiler *c);
 int desugar_fiber_prepended_init(Compiler *c);
 int desugar_handle_reopen_self_recv(Compiler *c);
 int desugar_call_or_write_reopen(Compiler *c, int settled);
+void desugar_diverging_or_writes(Compiler *c);
+int for_frame_of(const NodeTable *nt, const int *par, int id);   /* analyze.c: the nearest def, block, lambda, class body or program around id, a `for`'s own block aside */
 int ct_node_binds(const NodeTable *nt, int id, const char *meth);
 int ct_method_defined(const NodeTable *nt, const char *meth);   /* the program defines `meth` anywhere (analyze_ct.c) */
 int ct_method_defined_from(const NodeTable *nt, const char *meth, int from);   /* ...in the nodes from `from` on */
@@ -2732,6 +2739,4 @@ int fwd_new_node_like(NodeTable *nt, int like, const char *ty);
 char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper);
 int inh_scope_of(const NodeTable *nt, const int *parent, int id);
 const char *sym_or_str_literal(const NodeTable *nt, int node);
-int cr_module_extended(Compiler *c, int mod, int depth);   /* analyze.c: does a class or module extend module mod? */
-const char *od_const_leaf(const NodeTable *nt, int n);
 #endif

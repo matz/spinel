@@ -11,6 +11,7 @@ typedef struct { signed char known[6], on_class[6]; } EvalDefs;
 enum { FWD_MODULES = 1, FWD_EXACT = 2 };
 
 /* Defined in analyze_desugar.c */
+const char *od_const_leaf(const NodeTable *nt, int n);
 extern int *g_enum_send_copy;
 extern int g_enum_send_copy_n;
 extern int g_enum_send_index;

@@ -199,10 +199,10 @@ A program whose stream and `Content-Length` agree sees no difference. `URI` pars
 or Generic by scheme, and there is no `URI.parser=`. An https request needs the
 `openssl` package below; `require "net/https"` loads both, as in CRuby.
 
-**TLS / `openssl`.** The `openssl` package binds the system libssl and
-provides `OpenSSL::SSL` only: `SSLContext`, `SSLSocket`, `SSLError` and the
-`VERIFY_*` constants, which is what an outbound HTTPS client reaches, and a
-server's half of it: a context given a certificate and an EC or RSA key
+**TLS and DTLS / `openssl`.** The `openssl` package binds the system libssl and
+provides `OpenSSL::SSL::SSLContext`, `SSLSocket`, `SSLError` and the
+`VERIFY_*` constants used by outbound HTTPS clients. Servers can use a
+context given a certificate and an EC or RSA key
 (`cert=`, `key=`, `extra_chain_cert=`, `add_certificate`, one certificate at
 a time where CRuby keeps one per kind of key), `SSLSocket#accept` /
 `#accept_nonblock`, and `SSLServer` over a `TCPServer`, whose `accept`
@@ -222,6 +222,28 @@ accepts any certificate silently. `Net::HTTP` and `Net::SMTP` call
 `min_version`, `max_version`, `cert_store`, `cert`, `key`, `extra_chain_cert`,
 `alpn_protocols`, `servername_cb`, `verify_depth` and `verify_callback` to their
 writers, and reads no other key.
+
+`SSLContext.dtls` and `DTLSSocket` use a connected UDP socket or an IO-like
+transport for one peer. They require
+OpenSSL 3.2 or later with DTLS enabled. A fresh DTLS context follows the
+same peer verification rule as TLS here. Blocking calls service the
+retransmission timer within the operation's timeout. Nonblocking callers
+use `event_timeout` and `handle_events` themselves. Spinel resolves the
+class and version constants statically. On builds without DTLS,
+`SSLContext.dtls` raises `SSLError`. The `:DTLS1_3` version name requires
+headers defining `DTLS1_3_VERSION`. With SRTP enabled in OpenSSL,
+`SSLContext#srtp_profiles=` sets the profile list. `DTLSSocket#srtp_profile`
+returns the negotiated name or `nil` if the peers chose none.
+To bound handshake datagrams with `DTLSSocket#mtu=`, also set
+`OpenSSL::SSL::OP_NO_QUERY_MTU` in the context's `options`.
+
+`SSLSocket.new` and `DTLSSocket.new` also accept a transport without a
+file descriptor. It provides `read_nonblock(size, buffer, exception: false)`,
+`write_nonblock(bytes, exception: false)`, `wait_readable(timeout)`,
+`wait_writable(timeout)`, `close` and `closed?`. For DTLS it must preserve
+datagram boundaries. The application can read a shared UDP socket and
+pass only the DTLS datagrams through this object.
+
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
 with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")` or of another Digest,
 `update` / `<<`, `digest` / `hexdigest` / `base64digest` and their `!` forms,

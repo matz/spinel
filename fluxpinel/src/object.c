@@ -1164,7 +1164,9 @@ static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *ar
   FxMethod *rt = fx_find_hook(v, "respond_to?");
   if (!fx_check_respond_to(v, meth)) return 0;
   if (fx_find_hook(v, meth) || fx_env_responds(v, meth) ||
-      (!strcmp(meth, "coerce") && fx_is_numeric_obj(v) && !fx_undef_hides(v, sp_sym_intern(meth)))) {
+      ((!strcmp(meth, "coerce") ? fx_is_numeric_obj(v)
+                                : !strcmp(meth, "to_a") && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA) &&
+       !fx_undef_hides(v, sp_sym_intern(meth)))) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }

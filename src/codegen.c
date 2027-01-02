@@ -3096,84 +3096,18 @@ static int is_setjmp_construct(Compiler *c, int id) {
 
 /* Does scope `si` itself emit a setjmp: one of the constructs above, or a
    bare (method-level) rescue? */
+static int node_emits_setjmp(Compiler *c, int id) {
+  return (nt_kind(c->nt, id) == NK_RescueNode && !an_rescue_elided(c, id)) || is_setjmp_construct(c, id);
+}
 static int scope_emits_setjmp(Compiler *c, int si) {
   int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
   for (int k = 0; k < nids; k++)
-    if ((nt_kind(c->nt, ids[k]) == NK_RescueNode && !an_rescue_elided(c, ids[k])) ||
-        is_setjmp_construct(c, ids[k]))
-      return 1;
+    if (node_emits_setjmp(c, ids[k])) return 1;
   return 0;
 }
-
-/* A block call to a yielding user method that is inlined here, and whose
-   body sets up a setjmp of its own (a rescue around the yield): the block is
-   spliced under that setjmp in this frame, so a local the block writes before
-   the raise is as indeterminate after the rescue as one a begin here writes.
-   The proc and lowered forms call the block as a proc, whose captures are
-   heap cells. */
-static int is_rescuing_yield_call(Compiler *c, int id) {
-  if (nt_kind(c->nt, id) != NK_CallNode) return 0;
-  int blk = nt_ref(c->nt, id, "block");
-  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode) return 0;
-  int mi = call_user_yield_mi(c, id);
-  if (mi < 0) return 0;
-  Scope *m = &c->scopes[mi];
-  if (scope_yields_by_proc(m)) return 0;
-  if (scope_emits_setjmp(c, mi)) return 1;
-  /* (a conditional def's dispatcher passes the block on to its arms, `name#__condN`, inlined here as well) */
-  const NodeTable *nt = c->nt;
-  for (int a = m->def_node >= 0 ? (int)nt_int(nt, m->def_node, "cond_first_arm", 0) : 0; a > 0; a = (int)nt_int(nt, a, "cond_next_arm", 0))
-    for (int s = 1; s < c->nscopes; s++)
-      if (c->scopes[s].def_node == a && !scope_yields_by_proc(&c->scopes[s]) && scope_emits_setjmp(c, s)) return 1;
-  return 0;
-}
-
-/* Does scope index `si` contain a begin/rescue, a rescue modifier, a
-   `loop {}`, a `catch {}`, a heavy (real-setjmp) break-carrying call, or a block spliced
-   under an inlined method's rescue (so its locals need volatile across the
-   setjmp it emits)? */
-int scope_has_begin(Compiler *c, int si) {
-  if (scope_emits_setjmp(c, si)) return 1;
-  int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
-  for (int k = 0; k < nids; k++)
-    if (is_rescuing_yield_call(c, ids[k])) return 1;
-  return 0;
-}
-
-/* Mark every node id in the subtree rooted at `id` (ref fields + array-field
-   elements are a node's children). Used to find the lexical extent of a
-   begin/rescue construct. */
-static void mark_subtree(const NodeTable *nt, int id, char *inb) {
-  if (id < 0 || id >= nt->count || inb[id]) return;
-  inb[id] = 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) mark_subtree(nt, nt_ref_at(nt, id, i), inb);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n; const int *a = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) mark_subtree(nt, a[j], inb);
-  }
-}
-
-static int lv_is_write_or_target(NodeKind k) {
-  return nt_is_lvar_write_kind(k);
-}
-
-/* Which locals in scope `si` need `volatile`? A `begin` emits a setjmp at its
-   entry; per C99 7.13.2.1 only a local modified between that setjmp and a
-   longjmp (a raise, or a retry) and read afterward is indeterminate -- i.e. a
-   local *written inside the begin construct*. Locals written only outside it
-   keep their setjmp-time value and need no volatile (the broad whole-scope
-   qualifier this replaces was sound but pessimized hot loops that merely sit in
-   the same method as an unrelated begin).
-
-   Returns the list of such names via *out and *nout (names borrow the node table's
-   storage; the array is the caller's to free). Sets *all = 1 when a bare
-   (method-level) RescueNode -- one not nested in any BeginNode -- protects the
-   whole body, in which case every local needs volatile and *out stays NULL. */
-static void begin_volatile_names_walk(Compiler *c, int si, char ***out, int *nout, int *all);
 
 struct BvnMemo { char **names; int n, all, done, ie_cls, emit_cls; };
+struct BsjMemo { int done, ans, ie_cls, emit_cls; };
 typedef struct { int a, b, n, trunc; int *ids; } FiMemo;
 
 typedef struct CodegenCaches {
@@ -3182,6 +3116,11 @@ typedef struct CodegenCaches {
   unsigned bvn_version;
   int bvn_count, bvn_nscopes;
   struct BvnMemo *bvn_of;
+  /* block_runs_in_setjmp memo, by scope */
+  const NodeTable *bsj_nt;
+  unsigned bsj_version;
+  int bsj_nscopes;
+  struct BsjMemo *bsj_of;
   /* proc_local_needs_volatile memo */
   const NodeTable *pvol_nt;
   unsigned pvol_version;
@@ -3243,6 +3182,148 @@ static CodegenCaches *cg_caches(Compiler *c) {
   }
   return c->cg_caches;
 }
+
+/* May the subtree at `id`, in a method with no named `&blk`, run the block its
+   method was given: a yield, a super, or an anonymous block or argument list
+   handed on? */
+static int subtree_may_run_block(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_YieldNode || nt_is_super_kind(k) || k == NK_BlockArgumentNode || k == NK_ForwardingArgumentsNode) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_may_run_block(nt, ch)) return 1;
+  return 0;
+}
+
+static int block_runs_in_setjmp(Compiler *c, int mi);
+static int super_plan_mi(Compiler *c, int id);
+/* Is the block of call or super `id` spliced in this frame under a setjmp of
+   the yielding method it reaches? The proc and lowered forms call the block as
+   a proc, whose captures are heap cells. -1 where the method is one of several
+   the run picks. */
+static int call_runs_block_in_setjmp(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int sup = nt_is_super_kind(nt_kind(nt, id));
+  int mi = sup ? super_plan_mi(c, id) : call_user_yield_mi(c, id);
+  if (mi < 0 || !c->scopes[mi].yields) return !sup && cplan_user(c, id).dispatch == CP_PER_ARM ? -1 : 0;
+  Scope *m = &c->scopes[mi];
+  if (scope_yields_by_proc(m)) return 0;
+  if (block_runs_in_setjmp(c, mi)) return 1;
+  /* (a conditional def's dispatcher passes the block on to its arms, `name#__condN`, inlined here as well) */
+  for (int a = m->def_node >= 0 ? (int)nt_int(nt, m->def_node, "cond_first_arm", 0) : 0; a > 0; a = (int)nt_int(nt, a, "cond_next_arm", 0))
+    for (int s = 1; s < c->nscopes; s++)
+      if (c->scopes[s].def_node == a && !scope_yields_by_proc(&c->scopes[s]) && block_runs_in_setjmp(c, s)) return 1;
+  return !sup && cplan_user(c, id).dispatch == CP_PER_ARM ? -1 : 0;
+}
+
+static int block_runs_in_setjmp_asked(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  int named = m->blk_param && m->blk_param[0], beside = 0, open = 0, clear = -1;
+  const int *par = comp_parent_map(c);
+  int nids = 0; const int *ids = cg_scope_nodes(c, mi, &nids);
+  for (int k = 0; k < nids; k++) {
+    int id = ids[k];
+    NodeKind nk = nt_kind(nt, id);
+    if (node_emits_setjmp(c, id)) {
+      if (named) return 1;
+      /* not one in a lambda or proc literal whose body cannot run the block: the block runs before that setjmp is
+         taken or after it is gone. Enumerable#each_with_index holds one such, the size of the Enumerator it answers
+         with no block. */
+      int p = par[id];
+      while (p >= 0 && nt_kind(nt, p) != NK_DefNode && nt_kind(nt, p) != NK_LambdaNode && !is_proc_literal(c, p)) p = par[p];
+      if (p < 0 || nt_kind(nt, p) == NK_DefNode || (p != clear && subtree_may_run_block(nt, p))) return 1;
+      clear = p;
+      beside = 1;
+    }
+    if (nk != NK_CallNode && !nt_is_super_kind(nk)) continue;
+    /* a method this one hands its block on to, or runs it from a block of */
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 && nk == NK_CallNode && !subtree_may_run_block(nt, nt_ref(nt, id, "arguments"))) continue;
+    if (blk >= 0 && !named && !subtree_may_run_block(nt, blk)) continue;
+    int r = call_runs_block_in_setjmp(c, id);
+    if (r > 0) return 1;
+    if (r < 0) open = 1;
+  }
+  return beside && open;
+}
+/* May a block given to method `mi`, which is inlined, run under a setjmp in the
+   caller's frame: one of the method's own, or of a method it hands the block on
+   to? */
+static int block_runs_in_setjmp(Compiler *c, int mi) {
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->bsj_nt != c->nt || cg->bsj_version != c->nt->version || cg->bsj_nscopes != c->nscopes) {
+    free(cg->bsj_of);
+    cg->bsj_of = sp_xcalloc((size_t)c->nscopes + 1, sizeof *cg->bsj_of);
+    cg->bsj_nt = c->nt; cg->bsj_version = c->nt->version; cg->bsj_nscopes = c->nscopes;
+  }
+  int ie = g_cg.self.ie_class_id, ec = g_cg.self.emitting_class_id;
+  struct BsjMemo *o = &cg->bsj_of[mi];
+  if (o->done && o->ie_cls == ie && o->emit_cls == ec) return o->ans;
+  /* (one that reaches itself is never inlined whole: yes, while it is asked) */
+  *o = (struct BsjMemo){ 1, 1, ie, ec };
+  int ans = block_runs_in_setjmp_asked(c, mi);
+  cg->bsj_of[mi].ans = ans;
+  return ans;
+}
+
+/* A block call to a yielding user method that is inlined here, or a super to
+   one, which runs the block under a setjmp (a rescue around the yield): the
+   block is spliced under that setjmp in this frame, so a local the block writes
+   before the raise is as indeterminate after the rescue as one a begin here
+   writes. */
+static int is_rescuing_yield_call(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k != NK_CallNode && !nt_is_super_kind(k)) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && call_runs_block_in_setjmp(c, id) > 0;
+}
+
+/* Does scope index `si` contain a begin/rescue, a rescue modifier, a
+   `loop {}`, a `catch {}`, a heavy (real-setjmp) break-carrying call, or a block spliced
+   under an inlined method's rescue (so its locals need volatile across the
+   setjmp it emits)? */
+int scope_has_begin(Compiler *c, int si) {
+  if (scope_emits_setjmp(c, si)) return 1;
+  int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
+  for (int k = 0; k < nids; k++)
+    if (is_rescuing_yield_call(c, ids[k])) return 1;
+  return 0;
+}
+
+/* Mark every node id in the subtree rooted at `id` (ref fields + array-field
+   elements are a node's children). Used to find the lexical extent of a
+   begin/rescue construct. */
+static void mark_subtree(const NodeTable *nt, int id, char *inb) {
+  if (id < 0 || id >= nt->count || inb[id]) return;
+  inb[id] = 1;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) mark_subtree(nt, nt_ref_at(nt, id, i), inb);
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n; const int *a = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) mark_subtree(nt, a[j], inb);
+  }
+}
+
+static int lv_is_write_or_target(NodeKind k) {
+  return nt_is_lvar_write_kind(k);
+}
+
+/* Which locals in scope `si` need `volatile`? A `begin` emits a setjmp at its
+   entry; per C99 7.13.2.1 only a local modified between that setjmp and a
+   longjmp (a raise, or a retry) and read afterward is indeterminate -- i.e. a
+   local *written inside the begin construct*. Locals written only outside it
+   keep their setjmp-time value and need no volatile (the broad whole-scope
+   qualifier this replaces was sound but pessimized hot loops that merely sit in
+   the same method as an unrelated begin).
+
+   Returns the list of such names via *out and *nout (names borrow the node table's
+   storage; the array is the caller's to free). Sets *all = 1 when a bare
+   (method-level) RescueNode -- one not nested in any BeginNode -- protects the
+   whole body, in which case every local needs volatile and *out stays NULL. */
+static void begin_volatile_names_walk(Compiler *c, int si, char ***out, int *nout, int *all);
 
 static void wb_ref_clear(CodegenCaches *cg) {
   for (unsigned i = 0; i < cg->wb_ref_cap; i++) free(cg->wb_ref_keys[i]);
@@ -34937,6 +35018,7 @@ void codegen_caches_free(Compiler *c) {
   if (c->cg_caches) {
     CodegenCaches *cg = c->cg_caches;
     bvn_clear(cg);
+    free(cg->bsj_of);
     free(cg->pvol_names);
     free(cg->decide_site);
     free(cg->fi_state);

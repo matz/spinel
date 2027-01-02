@@ -4050,8 +4050,8 @@ static int emit_ffi_func_call(Compiler *c, int id, const char *rcmod, const char
                   ffi_str_arg_collectable(c, argv[ai]);
   /* (a borrowed String beside an operand that runs code is read last: the others go to temps ahead of the call) */
   int raw_late = 0;
-  for (int ai = 0; ai < argc && ai < fixed_argc && !raw_late; ai++)
-    if (ffi_spec_is_str(c->ffi_funcs[fi].args[ai]) && c->ffi_str_raw[argv[ai]])
+  for (int ai = 0; ai < argc && !raw_late; ai++)
+    if (c->ffi_str_raw[argv[ai]] && (ai >= fixed_argc ? is_vararg : ffi_spec_is_str(c->ffi_funcs[fi].args[ai])))
       for (int aj = 0; aj < argc && !raw_late; aj++) {
         NodeKind kj = nt_kind(c->nt, argv[aj]);
         if (aj != ai && !c->ffi_str_raw[argv[aj]] && !(nt_is_read_or_lit_kind(kj) && kj != NK_ClassVariableReadNode && kj != NK_ConstantPathNode)) raw_late = 1;
@@ -4082,8 +4082,9 @@ static int emit_ffi_func_call(Compiler *c, int id, const char *rcmod, const char
         free(B.call.p); free(B.pre.p); free(B.base.p); free(B.hold.p); free(B.rel.p);
         unsupported(c, argv[ai], "ffi variadic argument (needs a concrete int/float/str type)");
       }
-      /* (beside a borrowed String read last, a variadic operand runs ahead of the call too) */
-      if (root_strs || raw_late)
+      /* (beside a borrowed String read last, a variadic operand runs ahead of the call too; a
+         borrowed variadic String is read last itself, in the call) */
+      if (root_strs || (raw_late && !c->ffi_str_raw[argv[ai]]))
         ffi_arg_to_temp(&B.call, arg_at, &B.pre,
                         at == TY_STRING ? "const char *" : at == TY_FLOAT ? "double" : at == TY_POLY ? "long long" : "sp_int",
                         tb, ai, at == TY_STRING && ffi_str_arg_collectable(c, argv[ai]));

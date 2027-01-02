@@ -425,6 +425,7 @@ static int lower_stmts(Compiler *c, LowerCtx *lc, const Lowering *w, int owner, 
   for (int i = 0; i < sn; i++) {
     lc->owner = owner;
     lc->body = body;
+    lc->stmt_index = i;
     int r = ask ? w->left(c, lc, st[i]) : w->visit(c, lc, st[i]);
     if (r && first && *first < 0) *first = st[i];
     n += ask ? r != 0 : r;
@@ -985,13 +986,23 @@ static void lower_release(LowerCtx *lc) {
 
 typedef struct LowerSpan {
   int owner, body;      /* the frame: the body the statements stand in, and its owner */
-  const int *stmts;     /* the spliced statements */
+  int *stmts;           /* the current roots of the spliced statements */
   const int *scopes;    /* per statement, the node that names its scope: one per splice */
   int nstmts;
   int *nodes;           /* their nodes, ascending */
   int nnodes;
   int count0;           /* the count when the span was handed over: the rows' own nodes are past it */
 } LowerSpan;
+
+/* Later rows enter a splice through its statement roots. Keep the scope
+   identity, but follow a replacement in the body being spliced. The live
+   position may differ from the span index after other statements grew. */
+void lower_replace_stmt(NodeTable *nt, LowerCtx *lc, int at, int replacement) {
+  nt_arr_replace(nt, lc->body, "body", at, replacement);
+  LowerSpan *s = lc->span;
+  if (s && s->body == lc->body && s->owner == lc->owner)
+    s->stmts[lc->stmt_index] = replacement;
+}
 
 /* The nodes of the subtrees at stmts, ascending: a walk of the span alone */
 static void lower_span_collect(NodeTable *nt, LowerSpan *s) {
@@ -1056,7 +1067,7 @@ static void lower_span_kinds_build(const NodeTable *nt, const LowerSpan *s, Kind
    by every row that has run, in the order of the table; scopes[i] names the
    scope of stmts[i], the same node for the statements of one splice. A
    whole-program row is left to lower_settle. The nodes the rows rewrote. */
-int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, const int *stmts, const int *scopes, int n) {
+int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, int *stmts, const int *scopes, int n) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
   for (int row = 0; row < LW__COUNT && !any; row++) any = lc->ran[row];

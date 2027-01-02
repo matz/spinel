@@ -1526,6 +1526,7 @@ typedef struct LowerCtx {
   int findings;             /* what the check reported */
   int rewrote[LW__COUNT];   /* per row, the nodes it rewrote (the check's report) */
   int n0;                   /* the node count at the running row's entry */
+  int stmt_index;           /* LF_STMT: index in the statements handed to the row, before any insertions */
   int owner, body;          /* LF_STMT: the body owner being visited and its StatementsNode */
   int scope;                /* LF_SCOPE: the node whose tag names the scope being visited (the owner, or a splice's first statement) */
   const int *scope_stmts;   /* ... and the scope's statements: the owner's body, or the splice's statements */
@@ -1566,6 +1567,7 @@ typedef int LowerFn(Compiler *c, LowerCtx *lc, int id);
 typedef int LowerGate(Compiler *c, LowerCtx *lc);
 
 int lower_stmt_at(const NodeTable *nt, const LowerCtx *lc, int stmt);   /* the place of stmt in lc->body (LF_STMT rows) */
+void lower_replace_stmt(NodeTable *nt, LowerCtx *lc, int at, int replacement);   /* replace the current LF_STMT site */
 const int *lower_parents(Compiler *c, LowerCtx *lc);   /* every node's parent, made at a row's first ask in a run */
 void lower_begin(Compiler *c, LowerCtx *lc);
 void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int root);   /* SPINEL_LOWER_CHECK: no root reaches the subtree at root */
@@ -1587,7 +1589,7 @@ int desugar_fwd_super_to_rest_left(Compiler *c, LowerCtx *lc, int id);
 int desugar_forwardable_delegators_gate(Compiler *c, LowerCtx *lc);
 int desugar_forwardable_delegators_at(Compiler *c, LowerCtx *lc, int id);
 int desugar_forwardable_delegators_left(Compiler *c, LowerCtx *lc, int id);
-int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, const int *stmts, const int *scopes, int n);   /* the rows that ran, on spliced statements */
+int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, int *stmts, const int *scopes, int n);   /* stmts is scratch, updated as rows replace statements */
 void lower_settle(Compiler *c, LowerCtx *lc);   /* the rows spans left to the program, once per step */
 
 /* ---- the host (analyze_elab.c, #9898) ----

@@ -38901,7 +38901,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     int src = rv[1], copy = dmo_bind_builtin_def(c, nt, lc->owner, rc, nm, src, -1);
     if (copy < 0) return 0;
     dmo_bound_drop(nt, rc, src);
-    nt_arr_replace(nt, lc->body, "body", ri, copy);
+    lower_replace_stmt(nt, lc, ri, copy);
     return 1;
   }
   /* at the top level, only a define_singleton_method on another receiver, a statement of its own */
@@ -61911,7 +61911,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
          : !exc && native_alias_forwarder(c, nt, m, lc->body, k, id, nt->count, &repl) ? 1
          : exc ? 0 : alias_rewrite_stmt(c, nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
-  if (did == 1) nt_arr_replace(nt, lc->body, "body", k, repl);
+  if (did == 1) lower_replace_stmt(nt, lc, k, repl);
   else nt_arr_insert(nt, lc->body, "body", k + 1, add);
   return 1;
 }
@@ -62914,7 +62914,7 @@ int desugar_mixin_ternary_arg_at(Compiler *c, LowerCtx *lc, int id) {
   if (at < 0) return 0;
   mixin_ternary_calls(nt, t, id);
   nt_node_set_arr(nt, holder, key, NULL, 0);   /* (the parent map keeps a node under its first holder) */
-  nt_arr_replace(nt, lc->body, "body", at, t);
+  lower_replace_stmt(nt, lc, at, t);
   return 1;
 }
 

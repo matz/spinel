@@ -37,7 +37,9 @@ module FromBlock
   def self.included(base)
     base.class_eval do
       attr :flagged, true
-      include(ARGV.empty? ? N : M)
+      # The later local-scope row must see the rewritten condition.
+      choose_n = ARGV.empty?
+      include(choose_n ? N : M)
       self.extend Hi
       define_method(:one_more) { it + 1 }
     end

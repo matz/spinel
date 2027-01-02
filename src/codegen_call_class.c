@@ -3651,7 +3651,12 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
                 (nt_is_lvar_or_ivar_read_kind(ak) || ak == NK_GlobalVariableReadNode ||
                  ak == NK_ClassVariableReadNode) &&
                 read_rebound_by(c, argv[0], recv);
-  if (!rebound) return emit_setter_assign_read(c, id, argv, 0, 0, b);
+  /* (...and where both have an effect, a raise among them, or the value's changes what the receiver reads: the value's temporary would run ahead) */
+  int ahead = !rebound && recv >= 0 && !ty_is_nil_void_or_unknown(repr_as_ty(c, argv[0])) &&
+              ((subtree_has_side_effect(c, argv[0]) &&
+                (subtree_has_side_effect(c, recv) || operand_op_may_raise(c, recv) || read_rebound_by(c, recv, argv[0]))) ||
+               (operand_op_may_raise(c, argv[0]) && subtree_has_side_effect(c, recv)));
+  if (!rebound && !ahead) return emit_setter_assign_read(c, id, argv, 0, 0, b);
   Buf pre = {0}, body = {0};
   ViewMark mark = view_mark();
   CgPre sv_pre = cg_pre_enter(&pre, 0);
@@ -3660,7 +3665,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
   cg_pre_leave(sv_pre);
   if (held) buf_printf(b, "({ %s%s; })", pre.p ? pre.p : "", body.p ? body.p : "");
   free(pre.p); free(body.p);
-  return held || emit_setter_assign_read(c, id, argv, 1, 0, b);
+  return held || emit_setter_assign_read(c, id, argv, rebound, 0, b);
 }
 
 static int emit_cls_value_sg_arms(Compiler *c, int id, const char *name, int argc, const int *argv,

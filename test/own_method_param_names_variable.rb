@@ -20,9 +20,11 @@ def x.m(a, size: 1) = [a, size]
 p x.m(1), X.new.m(1), size.other
 r = Object.new
 def r.q = 2
+s = Object.new
+def s.q = 3
 class V
   def m(*r, **s) = [:cls, r, s]
 end
 v = V.new
-def v.m(*r, **s) = [r, s]
-p v.m(1, z: 2), V.new.m(1), r.q
+def v.m(a = 0, *r, **s) = [a, r, s]
+p v.m(1, 2, z: 2), V.new.m(1, z: 1), r.q, s.q

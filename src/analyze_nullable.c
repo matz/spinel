@@ -5544,9 +5544,11 @@ int promote_boxed_var_read(Compiler *c, int v) {
   case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode:
     return comp_ntype(c, v) == TY_POLY;
   case NK_LocalVariableReadNode: {
-    const char *nm = nt_str(c->nt, v, "name");
-    Scope *s = nm ? comp_scope_of(c, v) : NULL;
-    LocalVar *lv = s ? scope_local(s, nm) : NULL;
+    /* (by the name's symbol: asked of every value of every block site each round, the name's hash is the table's) */
+    SpSymId sym = nt_name_sym(c->nt, v);
+    const char *nm = sym ? NULL : nt_str(c->nt, v, "name");
+    Scope *s = sym || nm ? comp_scope_of(c, v) : NULL;
+    LocalVar *lv = !s ? NULL : sym ? scope_local_sym(c->nt, s, sym) : scope_local(s, nm);
     return (lv && lv->type == TY_POLY) || comp_ntype(c, v) == TY_POLY;
   }
   case NK_CallNode: {

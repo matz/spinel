@@ -1,0 +1,15 @@
+:ready
+:ready
+7
+[6, 7]
+:ready
+8
+7
+"Row"
+10
+undefined method 'nowhere' for an instance of Row
+[:missing, :nowhere, [1]]
+:unrelated
+9
+:ready
+13

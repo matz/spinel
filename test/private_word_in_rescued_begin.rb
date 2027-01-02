@@ -133,3 +133,39 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+# a skipped one leaves the builtin's own in place, too
+class OwnSize < Struct.new(:m)
+  begin
+    Integer("bad")
+    private
+    def size = 99
+  rescue ArgumentError
+  end
+end
+p OwnSize.new(1).respond_to?(:size), OwnSize.public_method_defined?(:size)
+class OwnMap
+  include Enumerable
+  def each = yield(1)
+  begin
+    Integer("bad")
+    private
+    def map = 99
+  rescue ArgumentError
+  end
+end
+p OwnMap.new.respond_to?(:map)
+class DataWriter < Data.define(:m)
+  begin
+    Integer("3")
+    private
+    def m=(v)
+      v
+    end
+  rescue ArgumentError
+  end
+end
+begin
+  DataWriter.new(m: 1).m = 2
+rescue NoMethodError => e
+  puts e.message
+end

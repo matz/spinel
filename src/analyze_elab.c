@@ -38706,19 +38706,28 @@ static int lr_def_is_word_arg(Compiler *c, int node) {
   const int *par = nt_parents((NodeTable *)c->nt);
   return node >= 0 && nt_kind(c->nt, node) == NK_DefNode && par[node] >= 0 && nt_kind(c->nt, par[node]) != NK_StatementsNode;
 }
-/* May a class above history h's give its name by an attr_* or as a Struct or Data member? Where a raise skips the def, a
-   call reaches that one, with the visibility it has. */
-static int lr_accessor_inherited(Compiler *c, const LrHist *h) {
+/* May something above history h's class give its name publicly, with no def of the program's: an attr_*, a Struct or Data
+   member, Struct's or Data's own method, or one of a builtin module included there (of any builtin's name)? Where a raise
+   skips the def, a call reaches that one, with the visibility it has. */
+static int lr_name_from_above(Compiler *c, const LrHist *h) {
   LoadRecord *r = c->lrec;
   if (h->b || h->a < 0) return 0;
-  int depth = 0, owners[64], no = -2;
+  int depth = 0, owners[64];
   const char *wr = setter_base(h->name);
   for (int k = h->a; k >= 0; k = lr_super(c, k)) {
     const ClassInfo *ci = &c->classes[k];
     if (++depth > lr_chain_bound(c)) return 1;
-    if (!ci->is_struct && (!ci->is_data || wr)) continue;
-    for (int j = 0; j < ci->nmembers; j++)
+    if (!ci->is_struct && !ci->is_data) continue;
+    if (builtin_instance_method_known(ci->is_data ? "Data" : "Struct", h->name)) return 1;
+    for (int j = 0; j < ci->nmembers && !(ci->is_data && wr); j++)
       if (ci->ivars[j] && sp_streq(ci->ivars[j] + 1, wr ? wr : h->name)) return 1;
+  }
+  int no = lr_ancestry_owners(c, h->a, owners, 64, 0);
+  if (no < 0) return 1;
+  for (int k = 0; k < no; k++) {
+    const LrClass *kc = lr_class(r, owners[k]);
+    for (int j = 0; kc && j < kc->nmix; j++)
+      if (lr_mixin_class(c, &kc->mix[j]) < LR_MAIN && builtin_method_known_any(h->name)) return 1;
   }
   const LrVers *x = lr_vers(r, h->name);
   for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
@@ -38726,8 +38735,6 @@ static int lr_accessor_inherited(Compiler *c, const LrHist *h) {
     int acc = 0;
     for (int j = 0; j < o->n && !acc; j++) acc = o->v[j].kind == LR_READER || o->v[j].kind == LR_WRITER;
     if (!acc || o->b || o->a == h->a) continue;
-    if (no == -2) no = lr_ancestry_owners(c, h->a, owners, 64, 0);
-    if (no < 0) return 1;
     for (int k = 0; k < no; k++) if (owners[k] == o->a) return 1;
   }
   return 0;
@@ -38758,7 +38765,7 @@ int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
     s->vis = (signed char)bvis, s->first = body;
     if (s->node < 0) s->node = body;
   }
-  if (s->vis < 0 && part >= 0 && pvis > SP_VIS_PUBLIC && !lr_accessor_inherited(c, h)) {
+  if (s->vis < 0 && part >= 0 && pvis > SP_VIS_PUBLIC && !lr_name_from_above(c, h)) {
     s->vis = (signed char)pvis, s->first = part;
     if (s->node < 0) s->node = part;
   }

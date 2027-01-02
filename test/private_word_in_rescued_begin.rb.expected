@@ -36,3 +36,7 @@ true
 false
 true
 private method 'hidden' called for an instance of NoMember
+true
+true
+true
+private method 'm=' called for an instance of DataWriter

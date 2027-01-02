@@ -43235,6 +43235,31 @@ static void ver_enum_edit_cells(Compiler *c, int keep) {
   }
 }
 
+/* The cells a boxed capture of sym reads where its receiver is a class: those of the class methods of the name, which
+   emit_capture_guard asks cplan_class_value_presence_mask for, by the same guard and masks */
+static void ver_capture_class_cells(Compiler *c, int id, int mi, const char *sym) {
+  CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
+  int pub = nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) && (g.class_value || g.class_private || g.root_vis > SP_VIS_PUBLIC);
+  int masks[3] = { g.class_value ? 7 : 0, pub ? 1 : 0,
+                   pub ? core_bit_of_vis(g.root_vis == SP_VIS_PROTECTED ? SP_VIS_PRIVATE : SP_VIS_PROTECTED) : 0 };
+  /* (asked with no cell counted as dropped: a visibility cell only this guard reads would leave its arm out) */
+  int ndropped = c->nver_cell_dropped;
+  c->nver_cell_dropped = 0;
+  for (int m = 0; m < 3; m++) {
+    CplanPresList l;
+    if (!masks[m] || !cplan_class_value_presence_mask(c, id, sym, masks[m], &l)) continue;
+    for (int k = 0; k < l.n; k++)
+      if (l.arm[k].ans == PRA_CELLS) ver_read_cells(c, id, &l.arm[k].cells, l.arm[k].cells.n);
+    cplan_presence_list_free(&l);
+  }
+  c->nver_cell_dropped = ndropped;
+  free(g.missing);
+  free(g.overrides);
+  free(g.cell_cls);
+  free(g.cells);
+  free(g.exc_miss);
+  free(g.exc_has);
+}
 /* The entries a Method's maker the C writes captures (cplan_method_call), marked in capt by scope; 1 where one may
    capture any: one of a method the code does not spell, one sent by its name or aliased, or one whose plan names no
    method. Such a maker copies the tests of the entry it captures (cplan_method_arms), so those entries' reads are the
@@ -43265,6 +43290,7 @@ static int ver_maker_entries(Compiler *c, unsigned char *capt) {
         for (int k = 0; k < g.ncells; k++) ver_read_cells(c, id, &g.cells[k], g.cells[k].n);
         free(g.cell_cls);
         free(g.cells);
+        ver_capture_class_cells(c, id, p.mi, bs);
       }
       if (!method_sym_arg(c, id)) all = 1;
       if (all) continue;

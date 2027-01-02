@@ -8142,7 +8142,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
            (`class Float; def <(other)`): the reopen answers the call, so
            the nil an argument can be reaches its parameter, which holds it
            beside the value */
-        int bcn = builtin_class_of_type(rt) ? core_of_type(rt) : -1;
+        int bcn = builtin_class_of_type(rt) || rt == TY_ENUMERATOR ? core_of_type(rt) : -1;
         int bci = bcn >= 0 ? comp_core_class(c, bcn) : -1;
         int bmi = bci >= 0 ? call_target(c, id, bci, nt_str(nt, id, "name"), CT_OWN, NULL) : -1;
         if (bmi >= 0) mi = bmi;

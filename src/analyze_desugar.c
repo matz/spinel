@@ -9,6 +9,7 @@
 #include "builtin_ops.h"
 #include "analyze_internal.h"
 #include "analyze_reach.h"
+#include "analyze_nullable.h"
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"
@@ -27411,6 +27412,45 @@ static int unpack_hoist_operands(Compiler *c, int id, int *recv, int args, int *
   if (argc) nt_node_set_arr(nt, args, "arguments", a, argc);
   return 1;
 }
+/* `r.unpack(f) { }` on a boxed r in a program with a method of the name: r may be a String, whose block takes each value,
+   or hold that method's object, whose block is its own. Each has an arm with the call, `t = r; if t.is_a?(String)`, and
+   the String's is rewritten next. 0 where the call stays whole. */
+static int unpack_split_recv(Compiler *c, int id, int recv, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  /* (a copy of a def would be a second method) */
+  if (!sc || nt_int(nt, id, "unpack_arm", 0) || nt_subtree_has_kind(nt, blk, NK_DefNode)) return 0;
+  int base = nt->count;
+  char tn[128];
+  snprintf(tn, sizeof tn, "__unpack_r_%s", comp_node_tag(c, id));
+  long long line = nt_int(nt, id, "node_line", 0);
+  int arm[2];
+  for (int i = 0; i < 2; i++) {
+    int st = nt_new_node(nt, "StatementsNode");
+    arm[i] = nt_clone_subtree(nt, id);
+    nt_node_set_ref(nt, arm[i], "receiver", an_temp_node(nt, sc, tn, -1));
+    nt_node_set_int(nt, arm[i], "unpack_arm", i + 1);
+    nt_node_set_arr(nt, st, "body", &arm[i], 1);
+    arm[i] = st;
+  }
+  int w = an_temp_node(nt, sc, tn, recv), str = nt_new_node(nt, "ConstantReadNode"), els = nt_new_node(nt, "ElseNode");
+  nt_node_set_str(nt, str, "name", "String");
+  nt_node_set_int(nt, str, "root_anchored", 1);
+  int test = ast_call(nt, an_temp_node(nt, sc, tn, -1), "is_a?", ast_args(nt, &str, 1));
+  nt_mark_builtin_call(nt, test);
+  int iff = nt_new_node(nt, "IfNode"), body = nt_new_node(nt, "StatementsNode");
+  nt_node_set_ref(nt, els, "statements", arm[1]);
+  nt_node_set_ref(nt, iff, "predicate", test);
+  nt_node_set_ref(nt, iff, "statements", arm[0]);
+  nt_node_set_ref(nt, iff, "subsequent", els);
+  if (line) nt_node_set_int(nt, iff, "node_line", line);
+  int two[2] = { w, iff };
+  nt_node_set_arr(nt, body, "body", two, 2);
+  nt_node_reset(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 int desugar_unpack_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -27433,7 +27473,9 @@ int desugar_unpack_block(Compiler *c) {
     /* a boxed receiver that is no String raises in unpack either way */
     TyKind rt = infer_type(c, recv);
     if (rt != TY_STRING && rt != TY_POLY) continue;
-    if (rt == TY_STRING ? user_str : user_any) continue;
+    int arm = (int)nt_int(nt, id, "unpack_arm", 0);
+    if (user_str || arm == 2) continue;
+    if (rt == TY_POLY && user_any && !arm) { changed |= unpack_split_recv(c, id, recv, blk); continue; }
     int args = nt_ref(nt, id, "arguments");
     int base = nt->count;
     int call = nt_new_node(nt, "CallNode"), each = nt_new_node(nt, "CallNode");
@@ -27474,8 +27516,33 @@ int desugar_unpack_block(Compiler *c) {
     nt_node_set_ref(nt, each, "receiver", call);
     nt_node_set_str(nt, each, "name", "each");
     nt_node_set_ref(nt, each, "block", blk);
-    int stmts[2] = { each, nil };
-    nt_node_set_arr(nt, body, "body", stmts, 2);
+    int stmts[3] = { each, nil }, nst = 2;
+    /* (a `break v` answers v, and each the Array where none ran: `v = (a = unpack(f)).each { }; v.equal?(a) ? nil : v`) */
+    int *brk = NULL, nbrk = 0, cbrk = 0;
+    Scope *sc = nt_kind(nt, blk) == NK_BlockNode &&
+                (block_jumps_d(nt, nt_ref(nt, blk, "body"), NK_BreakNode, &brk, &nbrk, &cbrk, 0) < 0 || nbrk > 0) ? comp_scope_of(c, id) : NULL;
+    free(brk);
+    if (sc) {
+      char an[128], vn[128];
+      snprintf(an, sizeof an, "__unpack_a_%s", comp_node_tag(c, id));
+      snprintf(vn, sizeof vn, "__unpack_v_%s", comp_node_tag(c, id));
+      int a = an_temp_node(nt, sc, an, -1), sel = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+      int none = nt_new_node(nt, "StatementsNode"), some = nt_new_node(nt, "StatementsNode"), v = an_temp_node(nt, sc, vn, -1);
+      int same = ast_call(nt, an_temp_node(nt, sc, vn, -1), "equal?", ast_args(nt, &a, 1));
+      nt_mark_builtin_call(nt, same);
+      nt_node_set_arr(nt, none, "body", &nil, 1);
+      nt_node_set_arr(nt, some, "body", &v, 1);
+      nt_node_set_ref(nt, els, "statements", some);
+      nt_node_set_ref(nt, sel, "predicate", same);
+      nt_node_set_ref(nt, sel, "statements", none);
+      nt_node_set_ref(nt, sel, "subsequent", els);
+      stmts[0] = an_temp_node(nt, sc, an, call);
+      nt_node_set_ref(nt, each, "receiver", an_temp_node(nt, sc, an, -1));
+      stmts[1] = an_temp_node(nt, sc, vn, each);
+      stmts[2] = sel;
+      nst = 3;
+    }
+    nt_node_set_arr(nt, body, "body", stmts, nst);
     if (sure) {
       nt_node_reset(nt, id, "ParenthesesNode");
       nt_node_set_ref(nt, id, "body", body);

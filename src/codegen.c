@@ -29676,9 +29676,8 @@ static const char *ext_kind_box_id(TyKind t) {
    where the field's own conversion is the RangeError of the typed program:
    `big` is C that puts the boxed Float _f in the place of v. nil goes on
    where the program has nil in the field itself (nil_fact_ivar_own).
-   Elsewhere its calls do not look for one, and nil is a TypeError, but with
-   nil_kept it is stored where a NULL stands for it. */
-static void ext_field_check(Compiler *c, int ci, int iv, const char *v, const char *big, int nil_kept, Buf *b) {
+   Elsewhere its calls do not look for one, and nil is a TypeError. */
+static void ext_field_check(Compiler *c, int ci, int iv, const char *v, const char *big, Buf *b) {
   const ClassInfo *k = &c->classes[ci];
   TyKind t = k->ivar_types[iv];
   if (t == TY_POLY) return;
@@ -29688,7 +29687,7 @@ static void ext_field_check(Compiler *c, int ci, int iv, const char *v, const ch
                      t == TY_TIME_RANGE ? "Range of Times" : conv_wrong_cls_name(t), *id = ext_kind_box_id(t);
   if (ty_is_object(t)) what = class_ruby_name(c, ty_object_class(t));
   if (!what) what = "the kind of the field";
-  if (!may_nil && !nil_kept && !ty_is_nil_or_void(t))
+  if (!may_nil && !ty_is_nil_or_void(t))
     buf_printf(b, "  if (%s.tag == SP_TAG_NIL) sp_ext_no_nil(\"%s\", \"%s\", \"%s\");\n", v,
                c_lit_text(k->ivars[iv] + (k->is_struct || k->is_data)), c_lit_text(class_ruby_name(c, ci)), what);
   /* (an object's conversion raises itself) */
@@ -29708,9 +29707,7 @@ static void ext_field_check(Compiler *c, int ci, int iv, const char *v, const ch
   else if (ty_is_hash(t)) emit_unbox_text(c, t, v, &fits);
   else if (id) buf_printf(&fits, "%s.tag == SP_TAG_OBJ && %s.cls_id == %s", v, v, id);
   if (fits.p) {
-    const TyTraits *tr = ty_traits_of(t);
-    if (may_nil || (nil_kept && (ty_is_array(t) || ty_is_hash(t) || (tr && tr->nil_test_local) || (oint_kind(t) && ivar_has_nilbit(c, ci, iv)))))
-      buf_printf(b, "  if (%s.tag != SP_TAG_NIL && !(%s))\n", v, fits.p);
+    if (may_nil) buf_printf(b, "  if (%s.tag != SP_TAG_NIL && !(%s))\n", v, fits.p);
     else buf_printf(b, "  if (!(%s))\n", fits.p);
     buf_printf(b, "    sp_ext_wrong_kind(%s, \"%s\");\n", v, what);
   }
@@ -29728,7 +29725,7 @@ static void ext_writer_check(Compiler *c, int ci, const char *ivar, const char *
   int iv = ext_field_of(&c->classes[ci], ivar);
   char big[120];
   snprintf(big, sizeof big, "%s(self, argc, &_f); return argv[0];", fn);
-  if (iv >= 0) ext_field_check(c, ci, iv, "argv[0]", big, 1, b);
+  if (iv >= 0) ext_field_check(c, ci, iv, "argv[0]", big, b);
 }
 /* The attr readers and writers of class ci and its ancestors, as rows of
    the table: a reader's thunk reads the ivar by its name as a computed
@@ -29823,7 +29820,7 @@ static int ext_emit_record(Compiler *c, int ci, Buf *b) {
       char big[420];   /* (the store reads the Hash of the members, _ov) */
       snprintf(big, sizeof big, "_ov = sp_box_obj(sp_PolyPolyHash_dup(sp_poly_as_poly_poly_hash(_ov)), SP_BUILTIN_POLY_POLY_HASH); "
                                 "sp_PolyPolyHash_set((sp_PolyPolyHash *)_ov.v.p, sp_box_sym(sp_sym_intern(\"%s\")), _f);", c_lit_text(ki->ivars[i] + 1));
-      if (iv >= 0) ext_field_check(c, ci, iv, "_mv", big, 1, &ck);
+      if (iv >= 0) ext_field_check(c, ci, iv, "_mv", big, &ck);
       if (ck.p) {
         buf_puts(b, "  { sp_bool _f; sp_RbVal _mv = sp_poly_with_member(_ov, ");
         emit_str_literal(b, ki->ivars[i] + 1);
@@ -29999,7 +29996,7 @@ static void ext_emit_ivar_store(Compiler *c, Buf *b) {
       TyKind ft = k->ivar_types[iv];
       if (nil_fact_tracked(ft) && !ty_is_array(ft) && !ty_is_hash(ft) && !ty_is_string(ft) && nil_fact_ivar_own(c, ci, sym) == 2)
         buf_puts(&arms, "  if (v.tag == SP_TAG_NIL) return -1;\n");
-      ext_field_check(c, ci, iv, "v", "v = _f;", 0, &arms);
+      ext_field_check(c, ci, iv, "v", "v = _f;", &arms);
       buf_puts(&arms, "    ");
       emit_ivar_field_store(c, ci, iv, "_self", "v", &arms);
       buf_puts(&arms, "\n    return 1;\n  }\n");

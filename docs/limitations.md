@@ -1529,13 +1529,13 @@ interpreter runs, or `instance_variable_set`. CRuby takes every value. Here:
 - Any other value raises TypeError (`no implicit conversion of String into
   Symbol`), and the variable keeps the value it had. So does a value other
   than true or false for a parameter that RBS declares `bool`, nil too.
-- nil is stored by an assignment of `@x` and `instance_variable_set` where the
-  compiled program may have nil there itself; elsewhere it is a TypeError, as
-  compiled calls on the variable do not look for nil. An attr writer stores
-  nil in any variable held as a pointer (a String, an Array, a Hash, a Time, an
-  object); a compiled call on it, in a program that never stored nil there,
-  may then answer as for an empty value (`sum` is 0) or crash, not raise
-  NoMethodError.
+- nil is stored where the compiled program may have nil there itself.
+  Elsewhere it is a TypeError that names the variable (`nil for @list of K,
+  which the compiled code holds as Array and never as nil`), since compiled
+  calls on the variable do not look for nil. This is so for an attr writer and
+  a Struct member too, also in a script that only stores nil and reads it
+  back. The way round is to give the variable nil somewhere in the compiled
+  program: `@list = nil` in `initialize` before its value, or in a method.
 - A variable that holds an object of the program (or a Regexp, an IO or a
   Method) and is first set outside `initialize` has nil until then. An attr
   writer stores nil in it; `@x = nil` in the script and

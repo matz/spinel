@@ -19,10 +19,13 @@ tms = 5: TypeError, Process::Tms
 int = 6: 6
 float = 6: 6.0
 int = nil: TypeError, 6
-str = nil: nil
-list = nil: nil
-map = nil: nil
-leaf = nil: nil
+str = nil: TypeError, "new"
+list = nil: TypeError, [5]
+map = nil: TypeError, {"k" => 1}
+leaf = nil: TypeError, leaf
+time = nil: TypeError, 1970-01-01 00:00:00 UTC
+re = nil: TypeError, /a/
+own = nil: nil
 maybe = 8: 8
 maybe = "new": TypeError, 8
 maybe = nil: nil

@@ -112,12 +112,15 @@ int main(void) {
   /* an Integer in the form of a big one, whose value fits */
   set(all, "int", -1, sp_box_bigint(sp_bigint_new_int(6)));
   set(all, "float", -1, sp_box_bigint(sp_bigint_new_int(6)));
-  /* nil, where the field can hold it */
+  /* nil: taken where the program has one in the field itself (maybe, own) */
   set(all, "int", -1, sp_box_nil());
   set(all, "str", -1, sp_box_nil());
   set(all, "list", -1, sp_box_nil());
   set(all, "map", -1, sp_box_nil());
   set(all, "leaf", -1, sp_box_nil());
+  set(all, "time", -1, sp_box_nil());
+  set(all, "re", -1, sp_box_nil());
+  set(all, "own", -1, sp_box_nil());
   set(all, "maybe", -1, sp_box_int(8));
   set(all, "maybe", -1, s);
   set(all, "maybe", -1, sp_box_nil());

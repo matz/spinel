@@ -8,7 +8,7 @@ module ExtWriters
   end
 
   class All
-    attr_accessor :int, :float, :str, :sym, :flag, :list, :map, :leaf, :maybe, :any, :span, :tms
+    attr_accessor :int, :float, :str, :sym, :flag, :list, :map, :leaf, :maybe, :any, :span, :tms, :time, :re, :own
 
     def initialize
       @int = 1
@@ -25,6 +25,10 @@ module ExtWriters
       @maybe = 7 if @int == 1
       @any = 1
       @any = "one" if @int == 2
+      @time = Time.at(0).utc
+      @re = /a/
+      @own = [1, 2]
+      @own = nil if @int == 2
     end
   end
 

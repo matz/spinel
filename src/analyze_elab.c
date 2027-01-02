@@ -38707,7 +38707,7 @@ static int lr_def_is_word_arg(Compiler *c, int node) {
   return node >= 0 && nt_kind(c->nt, node) == NK_DefNode && par[node] >= 0 && nt_kind(c->nt, par[node]) != NK_StatementsNode;
 }
 /* May something above history h's class give its name publicly, with no def of the program's: an attr_*, a Struct or Data
-   member, Struct's or Data's own method, or one of a builtin module included there (of any builtin's name)? Where a raise
+   member, Struct's or Data's own method, or one of a builtin module included there, reopened or not? Where a raise
    skips the def, a call reaches that one, with the visibility it has. */
 static int lr_name_from_above(Compiler *c, const LrHist *h) {
   LoadRecord *r = c->lrec;
@@ -38717,8 +38717,20 @@ static int lr_name_from_above(Compiler *c, const LrHist *h) {
   for (int k = h->a; k >= 0; k = lr_super(c, k)) {
     const ClassInfo *ci = &c->classes[k];
     if (++depth > lr_chain_bound(c)) return 1;
-    if (!ci->is_struct && !ci->is_data) continue;
-    if (builtin_instance_method_known(ci->is_data ? "Data" : "Struct", h->name)) return 1;
+    const char *root = ci->is_data ? "Data" : ci->is_struct ? "Struct" : lr_record_root(c, k);
+    if (!root) continue;
+    if (core_method_vis(root, h->name, 1, NULL) == 1) return 1;
+    if (!ci->is_struct && !ci->is_data) {   /* (asked ahead of the pass that sets them: the members as written) */
+      int sup = ci->def_node >= 0 && nt_kind(c->nt, ci->def_node) == NK_ClassNode ? nt_ref(c->nt, ci->def_node, "superclass") : -1, an = 0;
+      if (sup < 0 || nt_kind(c->nt, sup) != NK_CallNode) return 1;
+      const int *av = nt_call_args(c->nt, sup, &an);
+      for (int j = 0; j < an; j++) {
+        if (nt_kind(c->nt, av[j]) == NK_KeywordHashNode) continue;
+        const char *mn = nt_kind(c->nt, av[j]) == NK_SymbolNode ? nt_str(c->nt, av[j], "value") : NULL;
+        if (!mn || (sp_streq(mn, wr ? wr : h->name) && !(wr && root[0] == 'D'))) return 1;
+      }
+      continue;
+    }
     for (int j = 0; j < ci->nmembers && !(ci->is_data && wr); j++)
       if (ci->ivars[j] && sp_streq(ci->ivars[j] + 1, wr ? wr : h->name)) return 1;
   }
@@ -38726,8 +38738,13 @@ static int lr_name_from_above(Compiler *c, const LrHist *h) {
   if (no < 0) return 1;
   for (int k = 0; k < no; k++) {
     const LrClass *kc = lr_class(r, owners[k]);
-    for (int j = 0; kc && j < kc->nmix; j++)
-      if (lr_mixin_class(c, &kc->mix[j]) < LR_MAIN && builtin_method_known_any(h->name)) return 1;
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      int m = lr_mixin_class(c, &kc->mix[j]);
+      const char *bn = m < LR_MAIN ? lr_builtin_mixin_name(m) : m >= 0 ? c->classes[m].name : NULL;
+      if (m >= LR_MAIN && !(bn && is_builtin_module_name(bn))) continue;
+      int vis = bn ? core_method_vis(bn, h->name, 1, NULL) : -1;
+      if (vis == 1 || vis < 0) return 1;
+    }
   }
   const LrVers *x = lr_vers(r, h->name);
   for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {

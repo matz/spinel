@@ -169,3 +169,28 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+# ...of the module the class includes alone, reopened or not
+module Enumerable; end
+class Reopened
+  include Enumerable
+  def each = yield(1)
+  begin
+    Integer("bad")
+    private
+    def map = 1
+  rescue ArgumentError
+  end
+end
+p Reopened.new.respond_to?(:map)
+class Ordered
+  include Comparable
+  def <=>(o) = 0
+  begin
+    Integer("3")
+    private
+    def size = 1
+    def clamp(a, b) = 3
+  rescue ArgumentError
+  end
+end
+p Ordered.new.respond_to?(:size)

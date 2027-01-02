@@ -40,3 +40,5 @@ true
 true
 true
 private method 'm=' called for an instance of DataWriter
+true
+false

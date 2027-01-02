@@ -2637,6 +2637,19 @@ static int ie_blk_user_named(Compiler *c, const char *nm) {
   }
   return named;
 }
+/* Do methods of the program have the name nm, of which none takes a block? One handed to a call of it goes to a
+   method_missing (`guard { ready }` on a proxy, beside another class's `def guard`), or nowhere. */
+static int ie_name_takes_no_block(const Compiler *c, const char *nm) {
+  int named = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!ie_scope_answers(c, s, nm)) continue;
+    if (sc->blk_param || sc->yields || sc->def_node < 0 || nt_subtree_has_kind(c->nt, sc->body, NK_ForwardingSuperNode) ||
+        nt_subtree_has_kind(c->nt, sc->body, NK_SuperNode)) return 0;
+    named = 1;
+  }
+  return named;
+}
 /* The uses of method si's `&block` parameter in node n (parent p, its
    parent gp): 1 where it may leave as a value -- kept, returned, handed to
    a rebinding call or to a method that may keep it (esc) -- else 0. Calling
@@ -2769,7 +2782,7 @@ static void ie_rself_mark_literals(Compiler *c) {
     int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm) continue;
-    int take = r < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc"));
+    int mm = 0, take = r < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc"));
     take |= r >= 0 && sp_streq(nm, "new") && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_PROC);
     int known = !take && r >= 0 && is_new_name(nm) ? ie_new_takes_block(c, id, r) : -1;
     if (!take && known < 0 && r >= 0 && is_instance_eval_family(nm)) {
@@ -2780,15 +2793,16 @@ static void ie_rself_mark_literals(Compiler *c) {
     /* (a method of the name that may keep the block it is handed: one that only runs it leaves it on its maker's self) */
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
       take = c->scopes[s].blk_param && esc[s] && ie_scope_answers(c, s, sp_streq(nm, "new") ? "initialize" : nm);
-    /* A call on a held receiver may still have its original name here.
+    /* A call may still have its original name here, on a held receiver or
+       on self (`guard { hi }` in a block a proxy's instance_eval runs).
        Mark a block that only method_missing can take before the outer
        proc turns its ivars into reads on the proc's own receiver. */
-    if (missing && !take && known < 0 && r >= 0 && !builtin_some_class_answers_ahead_of(nm, NULL) &&
-        ie_rself_name_missing(c, nm) && !ie_in_named_class_block(c, id))
-      take = 1;
+    if (missing && !take && known < 0 && !builtin_some_class_answers_ahead_of(nm, NULL) &&
+        (ie_rself_name_missing(c, nm) || ie_name_takes_no_block(c, nm)) && !ie_in_named_class_block(c, id))
+      take = mm = 1;
     if (take) {
       sp_bits_set(&kept_blk, blk);
-      if (r >= 0 && !is_new_name(nm) && !is_instance_eval_family(nm))
+      if ((r >= 0 || mm) && !is_new_name(nm) && !is_instance_eval_family(nm))
         nt_node_set_int((NodeTable *)nt, id, "ie_kept_block", 1);
     }
     else if (known < 0) nt_node_set_int((NodeTable *)nt, id, "ie_runs_block", 1);

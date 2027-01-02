@@ -289,9 +289,8 @@ Limits that this step shows:
 - A block or a helper of the loaded app writes an instance variable
   that the framework names, such as `@status` and `@body`, with a value
   that fits the field ([app_guide.md](app_guide.md), section 3.14). A
-  write of `@headers` raises `NotImplementedError`: the field is a
-  Hash. A variable of the app alone works too: a helper with a memo
-  (`@user ||= ...`) is an example.
+  Hash goes to `@headers` as a copy. A variable of the app alone works
+  too: a helper with a memo (`@user ||= ...`) is an example.
 - A file that the program loads has no app in the modular style. A
   class of that file under `Spinatra::Base` calls no method of
   `Spinatra::Base`: `new` and each word of the app raise

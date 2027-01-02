@@ -1,0 +1,8 @@
+Word first: [false, true, true]
+List first: [false, true, true]
+LaterOops first: [false, true, true]
+Row first: [false, true, true]
+Word later: private method '==' called for an instance of Word
+List later: protected method '==' called for an instance of List
+LaterOops later: private method '==' called for an instance of LaterOops
+Row later: private method '==' called for an instance of Row

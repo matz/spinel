@@ -227,9 +227,10 @@ static int an_sum_needs_coerce(Compiler *c, int id, int typed) {
 }
 
 /* Can the receiver of the `%` call `id` be a format String? A String
-   literal can; once types are known (typed), a receiver typed String can.
-   A boxed one is not counted: the desugared Integer#fdiv takes a boxed `%`
-   of its own, which would turn the bridge on with no format at all. */
+   literal can; once types are known (typed), a receiver typed String or
+   a boxed one can. Not a boxed one in a builtin's own body: Integer#fdiv
+   takes a boxed `%` of numbers, which would turn the bridge on with no
+   format at all. */
 static int format_recv_maybe_string(Compiler *c, int id, int typed) {
   int r = nt_ref(c->nt, id, "receiver");
   if (r < 0) return 0;
@@ -238,7 +239,22 @@ static int format_recv_maybe_string(Compiler *c, int id, int typed) {
   if (k == NK_IntegerNode || k == NK_FloatNode) return 0;
   if (!typed) return 1;
   TyKind t = comp_ntype(c, r);
-  return ty_is_string(t) || (t == TY_POLY && c->n_cext_extensions);   /* (rb_str_format's stub: a boxed receiver) */
+  return ty_is_string(t) || (ty_is_untyped(t) && (c->n_cext_extensions || !comp_scope_is_prelude(c, c->nscope[id])));   /* (rb_str_format's stub: a boxed receiver) */
+}
+
+/* Does the program write `f %= x` where x may be an object or hold one: a format
+   String is in f, for all the types say? Not in a builtin's own body. */
+static int prog_format_op_write(Compiler *c, int typed) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    if (!nt_is_op_write_kind(nt_kind(nt, id))) continue;
+    const char *op = nt_str(nt, id, "binary_operator");
+    int v = nt_ref(nt, id, "value");
+    if (!op || !sp_streq(op, "%") || v < 0) continue;
+    if (!typed) return 1;
+    if (!ty_is_numeric(comp_ntype(c, v)) && !comp_scope_is_prelude(c, c->nscope[id])) return 1;
+  }
+  return 0;
 }
 
 /* Class liveness (#10592). A class the program opens with `class` keeps its
@@ -2412,6 +2428,10 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
       if (prog_flt_conv) has_kflt = 1;
       if (prog_int_conv) has_kint = 1;
     }
+  }
+  if (((!has_kflt && prog_flt_conv) || (!has_kint && prog_int_conv)) && prog_format_op_write(c, typed)) {
+    has_kflt |= prog_flt_conv;
+    has_kint |= prog_int_conv;
   }
 
   /* a Numeric of the program's own converts through its #to_f wherever a

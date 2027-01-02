@@ -1,0 +1,12 @@
+1 2 3 4 5 
+1
+"from trap"
+:t
+"from trap"
+[:two_in, :two_out, :one]
+[:two_in, :two_out, :one, :one]
+:t
+200
+200
+0
+:t

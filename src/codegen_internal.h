@@ -224,7 +224,6 @@ TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
 void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
-int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
 const char *io_readpartial_buf_entry(const char *name, int into);
@@ -825,21 +824,6 @@ int hc_iob_read(Compiler *c, int id);
    hc_iob_write: the call is a literal-typed set_value the cache writes */
 int hc_iobuf_w(Compiler *c, int recv, char *d, char *w, size_t cap);
 int hc_iob_write(Compiler *c, int id);
-/* A builtin read by its shape alone, what the header cache admits as one
-   (hc_builtin_call_ok): an Integer's or Float's own conversion or predicate
-   (to_i, abs, zero?, ...), a String's getbyte at an Integer or its bytesize,
-   an IO::Buffer's inline get_value (hc_iob_read), a Math function. Its
-   builtin runs no code and changes nothing; whether the call reaches that
-   builtin is not asked. */
-int builtin_pure_read_shape(Compiler *c, int id);
-/* ...and the call does reach it, so it runs no code of the program's: no
-   method of the program's answers the name (the call's plan, a def in the
-   receiver's class or above it, a module put ahead of one), the receiver
-   cannot be nil (nil's NoMethodError can reach a method_missing), and every
-   operand is a plain Integer or Float, which no to_int or coerce converts.
-   It may still raise or build a Bignum. What the operand-order record takes
-   as a call that cannot reassign state (order_call_runs_no_code). */
-int builtin_read_runs_no_code(Compiler *c, int id);
 /* the chunks an Integer#times loop of IO::Buffer elements runs ahead of its
    `for`, which runs from *start to *bound (src/codegen_stmt.c) */
 int hv_emit(Compiler *c, int id, const char *count, Buf *b, int indent, char *start, char *bound, size_t cap);
@@ -1416,7 +1400,11 @@ int nested_enumerator_class_super(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
+int const_eqq_reopened(Compiler *c, int node);
 int next_value_emitted_boxed(Compiler *c, int id);
+/* The C value txt as what the slot var is assigned: where txt always raises, whose own C type may be another than the
+   slot's (an untyped call's sp_RbVal), a zero of the slot's type after it. boxed: the slot is an sp_RbVal */
+void emit_slot_value_text(const char *txt, const char *var, int boxed, Buf *b);
 int poly_binop_answers_boxed(const char *op);
 int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b);
 void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);
@@ -1609,6 +1597,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    value's: the result is the value, boxed or of the value's scalar kind. */
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
 int poly_writer_block_to_dispatch(Compiler *c, int id, const char *nm);
+int poly_writer_value_stored(Compiler *c, int arg, TyKind held);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
                           int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, const char **wbase);
 /* empty_lit >= 0 names an empty `[]` / `{}` or bare Array.new / Hash.new
@@ -1631,6 +1620,7 @@ int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, const char *val_dst);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
+void emit_isa_class_arg(Compiler *c, int arg, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
@@ -1985,6 +1975,9 @@ int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
 int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
+/* The suffix of the sp_String_set_bin that writes String#prepend's text: its encoding too, but not where a file's
+   literals are in another encoding than UTF-8, which the text does not tell */
+static inline const char *prepend_enc(Compiler *c) { return c->nt->other_encoding ? "" : "_enc"; }
 int scope_is_quantifier_body(Compiler *c, const Scope *m);
 const char *pattern_eqq_fn(void);
 int scope_match_is_callers(const Compiler *c, const Scope *m);   /* a Method's wrapper of a builtin, whose matches are its caller's `$~` */
@@ -3013,7 +3006,6 @@ int call_block_reaches_no_method_missing(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
-int poly_splat_keyed(const char *name);
 int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out);
 int an_bop_facts(Compiler *c, const struct BuiltinOp *op, int id);
 const struct BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt);
@@ -3698,6 +3690,7 @@ void emit_member_get_by_name(Compiler *c, int k, const char *objp, const char *s
 int  emit_object_ivar_get_computed(Compiler *c, int id, const char *objp, int recv, int cid, int arg, Buf *b);
 void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
+void emit_ivar_field_store(Compiler *c, int k, int iv, const char *obj, const char *val, Buf *b);
 void emit_member_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);
@@ -3711,15 +3704,12 @@ void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf
    needs its send's own case); a send's note that it called sp_dsend_dyn;
    and the table, its entries, its miss function and its installer
    (sp_dtab_install), written once the sends are. */
-int dsend_table_on(Compiler *c);
 int dsend_table_ready(Compiler *c);   /* ...on, its rows built (the first send asks) */
 int dsend_table_answers(Compiler *c, const char *name);
 int dsend_table_has_mm(Compiler *c);   /* ...and a program method_missing the misses reach */
 void dsend_table_note_use(Compiler *c);
 int dsend_table_used(Compiler *c);
 void emit_dsend_table(Compiler *c, Buf *b);
-/* the cells the table's guarded rows read, each handed to keep (call_plan.c's settlement) */
-void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
 int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
 int  emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b);

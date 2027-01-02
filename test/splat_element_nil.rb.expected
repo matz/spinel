@@ -1,0 +1,29 @@
+[1, 2, nil, 9]
+nil
+[nil, 9, 7]
+true
+nil
+[1, 2, nil]
+[4, nil]
+[1.5, nil, nil]
+[1, 2, nil, 9]
+nil
+[2, nil, 9]
+[1.5, [nil, 2.5, 3.5]]
+nil
+nil can't be coerced into Integer
+[1, [2, nil], 9]
+nil
+{1 => 1, nil => 1}
+{nil => 1}
+[nil]
+{1 => 1, nil => 1, 9 => nil}
+{1 => 1, nil => 1}
+nil
+[0, 1.5, nil, [3.5]]
+2
+2
+2
+4
+3
+{nil => 2}

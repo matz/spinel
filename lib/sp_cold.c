@@ -2978,6 +2978,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
 extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
 const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   SP_STACK_ASK(2048);
+  sp_flush_std_streams();
   int via_shell = sp_cmdline_shell_p(cmd);
   char **words = NULL;
   if (!via_shell) {
@@ -2988,7 +2989,6 @@ const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   const char *prog = words ? (words[0] ? words[0] : "") : "/bin/sh";
   int fds[2];
   if (sp_io_make_pipe(fds) != 0) { free(words); sp_last_status = -1; return sp_str_empty; }
-  sp_flush_std_streams();
   int exec_errno = 0;
   int pid = sp_system_start(words ? NULL : cmd, prog, words, NULL, fds[1], fds[0], &exec_errno);
   if (pid <= 0) {
@@ -8389,13 +8389,37 @@ static int sp_sig_nclaimed;
 /* The signals sp_sig_claims_drop left and that have not run yet: a thread that
    finds one running on another leaves the higher ones to it (sp_sig_run_pending) */
 static unsigned char sp_sig_dropped[SP_SIG_MAX];
+/* Does a trap proc run now (or is one claimed, to run next)? Every other signal waits for it, as CRuby masks its trap
+   interrupt while a trap's block runs: sp_sig_proc_left asks for the safe point that runs what was left. The store
+   there and the loads here are sequentially consistent: a scan that saw the claim has its signal seen by the leaving. */
+static int sp_sig_proc_runs(void) {
+  for (int no = 1; no < SP_SIG_MAX; no++) if (SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_SEQ_CST)) return 1;
+  return 0;
+}
 void sp_sig_proc_left(int no) {
-  int dropped = sp_sig_dropped[no];
-  if (dropped) sp_sig_dropped[no] = 0;
-  SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
-  if (!dropped && !SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) return;
+  int left = sp_sig_dropped[no];
+  if (left) sp_sig_dropped[no] = 0;
+  SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_SEQ_CST);
+  for (int k = 1; k < SP_SIG_MAX && !left; k++) left = SP_ATOMIC_LOAD(&sp_sig_pending[k], __ATOMIC_SEQ_CST) != 0;
+  if (!left) return;
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 #ifdef SP_THREADS
+  int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
+  if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
+#endif
+}
+/* Main is in sp_sig_hold_end_run, running one proc after another: a signal one of them sent is main's to run next, so
+   the trap thread, which its delivery woke, leaves it (sp_sig_run_pending). sp_sig_main_left ends it, at the end or
+   where a raise or a Fiber switch leaves, and asks for the safe point that runs what is still recorded. */
+static volatile int sp_sig_main_runs;
+void sp_sig_main_left(void) {
+#ifdef SP_THREADS
+  if (!SP_ATOMIC_LOAD(&sp_sig_main_runs, __ATOMIC_SEQ_CST) || sp_Thread_current() != sp_Thread_main()) return;
+  SP_ATOMIC_STORE(&sp_sig_main_runs, 0, __ATOMIC_SEQ_CST);
+  int left = 0;
+  for (int no = 1; no < SP_SIG_MAX && !left; no++) left = SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_SEQ_CST) != 0;
+  if (!left) return;
+  SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
 #endif
@@ -8542,6 +8566,7 @@ void sp_sig_fiber_switch(sp_Fiber *from, sp_Fiber *to) {
     if (o->fiber != fu) continue;
     if (o->held) {
       o->held = 0;
+      sp_sig_main_left();
       sp_sig_proc_left(o->no);
       sp_sig_unblock(o->no, 0);
     }
@@ -8593,6 +8618,10 @@ void sp_sig_run_pending(void) {
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     /* (its proc is open on this fiber: the delivery waits for it, sp_sig_proc_done) */
     if (sp_sig_open_here(no)) continue;
+    if (sp_sig_proc_runs()) return;
+#ifdef SP_THREADS
+    if (SP_ATOMIC_LOAD(&sp_sig_main_runs, __ATOMIC_SEQ_CST) && sp_Thread_current() == sp_sig_trap_thread) return;
+#endif
     /* the proc of this signal runs now: sp_sig_proc_left raises the flag again.
        The depth check sp_trap_call makes first is made here, before the
        claim: its raise would leave the claim held for good. */
@@ -8621,6 +8650,9 @@ void sp_sig_run_pending(void) {
     /* (nothing to run: a delivery recorded since the exchange is re-signalled) */
     if (!p) { sp_sig_proc_left(no); continue; }
     sp_sig_run_one(no, p);
+    /* a signal its proc sent, this one again or a lower one, runs before what follows, as CRuby looks for the
+       lowest one recorded after each proc */
+    no = 0;
   }
 }
 /* Block SIGINT and SIGTERM during the take. A jump out of a handler
@@ -8672,6 +8704,13 @@ void sp_sig_default_exception(const char **cls, const char **msg, void **obj) {
 void sp_sig_after_wait(void) {
   if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
 }
+/* The signals that waited for a proc which leaves by a raise, ahead of the rescue, as CRuby runs them. (While main runs
+   one proc after another the trap thread may have taken the flag down and left the signal: sp_sig_main_runs.) */
+void sp_sig_proc_jumped(void) {
+  if (SP_ATOMIC_LOAD(&sp_sig_main_runs, __ATOMIC_SEQ_CST) || SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE))
+    sp_sig_run_pending();
+  sp_sig_main_left();
+}
 void sp_sig_hold_begin(void) {
   SP_ATOMIC_FETCH_ADD(&sp_sig_hold, 1, __ATOMIC_SEQ_CST);
   while (SP_ATOMIC_LOAD(&sp_sig_taking, __ATOMIC_SEQ_CST)) SP_CPU_RELAX();
@@ -8701,7 +8740,8 @@ void sp_sig_hold_end_run(void) {
   }
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
   int dno = sp_sig_default_raiser ? sp_sig_default_take() : 0;
-  for (int no = 1; !dno && no < SP_SIG_MAX; no++) {
+  int busy = sp_sig_proc_runs();   /* (that proc's end runs them) */
+  for (int no = 1; !dno && !busy && no < SP_SIG_MAX; no++) {
     int idle = 0;
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     if (sp_sig_open_here(no)) continue;
@@ -8713,13 +8753,14 @@ void sp_sig_hold_end_run(void) {
   sp_sig_hold_end();
   sp_gc_poll_run();
   if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
+  if (sp_sig_nclaimed && !busy) SP_ATOMIC_STORE(&sp_sig_main_runs, 1, __ATOMIC_SEQ_CST);
   for (int no = 1; sp_sig_nclaimed && no < SP_SIG_MAX; no++) {
     if (!sp_sig_claimed[no]) continue;
     /* (its proc is open on this fiber, reached by a nested call: the claim
        stays for the call that made it) */
     if (sp_sig_open_here(no)) continue;
-    if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_trap_check_depth(); return; }
-    if (sp_stack_lacks(4096)) { sp_sig_claims_drop(); sp_stack_too_deep(); }
+    if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_sig_main_left(); sp_trap_check_depth(); return; }
+    if (sp_stack_lacks(4096)) { sp_sig_claims_drop(); sp_sig_main_left(); sp_stack_too_deep(); }
     sp_sig_claimed[no] = 0;
     sp_sig_nclaimed--;
     /* (read after the collection above, which could free a proc that another
@@ -8728,7 +8769,8 @@ void sp_sig_hold_end_run(void) {
     sp_Proc *p = n ? (sp_Proc *)sp_trap_proc[no] : NULL;
     if (p) sp_sig_run_one(no, p); else sp_sig_proc_left(no);
   }
-  sp_sig_run_pending();
+  if (sp_trap_has_room() && !sp_stack_lacks(4096)) sp_sig_run_pending();
+  if (!busy) sp_sig_main_left();
 }
 /* The child of a fork made while another thread was in sp_process_spawn:
    that spawn is the parent's, and nothing in the child would end its hold. */
@@ -9050,6 +9092,18 @@ sp_RbVal sp_signal_trap_block(sp_RbVal sig, sp_Proc *blk) {
 }
 sp_int sp_process_kill1(sp_RbVal sig, sp_int pid) {SP_GC_ROOT_RBVAL(sig);
   int no = sp_signal_resolve(sig);
+#if defined(SP_THREADS) && !defined(SP_NO_SIGNALS)
+  /* A trapped signal main sends this process: with a trap thread waiting, that thread ran the proc some time after the
+     kill had returned. It is sent to main's own thread, which has it before the call returns, and held from the trap
+     thread, so its proc runs here. */
+  if (pid == (sp_int)getpid() && no > 0 && no < SP_SIG_MAX && sp_trap_proc[no] &&
+      (sp_Thread_current() == NULL || sp_Thread_current() == sp_Thread_main())) {
+    sp_sig_hold_begin();
+    int e = pthread_kill(pthread_self(), no);
+    sp_sig_hold_end_run();
+    if (e == 0) return 1;
+  }
+#endif
   if (kill((pid_t)pid, no) != 0) {
     if (errno == ESRCH) sp_raise_cls("Errno::ESRCH", sp_sprintf("No such process - %lld", (long long)pid));
     if (errno == EPERM) sp_raise_cls("Errno::EPERM", sp_sprintf("Operation not permitted - %lld", (long long)pid));
@@ -10353,13 +10407,18 @@ sp_bool sp_srange_include(sp_StrRange r, const char *x) {
     sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
   if (!x) return 0;
   const char *first = sp_srange_first(r), *last = sp_srange_last(r);
+  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
+  /* For single ASCII bytes membership checks both bounds directly.
+     A Symbol range still follows succession. */
+  if (!r.sym && sl == 1 && el == 1 && xl == 1 && (unsigned char)*first < 128 &&
+      (unsigned char)*last < 128 && (unsigned char)*x < 128)
+    return sp_srange_cover(r, x);
   /* Two all-digit ends of at most 18 digits: sp_str_upto_each walks the
      numbers between, each zero-padded to the begin's width, so x is one of
      them when it is all digits, its number lies between the ends, and its
      length is that width or its number's own, the longer. Answered from x
      alone, where the walk built every string up to it
      (('1'..'200000').include?('199999') built 199,999 of them). */
-  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
   int digits = sl > 0 && el > 0 && sl <= 18 && el <= 18;
   for (size_t i = 0; digits && i < sl; i++) if (first[i] < '0' || first[i] > '9') digits = 0;
   for (size_t i = 0; digits && i < el; i++) if (last[i] < '0' || last[i] > '9') digits = 0;
@@ -11259,10 +11318,10 @@ sp_PolyArray *sp_str_lines_poly(const char *s) {SP_GC_ROOT_STR(s);
    unlike Regexp#match?(str, pos) which uses byte offset. Convert the
    codepoint index to a byte offset before dispatching to spinel_re_exec. */
 sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cpos) {SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
   sp_int cl = sp_str_length(str);
   if (cpos < 0) cpos += cl;
   if (cpos < 0 || cpos > cl) return FALSE;
+  sp_re_check_subject(pat, str);
   size_t boff = sp_utf8_byte_offset(str, cpos);
   /* the subject's own length and mode, as sp_re_match_p reads them: strlen
      stopped at an embedded NUL, and a binary subject matched as UTF-8 */
@@ -11367,8 +11426,15 @@ const char *sp_StrArray_sum_str(sp_StrArray *a, const char *init) {SP_GC_ROOT(a)
   }
   char *r = sp_str_alloc(n); size_t o = 0;
   if (init) { o = sp_str_byte_len(init); memcpy(r, init, o); }
-  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) { size_t l = sp_str_byte_len((a->data[i]->data)); memcpy(r + o, (a->data[i]->data), l); o += l; }
-  r[o] = 0; sp_str_set_len(r, o); return r;
+  int st = init ? sp_str_encoding_mode_of(init) : SP_STR_UTF8;
+  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) {
+    const char *e = a->data[i]->data;
+    size_t l = sp_str_byte_len(e);
+    st = sp_str_enc_step(st, r, o, e, l, sp_str_encoding_mode_of(e));
+    memcpy(r + o, e, l); o += l;
+  }
+  r[o] = 0; sp_str_set_len(r, o);
+  return st == SP_STR_UTF8 ? r : sp_str_apply_encoding(r, st);
 }
 sp_RbVal sp_StrArray_uniq_bangq(sp_StrArray *a) {SP_GC_ROOT(a);
   if (!a) return sp_box_nil();
@@ -12188,6 +12254,7 @@ void sp_sleep(sp_float s) {
 #else
   /* a trap delivered meanwhile runs, and the sleep goes on, as CRuby's does */
   extern void sp_sleep_plain(double seconds, int raise_in_sleep, void (*on_eintr)(void));   /* lib/sp_sched.c */
+  sp_sig_after_wait();   /* (one recorded since the last safe point does not wait for the sleep's end) */
   sp_sleep_plain((double)s, 1, sp_sig_after_wait);
 #endif
 }
@@ -12513,7 +12580,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * matched substring is dropped (CRuby returns "", not the match).
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   /* (a nil pattern raises before the scratch below is taken: the raise
      would jump past its free) */
   if (!pat) sp_re_nil_pattern();
@@ -12627,7 +12694,7 @@ const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Po
 /* Issue #910: sub(regex, hash) -- same lookup semantics as
    sp_re_gsub_str_str_hash but only the first match. */
 static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int ncaps = sp_re_ncaps(pat);
   SP_RE_CAPS(caps, ncaps);

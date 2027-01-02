@@ -1,0 +1,16 @@
+[[:other, :other], [:other, :other], [:other, :other], [:nil, :nil], [:true, :true], [:other, :other]]
+[false, true, true, true]
+[true, false, false, false]
+true
+true
+true
+1
+2
+1
+1
+1
+[[:other, :other], [:other, :other], [:other, :nil], [:nil, :nil], [:true, :nil], [:other, :other]]
+[[:nil, :nil], [:true, :true], [:other, :other], [:nil, :nil], [:other, :other], [:other, :other]]
+true
+[:yes]
+[["a", ""], ["b"]]

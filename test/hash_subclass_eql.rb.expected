@@ -1,0 +1,128 @@
+true
+false
+true
+false
+false
+false
+true
+false
+true
+true
+false
+true
+false
+false
+false
+true
+false
+true
+false
+false
+true
+false
+false
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, true, true, false]
+true
+true
+false
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, true, true, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, true, true, true, true, true, true]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, false, true, false, false, false, false, false, false]
+[true, true, true, true, true, true, true, true, true]
+[true, true, true, true, true, true, true, true, true]
+[false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false]
+[true, true, true, true, true, true, true, true, true]
+[[true, true, true, true], [false, false, false, false], [false, false, false, false], [true, true, true, true], [false, false, false, false], [true, true, true, true]]
+[[true, true, true, true], [false, false, false, false], [false, false, false, false], [true, true, true, true], [false, false, false, false], [true, true, true, true]]
+[[true, true, true, true], [false, false, false, false], [false, false, false, false], [true, true, true, true], [false, false, false, false], [true, true, true, true]]
+[[true, true, true, true], [false, false, false, false], [false, false, false, false], [true, true, true, true], [false, false, false, false], [true, true, true, true]]
+false
+false
+true
+true
+true
+true
+false
+true
+false
+eql? 2
+eql? 2
+eql? {}
+eql? nil
+false
+false
+true
+false
+eql? 1
+eql? {}
+false
+true
+true
+true
+true
+true

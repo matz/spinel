@@ -1068,7 +1068,8 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
       sp_RbVal k = sp_box_sym(sp_sym_intern("freeze"));
       freeze = sp_PolyPolyHash_has_key(h, k) && sp_poly_truthy(sp_PolyPolyHash_get(h, k));
     }
-    sp_File *nf = sp_File_dup(io, 0);
+    sp_File *nf = NULL;
+    FX_UNLOCKED_ROOT(nf = sp_File_dup(io, 0), SP_GC_ROOT(nf));
     if (freeze) nf->frozen = 1;
     *out = sp_box_obj(nf, SP_BUILTIN_IO);
     return 1;
@@ -1490,7 +1491,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     return 1;
   }
   if (FX_IS("sync=") && argc == 1) {
-    sp_File_set_sync(io, sp_poly_truthy(argv[0]));
+    FX_UNLOCKED(sp_File_set_sync(io, sp_poly_truthy(argv[0])));
     *out = argv[0];
     return 1;
   }

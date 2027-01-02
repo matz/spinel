@@ -365,6 +365,7 @@ static int lr_const_may_be_builtin(Compiler *c, int id, const char *key) {
 void elab_const_keys(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return;
+  elab_fresh(c);   /* (the reads made after the walk get their points) */
   const NodeTable *nt = c->nt;
   ElabNames nx = {0};   /* (the classes by name, for the reads the record cannot bind: lr_const_cand) */
   int ne = 0;

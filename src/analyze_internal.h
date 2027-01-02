@@ -2084,6 +2084,7 @@ int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
 int desugar_const_op_write_value(Compiler *c);
+int desugar_const_write_value(Compiler *c);
 int desugar_rescue_eqq(Compiler *c);
 int desugar_array_at(Compiler *c);
 void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);

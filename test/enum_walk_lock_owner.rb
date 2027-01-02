@@ -57,7 +57,14 @@ p Thread.new { m.synchronize { outer.to_a } }.value
 p m.synchronize { Fiber.new { owned.to_a }.resume }
 cv = ConditionVariable.new
 ready = false
-waits = Enumerator.new { |y| cv.wait(m) until ready; y << m.owned? }
+waiting = Queue.new
+waits = Enumerator.new do |y|
+  waiting << true
+  cv.wait(m) until ready
+  y << m.owned?
+end
 t = Thread.new { m.synchronize { waits.to_a } }
+# The worker holds m until cv.wait releases it, so the signal cannot arrive early.
+waiting.pop
 m.synchronize { ready = true; cv.signal }
 p t.value

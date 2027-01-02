@@ -5,7 +5,7 @@
 # Array/Hash (K-026, cause A): the analysis-only probe
 # desugar_respond_to_probe synthesizes always carries an ArgumentsNode,
 # even for its no-argument shapes, so gating the to_set ==
-# Set.new(to_a) rewrite (src/analyze.c) on "no ArgumentsNode at all"
+# Set.new(to_a) rewrite (src/analyze_enum.c) on "no ArgumentsNode at all"
 # never matched the probe and answered false where CRuby answers true.
 #
 # Range (K-026, cause B): a concrete Range answers respond_to? from the

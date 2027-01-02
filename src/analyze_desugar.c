@@ -20980,7 +20980,7 @@ static int dtb_route_most(Compiler *c, int id, int recv, const char *sn, int com
     /* (the name may be a String by the last round of the types) */
     int as[2] = { ast_sym(nt, nm), ast_str(nt, nm) };
     for (int i = 0; i < 2; i++) {
-      int is = te_call(nt, nt_clone_subtree(nt, argv[0]), "==", ast_args(nt, &as[i], 1), -1);
+      int is = ast_call(nt, nt_clone_subtree(nt, argv[0]), "==", ast_args(nt, &as[i], 1));
       nt_mark_builtin_call(nt, is);
       if (test < 0) { test = is; continue; }
       int either = nt_new_node(nt, "OrNode");
@@ -20998,12 +20998,12 @@ static int dtb_route_most(Compiler *c, int id, int recv, const char *sn, int com
   if (blk >= 0) nt_node_set_ref(nt, most, "block", blk);
   nt_set_ignore_visibility(nt, most, nt_ignore_visibility(nt, id));
   int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, most));
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &most, 1));
   nt_node_set_ref(nt, ifn, "predicate", test);
-  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, own));
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &own, 1));
   nt_node_set_ref(nt, ifn, "subsequent", el);
   sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
-  nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, &ifn, 1));
   comp_stamp_nodes_from(c, base, id);
   comp_grow_node_arrays(c);
   dtb_route(c, most, recv, sn, computed, left, nl, 0);

@@ -2,6 +2,7 @@
  * and operand/wrapper AST lowering passes, split out of analyze.c. */
 #include <assert.h>
 #include "analyze_body_desugar.h"
+#include "analyze_enum.h"
 #include "builtin_names.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"

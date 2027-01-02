@@ -1293,6 +1293,11 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     if (value_oint) { emit_oint_expr(c, lastv, TY_INT, &vb); bret = TY_INT; }
     else if (box_result || oset_v) { emit_boxed(c, lastv, &vb); bret = TY_POLY; }
     else if (hold_v && !ty_is_untyped(bret)) emit_strbuf_handle_of(c, bb[bn - 1], &vb);
+    /* (a `break` or a `return` gives no key, and renders as 0, which a Symbol key's slot takes) */
+    else if (keys && dr.key != TY_SYMBOL && (nt_kind(nt, an_paren_tail(nt, lastv)) == NK_BreakNode || nt_kind(nt, an_paren_tail(nt, lastv)) == NK_ReturnNode)) {
+      buf_puts(&vb, "((void)("); emit_expr(c, lastv, &vb); buf_puts(&vb, "), sp_box_nil())");
+      bret = TY_POLY;
+    }
     else emit_expr(c, bb[bn - 1], &vb);
     g_indent = save;
   }

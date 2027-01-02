@@ -538,7 +538,9 @@ static int an_nonblock_no_exception(Compiler *c, int id) {
    receiver provably carries a container needs both that answer and the user
    one, and codegen needs to know the builtin shape to emit its arm (#3459). */
 static int an_builtin_only = 0;
+static int an_behind_root = -1;   /* the call an_read_builtin_behind_root reads */
 int an_builtin_only_p(void) { return an_builtin_only; }
+int an_reads_behind_root(int id) { return an_behind_root == id; }
 /* Set while a pure read asks (an_pure_read_begin, analyze.h): the answer is
    wanted, but nothing derived on the way is recorded. Codegen asks repr_of
    while a view overrides a node's type, and nullable_int_value re-derives a
@@ -1024,6 +1026,25 @@ TyKind an_read_builtin_arm(Compiler *c, int id, int omit_block) {
   }
   an_pure_read_end();
   return t;
+}
+
+/* The builtin's answer of a call whose dispatch gives Object's method its values ahead of the builtin default,
+   read with the method left out; boxed where none is known. */
+TyKind an_read_builtin_behind_root(Compiler *c, int id, int omit_block) {
+  int was = an_behind_root;
+  an_behind_root = id;
+  an_pure_read_begin();
+  TyKind t = an_builtin_answer_form(c, id, omit_block);
+  /* (a name whose answer only the typed receiver's row states: fetch_values without keys) */
+  if (ty_is_unknown_or_void(t)) {
+    int argc, recv = nt_ref(c->nt, id, "receiver");
+    nt_call_args(c->nt, id, &argc);
+    unsigned own = ty_poly_face_owners(nt_str(c->nt, id, "name"), argc, nt_ref(c->nt, id, "block") >= 0, nt_call_args_plain(c->nt, id), 1);
+    if (own & PF_HASH) t = face_arm_answer(c, id, recv, TY_POLY_POLY_HASH);
+  }
+  an_pure_read_end();
+  an_behind_root = was;
+  return ty_is_unknown_or_void(t) ? TY_POLY : t;
 }
 
 /* Only the dispatch arms that can ask for a separate builtin answer.
@@ -6215,7 +6236,7 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
    builtin's names there, so does this reader). */
 static int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   const char *name = nt_str(c->nt, call_id, "name");
-  if (!name || builtin_object_method_known(name)) return 0;
+  if (!name || call_id == an_behind_root || builtin_object_method_known(name)) return 0;
   /* a name a builtin class answers too (Random#rand, Hash#store): the
      receiver may be one, whose method answers its own kind, so the call
      answers boxed; the dispatch still reaches Object's for the rest */
@@ -13287,7 +13308,8 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
      link is typed as the chain without `&.` is. Made poly,
      `v&.lazy&.map { }` was an eager map over a boxed value. */
   {
-    if (recv >= 0 && comp_safe_nav(c, id) && !an_lazy_link_guarded_above(c, id)) { *out = TY_POLY; return 1; }
+    /* (nor the builtin default behind Object's method, which runs past the guard) */
+    if (recv >= 0 && id != an_behind_root && comp_safe_nav(c, id) && !an_lazy_link_guarded_above(c, id)) { *out = TY_POLY; return 1; }
   }
 
   /* Builtin class reopening: look up user-defined methods on Array/Numeric/Object

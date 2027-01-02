@@ -25383,6 +25383,15 @@ static int splat_local_written_param(Compiler *c, int x) {
   }
   return writes && (from_param || splat_param_around(c, x, nm));
 }
+/* May local read x hold an object whose class has a to_a of the program's, or Enumerable's, which runs its each? `*x`
+   calls it each time x is spread. */
+static int splat_local_converts(Compiler *c, int x) {
+  TyKind t = infer_type(c, x);
+  if (!ty_is_untyped(t) && !ty_is_object(t)) return 0;
+  if (an_user_defines_method(c, "to_a")) return 1;
+  for (int k = 0; k < c->nclasses; k++) if (an_class_includes_enumerable(c, k)) return 1;
+  return 0;
+}
 /* Can local read x run before any write of it (nil then)? A name the scope never writes is a parameter's. */
 static int splat_local_maybe_unset(Compiler *c, int x) {
   const char *nm = nt_str(c->nt, x, "name");
@@ -25413,7 +25422,7 @@ typedef struct {
   NodeKind bxk;
   const char *cnm, *anm;
   long long adepth;
-  int aview, ex_local, lo, hi, blo, bhi, mhi, variadic;
+  int aview, ex_local, ex_conv, lo, hi, blo, bhi, mhi, variadic;
   int odyn, spec, has_range, ctor, vob, vob_test, bxl, fwd_blk, del_blk, pat_blk, dyn_blk, own_blk;
   int kfn_own, const_own, str_any, nuser, npass, ukw, urest, idx, is_bcall, ctor_convert, beside;
   int krow, orow, trow, arity_marks, given_n, raise_arm;
@@ -25622,6 +25631,9 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   if (P->ex_local && !own_rest && splat_local_written_param(c, ex)) P->ex_local = 0;
   /* (one whose write may not have run is nil then, which spreads nothing: held as `[*x]`) */
   if (P->ex_local && !own_rest && splat_local_maybe_unset(c, ex)) P->ex_local = 0;
+  /* (one that may hold an object of the program's with a to_a is spread once, ahead of the count's test) */
+  P->ex_conv = P->ex_local && !own_rest && splat_local_converts(c, ex) && !an_reads_own_rest(c, comp_scope_of(c, id), ex);
+  if (P->ex_conv) P->ex_local = 0;
   P->anm = P->ex_local ? nt_str(nt, ex, "name") : NULL;
   P->aview = P->ex_local;
   if (P->ex_local && !P->anm) return 0;
@@ -25678,7 +25690,7 @@ static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, Spl
   /* (a list that is no plain local stays whole for the method, which binds any count, until the receiver is typed a
      builtin: desugar_builtin_splat_forward) */
   int typed = nt_int(nt, P->id, "spl_recv_typed", 0) && splat_builtin_arity(P->cnm) >= 0;
-  if (s->rest_idx >= 0 && (P->odyn || (!P->ex_local && !typed) || (splat_builtin_arity(P->cnm) < 0 && !P->str_any)))
+  if (s->rest_idx >= 0 && (P->odyn || (!P->ex_local && !P->ex_conv && !typed) || (splat_builtin_arity(P->cnm) < 0 && !P->str_any)))
     return 0;
   if (s->rest_idx >= 0) P->urest = 1;
   P->nuser++;

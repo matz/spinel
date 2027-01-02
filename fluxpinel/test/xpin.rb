@@ -1084,7 +1084,7 @@ def section_select(checks, root, _prefix, _sources)
          "xpin: spinel compiles the rest of the program, and the binary has the interpreter for those 4 places\n"
   checks << ["select: --dry-run tells each place that the interpreter runs", st.success? && out == told && err.empty?, out + err]
   out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/wrap.rb", dir: dir)
-  told = "xpin: bin/wrap.rb:5: unsupported call\n" \
+  told = "xpin: bin/wrap.rb:5: a second argument or a block is not compiled\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
          "xpin: the interpreter runs all of the program: bin/wrap.rb:5: a load with 2 arguments\n"
   checks << ["select: --dry-run tells the reason of a place with no rule", st.success? && out == told && err.empty?, out + err]
@@ -1175,7 +1175,7 @@ def section_select(checks, root, _prefix, _sources)
   checks << ["select: the block of a compiled class_eval runs with the stress of the collector",
              st.success? && out == want_helpers && err.empty?, out + err]
   _, err, st = run(XPIN, "compile", "--select", "bin/wrap.rb", "-o", "wrap", dir: dir)
-  head = "xpin: bin/wrap.rb:5: unsupported call\n" \
+  head = "xpin: bin/wrap.rb:5: a second argument or a block is not compiled\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
          "xpin: the interpreter runs all of the program: bin/wrap.rb:5: a load with 2 arguments\n" \
          "xpin: built wrap with the interpreter in "
@@ -1186,7 +1186,7 @@ def section_select(checks, root, _prefix, _sources)
   # that spinel compiles: the refusal has no column, so no call changes
   want_own, = Open3.capture2("ruby", "bin/own.rb", "plugins/sum.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "bin/own.rb", "-o", "own", dir: dir)
-  head = "xpin: bin/own.rb:12: unsupported call\n" \
+  head = "xpin: bin/own.rb:12: the compiler cannot tell the path, which may be computed when the program runs\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
          "xpin: the interpreter runs all of the program: bin/own.rb:12 has 2 calls of load, " \
          "and spinel does not tell which one it refuses\n" \

@@ -152,11 +152,6 @@ expect_reject test/reject/forwarding_super_yielding_optional.rb \
   "super(...) into a yielding parent with an optional compiled" \
   "super(...) into a yielding parent rejected without saying why"
 
-expect_reject test/reject/forwarding_builtin_uneven_calls.rb \
-  "forwarded into a builtin method, from calls that do not all pass the same number" \
-  "... into a builtin from calls of different arities compiled" \
-  "... into a builtin rejected without saying why"
-
 expect_tagged_reject reject-builtin-module "compiled: a builtin module reopened as a class"
 expect_tagged_reject reject-builtin-class "compiled: a builtin class built in C was reopened"
 expect_tagged_reject reject-compact-path "compiled: a compact path was placed under the wrong parent"

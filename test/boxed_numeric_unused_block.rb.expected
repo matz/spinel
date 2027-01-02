@@ -1,0 +1,83 @@
+side 1
+round 25
+half 25
+split 25
+side 2
+fdiv 12.5
+pow 0
+digits [5, 2]
+gcd 1
+bits false
+truncate 25
+side 1
+round 2.3
+half 2.2
+split 2.2
+side 2
+fdiv 1.125
+pow NoMethodError undefined method 'pow' for an instance of Float
+digits NoMethodError undefined method 'digits' for an instance of Float
+gcd NoMethodError undefined method 'gcd' for an instance of Float
+bits NoMethodError undefined method 'allbits?' for an instance of Float
+truncate 2.2
+side 1
+round (23/10)
+half (11/5)
+split (23/10)
+side 2
+fdiv 1.125
+pow NoMethodError undefined method 'pow' for an instance of Rational
+digits NoMethodError undefined method 'digits' for an instance of Rational
+gcd NoMethodError undefined method 'gcd' for an instance of Rational
+bits NoMethodError undefined method 'allbits?' for an instance of Rational
+truncate (11/5)
+side 1
+conv
+round 7
+conv
+half 7
+conv
+split 7
+side 2
+conv
+fdiv 3.5
+conv
+pow 4
+conv
+digits [7]
+conv
+gcd 1
+conv
+bits true
+conv
+truncate 7
+side 1
+round NoMethodError undefined method 'round' for an instance of Array
+half NoMethodError undefined method 'round' for an instance of Array
+split NoMethodError undefined method 'round' for an instance of Array
+side 2
+fdiv NoMethodError undefined method 'fdiv' for an instance of Array
+pow NoMethodError undefined method 'pow' for an instance of Array
+digits NoMethodError undefined method 'digits' for an instance of Array
+gcd NoMethodError undefined method 'gcd' for an instance of Array
+bits NoMethodError undefined method 'allbits?' for an instance of Array
+truncate NoMethodError undefined method 'truncate' for an instance of Array
+side 1
+round TypeError no implicit conversion of Integer into Proc
+half TypeError no implicit conversion of Integer into Proc
+split TypeError no implicit conversion of Integer into Proc
+side 2
+fdiv TypeError no implicit conversion of Integer into Proc
+pow TypeError no implicit conversion of Integer into Proc
+digits TypeError no implicit conversion of Integer into Proc
+gcd TypeError no implicit conversion of Integer into Proc
+bits TypeError no implicit conversion of Integer into Proc
+truncate TypeError no implicit conversion of Integer into Proc
+[3, 1]
+[2]
+[:none, 1]
+2
+2.2
+1.125
+2
+[2, 3]

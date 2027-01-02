@@ -25214,8 +25214,13 @@ static int an_own_fwd_block_never_given(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  return bx >= 0 && an_call_blk_is_own_param(c, id) && an_fwd_block_always_nil(c, id) &&
-         !an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name"));
+  const Scope *s = comp_scope_of(c, id);
+  if (bx < 0 || !an_call_blk_is_own_param(c, id) || !an_fwd_block_always_nil(c, id) ||
+      an_block_param_written(c, s, nt_str(nt, bx, "name"))) return 0;
+  /* (asked ahead of the classes' aliases, whose calls are then counted for no method: one may give it) */
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
+    if (s && s->name && sp_streq(sym_or_str_literal(nt, nt_ref(nt, a, "old_name")), s->name)) return 0;
+  return 1;
 }
 
 /* Does subtree n (a parameter list) name nm, as a parameter of one value (a rest's is an Array whatever binds
@@ -26657,9 +26662,10 @@ int nt_recv_self_class(const NodeTable *nt, int r) {
 static void splat_wait_typed(Compiler *c, int id, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
-  /* (a call with keywords is parted by them first, but for the names of splat_builtin_arity) */
+  /* (a call whose keywords may be none is parted by them first, but for the names of splat_builtin_arity) */
+  int kwh = nt_argv_kwh(nt, argv, argc);
   if (nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) && !nt_int(nt, id, "spl_typed_wait", 0) &&
-      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && nt_argv_kwh(nt, argv, argc) < 0)))
+      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && (kwh < 0 || nt_int(nt, id, "spl_kw_kept", 0) || kwh_never_empty(nt, kwh)))))
     nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? SPL_WAIT_BUILTIN : SPL_WAIT_CONCRETE_BUILTIN);
 }
 
@@ -27294,9 +27300,9 @@ void split_kwsplat_calls(Compiler *c, int from) {
        left to the splat dispatch, which parts the method's own `**` after it: spl_forward_optional_keywords) */
     int lx = n > 1 && nt_kind(nt, args[n - 2]) == NK_SplatNode ? nt_ref(nt, args[n - 2], "expression") : -1;
     int hold_list = !ok && own_splat && nspl0 == 1 && from == 0 && nt_kind(nt, args[n - 2]) == NK_SplatNode &&
-                    nt_ref(nt, args[n - 2], "expression") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+                    (lx >= 0 || !own_rest) && nt_ref(nt, id, "receiver") >= 0 &&   /* (none: a `*` read in a block) */
                     ((anh_has(&kwrest, cnm) && splat_builtin_arity(cnm) >= 0) ||
-                     (!own_rest && nt_kind(nt, lx) == NK_LocalVariableReadNode && builtin_name_answered_any(cnm)));
+                     (!own_rest && (lx < 0 || nt_kind(nt, lx) == NK_LocalVariableReadNode) && builtin_name_answered_any(cnm)));
     if (hold_list) ok = 1;
     int ne = 0, el[16], dyn[16], ndyn = 0, full = 0, pairs = 0, splats = 0;
     const int *ev = nt_arr(nt, kh, "elements", &ne);
@@ -35780,12 +35786,13 @@ static void an_phase_class_structure(Compiler *c) {
   refuse_load_path_alias(c);
   inherit_members(c);
   reject_dynamic_mixin_args(c);
-  register_alias_methods(c, 1);   /* ...a module's, before the includes copy its methods */
+  register_alias_methods(c, 1, 0);   /* ...a module's, before the includes copy its methods */
   AN_STEP_V("register_includes", register_includes(c));
   register_include_attrs(c);
   AN_STEP_V("register_extends", register_extends(c));
   register_sg_civ_after_extends(c);
   register_builtin_bare_new(c);
+  register_alias_methods(c, 0, 1);   /* alias initialize set: a method the prepends stand in front of */
   AN_STEP_V("register_prepends", register_prepends(c));
   refuse_cond_core_mixins(c);   /* ...once the classes' chains are known */
   mark_overtaken_class_vars(c);   /* ...and the mixins a class variable is looked up through */
@@ -35800,7 +35807,7 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("desugar_reader_index_write", desugar_reader_index_write(c));  /* all[k] = v through a reader of @all -> (all; @all[k] = v) */
   /* again, now that modules have put their methods in: an alias can take an
      inherited method an ancestor got from one */
-  register_alias_methods(c, 0);   /* alias nw od, od an ancestor class's def -> the class's own method nw */
+  register_alias_methods(c, 0, 0);   /* alias nw od, od an ancestor class's def -> the class's own method nw */
   resolve_inherited_aliases(c);
   mark_captured_init_values(c);   /* a Method of initialize answers its value */
   settle_object_builtin_aliases(c);   /* alias original_dup dup: the builtin's, or an ancestor's */
@@ -40562,6 +40569,7 @@ static void an_phase_procs(Compiler *c) {
      drop `case` arms for classes that are never instantiated (the referenced
      method then DCEs as an unreferenced static). */
   compute_instantiated(c, 0);
+  mark_classes_never_made(c);
 
   /* Lower self-recursive yield methods: methods that use `yield` AND call
      themselves recursively. Their implicit block is forwarded as a proc
@@ -43186,6 +43194,9 @@ static void an_phase_value_types(Compiler *c) {
   an_presence_supers(c);
   for (int k = 0; c->pres.removes_unbounded && k < c->nclasses; k++)
     if (c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
+  /* a listing of a box no class bounds may list an object whose names a computed instance_variable_set adds to */
+  for (int k = 0; c->pres.list_any && k < c->nclasses; k++)
+    if (c->classes[k].computed_ivar_set && c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
   ivar_order_forget(c);
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);

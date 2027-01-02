@@ -1384,6 +1384,9 @@ typedef struct {
                           (compute_instantiated): the class has no objects of
                           its own, but the methods that descendant inherits
                           run on it */
+  int never_made;      /* nothing in the program, reached or not, can make an
+                          object of this exact class, whose own initialize is
+                          no constructor then (mark_classes_never_made) */
   int live_sides;      /* the sides an earlier compute_reachable opened: 1 its
                           singleton methods, 2 its instances; kept open */
   /* Prepend shadow chain: when `prepend M` is called on this class,
@@ -1518,9 +1521,11 @@ typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inl
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
 typedef struct { char *name, *init; int slots, constants; int host_closed, host_errinfo; char **host_paths; int nhost_paths;
-                 int host_known; char **slot_names, **constant_names; } CextExtension;
+                 int host_known; char **slot_names, **constant_names;
+                 int *supers, nsupers; } CextExtension;   /* supers: per slot, the slot and arity of the method of its name an ancestor
+                                                    the extension defined has (rb_call_super), -1 when none; NULL when no slot has one */
 typedef struct { char *key; int kind, argc, node; } CextStub;
-typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
+typedef struct { char *path; int module, extension, allocator, site; char *alias, *parent; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by; parent: a class's declared superclass */
 
 /* One `native_func` declaration (typed static binding to carried C). Unlike
    FfiFunc, arg/ret specs are the spinel type language ("any"/"string"/"int"/
@@ -3608,6 +3613,7 @@ int        comp_cvar_index(ClassInfo *ci, const char *name);  /* class var; -1 i
 #endif
 int        comp_cvar_intern(ClassInfo *ci, const char *name); /* find or add; returns index */
 int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the class whose slot holds @@name */
+int        comp_includes_module(const Compiler *c, int cid, int m); /* does cid include module m, or a module that includes it? */
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
 int        const_initial_ok(const char *n);   /* an ASCII capital or a non-ASCII capital letter first, as a constant's name begins */
 int        ivar_name_ok(const char *n);   /* `@` and an identifier: a reflection call's literal name that is not one raises NameError */
@@ -3960,6 +3966,13 @@ int cls_fact_unbounded(Compiler *c, int node);
    chain's attr form with other parameters; an undef, a mixin), or the
    program reaches objects by reflection */
 int cls_fact_join(Compiler *c, int a, int b);
+/* ...of the objects put into one Array, whose reads the facts do not follow:
+   no node's fact need hold both classes. Each node typed as the join is
+   checked once inference has settled (cls_fact_join_verify), as a joined
+   value's is, and a use the join does not hold leaves the Array boxed. */
+int cls_fact_join_elems(Compiler *c, int a, int b);
+/* The parent classes a and b were joined at so, still standing; -1 for none. */
+int cls_fact_joined_elems(const Compiler *c, int a, int b);
 /* The nearest class at or above every class of cls[0..n): two or more
    classes of the program, each a plain object class on a plain chain (no
    module, Struct, Data, native or value class, reopened builtin or

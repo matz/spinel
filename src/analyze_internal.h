@@ -250,6 +250,7 @@ int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
+int call_block_unused(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
@@ -802,7 +803,7 @@ void register_attrs(Compiler *c);
 void register_sg_civ_after_extends(Compiler *c);
 void register_builtin_bare_new(Compiler *c);
 void register_aliases(Compiler *c);
-void register_alias_methods(Compiler *c, int modules);   /* analyze_scope.c */
+void register_alias_methods(Compiler *c, int modules, int early);   /* analyze_scope.c */
 void scope_copy_method_shape(Scope *dst, Scope *src);    /* analyze_scope.c */
 void register_undefs(Compiler *c);
 int class_side_undef(Compiler *c, int id, int cls, const char *name);   /* analyze_scope.c: an undef takes name from cls's class side at call id (1), may (2) */
@@ -2264,6 +2265,7 @@ void cr_implied_begin(void);
 void cr_implied_end(void);
 void refuse_native_singleton_reopen(Compiler *c, Scope *s);
 void compute_instantiated(Compiler *c, int early);
+void mark_classes_never_made(Compiler *c);
 void aname_add(ANameSet *s, const char *nm);
 void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth);   /* names a closure reads through a lazy chain local */
 /* (ANameHash and anh_*: compiler.h / analyze.h) */

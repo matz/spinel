@@ -6396,6 +6396,10 @@ static int cf_call_bare_kernel(CF *f, const NodeTable *nt, int v, int si, const 
   return 1;
 }
 
+/* Does a class of the program answer the name: by a method or an accessor, its instances' or (`class << self;
+   attr_reader :m; end`) its own? */
+static int cf_byname_answered(const CFByName *b) { return b->n || b->ncm || b->nrd || b->nwr || b->nsg; }
+
 static int cf_call_bare(CF *f, const NodeTable *nt, int v, const char *nm, const int *argv,
                         int argc, int blk, CFByName *bn_slot, unsigned nf, int args_dyn) {
   Compiler *c = f->c;
@@ -6450,8 +6454,7 @@ static int cf_call_bare(CF *f, const NodeTable *nt, int v, const char *nm, const
   if (found) {
     if (exec_all) {
       CFByName *b = cf_byname(f, nm);
-      if (b->n || b->ncm || b->nrd || b->nwr ||
-          (f->has_mm && !ie_kernel_global(nm) && !(nf & CF_NF_OPAQUE))) {
+      if (cf_byname_answered(b) || (f->has_mm && !ie_kernel_global(nm) && !(nf & CF_NF_OPAQUE))) {
         cf_self_hooks_seen(f, -1); cf_call_any(f, v, nm, argv, argc, blk);
       }
     }
@@ -6483,8 +6486,7 @@ static int cf_call_bare(CF *f, const NodeTable *nt, int v, const char *nm, const
   }
   if (in_exec) {
     CFByName *b = cf_byname(f, nm);
-    if (b->n || b->ncm || b->nrd || b->nwr ||
-        (f->has_mm && !ie_kernel_global(nm) && !(nf & CF_NF_OPAQUE))) {
+    if (cf_byname_answered(b) || (f->has_mm && !ie_kernel_global(nm) && !(nf & CF_NF_OPAQUE))) {
       cf_self_hooks_seen(f, -1); cf_call_any(f, v, nm, argv, argc, blk); return 1;
     }
   }

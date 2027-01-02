@@ -9145,10 +9145,11 @@ static void emit_obj_class_single_cmethod(Compiler *c, int id, const NodeTable *
   TyKind want = wr.as_ty;
   const char *dc = dcb.p ? dcb.p : "";
   if (g_arm.effect_id == id) buf_puts(b, dc);
-  else if (method_is_void(ms) && !ty_is_unknown_or_void(want) && !comp_value_dropped(c, id)) {
+  else if (method_is_void(ms) && !ty_is_unknown_or_void(want)) {
     /* the one implementation answers nothing (a raise-only body): the
        call runs for its effect and reads as nil in the slot the
-       inference gave it (#8645) */
+       inference gave it (#8645). A dropped one too: what stands around it
+       (a String handle's read, a safe navigation's slot) still takes that type */
     buf_printf(b, "((void)(%s), %s)", dc,
                wr.kind == RK_BOXED ? "sp_box_nil()" : nil_value(want) ? nil_value(want) : default_value_from_compiler(c, want));
   }
@@ -9230,6 +9231,8 @@ static void emit_obj_class_multi_cmethod(Compiler *c, int id, int cid, const Cpl
 static int emit_obj_class_method_switch_arm(Compiler *c, int id, const NodeTable *nt,
                                             const char *name, int recv, int argc,
                                             const int *argv, Buf *b) {
+  /* (the builtin arm of a class held boxed, `x&.class&.m`, stands beside the arms of the program's classes) */
+  if (g_arm.builtin_arm) return 0;
   int robj = nt_ref(nt, recv, "receiver");
   TyKind rrt = robj >= 0 ? repr_as_ty(c, robj) : TY_UNKNOWN;
   if (!ty_is_object(rrt)) return 0;

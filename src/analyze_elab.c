@@ -1798,6 +1798,10 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
          its parent does: nothing of the record is redone for it. */
       if (pnref[id] > (par[id] >= 0 ? 1 : 0) || nt_int(nt, id, "struct_parent_node", -1) >= 0) return 0;
       if (par[id] >= 0 && lr_lands(r, nt, par, start, n, par[id]) != -1) return 0;
+      /* (the parent constant a Struct header keeps in struct_parent_node is linked
+         to the header, not to a tree parent: the walk makes that link) */
+      if (par[id] < 0 && r->up[id] >= 0 && r->up[id] < n &&
+          nt_int(nt, r->up[id], "struct_parent_node", -1) == id) return 0;
       unr[i] = 1;
       continue;
     }

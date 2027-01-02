@@ -1883,6 +1883,7 @@ int desugar_send_block_slots(Compiler *c);
 int desugar_kind_query_nonclass(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
 /* Why expand_static_splat_args left a call whole (spl_typed_wait). */
+int splat_builtin_arity(const char *name);   /* analyze.c: the most arguments of a builtin whose splat is split beside methods of the program's, -1 for a name not listed */
 enum { SPL_WAIT_BUILTIN = 1, SPL_WAIT_REST_OWNER, SPL_WAIT_KEYWORDS, SPL_WAIT_CONCRETE_BUILTIN };
 int splat_name_aliased(const Compiler *c, const char *nm);
 void expand_static_splat_args(Compiler *c, int from, int count);

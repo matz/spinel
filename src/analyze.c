@@ -23696,7 +23696,7 @@ int splat_local_sure_lit(Compiler *c, int x) {
    (`fetch`'s default, `split`'s limit) cannot be chosen without knowing the
    length, and reading one that the array may not carry would pass nil where
    Ruby passes nothing. -1 for a name with no single answer. */
-static int splat_builtin_arity(const char *name) {
+int splat_builtin_arity(const char *name) {
   static const struct { const char *name; int arity; } tab[] = {
     /* slice is NOT here: it is the one name in this list whose arity depends
        on the receiver -- Hash#slice is variadic, Array#slice and String#slice
@@ -26350,6 +26350,40 @@ static int splat_rest_owner_apart(Compiler *c, int id, int sp_at, const int *ran
   splat_dispatch_on_length(c, other, oa, on, sp_at, nt_ref(c->nt, oa[sp_at], "expression"), range);
   return 1;
 }
+/* Is s a class method of classes that are nowhere a value: no variable holds one of them? */
+static int splat_scope_class_unheld(Compiler *c, const Scope *s) {
+  if (!s->is_cmethod || !splat_scope_class_tells(c, s)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (is_descendant(c, k, s->class_id) && comp_class_may_be_value(c, k)) return 0;
+  return 1;
+}
+/* The call a method of the name makes, `def sort(e, *a) = e.sort(*a)`, split by its count where its receiver, of a class
+   known only as it runs, is an object of no class with a method of the name that takes a rest: there is no class to tell
+   apart */
+static int splat_rest_none_split(Compiler *c, int id, const int *argv, int argc, int sp_at, int ex, const int *range) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), unheld = 0;
+  const Scope *in = comp_scope_of(c, id);
+  if (recv < 0 || !nm || !in || !in->name || !sp_streq(in->name, nm) || splat_name_aliased(c, nm)) return 0;
+  for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) return 0;   /* (`round(*a, **k)`: a count tells nothing of the keywords) */
+  /* (asked again once the receiver is typed; not a class method's `def self.to_a(*a) = twin.to_a(*a)`, on the object
+     desugar_extend_enumerable makes: kept waiting, the compile of those did not end) */
+  if (!in->is_cmethod && infer_type(c, recv) == TY_UNKNOWN && (nt_ref(nt, id, "block") < 0 || an_call_blk_is_own_param(c, id))) splat_typed_wait(c, id);
+  if (infer_type(c, recv) != TY_POLY) return 0;
+  for (int si = an_scopes_named_first(c, nm); si >= 0; si = an_scopes_named_next(c, nm, si)) {
+    const Scope *s = &c->scopes[si];
+    if (s->rest_idx < 0 || splat_scope_never_recv(c, recv, s)) continue;
+    if (!splat_scope_class_unheld(c, s)) return 0;
+    unheld = 1;
+  }
+  nt_node_set_int(nt, id, "splat_rest_out", 1);
+  if (unheld) nt_node_set_int(nt, id, "splat_rest_cls", 1);   /* (past the builtin's counts no method takes the list whole) */
+  if (splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, range)) return 1;
+  nt_node_set_int(nt, id, "splat_rest_out", 0);
+  if (unheld) nt_node_set_int(nt, id, "splat_rest_cls", 0);
+  return 0;
+}
 /* ...where a method of the name with a rest is what keeps the call whole: without those it would be split by its count */
 static int splat_rest_owner_dispatch(Compiler *c, int id, const int *argv, int argc, int sp_at, int ex, const int *range) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -26364,6 +26398,7 @@ static int splat_rest_owner_dispatch(Compiler *c, int id, const int *argv, int a
   int serves = splat_disp_resolve(c, id, argv, argc, sp_at, ex, range, &Q) && splat_disp_widen_user_scopes(c, &Q);
   nt_node_set_int(nt, id, "splat_rest_out", 0);
   if (!serves) return 0;
+  if (splat_rest_none_split(c, id, argv, argc, sp_at, ex, range)) return 1;
   if (splat_rest_owner_apart(c, id, sp_at, range)) return 1;
   splat_typed_wait(c, id);
   return 0;
@@ -26423,6 +26458,7 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
       if (!serves) return 0;
     }
     if (nt_int(nt, id, "splat_rest_out", 0)) return 0;
+    if (whole && splat_rest_none_split(c, id, argv, argc, sp_at, ex, range)) return 1;
     return splat_rest_owner_apart(c, id, sp_at, range);
   }
   /* A send of a name shared by builtin and user methods still needs

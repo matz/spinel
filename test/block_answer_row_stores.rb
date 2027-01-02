@@ -69,3 +69,39 @@ p b
 b = Array.new(2) { |i| next [3, 4] if i == 1; [5].map { |x| x } }
 b[1] << "s"
 p b
+
+# more rows than a short list holds, and a next whose value leaves the method
+def many(a)
+  b = a.map do |r|
+    i = r.size - 1
+    next [5] if i == 1
+    case i
+    when 0 then [0]
+    when 20 then [20]
+    when 21 then [21]
+    when 22 then [22]
+    when 23 then [23]
+    when 24 then [24]
+    when 25 then [25]
+    when 26 then [26]
+    when 27 then [27]
+    when 28 then [28]
+    when 29 then [29]
+    when 30 then [30]
+    when 31 then [31]
+    when 32 then [32]
+    when 33 then [33]
+    else [0]
+    end
+  end
+  b[0] << :s
+  b[1] << "t"
+  b
+end
+p many([[1], [2, 2], [3, 3, 3]])
+def leave(a)
+  b = a.map { |r| next(r.size > 1 ? [4] : (return 1, 2)) if r.size > 1; [r.size] }
+  b[0] << :s
+  b
+end
+p leave([[1], [2, 3]])

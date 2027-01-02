@@ -4102,18 +4102,6 @@ spinel: test/reject/forward_args_counts_delete_cap_wrapper.rb:4: `...` forwarded
 spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_counts_delete_splat_first.rb [promote] rc=1
 spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_counts_ivar_get.rb [default] rc=1
-spinel: test/reject/forward_args_counts_ivar_get.rb:5: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
-== test/reject/forward_args_counts_ivar_get.rb [promote] rc=1
-spinel: test/reject/forward_args_counts_ivar_get.rb:5: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
-== test/reject/forward_args_counts_ivar_set.rb [default] rc=1
-spinel: test/reject/forward_args_counts_ivar_set.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
-== test/reject/forward_args_counts_ivar_set.rb [promote] rc=1
-spinel: test/reject/forward_args_counts_ivar_set.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
 == test/reject/forward_args_counts_squeeze_bang_splat_first.rb [default] rc=1
 spinel: test/reject/forward_args_counts_squeeze_bang_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_counts_squeeze_bang_splat_first.rb [promote] rc=1
@@ -6010,12 +5998,6 @@ spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a met
 spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
 == test/reject/subclass_range_class_new.rb [promote] rc=1
 spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
-== test/reject/super_forwarding_args_builtin.rb [default] rc=1
-spinel: test/reject/super_forwarding_args_builtin.rb:6: K.is_a?: `...` forwarded by `super(...)` into the builtin `is_a?` is not supported; see docs/limitations.md
-spinel: 1 refusal, nothing written
-== test/reject/super_forwarding_args_builtin.rb [promote] rc=1
-spinel: test/reject/super_forwarding_args_builtin.rb:6: K.is_a?: `...` forwarded by `super(...)` into the builtin `is_a?` is not supported; see docs/limitations.md
-spinel: 1 refusal, nothing written
 == test/reject/super_forwarding_lead_args_builtin.rb [default] rc=1
 spinel: test/reject/super_forwarding_lead_args_builtin.rb:6: K.respond_to?: `...` forwarded by `super(...)` into the builtin `respond_to?` is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written

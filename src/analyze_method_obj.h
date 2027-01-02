@@ -1,14 +1,11 @@
-/* analyze_method_obj.h -- private declarations shared between
- * analyze.c and analyze_method_obj.c. */
+/* analyze_method_obj.h -- private declarations shared between analyze.c,
+ * analyze_method_obj.c, and analyze_splat.c. */
 #ifndef SPINEL_ANALYZE_METHOD_OBJ_H
 #define SPINEL_ANALYZE_METHOD_OBJ_H
 
 #include "analyze_internal.h"
 
 /* Defined in analyze.c */
-int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
-                             int sp_at, int ex, const int *range);
-void split_kwsplat_calls(Compiler *c, int from);
 int te_args1(NodeTable *nt, int a);
 int te_call(NodeTable *nt, int recv, const char *name, int argsnode, int block);
 int te_class_test(NodeTable *nt, const char *name);

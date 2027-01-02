@@ -17,3 +17,13 @@ p Math.sqrt(1e20), Math.cbrt(-8), Math.cbrt(0.001)
     p [e.class, e.message]
   end
 end
+
+p Math.log(0.5, 0), Math.log(0, 1), Math.log(0, 0).nan?
+p Math.log(5.3998, 5.3505) == Math.log2(5.3998) / Math.log2(5.3505)
+begin
+  Math.log(-1, 1)
+rescue Math::DomainError => e
+  p e.message
+end
+p Math.log(2**2048).finite?, Math.log(2**2048, 2)
+p Math.log2(2**2048), (Math.log10(10**2048) - 2048.0).abs < 1e-12

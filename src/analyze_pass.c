@@ -27347,6 +27347,8 @@ int bind_call_params(Compiler *c, int call_id, int mi) {
      so a reader of the parameter's type during desugar sees TY_UNKNOWN
      through the whole pass. */
   if (mi >= 0 && c->scopes[mi].entry) {
+    /* (a dynamic send's arm names every method its name may be: what it hands this one is checked where it runs) */
+    if (nt_int(c->nt, call_id, "dyn_arm", 0)) c->scopes[mi].cand_bound = 1;
     int arms[VER_MAX_ARMS + 1], na = ver_entry_targets(c, mi, arms, NULL);
     for (int j = 0; j < na; j++)
       if (arms[j] >= 0 && arms[j] != mi)

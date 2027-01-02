@@ -30938,6 +30938,13 @@ static int psb_block_unused(Compiler *c, int id) {
   return cplan_builtin_call(c, id) || comp_builtin_kind_reopen_mi(c, id, rt, nm) < 0;
 }
 
+/* The local that holds the Symbol of a block argument, under which desugar_symbol_var_block_arg sends it */
+static const char psb_sym_prefix[] = "__psym_";
+/* Is node that local, boxed by now? */
+static int psb_sym_local_widened(Compiler *c, int node) {
+  return nt_kind(c->nt, node) == NK_LocalVariableReadNode &&
+         !strncmp(nt_str(c->nt, node, "name"), psb_sym_prefix, sizeof psb_sym_prefix - 1) && infer_type(c, node) == TY_POLY;
+}
 static int desugar_poly_symbol_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -30956,7 +30963,9 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (k != NK_CallNode && k != NK_SuperNode) continue;
     int ba = nt_ref(nt, id, "block");
     if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode) continue;
-    if (nt_int(nt, ba, "psb_done", 0)) continue;   /* its own value reads the Symbols again */
+    /* its own value reads the Symbols again. But a Symbol that was sent by its local's name, and whose local has since
+       been widened (an instance variable that may be unset is a Symbol in the optimistic rounds), has no send yet */
+    if (nt_int(nt, ba, "psb_done", 0) && !psb_sym_local_widened(c, nt_ref(nt, ba, "expression"))) continue;
     if (dsend_block_source(nt, ba) >= 0) continue;
     if (nt_str(nt, id, "mixin_bad_arg")) continue;   /* (it raises where it stands, a statement of the body) */
     /* `r&.m(&v)` evaluates v only when r is not nil, and the parentheses
@@ -31038,7 +31047,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
        inject run no Proc block argument */
     if (nv && et == TY_SYMBOL && !mk) syms.n = 0;
     char vn[128], bn[128];
-    snprintf(vn, sizeof vn, "__psym_%s", comp_node_tag(c, id));
+    snprintf(vn, sizeof vn, "%s%s", psb_sym_prefix, comp_node_tag(c, id));
     snprintf(bn, sizeof bn, "%s%s", psb_blk_prefix, comp_node_tag(c, id));
     int stm[3 + 16], ns = 0;
     if (an > 0) {

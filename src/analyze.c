@@ -1996,6 +1996,18 @@ static int const_set_self_is_module(const NodeTable *nt, const int *par, int id)
   }
   return 0;
 }
+/* Does the program give a constant of the name a value, which may be an object, beside the class that has it?
+   (`module Ns; A = Opts.new; end` beside `class A`: the type of `Ns::A` tells, desugar_class_value_const_set_splat) */
+static int const_set_name_has_value(const NodeTable *nt, const char *nm) {
+  if (iua_prog_has_const_write(nt, nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!is_const_set_name(nt_str(nt, id, "name"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *w = an > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (w && sp_streq(w, nm)) return 1;
+  }
+  return 0;
+}
 /* `M.const_set(*[:N, v])` is `M.const_set(:N, v)`, and a splat whose length only the run knows is counted there
    (const_set_splat_split), where the source shows the receiver to be a class or a module. Ahead of every pass that
    reads what a const_set writes, so each sees the call as it would be written without the splat. Any other receiver
@@ -2032,7 +2044,7 @@ void desugar_const_set_splat(Compiler *c) {
       module = in == 1 || (in == 2 && !missing);
     } else if (nt_is_const_ref_kind(nt_kind(nt, rv))) {
       const char *nm = nt_str(nt, rv, "name");
-      module = nm && (is_object_base_name(nm) || qc_program_defines_class(nt, nm));
+      module = nm && (is_object_base_name(nm) || qc_program_defines_class(nt, nm)) && !const_set_name_has_value(nt, nm);
     }
     if (module) const_set_splat_split(c, id);
   }
@@ -2041,11 +2053,16 @@ void desugar_const_set_splat(Compiler *c) {
 /* The same for a receiver whose type says it is a class or a module (`k = Reg; k.const_set(*a)`) */
 int desugar_class_value_const_set_splat(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int changed = 0;
+  int changed = 0, own = -1;
   for (int id = an_calls_named_first(c, "const_set"); id >= 0; id = an_calls_named_next(id)) {
     int an = 0, rv = nt_ref(nt, id, "receiver"); const int *av = nt_call_args(nt, id, &an);
-    if (rv < 0 || !nt_argv_has_splat(nt, av, an) || c->rtc_own_def || an_user_defines_method(c, "const_set") ||
-        infer_type(c, rv) != TY_CLASS) continue;
+    if (rv < 0 || !nt_argv_has_splat(nt, av, an) || infer_type(c, rv) != TY_CLASS) continue;
+    /* (beside a const_set of the program's, a class written as a constant is still taken for one: rtconst_call) */
+    if (c->rtc_own_def || an_user_defines_method(c, "const_set")) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+      if (own < 0) own = ct_method_defined_for_class_values(nt, comp_parent_map(c), "const_set");
+      if (own) continue;
+    }
     int base = nt->count;
     if (!const_set_splat_split(c, id)) continue;
     comp_grow_node_arrays(c);

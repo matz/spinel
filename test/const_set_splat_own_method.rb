@@ -18,3 +18,15 @@ A.const_set(*[:N, 1])
 p A::N
 A.const_set(*["Dyn", 2].reverse.reverse)
 p A.constants.sort
+# ...an object under the name a class has elsewhere
+module Ns
+  A = Opts.new
+end
+module Os; end
+Os.const_set(:A, Opts.new)
+module Ps
+  A = ::A
+end
+p Ns::A.const_set(*l), Os::A.const_set(*l)
+Ps::A.const_set(*["Via", 7].reverse.reverse)
+p A.const_get("V" + "ia")

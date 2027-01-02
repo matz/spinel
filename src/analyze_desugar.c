@@ -57710,7 +57710,8 @@ static const char *iua_owner_leaf(const NodeTable *nt, int owner) {
   return cp >= 0 ? nt_str(nt, cp, "name") : NULL;
 }
 
-static int iua_prog_has_const_write(const NodeTable *nt, const char *cname) {
+/* Does the program write a constant of the name, of any module, other than by a header or by reflection? */
+int iua_prog_has_const_write(const NodeTable *nt, const char *cname) {
   static const NodeKind wks[] = {
     NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
     NK_ConstantOperatorWriteNode, NK_ConstantTargetNode,

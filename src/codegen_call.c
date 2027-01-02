@@ -10569,6 +10569,18 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       (is_equal_name(name) ? cplan_builtin_call(c, id) || !call_answers(c, -1, ty_object_class(rt), "equal?", 0, &ml)
                            : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name) &&
                              !eq_chain_is_record(c, ty_object_class(rt)))) {
+    /* (a `super` in an exception's own ==: Exception#==, by class and message, not Object's) */
+    if (nt_name_is(nt, id, SYM_EQ) && class_is_exc_subclass(c, ty_object_class(rt)) && !class_is_comparable(c, ty_object_class(rt)) &&
+        (a0r.exc || a0r.kind == RK_BOXED || (ty_is_object(a0) && class_is_exc_subclass(c, ty_object_class(a0))))) {
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t); emit_expr(c, recv, b);
+      buf_puts(b, "); "); emit_gc_root_tmp(c, TY_EXCEPTION, t, b);
+      buf_printf(b, " sp_exc_eq(_t%d, ", t);
+      if (a0r.kind == RK_BOXED) { buf_puts(b, "sp_poly_as_exc_or_null("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      else { buf_puts(b, "(sp_Exception *)("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      buf_puts(b, "); })");
+      return 1;
+    }
     if (ty_is_object(a0) && !comp_ty_value_obj(c, a0)) {
       buf_puts(b, "((void *)("); emit_expr(c, recv, b); buf_puts(b, ") == (void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, "))");

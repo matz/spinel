@@ -3657,7 +3657,12 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
                 (nt_is_lvar_or_ivar_read_kind(ak) || ak == NK_GlobalVariableReadNode ||
                  ak == NK_ClassVariableReadNode) &&
                 read_rebound_by(c, argv[0], recv);
-  if (!rebound) return emit_setter_assign_read(c, id, argv, 0, 0, b);
+  /* (...and where both have an effect, a raise among them, or the value's changes what the receiver reads: the value's temporary would run ahead) */
+  int ahead = !rebound && recv >= 0 && !ty_is_nil_void_or_unknown(repr_as_ty(c, argv[0])) &&
+              ((subtree_has_side_effect(c, argv[0]) &&
+                (subtree_has_side_effect(c, recv) || operand_op_may_raise(c, recv) || read_rebound_by(c, recv, argv[0]))) ||
+               (operand_op_may_raise(c, argv[0]) && subtree_has_side_effect(c, recv)));
+  if (!rebound && !ahead) return emit_setter_assign_read(c, id, argv, 0, 0, b);
   Buf pre = {0}, body = {0};
   ViewMark mark = view_mark();
   CgPre sv_pre = cg_pre_enter(&pre, 0);
@@ -3666,9 +3671,11 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
   cg_pre_leave(sv_pre);
   if (held) buf_printf(b, "({ %s%s; })", pre.p ? pre.p : "", body.p ? body.p : "");
   free(pre.p); free(body.p);
-  return held || emit_setter_assign_read(c, id, argv, 1, 0, b);
+  return held || emit_setter_assign_read(c, id, argv, rebound, 0, b);
 }
 
+static int emit_cls_value_sg_arms(Compiler *c, int id, const char *name, int argc, const int *argv,
+                                  int tk, int tr, Buf *b);
 /* `Klass.x = v` through the class's own writer `def self.x=(v)`, by a
    constant or by self in a class method: an assignment too, so its value
    is v as written, as an instance writer's is. The class-method call
@@ -3684,7 +3691,13 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
       sn_guard_pending(c, id))
     return 0;
   const CallPlan pl = cplan_user(c, id);
-  if (pl.mi < 0 || pl.via != UC_CMETH || !c->scopes[pl.mi].is_cmethod) return 0;
+  /* (no one method where the class is chosen as the call runs and one class's writer is a `class << self` accessor: the
+     arms' slot is boxed then, which a value typed as v is not) */
+  int recv = nt_ref(nt, id, "receiver");
+  int chosen = pl.mi < 0 && recv >= 0 && !g_arm.builtin_arm && repr_as_ty(c, recv) == TY_CLASS &&
+               class_recv_static_ci(c, recv) < 0 && self_class_static_ci(c, recv) < 0 && repr_of(c, id).kind != RK_BOXED &&
+               emit_cls_value_sg_arms(c, id, name, argc, argv, 0, 0, NULL);
+  if (!chosen && (pl.mi < 0 || pl.via != UC_CMETH || !c->scopes[pl.mi].is_cmethod)) return 0;
   return emit_setter_assign_value(c, id, argv, b);
 }
 
@@ -5685,13 +5698,14 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
 }
 
 
+static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *name, int vis, int tk, int argc, const int *argv, Buf *b);
 /* The arms of a class value's call for the classes whose `class << self`
    accessor of the name answers it, beside the classes the call reaches a
    class method of (`klass.label`, one class with `attr_accessor :label` on
    its singleton, another with `def self.label`): each reads or writes its
    own slot into the dispatch's boxed result `_t<tr>`. 1 when any. */
 static int emit_cls_value_sg_arms(Compiler *c, int id, const char *name, int argc, const int *argv,
-                                  int tr, Buf *b) {
+                                  int tk, int tr, Buf *b) {
   const char *base = setter_base(name);
   int setter = base != NULL, any = 0;
   for (int k = 0; k < c->nclasses; k++) {
@@ -5701,11 +5715,15 @@ static int emit_cls_value_sg_arms(Compiler *c, int id, const char *name, int arg
     if (!rn) rn = name;
     if (!b) return 1;
     buf_printf(b, " case %d: ", k);
+    any = 1;
+    if (!cplan_cmethod_visible(c, id, k, name)) {
+      emit_cls_value_vis_raise(c, id, k, name, cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL), tk, argc, argv, b);
+      continue;
+    }
     if (setter) { buf_puts(b, "(void)"); emit_sg_accessor(c, id, k, cls->name, name, argc, argv, b); buf_puts(b, "; "); }
     buf_printf(b, "_t%d = ", tr);
     sg_slot_boxed(c, k, setter ? base : rn, b);
     buf_puts(b, "; break;");
-    any = 1;
   }
   return any;
 }
@@ -8041,7 +8059,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       if (done9) { free(arm_k9); free(arm_mi9); return 1; }
     }
     if (simple9) {
-      int sg9 = emit_cls_value_sg_arms(c, id, name, argc, argv, 0, NULL);
+      int sg9 = emit_cls_value_sg_arms(c, id, name, argc, argv, 0, 0, NULL);
       TyKind slot9 = cls_slot_for_uret(c, id, uret9, sg9);
       int slot9_h = repr_storage_is_handle(slot9);
       int tk9 = ++g_tmp, tr9 = ++g_tmp, argsN9 = nt_ref(nt, id, "arguments");
@@ -8131,7 +8149,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         free(cb9.p);
         buf_puts(b, "; break;");
       }
-      if (sg9) emit_cls_value_sg_arms(c, id, name, argc, argv, tr9, b);
+      if (sg9) emit_cls_value_sg_arms(c, id, name, argc, argv, tk9, tr9, b);
       char nb9am[96];
       int cmp_op9 = class_cmp_op_code(name);
       if (!rdef9 && argc == 0 && is_name_reader(name)) {

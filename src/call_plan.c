@@ -26575,6 +26575,10 @@ CplanClassSwitch cplan_class_switch(Compiler *c, int id, int obj, int cid, const
   if (base < 0) return p;
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
+  /* (nor where a subclass's own `class << self; attr_accessor :m` is ahead of the def, which no method of the tables
+     stands for: class-value dispatch has an arm for its slot) */
+  for (int i = 0; i < nd; i++)
+    if (!c->classes[ds[i]].unreferenced && cls_sg_accessor_owns(c, id, ds[i], name)) return p;
   p.arms = sp_xmalloc((size_t)(nd + 1) * sizeof *p.arms);
   for (int i = 0; i <= nd; i++) {
     int k = i ? ds[i - 1] : cid;

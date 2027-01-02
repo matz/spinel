@@ -36456,6 +36456,9 @@ static const char *ver_core_block_name(Compiler *c, int cls, const char *name, i
   }
   /* (the Enumerable forms serve only Array and Hash; a String is no Enumerable, and its own `sum` or `count`
      ignores or refuses a block: only its walks, `each_char { }`, take the caller's block) */
+  /* (not sum: the boxed block walk adds as it goes, where Array#sum keeps a compensated Float total,
+     `[1e16, 1.0, -1e16].sum { _1 }` is 1.0) */
+  if (sp_streq(nm, "sum")) return NULL;
   if (root && (sp_streq(root, "Array") || sp_streq(root, "Hash"))) return poly_blk_prearm_name(nm) ? nm : NULL;
   if (root && sp_streq(root, "String") &&
       (sp_streq(nm, "each_char") || sp_streq(nm, "each_byte") || sp_streq(nm, "each_line") || sp_streq(nm, "each_codepoint")))

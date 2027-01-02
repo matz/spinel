@@ -15703,7 +15703,7 @@ static int value_arm_is(const NodeTable *nt, int v, int node) {
 
 /* The places a yield's value can settle a type from the first call site
    alone (see the YieldNode arm of infer_uncached): a variable write, an
-   array literal's element, an argument, an operator's receiver, a return's
+   array literal's element, an argument of a call or of a yield, an operator's receiver, a return's
    value and the last statement of a rescue or ensure frame. Each diverging yield walked
    the whole table for each of them, every round, and #6185's argument walk
    asked call_may_reach_user_method of every call on the way, so the
@@ -15711,7 +15711,7 @@ static int value_arm_is(const NodeTable *nt, int v, int node) {
    comp_parent_map (falling back to a full scan on DAG-shared nodes) and
    stamped purely on NodeTable syntax state (separating transient probe states),
    each node on a yield's list is still checked as the walk did. */
-enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN, YU_KEYWORD, YU_PAIR };
+enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN, YU_KEYWORD, YU_PAIR, YU_YIELDED };
 static const NodeKind yu_write_kinds[] = {
   NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode,
   NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
@@ -15781,6 +15781,10 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
       yu_collect(ic, nt, av[e], w, YU_ARGUMENT);
       if (av[e] >= 0 && av[e] < nt->count && nt_kind(nt, av[e]) == NK_KeywordHashNode) yu_collect_pairs(ic, nt, av[e], w, YU_KEYWORD);
     }
+  }
+  NT_FOREACH_KIND(nt, NK_YieldNode, w) {
+    int ac; const int *av = nt_call_args(nt, w, &ac);
+    for (int e = 0; e < ac; e++) yu_collect(ic, nt, av[e], w, YU_YIELDED);
   }
   NT_FOREACH_KIND(nt, NK_HashNode, w) yu_collect_pairs(ic, nt, w, w, YU_PAIR);
   NT_FOREACH_KIND(nt, NK_RescueModifierNode, w)
@@ -15883,9 +15887,9 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
         int gp = par[p];
         if (gp >= 0) {
           NodeKind gpk = nt_kind(nt, gp);
-          if (gpk == NK_CallNode && nt_ref(nt, gp, "arguments") == p) {
+          if ((gpk == NK_CallNode || gpk == NK_YieldNode) && nt_ref(nt, gp, "arguments") == p) {
             int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
-            for (int e = 0; e < ac; e++) if (av[e] == cur) { yu_add(ic, y, gp, YU_ARGUMENT); break; }
+            for (int e = 0; e < ac; e++) if (av[e] == cur) { yu_add(ic, y, gp, gpk == NK_CallNode ? YU_ARGUMENT : YU_YIELDED); break; }
           } else if ((gpk == NK_ReturnNode || gpk == NK_BreakNode || gpk == NK_NextNode) && nt_ref(nt, gp, "arguments") == p) {
             int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
             if (ac == 1 && av[0] == cur) yu_add(ic, y, gp, YU_RETURN);
@@ -16873,6 +16877,11 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
           if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
+      case YU_YIELDED:
+        /* `yield(yield(x))`: each block's parameter took its type from the first site's block, and the other
+           site's value was stored in it */
+        if (yvd_once(c, ymi, &dv)) poly = 1;
+        break;
       case YU_BLOCK: {
         /* The value of a block handed to a method the program defines
            likewise: that method's own yield takes it into a slot typed

@@ -10353,13 +10353,18 @@ sp_bool sp_srange_include(sp_StrRange r, const char *x) {
     sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
   if (!x) return 0;
   const char *first = sp_srange_first(r), *last = sp_srange_last(r);
+  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
+  /* For single ASCII bytes membership checks both bounds directly.
+     A Symbol range still follows succession. */
+  if (!r.sym && sl == 1 && el == 1 && xl == 1 && (unsigned char)*first < 128 &&
+      (unsigned char)*last < 128 && (unsigned char)*x < 128)
+    return sp_srange_cover(r, x);
   /* Two all-digit ends of at most 18 digits: sp_str_upto_each walks the
      numbers between, each zero-padded to the begin's width, so x is one of
      them when it is all digits, its number lies between the ends, and its
      length is that width or its number's own, the longer. Answered from x
      alone, where the walk built every string up to it
      (('1'..'200000').include?('199999') built 199,999 of them). */
-  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
   int digits = sl > 0 && el > 0 && sl <= 18 && el <= 18;
   for (size_t i = 0; digits && i < sl; i++) if (first[i] < '0' || first[i] > '9') digits = 0;
   for (size_t i = 0; digits && i < el; i++) if (last[i] < '0' || last[i] > '9') digits = 0;

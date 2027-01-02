@@ -3683,10 +3683,10 @@ static int *block_value_leaves(Compiler *c, int blk, int *count) {
   }
   for (int i = -1; i < nn || i < 0; i++) {
     int v = i < 0 ? body : nx[i];
-    int m = value_leaves_ex(c, v, out, n, cap, VL_NIL);
+    int m = value_leaves_ex(c, v, out, n, cap, VL_NIL | VL_PART);
     if (m < 0 && cap < big) {
       out = sp_xrealloc(out, (size_t)big * sizeof *out); cap = big;
-      m = value_leaves_ex(c, v, out, n, cap, VL_NIL);
+      m = value_leaves_ex(c, v, out, n, cap, VL_NIL | VL_PART);
     }
     if (m >= 0) n = m;
   }
@@ -18155,12 +18155,12 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
 typedef struct {
   const NodeTable *nt;
   int *out;
-  int nout, cap, nil_ok;
+  int nout, cap, nil_ok, part;
 } ValueLeaves;
 
 /* One value position of the walk (value_pos.h). A nil adds nothing under
    nil_ok and fails the walk otherwise; so do a return that hands out several
-   values or a splat and a walk that gave up. A next or break is the leaf it
+   values or a splat (with VL_PART it adds none) and a walk that gave up. A next or break is the leaf it
    always was: the walk follows only the return. */
 static int value_leaf_collect(const VpLeaf *leaf, void *ud) {
   ValueLeaves *v = ud;
@@ -18168,8 +18168,9 @@ static int value_leaf_collect(const VpLeaf *leaf, void *ud) {
     if (!v->nil_ok) v->nout = -1;
     return v->nout < 0;
   }
-  if (leaf->kind == VPK_GAVE_UP || (leaf->kind == VPK_JUMP && nt_kind(v->nt, leaf->node) == NK_ReturnNode) ||
-      v->nout >= v->cap) {
+  int several = leaf->kind == VPK_JUMP && nt_kind(v->nt, leaf->node) == NK_ReturnNode;
+  if (several && v->part) return 0;
+  if (leaf->kind == VPK_GAVE_UP || several || v->nout >= v->cap) {
     v->nout = -1;
     return 1;
   }
@@ -18178,7 +18179,7 @@ static int value_leaf_collect(const VpLeaf *leaf, void *ud) {
 }
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts) {
   if (nout < 0) return -1;
-  ValueLeaves v = { c->nt, out, nout, cap, (opts & VL_NIL) != 0 };
+  ValueLeaves v = { c->nt, out, nout, cap, (opts & VL_NIL) != 0, (opts & VL_PART) != 0 };
   for_each_value_position(c->nt, n, VP_FOLLOW_RETURN | VPS_ALL, value_leaf_collect, &v);
   return v.nout;
 }

@@ -70,6 +70,101 @@ module Gem
     stub ? stub.split(" ", 4)[3].to_s.split("\0") : ["lib"]
   end
 
+  # The gems by name: those of the lock after bundler/setup, else those whose
+  # lib directory is on $LOAD_PATH. The lock does not say which gems a group
+  # has, so with a group left out it is the second. The Hash is brought up to
+  # date when the lock or $LOAD_PATH has changed, and an entry that the program
+  # wrote or deleted stays as it is.
+  def self.loaded_specs
+    @loaded_specs ||= {}
+    lock = __fx_lock__
+    lock = nil unless ENV["BUNDLE_WITHOUT"].to_s.empty? && ENV["BUNDLE_ONLY"].to_s.empty?
+    return @loaded_specs if @__fx_listed && lock == @__fx_listed_lock && (lock || $LOAD_PATH == @__fx_listed_path)
+
+    @__fx_listed_lock = lock
+    @__fx_listed_path = $LOAD_PATH.dup
+    @__fx_listed ||= {}
+    found = __fx_loaded_gems(lock ? lock.split("\n") : $LOAD_PATH)
+    @__fx_listed.delete_if do |name, spec|
+      next false if found[name].equal?(spec)
+      @loaded_specs.delete(name) if @loaded_specs[name].equal?(spec)
+      true
+    end
+    found.each do |name, spec|
+      next if @__fx_listed.key?(name) || @loaded_specs.key?(name)
+      @__fx_listed[name] = @loaded_specs[name] = spec
+    end
+    @loaded_specs
+  end
+
+  # The path: and git: gems of the lock by lib directory, from bundler/setup:
+  # the name and version of each gem that the directory has.
+  def self.__fx_source_gems = @__fx_source_gems ||= {}
+
+  # A gem for each directory that lies under a gem directory or is that of a
+  # path: or git: gem, from the first directory of a name.
+  def self.__fx_loaded_gems(dirs)
+    roots = path
+    found = {}
+    dirs.each do |dir|
+      next unless dir.is_a?(String) || dir.respond_to?(:to_path)
+      dir = File.expand_path(dir)
+      if (sources = __fx_source_gems[dir])
+        sources.each { |name, version| found[name] ||= __fx_source_spec(dir, name, version) }
+        next
+      end
+      root = roots.find { |r| dir.start_with?("#{File.expand_path(r)}/gems/") } or next
+      full = dir.delete_prefix("#{File.expand_path(root)}/gems/").split("/").first
+      spec = __fx_loaded_spec(File.expand_path(root), full)
+      found[spec.name] ||= spec if spec
+    end
+    found
+  end
+  private_class_method :__fx_loaded_gems
+
+  # The lock names the gem and its version; the gemspec is not read.
+  def self.__fx_source_spec(dir, name, version)
+    @__fx_specs ||= {}
+    @__fx_specs[[dir, name]] ||= Specification.new(name, version).tap do |spec|
+      spec.instance_variable_set(:@gem_dir, File.dirname(dir))
+    end
+  end
+  private_class_method :__fx_source_spec
+
+  # The specification of the gem in root/gems/full from the stub line of its
+  # gemspec, or nil with no gemspec that can be read.
+  def self.__fx_loaded_spec(root, full)
+    @__fx_specs ||= {}
+    key = "#{root}/#{full}"
+    return @__fx_specs[key] if @__fx_specs.key?(key)
+    file = ["", "default/"].map { |sub| "#{root}/specifications/#{sub}#{full}.gemspec" }.find { |f| File.file?(f) }
+    stub = file && __fx_gem_stub(file)
+    name, version, platform, paths = stub.to_s.split(" ", 4)
+    return @__fx_specs[key] = nil unless version
+    spec = Specification.new(name, version)
+    spec.instance_variable_set(:@platform, Platform.new(platform))
+    # (CRuby gives the real path of a gem directory that is a link)
+    spec.instance_variable_set(:@gem_dir, File.directory?(key_dir = "#{root}/gems/#{full}") ? File.realpath(key_dir) : key_dir)
+    spec.instance_variable_set(:@require_paths, paths.to_s.split("\0"))
+    @__fx_specs[key] = spec
+  rescue SystemCallError, ArgumentError
+    @__fx_specs[key] = nil
+  end
+  private_class_method :__fx_loaded_spec
+
+  class Specification
+    # (the gemspec is not run, so what it says here is not read)
+    def metadata = @metadata ||= {}
+
+    attr_writer :platform
+
+    def platform = @platform || "ruby"
+
+    def full_name = platform.to_s == "ruby" ? "#{name}-#{version}" : "#{name}-#{version}-#{platform}"
+
+    def full_require_paths = require_paths.map { |path| File.join(full_gem_path, path) }
+  end
+
   def self.rubygems_version = @rubygems_version ||= Version.new(VERSION)
 
   # The file and the line depth frames out of the caller.

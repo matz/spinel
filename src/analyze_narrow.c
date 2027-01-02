@@ -234,6 +234,38 @@ static int isa_array_read_only(const char *nm) {
   return str_in(nm, R);
 }
 
+/* String methods that neither change the receiver nor answer it. */
+static int isa_string_read_only(const char *nm) {
+  static const char *const R[] = {
+    "length", "size", "bytesize", "empty?", "[]", "slice", "byteslice", "getbyte", "ord", "chr", "+", "*", "%",
+    "=~", "match", "match?", "scan", "split", "index", "rindex", "byteindex", "include?", "start_with?",
+    "end_with?", "count", "sub", "gsub", "tr", "tr_s", "delete", "squeeze", "delete_prefix", "delete_suffix",
+    "upcase", "downcase", "capitalize", "swapcase", "casecmp", "casecmp?", "strip", "lstrip", "rstrip", "chomp",
+    "chop", "chars", "bytes", "lines", "codepoints", "reverse", "center", "ljust", "rjust", "partition",
+    "rpartition", "succ", "next", "to_i", "to_f", "to_r", "to_c", "to_sym", "intern", "hex", "oct", "unpack",
+    "unpack1", "encoding", "valid_encoding?", "ascii_only?", "sum", "crypt", "unicode_normalize", NULL };
+  if (!nm) return 0;
+  return str_in(nm, R);
+}
+
+/* A value that passes `is_a?(String)` may be an instance of a String subclass
+   of the program's, and the bytes a String-narrowed read is unboxed to have
+   no class: `x.is_a?(Tag)` was false, `f(x)` handed on a plain String, and a
+   method of the subclass's own never ran. An Array-narrowed copy has none
+   either. Can the value `read` holds be an instance of such a class? With
+   call >= 0, of one on which the call is not the builtin's own method. */
+static int isa_subclass_reaches(Compiler *c, int read, int call, TyKind t) {
+  if (t != TY_STRING && t != TY_POLY_ARRAY) return 0;
+  const char *cn = call >= 0 ? nt_str(c->nt, call, "name") : NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_ary_root(c, k) < 0 || comp_ary_is_str(c, k) != (t == TY_STRING)) continue;
+    if (t == TY_POLY_ARRAY && !comp_ary_is_array_proper(c, k)) continue;
+    if (cls_fact_excludes(c, read, k)) continue;
+    if (call < 0 || !comp_arysub_name_is_array(c, call, k, cn)) return 1;
+  }
+  return 0;
+}
+
 /* Like nng_mark_reads, but a bare read that is a direct ELEMENT of an array
    or hash literal stays unnarrowed: narrowing it retypes the container literal
    (`[v]` becomes a typed array), which cascades into the container's consumers
@@ -246,7 +278,11 @@ static int isa_array_read_only(const char *nm) {
    (`v.push(x)`, `v[i] += 1`) grew the copy and left the array the box points
    at unchanged; a read handed on (an argument, an assignment, a return, a
    `tap` / `then` block, `itself`, `to_a`) or asked for its identity carried
-   the copy away. Those keep the poly box, which dispatches on the original. */
+   the copy away. Those keep the poly box, which dispatches on the original.
+
+   Where the value may be a String subclass's instance (isa_subclass_reaches),
+   a String-narrowed read keeps to the same rule: the receiver of a read-only
+   method that is String's own on each such class. */
 static void isa_mark_reads(Compiler *c, int root, Scope *s, const char *pn, TyKind t) {
   if (root < 0) return;
   const NodeTable *nt = c->nt;
@@ -254,16 +290,18 @@ static void isa_mark_reads(Compiler *c, int root, Scope *s, const char *pn, TyKi
   NodeKind k = nt_kind(nt, root);
   if (k == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, root, "name");
-    if (nm && sp_streq(nm, pn) && comp_scope_of(c, root) == s && t != TY_POLY_ARRAY)
+    if (nm && sp_streq(nm, pn) && comp_scope_of(c, root) == s && t != TY_POLY_ARRAY &&
+        !isa_subclass_reaches(c, root, -1, t))
       comp_set_nilnarrow(c, root, t);
     return;
   }
-  if (t == TY_POLY_ARRAY && ty && nt_kind(nt, root) == NK_CallNode) {
+  if ((t == TY_POLY_ARRAY || t == TY_STRING) && ty && nt_kind(nt, root) == NK_CallNode) {
     int recv = nt_ref(nt, root, "receiver");
     const char *cn = nt_str(nt, root, "name");
     const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode
                      ? nt_str(nt, recv, "name") : NULL;
-    if (rn && sp_streq(rn, pn) && comp_scope_of(c, recv) == s && isa_array_read_only(cn))
+    if (rn && sp_streq(rn, pn) && comp_scope_of(c, recv) == s &&
+        (t == TY_STRING ? isa_string_read_only(cn) : isa_array_read_only(cn)) && !isa_subclass_reaches(c, recv, root, t))
       comp_set_nilnarrow(c, recv, t);
   }
   int is_container = (k == NK_ArrayNode || k == NK_HashNode);

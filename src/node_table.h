@@ -146,7 +146,7 @@ typedef struct {
   void (*free_fn)(void *);
 } NtCache;
 
-enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128, NT_ELAB_MAX = 256 };
+enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128, NT_ELAB_MAX = 256, NT_SWAP_MAX = 16384 };
 
 #define NT_EDITED_MAX 4096
 typedef struct {
@@ -259,6 +259,14 @@ typedef struct {
   int *elab_ids;
   int nelab_ids;
   unsigned char elab_touched;
+  /* The children nt_swap_nodes handed to the other node since a holder of a
+     parent map last looked (nt_swap_watch): (child, old parent, new parent)
+     triples, in order, so the holder moves them as the table's own map does
+     (par_trade), and the count of swaps they came from (each bumps
+     kind_drop_ver). swaps_over where the log ran out or a swap it cannot follow. */
+  int *swaps;
+  int nswaps, nswap_events;
+  unsigned char swaps_over;
   /* Bumped by every edit of a node, an int, ref or array field's included,
      which version leaves out. infer_type keeps an earlier query's answers
      only while neither it nor version has moved (#8852). */
@@ -1020,6 +1028,7 @@ static inline void nt_arr_insert(NodeTable *nt, int id, const char *key, int pos
 }
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
+void nt_swap_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
 void nt_elab_ext_watch(NodeTable *nt);
 /* A new ConstantPathNode `parent::name` (`::name` for parent -1), its place

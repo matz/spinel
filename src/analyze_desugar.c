@@ -32297,6 +32297,9 @@ int desugar_value_callable_forwards(Compiler *c) {
   int *calls, ncalls = an_calls_with_block_arg(c, n0, &calls);
   AnDesugarCaches *ad = ad_caches(c);
   ad->fwm.on = 1;
+  /* (the rewrites stand where the calls they replace stood and move none of the writes a read follows: the unset
+     analysis's parent map is held across the pass, as across the dynamic-send pass, instead of being rebuilt per ask) */
+  du_hold(1);
   if (ncalls > 0) fwd_type_proc_block_params(c, nt, n0);
   fwa_fill(c, calls, ncalls, n0);
   for (int q = 0; q < ncalls; q++) {
@@ -32559,6 +32562,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     free(ahead);
     if (attached) changed = 1;
   }
+  du_hold(0);
   fwm_end(ad);
   ad->fwa.nt = NULL;
   free(calls);

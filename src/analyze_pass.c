@@ -28409,7 +28409,7 @@ static VoAction proc_reach_node(VoWalk *w, int ref, int depth, void *ud) {
 static int widen_reaching_literals_poly(Compiler *c, int ref) {
   ProcReachCtx ctx = { c, 0 };
   static const VoConfig cfg = {
-    .flags = VO_FOLLOW_VP | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
+    .flags = VO_FOLLOW_VP | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY | VO_FOLLOW_CALLS | VO_CALLS_NIL_OK,
     .max_depth = 16,
     .on_node = proc_reach_node,
   };

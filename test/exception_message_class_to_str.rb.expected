@@ -1,0 +1,14 @@
+"from to_str"
+"class str"
+"class str"
+"class str"
+"class str"
+"class str"
+"N"
+can't convert Class to String (Class#to_str gives Integer)
+class str
+class str
+#<ArgumentError: class str>
+only s
+only s
+#<ArgumentError: only s>

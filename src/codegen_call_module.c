@@ -2812,8 +2812,7 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
                   " _t%d = _t%d; _t%d = sp_PolyArray_shift(_t%d); }",
                tcmd, targs, tenv, tcmd, tcmd, targs);
   }
-  buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id != SP_BUILTIN_POLY_ARRAY && sp_rbval_is_array(_t%d))"
-                " _t%d = sp_box_poly_array(sp_poly_to_poly_array(_t%d));", tcmd, tcmd, tcmd, tcmd, tcmd);
+  buf_printf(b, " _t%d = sp_process_command_strings(_t%d, _t%d);", tcmd, tcmd, targs);
   buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", topts, topts);
   int town = ++g_tmp;
   buf_printf(b, " int _t%d[3] = { -1, -1, -1 };", town);

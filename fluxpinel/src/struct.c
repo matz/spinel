@@ -616,7 +616,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (k0.tag != SP_TAG_SYM && !fx_is_string(k0)) k0 = sp_box_int(fx_record_offset(k0));
     int i = fx_record_find(rk, k0);
     v = i < 0 ? sp_box_nil() : fx_rec_get(r, rk, i);
-    *out = argc == 1 || v.tag == SP_TAG_NIL ? v : fx_send(v, "dig", argc - 1, argv + 1);
+    *out = fx_dig_rest(v, argc - 1, argv + 1);
     return 1;
   }
   if (data && FX_IS("with")) {
@@ -690,7 +690,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (FX_IS("zip") && fx_zip_empty(rk->nmembers, argc, argv, blk, out)) return 1;
   if (fx_record_enum(name) && (blk || argc || !fx_blockless_name(name))) {
     v = sp_box_poly_array(fx_record_values(r, rk));
-    *out = fx_send_b(v, name, argc, argv, blk);
+    *out = fx_send_items(v, name, argc, argv, blk);
     return 1;
   }
   return 0;

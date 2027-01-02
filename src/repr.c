@@ -2871,7 +2871,7 @@ int sn_guard_pending(Compiler *c, int id) {
       ty_is_array(rt) || ty_is_hash(rt) || rt == TY_BIGINT ||
       rt == TY_PROC || rt == TY_CURRY || rt == TY_METHOD || rt == TY_IO ||
       rt == TY_TIME || rt == TY_FIBER || rt == TY_MATCHDATA ||
-      rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM)
+      rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM || (rt == TY_CLASS && node_may_be_null_nil(c, recv)))
     return 1;
   while (nt_kind(nt, recv) == NK_ParenthesesNode) {
     int body = nt_ref(nt, recv, "body"), bn = 0;

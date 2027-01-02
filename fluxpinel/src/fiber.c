@@ -173,6 +173,7 @@ static void fx_fiber_body(sp_Fiber *f) {
   /* a Fiber takes the miss reason of its maker; a generator, which CRuby makes at its first value, that of the
      fiber that asks for the value; a Thread starts with none */
   if (d->kind == FX_FIB_FIBER) {
+    L.kwnone = NULL;   /* (the block does not take the class of an empty `**h` of resume) */
     fs->mm_why = d->mm_why;
     fs->const_private_ref = d->const_private_ref;
   } else if (d->kind != FX_FIB_THREAD && f->resumer) {
@@ -1017,6 +1018,11 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
   const char *cn = k->name;
   if (!strcmp(cn, "Fiber")) {
     if (FX_IS("new")) {
+      /* storage: and blocking:, which the runtime checks before the block */
+      sp_RbVal kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash ? argv[argc - 1] : sp_box_nil();
+      SP_GC_ROOT_RBVAL(kw);
+      if (kw.tag != SP_TAG_NIL && argc > 1) fx_arity_error(argc - 1, 0, 0, 0);
+      sp_Fiber_init_opts(NULL, kw);
       if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
       FxFiberData *d = fx_fiber_data(blk, FX_FIB_FIBER);
       SP_GC_ROOT(d);
@@ -1024,6 +1030,7 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       sp_gc_wb(f);
       f->user_data = d;
       *out = sp_box_obj(f, SP_BUILTIN_FIBER);
+      sp_Fiber_init_opts(f, kw);
       return 1;
     }
     if (FX_IS("yield")) { FX_YIELD(*out = sp_Fiber_yield(fx_fiber_pack(argc, argv))); return 1; }

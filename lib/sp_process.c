@@ -90,6 +90,7 @@
 #include "sp_process_status.h"   /* sp_ProcessStatus, sp_box_process_status */
 #include "sp_system.h"   /* sp_last_status: $? */
 #include "sp_io.h"       /* sp_File: the File a $stdout the program assigns holds */
+#include "sp_exc.h"      /* sp_exc_cls_matches */
 
 /* The program's buffered output, ahead of a child's: stdout and stderr, the two
    CRuby flushes. fflush(NULL) takes every stream's lock, and on macOS it could
@@ -130,10 +131,36 @@ static void sp_flush_std_now(FILE *out, FILE *err) {
   fflush(stdout);
   fflush(stderr);
 }
+static void sp_flush_std_pending_run(void *p) {
+  sp_io_flush_pending((sp_File *)p);
+}
+void sp_io_flush_std_file(sp_File *f) {
+  if (!f || sp_File_closed_p(f)) return;
+  SP_GC_ROOT(f);
+  sp_exc_guard_state st;
+  if (sp_exc_call_guarded(sp_flush_std_pending_run, f, &st)) {
+    if (st.uw_kind != 0 || st.stack_overflow || !st.cls ||
+        (!sp_exc_cls_matches(st.cls, "IOError") &&
+         !sp_exc_cls_matches(st.cls, "SystemCallError")))
+      sp_exc_replay(&st);
+  }
+}
+static void sp_flush_std_streams_run(void *p) {
+  (void)p;
+  sp_flush_std_streams();
+}
 void sp_flush_std_streams(void) {
   sp_File *fo = sp_std_slot_file(sp_std_out_slot, sp_std_out_boxed);
   sp_File *fe = sp_std_slot_file(sp_std_err_slot, sp_std_err_boxed);
+  sp_File *so = sp_io_stdout();
+  sp_File *se = sp_io_stderr();
   SP_GC_ROOT(fo); SP_GC_ROOT(fe);
+  /* Drain retained wbuf and parkable stdio output before taking sp_io_hold
+     and leaving the world, where parking is safe. */
+  sp_io_flush_std_file(fo);
+  if (fe && fe != fo) sp_io_flush_std_file(fe);
+  if (so && so != fo && so != fe) sp_io_flush_std_file(so);
+  if (se && se != fo && se != fe && se != so) sp_io_flush_std_file(se);
   FILE *out = sp_io_hold(fo), *err = sp_io_hold(fe);
 #ifdef SP_THREADS
   sp_native_enter();
@@ -386,18 +413,24 @@ static void sp_spawn_env_check(sp_RbVal env, int *owned) {
 /* The child's environment for a checked Hash (or nil): unless cleared, this
    process's environment less every name the Hash mentions, then each name
    whose value is a String. One block, the entries after the pointers; NULL
-   when out of memory. */
-static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
+   when out of memory. Cleared, *path is this process's PATH (or NULL), at
+   the end of the block. */
+static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others, const char **path) {
   sp_int n = env.tag == SP_TAG_NIL ? 0 : sp_json_len_fn(env);
   size_t nenv = 0, bytes = 0;
-  while (!unsetenv_others && environ && environ[nenv]) nenv++;
+  /* (copies: another thread's setenv moves and frees the process's own) */
+  char **cur = unsetenv_others ? NULL : sp_env_snapshot();
+  char *own = unsetenv_others ? sp_env_dup("PATH") : NULL;
+  for (; cur && cur[nenv]; nenv++) bytes += strlen(cur[nenv]) + 1;
+  if (path) *path = NULL;
+  if (own) bytes += strlen(own) + 1;
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal key, val;
     sp_json_hpair_fn(env, i, &key, &val);
     if (sp_rbval_is_string(val)) bytes += strlen(sp_rbval_string_bytes(key)) + strlen(sp_rbval_string_bytes(val)) + 2;
   }
   char **envp = (char **)malloc(sizeof(char *) * (nenv + (size_t)n + 1) + bytes);
-  if (!envp) return NULL;
+  if (!envp) { free(cur); free(own); return NULL; }
   char *entry = (char *)(envp + nenv + (size_t)n + 1);
   size_t at = 0;
   for (size_t e = 0; e < nenv; e++) {
@@ -407,10 +440,14 @@ static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
       sp_json_hpair_fn(env, i, &key, &val);
       const char *name = sp_rbval_string_bytes(key);
       size_t len = strlen(name);
-      named = strncmp(environ[e], name, len) == 0 && environ[e][len] == '=';
+      named = strncmp(cur[e], name, len) == 0 && cur[e][len] == '=';
     }
-    if (!named) envp[at++] = environ[e];
+    if (named) continue;
+    size_t el = strlen(cur[e]) + 1;
+    envp[at++] = (char *)memcpy(entry, cur[e], el);
+    entry += el;
   }
+  free(cur);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal key, val;
     sp_json_hpair_fn(env, i, &key, &val);
@@ -423,6 +460,7 @@ static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
     memcpy(entry + kl + 1, v, vl + 1);
     entry += kl + vl + 2;
   }
+  if (own) { *path = (const char *)memcpy(entry, own, strlen(own) + 1); free(own); }
   envp[at] = NULL;
   return envp;
 }
@@ -441,7 +479,7 @@ int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char
   if (env.tag == SP_TAG_NIL) return sp_system_prog_envp(prog, argc, argv, NULL);
   SP_GC_ROOT_RBVAL(env);
   sp_system_env_check(env);
-  char **envp = sp_spawn_envp(env, 0);
+  char **envp = sp_spawn_envp(env, 0, NULL);
   if (!envp) sp_raise_cls("NoMemoryError", "out of memory");
   int ok = sp_system_prog_envp(prog, argc, argv, envp);
   free(envp);
@@ -925,13 +963,13 @@ static void spawn_prepare_cmd_env(sp_RbVal cmd, sp_RbVal args_box,
   }
 
   char **envp = NULL;
+  const char *search_path = NULL;
   if ((o->env.tag != SP_TAG_NIL || o->unsetenv_others) &&
-      !(envp = sp_spawn_envp(o->env, o->unsetenv_others))) {
+      !(envp = sp_spawn_envp(o->env, o->unsetenv_others, &search_path))) {
     free(argv);
     sp_process_spawn_fail(owned, "NoMemoryError", "out of memory");
   }
   /* A missing child PATH still uses the parent's for command lookup. */
-  const char *search_path = o->unsetenv_others ? getenv("PATH") : NULL;
   if (o->unsetenv_others) {
     for (char **e = envp; *e; e++)
       if (strncmp(*e, "PATH=", 5) == 0) search_path = NULL;
@@ -1006,6 +1044,15 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
         sp_process_spawn_fail(owned, spawn_errno_class(e), sp_errf_path(e, chdir_to));
       }
     }
+    {
+      sp_exc_guard_state flush_st;
+      if (sp_exc_call_guarded(sp_flush_std_streams_run, NULL, &flush_st)) {
+        free(c.argv);
+        free(c.envp);
+        close_owned(owned);
+        sp_exc_replay(&flush_st);
+      }
+    }
     posix_spawn_file_actions_init(&fa);
     posix_spawnattr_init(&at);
     if (chdir_to) posix_spawn_file_actions_addchdir_np(&fa, chdir_to);
@@ -1026,7 +1073,6 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
       posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
       posix_spawnattr_setpgroup(&at, o.pgroup == 1 ? 0 : (pid_t)o.pgroup);
     }
-    sp_flush_std_streams();
     pid_t pid = 0;
     int rc = posix_spawnp(&pid, c.target, &fa, &at, c.argv, c.envp ? c.envp : environ);
     posix_spawn_file_actions_destroy(&fa);
@@ -1050,6 +1096,17 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
      a dead pid). Both ends are close-on-exec from creation, so a
      successful execvp closes the write end and the parent sees a
      zero-byte read and no raise. */
+  /* what the parent has buffered for its streams is written before the
+     child can write to the same descriptors, as CRuby flushes them */
+  {
+    sp_exc_guard_state flush_st;
+    if (sp_exc_call_guarded(sp_flush_std_streams_run, NULL, &flush_st)) {
+      free(c.argv);
+      free(c.envp);
+      close_owned(owned);
+      sp_exc_replay(&flush_st);
+    }
+  }
   extern int sp_io_make_pipe(int fds[2]);
   extern void sp_fork_exec_lock(void), sp_fork_exec_unlock(void), sp_io_wait_fd_readable(int fd);
   int err_pipe[2];
@@ -1061,9 +1118,6 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
     sp_process_spawn_fail(owned, "SystemCallError", sp_errf_errno("pipe failed", pipe_err));
   }
 
-  /* what the parent has buffered for its streams is written before the
-     child can write to the same descriptors, as CRuby flushes them */
-  sp_flush_std_streams();
   sp_process_give_blocking(in_fd, out_fd, err_fd);
   /* (test/process_spawn_raise_in_exec_wait.rb: the child reads a byte from
      this fd before it execs, so a test can act while the parent waits) */
@@ -1074,8 +1128,10 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   extern void sp_sig_hold_begin(void), sp_sig_hold_end(void);   /* lib/sp_cold.c */
   sp_sig_hold_begin();
   sp_fork_exec_lock();
+  sp_env_lock();   /* (the child execs with its copy of environ) */
   pid_t pid = fork();
   int fork_err = pid < 0 ? errno : 0;
+  if (pid != 0) sp_env_unlock();
   if (pid != 0) { sp_fork_exec_unlock(); free(c.envp); }
   if (pid < 0) {
     close(err_pipe[0]);
@@ -1219,16 +1275,18 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
   sp_spawn_cmd c;
   spawn_prepare_cmd_env(cmd, args_box, &o, owned, &c);
   spawn_keys_check(opts_box, owned, &c, popen_marked);
-  char **env_was = environ;   /* (a failure gives the environment back) */
   sp_process_give_blocking(o.in_fd, o.out_fd, o.err_fd);
   int which = 0;
   int applied = spawn_opts_apply(&o, 1, &which);
+  sp_env_lock();
+  char **env_was = environ;   /* (a failure gives the environment back) */
   if (applied == 0) {
     if (c.envp) environ = c.envp;
     exec_prog(c.target, c.argv, c.search_path);
   }
   int e = errno;
   environ = env_was;
+  sp_env_unlock();
   const char *at = applied != 0 && which == 1 ? o.chdir_to :
                    applied != 0 && which >= 2 && o.xpath[which - 2] ? o.xpath[which - 2] : c.prog;
   const char *msg = sp_errf_path(e, at);

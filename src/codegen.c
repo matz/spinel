@@ -2847,6 +2847,18 @@ int operand_may_change_string(Compiler *c, int n) {
 
 static int emit_boxed_routes(Compiler *c, int node, Buf *b);
 static void emit_boxed_by_repr(Compiler *c, int node, Buf *b);
+/* The boxed class argument `arg` of is_a? / kind_of? / instance_of?, as an sp_Class. A splat kept whole (`is_a?(*list)`)
+   gives its one element, and CRuby's arity error for any other count. */
+void emit_isa_class_arg(Compiler *c, int arg, Buf *b) {
+  if (nt_kind(c->nt, arg) != NK_SplatNode) {
+    buf_puts(b, "sp_isa_class_arg("); emit_expr(c, arg, b); buf_puts(b, ")");
+    return;
+  }
+  int inner = nt_ref(c->nt, arg, "expression"), t = ++g_tmp;
+  buf_printf(b, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", t);
+  if (inner >= 0) emit_boxed(c, inner, b); else buf_puts(b, "sp_box_nil()");
+  buf_printf(b, ")); if (_t%d->len != 1) sp_raise_arity(_t%d->len, 1, 1, 0); sp_isa_class_arg(sp_PolyArray_get(_t%d, 0)); })", t, t, t);
+}
 void emit_boxed(Compiler *c, int node, Buf *b) {
   if (b == g_pre) { emit_into_pre_line(c, emit_boxed, node); return; }
   if (emit_const_class_call_wrap(c, node, b, emit_boxed)) return;
@@ -16453,7 +16465,27 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
    method is; a class with no such subclass allocates `base` alone. A site
    class's instance is built for the class the method runs for, which may
    be one made at run time (emit_obj_alloc_expr's `rtid`). */
+static void emit_own_class_alloc_1(Compiler *c, int id, int base, Buf *b);
+/* ...as the class the expression is typed: a class method spliced into its
+   caller for a subclass (an inherited `new` with a block, inlined) allocates
+   the subclass, where its locals hold the class the method was typed for --
+   the subclass's struct starts with that class's layout (nokogiri's
+   DocumentFragment.new from HTML4::DocumentFragment) */
 void emit_own_class_alloc(Compiler *c, int id, int base, Buf *b) {
+  TyKind t = repr_as_ty(c, id);
+  int k = ty_is_object(t) ? ty_object_class(t) : -1;
+  int alloc = base;
+  Scope *s = comp_scope_of(c, id);
+  if (s && s->is_cmethod && g_cg.self.emitting_class_id >= 0) alloc = g_cg.self.emitting_class_id;
+  if (k >= 0 && k != alloc && is_descendant(c, alloc, k) && !comp_ty_value_obj(c, t)) {
+    buf_printf(b, "((sp_%s *)", c->classes[k].c_name);
+    emit_own_class_alloc_1(c, id, base, b);
+    buf_puts(b, ")");
+    return;
+  }
+  emit_own_class_alloc_1(c, id, base, b);
+}
+static void emit_own_class_alloc_1(Compiler *c, int id, int base, Buf *b) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, id);
   Buf sel, cls;   /* (the id it picks by, and a class value: as long as their object's text) */
@@ -22129,6 +22161,8 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
   TyKind ivt = cls->ivar_types[a];
   int ivt_h = repr_storage_is_handle(ivt);
   if (super_member_nilbit(c, cls, a, v, b)) return;
+  /* (an empty `{}` or `[]` is built at the member's kind, as an ivar's write builds it) */
+  if ((ty_is_array(ivt) || ty_is_hash(ivt)) && emit_empty_container_for_slot(c, nt_paren_single(c->nt, v), ivt, b)) return;
   Repr vr = repr_of(c, v);
   int at_boxed = vr.kind == RK_BOXED;
   if (ivt_h && !at_boxed && (ty_is_string(vr.as_ty) || vr.as_ty == TY_NIL)) emit_strbuf_handle_of(c, v, b);
@@ -24585,12 +24619,14 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n");
   buf_puts(b, "  }\n");
   /* (no `<=>` of the class's own: Object's, 0 for the same object, which a
-     class below BasicObject has none of) */
+     class below BasicObject has none of. Another object may still be == to
+     it, which the callers that order ask: SP_CMP_UNASKED tells them) */
   int blank = 0;
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_blank_slate(c, k)) { buf_printf(b, "%s a.cls_id == %d", blank ? " ||" : "  if (a.tag == SP_TAG_OBJ && (", k); blank = 1; }
   if (blank) buf_puts(b, ")) { *comparable = FALSE; return 0; }\n");
-  buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p; return 0;\n}\n");
+  buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p;\n"
+              "  return *comparable ? 0 : SP_CMP_UNASKED;\n}\n");
   for (int i = 0; i < CMPINT_N; i++) free(reopened[i].p);
 }
 
@@ -24881,6 +24917,7 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   Scope *m = &c->scopes[mi];
   int pi;
   LocalVar *p = arm_arg_local(c, m, &pi);
+  if (init_copy_takes_star(m)) pi = 0;
   if (!(init_copy_takes_star(m) || (p && (ty_is_object(p->type) || p->type == TY_POLY))) || !scope_written(c, m) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
   for (int i = 0; i < m->nparams; i++)
@@ -24903,7 +24940,7 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
 int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *copy, const char *orig_box,
                            const char *orig_ptr, Buf *b) {
   int defcls = -1, mi = cplan_copy_hook_fn(c, id, k, clone ? "initialize_clone" : "initialize_dup", &defcls);
-  if (mi < 0 || defcls < 0 || !arm_arg_local(c, &c->scopes[mi], NULL)) return 0;
+  if (mi < 0 || defcls < 0 || !(init_copy_takes_star(&c->scopes[mi]) || arm_arg_local(c, &c->scopes[mi], NULL))) return 0;
   emit_user_init_copy_call(c, mi, defcls, clone ? "1" : "0", copy, orig_box, orig_ptr, b);
   return 1;
 }
@@ -24943,7 +24980,7 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
   /* (a hook of the reopened Object takes its self boxed: the original's box around the copy) */
   if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "({ sp_RbVal _cp = %s; _cp.v.p = %s; _cp; })", orig_box, copy);
   else snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
-  if (init_copy_takes_star(m)) init_copy_star_arg(orig_box, a0, sizeof a0);
+  if (init_copy_takes_star(m)) { init_copy_star_arg(orig_box, a0, sizeof a0); pi = 0; }
   else if (p->type == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
   else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(p->type)].c_name, orig_ptr);
   emit_init_copy_call(c, -1, m, self, pi, a0, -1, clone, b);
@@ -33944,6 +33981,7 @@ static void emit_entry_startup(Compiler *c, Buf *body) {
     buf_puts(body, threads ? "    sp_sig_install_thread_defaults();\n" : "    sp_sig_install_defaults();\n");
   }
   if (g_cgp.reads_match_regs) buf_puts(body, "    sp_re_track_last = 1;\n");
+  if (c->nt->other_encoding) buf_puts(body, "    sp_re_any_encoding = 1;\n");
   if (!g_ext_init_name) {
     emit_main_args(c, body);
     if (g_opt_debug) emit_main_debug(c, body);

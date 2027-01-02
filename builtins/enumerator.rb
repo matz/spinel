@@ -105,6 +105,33 @@ def __enumw_zip1(recv, other)
   nil
 end
 
+# (does zip(*a) { } take __enumw_zips's walk?)
+def __enumw_zips_takes(others)
+  i = 0
+  while i < others.size
+    return false unless Array === others[i]
+    i += 1
+  end
+  i > 1
+end
+
+# (zip(a, b) { }, whose Arrays come as one)
+def __enumw_zips(recv, others)
+  i = 0
+  recv.each do |*values|
+    row = [values.size > 1 ? values : values[0]]
+    j = 0
+    while j < others.size
+      row << others[j][i]
+      j += 1
+    end
+    yield row
+    i += 1
+    nil
+  end
+  nil
+end
+
 # (Enumerable's zip of nothing gives its block each value itself, where an Array's gives it [x])
 def __enumw_zip0(recv)
   recv.each_entry { |x| yield x }

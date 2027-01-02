@@ -163,6 +163,7 @@ typedef struct {
                           magic comment turns its refusals into raises where they
                           run (nt_put_file_defers); nfile_defers/cfile_defers its length/cap */
   int nfile_defers, cfile_defers;
+  int other_encoding;      /* a file's magic comment names another encoding than UTF-8 */
   unsigned char *file_tier;   /* FILE id -> the resolver's SP_LIB_* tier of a
                           library file (nt_put_file_tier); 0 (SP_LIB_NONE) for
                           the program's own; nfile_tier/cfile_tier its length/cap */

@@ -56,6 +56,7 @@ typedef struct sp_thread {
   sp_RbVal          arg;         /* Thread.new(arg) -> the block's first param, on first run */
   sp_RbVal          retval;      /* block result (copied from fiber->yielded_value at death) */
   sp_RbVal          name;        /* #name / #name= (a string or nil) */
+  sp_RbVal          group;       /* its ThreadGroup, nil for the default one (builtins/thread_group.rb) */
   struct sp_mutex **held;        /* the Mutexes it holds, released at its death as CRuby's are */
   int               nheld, held_cap;
   int               priority;    /* #priority: -3..3, a hint as in CRuby; inherited at spawn */
@@ -232,6 +233,10 @@ sp_thread *sp_Thread_main(void);          /* Thread.main */
 sp_int    sp_Thread_list_count(void);     /* Thread.list (built by the TU) */
 sp_thread *sp_Thread_list_at(sp_int i);
 sp_RbVal   sp_Thread_get_name(sp_thread *t);                       /* #name */
+void sp_Thread_set_group(sp_RbVal th, sp_RbVal group);
+sp_RbVal sp_Thread_get_group(sp_RbVal th);
+void sp_sched_table_lock(void);     /* of tables Ruby-written library code shares (lib/sp_sched.c) */
+void sp_sched_table_unlock(void);
 sp_RbVal   sp_Thread_set_name(sp_thread *t, sp_RbVal v);           /* #name= */
 sp_int     sp_Thread_get_priority(sp_thread *t);                   /* #priority */
 void       sp_Thread_set_priority(sp_thread *t, sp_int p);         /* #priority= */

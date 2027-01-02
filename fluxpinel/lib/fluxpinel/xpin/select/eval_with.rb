@@ -31,8 +31,8 @@
 # argument gives the methods after it. A def, a class body and an
 # assignment of a constant stay in the compiled part, where the rest of
 # the program finds what they make. An assignment of an instance variable
-# stays there too: the interpreter reads an instance variable of an
-# object of the compiled part, and does not write it.
+# stays there too: a write from the interpreter raises for a value that
+# does not fit the field of an object of the compiled part.
 #
 # The entry answers an Edit, or a Skip with the reason.
 

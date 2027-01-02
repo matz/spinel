@@ -1705,11 +1705,18 @@ int const_path_builtin_other(Compiler *c, int id, int k) {
    (a top-level include, Kernel). Object is not one: its constants are the
    top-level ones. Nor is a P the path names lexically: one nested in a
    namespace the path is written in. */
+/* Does builtin PN have a constant NM of its own? */
+static int builtin_has_const(Compiler *c, const char *pn, const char *nm) {
+  char q[192];
+  snprintf(q, sizeof q, "%s::%s", pn, nm);
+  return builtin_const_name(q) || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN;
+}
 /* Does the builtin class P (not a module, not BasicObject) reach NAME as
    every class does, through the modules Object has: one the top level
-   includes, one `class Object` includes or prepends, or Kernel? */
+   includes, one `class Object` includes or prepends, or Kernel, where
+   P has none of its own? */
 static int builtin_class_sees_object_const(Compiler *c, const char *pn, const char *nm) {
-  if (is_builtin_module_name(pn) || sp_streq(pn, "BasicObject")) return 0;
+  if (is_builtin_module_name(pn) || sp_streq(pn, "BasicObject") || builtin_has_const(c, pn, nm)) return 0;
   int sub = -1;
   for (int i = 0; i < c->ntoplevel_includes; i++)
     if (class_may_have_const(c, c->toplevel_includes[i], nm, &sub, 1)) return 1;
@@ -1726,9 +1733,7 @@ static int builtin_class_sees_object_const(Compiler *c, const char *pn, const ch
 static int builtin_mixin_has_const(Compiler *c, const char *pn, const char *nm) {
   int k = comp_class_at_ruby_path(c, pn), sub = -1;
   if (k < 0 || c->classes[k].nincluded_mods + c->classes[k].nprepended_mods == 0) return 0;
-  char q[192];
-  snprintf(q, sizeof q, "%s::%s", pn, nm);
-  if (builtin_const_name(q) || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN) return 0;
+  if (builtin_has_const(c, pn, nm)) return 0;
   for (int i = 0; k >= 0 && i < c->classes[k].nincluded_mods; i++)
     if (class_may_have_const(c, c->classes[k].included_mods[i], nm, &sub, 1)) return 1;
   for (int i = 0; k >= 0 && i < c->classes[k].nprepended_mods; i++)
@@ -4047,39 +4052,6 @@ int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out) {
   return nullable_elem_ivar_in(c, cid, nt_str(c->nt, at, "name"), out);
 }
 
-/* The default-value node of the single `Hash.new(d)` that a local or an ivar
-   receiver is bound to, or -1. The local half is hash_new_default_arg's own;
-   the ivar half walks the class's writes of that name the way the codegen's
-   ivar_write_slot_ty does, and answers only when exactly one write exists and
-   it is that shape -- two writes, or one of another shape, are dynamic. */
-int recv_hash_new_default_arg(Compiler *c, int recv) {
-  const NodeTable *nt = c->nt;
-  if (recv < 0) return -1;
-  NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_LocalVariableReadNode) return hash_new_default_arg(c, recv);
-  if (rk != NK_InstanceVariableReadNode) return -1;
-  const char *ivn = nt_str(nt, recv, "name");
-  Scope *rs = comp_scope_of(c, recv);
-  if (!ivn || !rs || rs->class_id < 0) return -1;
-  int found = -1;
-  /* the writes of this ivar name only: a key site asks this per round, and a
-     walk of every ivar write in the program per ask was quadratic. The answer
-     does not depend on the order (one Hash.new write, or nothing). */
-  for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
-    int w = ivw_shared_node(r);
-    if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, ivn)) continue;
-    Scope *ws = comp_scope_of(c, w);
-    if (!ws || ws->class_id != rs->class_id) continue;
-    int dn = hash_new_default_arg(c, nt_ref(nt, w, "value"));
-    if (dn < 0) return -1;
-    if (found >= 0) return -1;
-    found = dn;
-  }
-  return found;
-}
-
 /* The value type a `Hash.new(d)` default contributes to its hash's value
    type. An empty `[]` or `{}` default infers no element type of its own, but
    it is still a non-scalar value the hash answers on a miss, so it widens the
@@ -4092,6 +4064,29 @@ TyKind hash_default_value_ty(Compiler *c, int dn) {
   NodeKind k = nt_kind(c->nt, dn);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) return TY_POLY;
   return TY_UNKNOWN;
+}
+
+/* The value type the `Hash.new(d)` defaults of a local or an ivar receiver contribute, TY_UNKNOWN for none. The local
+   half is hash_new_default_arg's own; the ivar half joins the defaults of the ivar's writes in the class, or in the
+   main object: `@h ||= Hash.new(1.5)` answers its default on a miss as `@h = Hash.new(1.5)` does. */
+TyKind recv_hash_default_value_ty(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return TY_UNKNOWN;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_LocalVariableReadNode) return hash_default_value_ty(c, hash_new_default_arg(c, recv));
+  if (rk != NK_InstanceVariableReadNode) return TY_UNKNOWN;
+  const char *ivn = nt_str(nt, recv, "name");
+  Scope *rs = comp_scope_of(c, recv);
+  if (!ivn || !rs) return TY_UNKNOWN;
+  int cls = ivd_class(c, rs);
+  TyKind t = TY_UNKNOWN;
+  for (int r = ivd_first(c, ivn, cls); r >= 0; r = ivd_next(r)) {
+    int w = ivd_node(r);
+    Scope *ws = comp_scope_of(c, w);
+    if (ws && ivd_class(c, ws) == cls && sp_streq(nt_str(nt, w, "name"), ivn))
+      t = ty_unify(t, hash_default_value_ty(c, hash_new_default_arg(c, nt_ref(nt, w, "value"))));
+  }
+  return t;
 }
 
 /* The key of the value constant class or module RK (CG_OBJECT: Object, not
@@ -6237,13 +6232,14 @@ TyKind block_value_join_ty(Compiler *c, int body, TyKind tail) {
     return TY_POLY;
   return r;
 }
-/* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
-   block's value meet a `next` value of another kind (`next 1..2 if c;
+/* Does a fold whose accumulator `acc`, no number or object, is reassigned to
+   its block's value meet a `next` value of another kind (`next 1..2 if c;
    m.push(v)`)? The accumulator then holds either, boxed. A `next` of an
    Array beside an Array (a Hash beside a Hash) is the kinds' own join. */
-int fold_container_next_other_kind(Compiler *c, int body, TyKind acc) {
-  if (body < 0 || (!ty_is_array(acc) && !ty_is_hash(acc))) return 0;
+int fold_next_other_kind(Compiler *c, int body, TyKind acc) {
+  if (body < 0 || acc == TY_UNKNOWN || acc == TY_POLY || acc == TY_NIL || ty_is_numeric(acc) || ty_is_object(acc)) return 0;
   TyKind nx = block_next_value_ty(c, body);
+  if (acc == TY_STRING && (nx == TY_NIL || nx == TY_VOID)) return 0;   /* (a String slot holds nil) */
   return nx != TY_UNKNOWN && nx != acc && !(ty_is_array(nx) && ty_is_array(acc)) && !(ty_is_hash(nx) && ty_is_hash(acc));
 }
 
@@ -8544,6 +8540,7 @@ static TyKind proc_interior_return_ty(Compiler *c, int node, int lam) {
   }
   return r;
 }
+static TyKind proc_body_ret_of(Compiler *c, int body, int lam);
 TyKind proc_node_ret(Compiler *c, int create) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, create);
@@ -8559,6 +8556,12 @@ TyKind proc_node_ret(Compiler *c, int create) {
       return TY_UNKNOWN;
     body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
   }
+  return proc_body_ret_of(c, body, is_lambda_create(c, create));
+}
+/* What the body of a proc answers, over each of its exits; lam: a lambda's or a method's, which a nested proc's
+   `return` leaves */
+static TyKind proc_body_ret_of(Compiler *c, int body, int lam) {
+  const NodeTable *nt = c->nt;
   if (body < 0) return TY_NIL;
   int bn = 0;
   const int *bb = nt_arr(nt, body, "body", &bn);
@@ -8577,7 +8580,7 @@ TyKind proc_node_ret(Compiler *c, int create) {
      `break <expr>` carries a value out of the proc too (loop-bound ones bind to
      the loop, not the proc -- ie_block_break_next_ty stops at nested loops and
      scopes), so fold their types in as well. */
-  TyKind ir = proc_interior_return_ty(c, body, is_lambda_create(c, create));
+  TyKind ir = proc_interior_return_ty(c, body, lam);
   TyKind bnt = ie_block_break_next_ty(c, body);
   if (bnt != TY_UNKNOWN) ir = (ir == TY_UNKNOWN) ? bnt : ty_unify(ir, bnt);
   /* An empty `[]` / `{}` a `next` hands types no kind of its own, so the
@@ -8590,6 +8593,13 @@ TyKind proc_node_ret(Compiler *c, int create) {
   if (ir != TY_UNKNOWN && tail_ty != TY_UNKNOWN && ir != tail_ty)
     return ty_unify(tail_ty, ir);
   return tail_ty;
+}
+TyKind curry_body_ret(Compiler *c, int body) {
+  const int *pm = body >= 0 ? comp_parent_map(c) : NULL;
+  int fn = pm ? pm[body] : -1;
+  int call = fn >= 0 && nt_kind(c->nt, fn) == NK_BlockNode ? pm[fn] : -1;
+  TyKind t = proc_body_ret_of(c, body, call < 0 || is_lambda_create(c, call));
+  return t == TY_INT && !int_body_never_nil(c, body) ? TY_POLY : t;
 }
 static TyKind proc_ret_read(Compiler *c, int node);
 /* (a Bignum a proc answers may be nil, which a Bignum slot reads back as a number: the call is boxed) */

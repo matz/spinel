@@ -15,10 +15,23 @@
 # other kind reads its field as (*(TYPE *)s) and renders it through the
 # inspect of TYPE, so its box comes from TYPE (tools/c_box.rb); a kind that
 # tests the nil byte ((nb && *nb)) boxes nil for it. A kind with no box gets
-# a function that raises NotImplementedError. With no table in the kernel,
-# the output defines nothing, and Fluxpinel builds without the ivars of the
-# kernel. The output goes into the TU of the host build after entries.c
-# (docs/design.md, section 5.1).
+# a function that raises NotImplementedError.
+#
+# The tool also writes, for each kind, a function that writes such a field:
+#
+#   static int fx_iv_put_N(void *s, uint8_t *nb, sp_RbVal v);
+#
+# It answers 1 for a write, 0 for a value that does not fit the type of the
+# field, and -1 for a kind with no write. PUT has the kinds with a write by
+# the name of the renderer of the runtime. A kind of the kernel's own has
+# none: a wrong guess of its type writes over memory. A value fits by its
+# tag, with no conversion. nil fits an Integer or a Float field that has a
+# nil byte. It does not fit a String field: the table does not tell
+# whether the compiled code tests the pointer.
+#
+# With no table in the kernel, the output defines nothing, and Fluxpinel
+# builds without the ivars of the kernel. The output goes into the TU of
+# the host build after entries.c (docs/design.md, section 5.1).
 
 require_relative "c_box"
 
@@ -71,10 +84,23 @@ runtime = {
   "sp_insp_opaque" => '"#<?>"'
 }
 
+# The body of the write of a field, by the renderer of the runtime
+NIL = "if (v.tag == SP_TAG_NIL && nb) { *nb = 1; return 1; }"
+PUT = {
+  "sp_insp_int" => "if (v.tag == SP_TAG_INT) { *(sp_int *)s = v.v.i; if (nb) *nb = 0; return 1; } #{NIL} return 0;",
+  "sp_insp_float" => "if (v.tag == SP_TAG_FLT) { *(sp_float *)s = v.v.f; if (nb) *nb = 0; return 1; } #{NIL} return 0;",
+  "sp_insp_str" => "if (sp_rbval_is_string(v)) { *(sp_String **)s = (sp_String *)v.v.p; return 1; } return 0;",
+  "sp_insp_sym" => "if (v.tag == SP_TAG_SYM) { *(sp_sym *)s = (sp_sym)v.v.i; return 1; } return 0;",
+  "sp_insp_bool" => "if (v.tag == SP_TAG_BOOL) { *(sp_bool *)s = v.v.i != 0; return 1; } return 0;",
+  "sp_insp_poly" => "*(sp_RbVal *)s = v; return 1;"
+}.freeze
+
 kinds = {}
+puts = {}
 table = src[/^static const char \*\(\*const sp_insp_fn\[\]\)\(void \*, const uint8_t \*\) = \{(.*)\};$/, 1]
 table.to_s.split(",").map(&:strip).each_with_index do |name, k|
   kinds[k] = defined[name] || runtime[name] or abort "ivar_gen.rb: no renderer #{name}"
+  puts[k] = PUT[name]
 end
 
 out << "#define FX_KERNEL_IVARS 1\n#define FX_KERNEL_NINSP #{ninsp}\n\n"
@@ -92,5 +118,11 @@ n.times do |k|
 end
 out << "\nstatic sp_RbVal (*const fx_iv_box[])(void *, const uint8_t *) = {"
 out << (n.zero? ? " NULL" : (0...n).map { |k| " fx_iv_box_#{k}" }.join(","))
+out << " };\n\n"
+n.times do |k|
+  out << "static int fx_iv_put_#{k}(void *s, uint8_t *nb, sp_RbVal v) { (void)s; (void)nb; (void)v; #{puts[k] || 'return -1;'} }\n"
+end
+out << "\nstatic int (*const fx_iv_put[])(void *, uint8_t *, sp_RbVal) = {"
+out << (n.zero? ? " NULL" : (0...n).map { |k| " fx_iv_put_#{k}" }.join(","))
 out << " };\n"
 print out

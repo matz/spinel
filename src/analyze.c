@@ -30612,9 +30612,9 @@ static void psb_collect_named(Compiler *c, const char *name, int elems, PsbSyms 
       if (sp_streq(nt_str(nt, w, "name"), name)) psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
 }
 
-/* The builtins that answer a part of the receiver, or a container of its parts: the part of the receiver at the path
-   elems of call node's answer */
-static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
+/* The builtins that answer a part of the receiver, or a container of its parts: the part of receiver rv at the path
+   elems of the answer of call node, which runs nm with the an arguments av */
+static void psb_collect_part(Compiler *c, int node, const char *nm, int rv, const int *av, int an, int elems, PsbSyms *s, int depth) {
   static const char *const elem[] = { "[]", "sample", "fetch", "at", "delete", "delete_at", "dig", NULL };
   static const char *const item[] = { "first", "last", "pop", "shift", "find", "detect", "min", "max", "min_by", "max_by", NULL };
   /* the same container (and the same value, `v.tap { }`) */
@@ -30627,10 +30627,7 @@ static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, 
   static const char *const walk[] = { "each", "each_pair", "map", "collect", "flat_map", "filter_map", "each_entry", "reverse_each",
     "select", "filter", "reject", "partition", "group_by", "sort_by", "lazy", NULL };
   const NodeTable *nt = c->nt;
-  char nb[64];
-  int rv, an, st = elems & 15, in = elems >> 4;
-  const int *av;
-  const char *nm = psb_call_parts(nt, node, nb, sizeof nb, &rv, &av, &an);
+  int st = elems & 15, in = elems >> 4;
   if (!nm || rv < 0) return;
   if (str_in(nm, elem)) {
     int in_all = ps_cat(PS_ELEM, elems);
@@ -30663,6 +30660,13 @@ static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, 
     for (int k = 0; k < an; k++)
       if (at < PS_AT0 || at == ps_at(k + 1)) psb_collect(c, av[k], ps_cat(PS_ITEM, in >> 4), s, depth + 1);
   }
+}
+static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
+  char nb[64];
+  int rv, an;
+  const int *av;
+  const char *nm = psb_call_parts(c->nt, node, nb, sizeof nb, &rv, &av, &an);
+  psb_collect_part(c, node, nm, rv, av, an, elems, s, depth);
 }
 /* ...and of an Array or Hash literal */
 static void psb_collect_literal(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
@@ -30878,7 +30882,15 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       const int *mv = mc && (sp_streq(mc, "method") || sp_streq(mc, "public_method")) ? nt_call_args(nt, mr, &mn) : NULL;
       if (mv && (pt == TY_METHOD || (pt == TY_UNKNOWN && !an_user_defines_or_reads(c, mc))) && mn == 1 && nt_kind(nt, mv[0]) == NK_SymbolNode) {
         const char *mb = nt_str(nt, mv[0], "bam_sym");   /* (the name as written, where a wrapper's stands for it) */
-        psb_collect_by_name(c, mb ? mb : nt_str(nt, mv[0], "value"), node, elems, s, depth);
+        const char *mnm = mb ? mb : nt_str(nt, mv[0], "value");
+        int ca = 0;
+        const int *cv = nt_call_args(nt, node, &ca);
+        psb_collect_by_name(c, mnm, node, elems, s, depth);
+        /* (a builtin's Method: `h.method(:[]).call(:k)` answers what `h[:k]` does) */
+        if (!elems && is_symbol_conversion(mnm)) { if (!s->spec) s->dyn = 1; return; }
+        psb_collect_part(c, node, mnm, nt_ref(nt, mr, "receiver"), cv, ca, elems, s, depth);
+        if (mnm && sp_streq(mnm, "fetch") && ca == 2 && nt_kind(nt, cv[1]) != NK_KeywordHashNode)
+          psb_collect(c, cv[1], elems, s, depth + 1);
         return;
       }
       if (!elems && (pt == TY_PROC || pt == TY_METHOD)) { psb_unread(s); return; }

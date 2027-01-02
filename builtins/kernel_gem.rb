@@ -22,7 +22,7 @@ def __sp_kernel_gem(name, *requirements)
   # CRuby has activated these before the program
   $__sp_gems ||= ["error_highlight", "did_you_mean", "syntax_suggest"]
   return false if $__sp_gems.include?(name)
-  $__sp_gems << name.dup
+  $__sp_gems += [name.dup]   # (a new Array: another thread may be reading the old one)
   true
 end
 

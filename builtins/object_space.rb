@@ -9,6 +9,8 @@
 # watches the objects without keeping them alive and, once one has been
 # collected, calls back `run` with the callable's index -- after the
 # collection, never inside it. Registrations still standing at exit run then.
+# The three tables are every thread's: each use of them stands between `lock`
+# and `unlock` (sp_sched_table_lock), with no call of a method in it.
 module ObjectSpace
   module Finalizers__
     ffi_source <<~C
@@ -19,20 +21,35 @@ module ObjectSpace
     ffi_func :sp_fin_set_runner, [:runner_fn], :void
     native_func :register,     [:any, :int], :void, "sp_fin_register"
     native_func :unregister_one, [:any], :int,    "sp_fin_unregister_one"
+    native_func :lock,         [], :void, "sp_sched_table_lock"
+    native_func :unlock,       [], :void, "sp_sched_table_unlock"
 
     FINALIZERS = []
     IDS = []
     FREE = []
 
+    def self.hold(pr, id)
+      lock
+      idx = FREE.pop || FINALIZERS.size
+      FINALIZERS[idx] = pr
+      IDS[idx] = id
+      unlock
+      idx
+    end
+
     def self.release(idx)
+      lock
       FINALIZERS[idx] = nil
       IDS[idx] = nil
       FREE << idx
+      unlock
     end
 
     def self.run(idx)
+      lock
       pr = FINALIZERS[idx]
       id = IDS[idx]
+      unlock
       release(idx)
       begin
         pr.call(id) if pr
@@ -52,10 +69,7 @@ module ObjectSpace
     if obj.nil? || obj == true || obj == false || obj.is_a?(Integer) || obj.is_a?(Float) || obj.is_a?(Symbol)
       raise ArgumentError, "cannot define finalizer for #{obj.class}"
     end
-    idx = Finalizers__::FREE.pop || Finalizers__::FINALIZERS.size
-    Finalizers__::FINALIZERS[idx] = pr
-    Finalizers__::IDS[idx] = obj.object_id
-    Finalizers__.register(obj, idx)
+    Finalizers__.register(obj, Finalizers__.hold(pr, obj.object_id))
     [0, pr]
   end
 

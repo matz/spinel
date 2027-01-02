@@ -1,0 +1,47 @@
+map
+Enumerator
+map
+[4, 2, 3]
+map
+[[3, 0], [1, 1], [2, 2]]
+map
+3
+nil
+[3, 2]
+select
+[3]
+select
+select
+[3, 2]
+group_by
+group_by
+{true => [3, 1], false => [2]}
+max_by
+max_by
+3
+max_by
+max_by
+[3, 2]
+[4, 2, 3]
+[3, 0, 1, 0, 2, 0]
+[3, 2, 1]
+Late#map
+[4, 2, 3]
+Late#flat_map
+[3, 0, 1, 0, 2, 0]
+Late#sort_by
+[3, 2, 1]
+Late#flat_map
+Late#flat_map
+[3, 3, 1, 1, 2, 2]
+Late#sort_by
+Late#sort_by
+[1, 2, 3]
+D
+[3, 1, 2]
+d
+D
+d
+D
+[3, 1, 2]
+[3, 1, 2]

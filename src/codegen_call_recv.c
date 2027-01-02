@@ -12577,9 +12577,8 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
           int nk = builtin_class_id("NilClass");
           buf_puts(b, "({ sp_Class _nc = ");
           Repr class_arg = repr_of(c, argv[0]);
-          if (class_arg.kind == RK_BOXED) buf_puts(b, "sp_isa_class_arg(");
-          emit_expr(c, argv[0], b);
-          if (class_arg.kind == RK_BOXED) buf_puts(b, ")");
+          if (class_arg.kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
+          else emit_expr(c, argv[0], b);
           if (exact) buf_printf(b, "; _nc.cls_id == %d; })", nk);
           else buf_printf(b, "; sp_class_le((sp_Class){%d}, _nc); })", nk);
         }
@@ -13349,7 +13348,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
       Buf apre = {0}, aexpr = {0};
       Buf *saved_pre = g_pre;
       g_pre = &apre;
-      if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(&aexpr, "sp_isa_class_arg("); emit_expr(c, argv[0], &aexpr); buf_puts(&aexpr, ")"); }
+      if (repr_of(c, argv[0]).kind == RK_BOXED) emit_isa_class_arg(c, argv[0], &aexpr);
       else emit_expr(c, argv[0], &aexpr);
       g_pre = saved_pre;
       if (apre.p) buf_puts(b, apre.p);
@@ -13360,7 +13359,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
       return 1;
     }
     buf_printf(b, "({ sp_Class _t%d = ", k);
-    if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    if (repr_of(c, argv[0]).kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     if (exc_sub) {
@@ -16304,6 +16303,9 @@ static void emit_face_unbox_recv(Compiler *c, int id, unsigned kind, unsigned fl
     case PF_RATIONAL:
       buf_printf(g_pre, "sp_Rational _t%d = sp_poly_as_rational(%s);", t, rs);
       break;
+    case PF_BIGINT:
+      buf_printf(g_pre, "sp_Bigint *_t%d = (sp_Bigint *)(%s).v.p;", t, rs);
+      break;
     /* a Range of the owner's kind, read by value out of its box */
     case PF_RANGE:
       buf_printf(g_pre, "sp_Range _t%d = sp_poly_range_recv(%s, \"%s\");", t, rs, name);
@@ -16636,7 +16638,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      does not test it again. So did a String face's (sp_poly_recv_s): its
      row's own nil test wrapped the row's answer, an arity raise's boxed
      token included, which then went on boxed as the owner's answer. */
-  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING
+  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING || kind == PF_BIGINT
            ? view_push_nil_tested(c, recv, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
   TyKind nat = cg_arm_type(c, id);
@@ -16647,7 +16649,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      sp_int / sp_float to the poly slot (#4774). The value is the receiver. */
   if (nat == TY_POLY && has_blk &&
       (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE ||
-       kind == PF_ORANGE || kind == PF_RATIONAL) &&
+       kind == PF_ORANGE || kind == PF_RATIONAL || kind == PF_BIGINT) &&
       is_integer_iteration(name) && cplan_user(c, id).via != UC_REOPEN)
     nat = as;
   /* ...and so does a written-back mutator its row says always answers the
@@ -17084,6 +17086,7 @@ static void emit_face_kind_test(unsigned kind, int t, Buf *b) {
     case PF_TRANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME_RANGE)", t, t); break;
     case PF_ORANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE)", t, t); break;
     case PF_RATIONAL: buf_printf(b, "(sp_poly_is_rational(_t%d))", t); break;
+    case PF_BIGINT: buf_printf(b, "(_t%d.tag == SP_TAG_BIGINT)", t); break;
     case PF_ARRAY:  buf_printf(b, "(sp_poly_face_array_ok(_t%d))", t); break;
     case PF_HASH:   buf_printf(b, "(sp_poly_face_hash_ok(_t%d))", t); break;
     case PF_ENUM:   buf_printf(b, "(sp_poly_face_enum_arm_ok(_t%d))", t); break;
@@ -20202,7 +20205,7 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
   buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? " sp_box_bool(%s); })" : " %s; })", dv);
 }
 
-static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
+void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION || rt == TY_CLASS, tv, 1, " ", b);
   Buf rg = {0}, *site = b;

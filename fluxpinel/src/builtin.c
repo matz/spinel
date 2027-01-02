@@ -1716,6 +1716,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
        ends of its sort by the block */
     if (argc == 1 && (!strcmp(name, "min") || !strcmp(name, "max") || !strcmp(name, "min_by") || !strcmp(name, "max_by"))) {
       int by = name[3] == '_';
+      /* a count of 0 answers before any walk, as CRuby does */
+      if (argv[0].tag == SP_TAG_INT && argv[0].v.i == 0) { *out = sp_box_poly_array(sp_PolyArray_new()); return 1; }
       if (!fx_is_array(recv)) {
         sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
         SP_GC_ROOT_RBVAL(a);
@@ -1723,12 +1725,15 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
       } else if (!by) {
         sp_int n = sp_poly_arg_int_chk(argv[0]);
         if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative size (%lld)", (long long)n));
+        if (n == 0) { *out = sp_box_poly_array(sp_PolyArray_new()); return 1; }
         /* max: the sort of the reverse, reversed, so that equal elements
            keep their order */
         int max = name[1] == 'a';
         sp_RbVal s = max ? fx_send(recv, "reverse", 0, NULL) : recv;
         SP_GC_ROOT_RBVAL(s);
         s = fx_send_b(s, "sort", 0, NULL, blk);
+        /* a break or a return of the block is on its way out */
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
         if (max) s = fx_send(s, "reverse", 0, NULL);
         sp_RbVal cnt = sp_box_int(n);
         *out = fx_send(s, "first", 1, &cnt);
@@ -2200,8 +2205,17 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);
   if (blk && priv && !strcmp(name, "open")) return fx_kernel_open(argc, argv, blk);
-  /* loop, by a send or on self; with no block (`&nil`) its Enumerator */
-  if (!check && priv && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
+  /* the methods of Kernel that take the block of the call, by a send or on self: a def of the program in
+     Object comes first */
+  const int with_blk = !check && priv && (!strcmp(name, "loop") || !strcmp(name, "proc") || !strcmp(name, "lambda") ||
+                                          !strcmp(name, "catch") || !strcmp(name, "at_exit"));
+  if (with_blk && (m = fx_find_method(L.object, fx_name_sym(name))) && m->kind != FX_M_UNDEF)
+    return fx_invoke_b(m, recv, argc, argv, blk);
+  /* loop with no block (`&nil`) returns its Enumerator */
+  if (with_blk && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
+  if (with_blk && (blk || !strcmp(name, "proc") || !strcmp(name, "lambda")) &&
+      fx_kernel_block(NULL, name, argc, argv, blk, &out))
+    return out;
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize_copy")) {
     if (argc != 1) fx_arity_error(argc, 1, 1, 0);
     fx_timesub_copy_init(recv, argv[0]);

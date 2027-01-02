@@ -452,10 +452,25 @@ module Racc
       line.slice(/\A\s+/).size
     end
 
+    # spinel: threads share the cache: each use stands between Lock__.lock and
+    # Lock__.unlock, with no call of a method in it (sp_sched_table_lock).
     RE_CACHE = {}
 
+    module Lock__
+      native_func :lock,   [], :void, "sp_sched_table_lock"
+      native_func :unlock, [], :void, "sp_sched_table_unlock"
+    end
+
     def indent_re(n)
-      RE_CACHE[n] ||= /\A {#{n}}/
+      Lock__.lock
+      re = RE_CACHE[n]
+      Lock__.unlock
+      return re if re
+      re = /\A {#{n}}/
+      Lock__.lock
+      RE_CACHE[n] = re
+      Lock__.unlock
+      re
     end
 
     def detab(str, ts = 8)

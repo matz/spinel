@@ -671,7 +671,8 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
        the runtime opens by its path under /proc: no file system takes a
        write. Where that is not there, the copy goes in TMPDIR, or in
        /tmp when TMPDIR takes no file. */
-    const char *env = getenv("TMPDIR");
+    const char *env = sp_env_get("TMPDIR");
+    SP_GC_ROOT_STR(env);
     const char *const dirs[] = { env && *env ? env : "/tmp", "/tmp" };
     const char *dir = dirs[0];
     char tmp[PATH_MAX];
@@ -1705,7 +1706,8 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
        once and rooted by libspinel_rt's sp_io_console(), or nil when the
        process has none. IO.console(name, *args) sends name to it. */
     if (fx_console_loaded && FX_IS("console")) {
-      sp_File *f = sp_io_console();
+      sp_File *f = NULL;
+      FX_UNLOCKED_ROOT(f = sp_io_console(), SP_GC_ROOT(f));
       if (!f) { *out = sp_box_nil(); return 1; }
       sp_RbVal con = sp_box_obj(f, SP_BUILTIN_IO);
       SP_GC_ROOT_RBVAL(con);

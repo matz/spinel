@@ -173,6 +173,7 @@ static void fx_fiber_body(sp_Fiber *f) {
   /* a Fiber takes the miss reason of its maker; a generator, which CRuby makes at its first value, that of the
      fiber that asks for the value; a Thread starts with none */
   if (d->kind == FX_FIB_FIBER) {
+    L.kwnone = NULL;   /* (the block does not take the class of an empty `**h` of resume) */
     fs->mm_why = d->mm_why;
     fs->const_private_ref = d->const_private_ref;
   } else if (d->kind != FX_FIB_THREAD && f->resumer) {

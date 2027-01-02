@@ -1538,6 +1538,47 @@ int ivw_shared_first(Compiler *c, const char *name) {
 int ivw_shared_node(int rec) { return ivw_shared_ix.node[rec]; }
 int ivw_shared_next(int rec) { return ivw_shared_ix.next[rec]; }
 
+/* The ivar writes (`=`, `||=`, `&&=`) that hold a `Hash.new(d)`, by name and class, for recv_hash_default_value_ty: a
+   key site asks each round, and a walk of a name's writes per ask is quadratic where many classes share the name.
+   Rebuilt as ivw_shared is, and when the scopes change. Readers confirm name and class. */
+static struct { int *node, *next, *head, n, cap; const NodeTable *nt; int ntc; unsigned ver, gen; } ivd_ix;
+static unsigned ivd_bucket(const char *name, int cls) {
+  return (ivw_hash(name) ^ (unsigned)(cls + 1) * 2654435761u) & (unsigned)(ivd_ix.cap - 1);
+}
+/* (the main object's own class is made during the analysis: -1 before and after) */
+int ivd_class(const Compiler *c, const Scope *s) { return s->class_id == c->toplevel_class ? -1 : s->class_id; }
+int ivd_first(Compiler *c, const char *name, int cls) {
+  static const NodeKind kinds[3] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode };
+  const NodeTable *nt = c->nt;
+  if (ivd_ix.nt != nt || ivd_ix.ntc != nt->count || ivd_ix.ver != nt->version || ivd_ix.gen != comp_scope_index_gen() ||
+      !comp_scope_index_is_frozen()) {
+    int total = 0, cap = 16;
+    for (int k = 0; k < 3; k++) { int kn; nt_nodes_of_kind(nt, kinds[k], &kn); total += kn; }
+    while (cap < total * 2) cap <<= 1;
+    ivd_ix.node = (int *)sp_xrealloc(ivd_ix.node, sizeof(int) * (size_t)(total + 1));
+    ivd_ix.next = (int *)sp_xrealloc(ivd_ix.next, sizeof(int) * (size_t)(total + 1));
+    ivd_ix.head = (int *)sp_xrealloc(ivd_ix.head, sizeof(int) * (size_t)cap);
+    for (int i = 0; i < cap; i++) ivd_ix.head[i] = -1;
+    ivd_ix.cap = cap;
+    ivd_ix.n = 0;
+    for (int k = 0; k < 3; k++) {
+      int kn; const int *ids = nt_nodes_of_kind(nt, kinds[k], &kn);
+      for (int j = 0; j < kn; j++) {
+        Scope *s = hash_new_default_arg(c, nt_ref(nt, ids[j], "value")) >= 0 ? comp_scope_of(c, ids[j]) : NULL;
+        if (!s) continue;
+        unsigned h = ivd_bucket(nt_str(nt, ids[j], "name"), ivd_class(c, s));
+        ivd_ix.node[ivd_ix.n] = ids[j];
+        ivd_ix.next[ivd_ix.n] = ivd_ix.head[h];
+        ivd_ix.head[h] = ivd_ix.n++;
+      }
+    }
+    ivd_ix.nt = nt; ivd_ix.ntc = nt->count; ivd_ix.ver = nt->version; ivd_ix.gen = comp_scope_index_gen();
+  }
+  return ivd_ix.head[ivd_bucket(name, cls)];
+}
+int ivd_node(int rec) { return ivd_ix.node[rec]; }
+int ivd_next(int rec) { return ivd_ix.next[rec]; }
+
 /* Which classes may set an ivar of a name, for ivar_never_set_in. Each
    ivar write (every kind: `=`, `||=`, `&&=`, `op=`, a multiple-assignment or
    rescue target) notes its name with the class whose method or body holds
@@ -10520,10 +10561,7 @@ static int iwcu_fold_slot(Compiler *c, const NodeTable *nt, IvarWriteIndex *ivw_
                           const char *watch_nm, int watch_cls) {
   int changed = 0;
   TyKind vt = st->vt;
-  if (!st->is_push && !st->is_splice) {
-    int dn = recv_hash_new_default_arg(c, recv);
-    if (dn >= 0) vt = ty_unify(vt, hash_default_value_ty(c, dn));
-  }
+  if (!st->is_push && !st->is_splice) vt = ty_unify(vt, recv_hash_default_value_ty(c, recv));
   TyKind before = ty_ref_get(slot);
   if (!st->is_push && !st->is_splice && vt == TY_POLY && st->vnode >= 0 && ty_is_array(before) &&
       before != TY_POLY_ARRAY && !ty_is_array(ty_array_elem(before)) && node_is_empty_container(c, st->vnode))
@@ -28488,14 +28526,16 @@ static int bind_ie_bind(Compiler *c, int id) {
 
 /* A composition can hand either operand the other's boxed result. */
 static int bind_proc_operation(Compiler *c, int id, int recv, const char *name) {
-  if (infer_type(c, recv) != TY_PROC) return 0;
-  if (sp_streq(name, "curry")) return widen_proc_params_poly(c, recv);
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_PROC && rt != TY_CURRY) return 0;
+  if (sp_streq(name, "curry")) return rt == TY_PROC && widen_proc_params_poly(c, recv);
   int n; const int *args = nt_call_args(c->nt, id, &n);
   if (n != 1) return 0;
   TyKind at = infer_type(c, args[0]);
-  if (at != TY_PROC && at != TY_POLY) return 0;
-  int changed = widen_proc_params_poly(c, recv);
-  changed |= at == TY_PROC ? widen_proc_params_poly(c, args[0]) : widen_reaching_literals_poly(c, args[0]);
+  if (at != TY_PROC && at != TY_POLY && at != TY_CURRY) return 0;
+  /* (a curried one's parameters are boxed by its curry) */
+  int changed = rt == TY_PROC && widen_proc_params_poly(c, recv);
+  if (at != TY_CURRY) changed |= at == TY_PROC ? widen_proc_params_poly(c, args[0]) : widen_reaching_literals_poly(c, args[0]);
   return changed;
 }
 
@@ -36562,8 +36602,7 @@ static int curry_proc_base(Compiler *c, int recv, int *arity, TyKind *ret) {
     }
   }
   *arity = rn + po + kreq;
-  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  *ret = bn > 0 ? infer_type(c, bb[bn - 1]) : TY_NIL;
+  *ret = curry_body_ret(c, body);
   return 1;
 }
 
@@ -39033,8 +39072,8 @@ static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
   TyKind value = tail >= 0 ? infer_type(c, tail) : TY_UNKNOWN;
   /* (with every value a `next` hands back) */
   int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
-  if (body >= 0 && value != TY_UNKNOWN && !ty_is_array(seed) && !ty_is_hash(seed)) value = block_value_join_ty(c, body, value);
-  if (fold_container_next_other_kind(c, body, seed)) return TY_POLY;
+  if (body >= 0 && !ty_is_array(seed) && !ty_is_hash(seed)) value = block_value_join_ty(c, body, value);
+  if (fold_next_other_kind(c, body, seed)) return TY_POLY;
   return fold_accumulator_type(seed, value);
 }
 

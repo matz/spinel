@@ -1,0 +1,10 @@
+2
+"w"
+1
+"NoMethodError: undefined method 'attr_accessor' for main"
+5
+5
+:mixed
+"NoMethodError: private method 'z' called for an instance of Own"
+3
+"NoMethodError: protected method 'z' called for an instance of Extended"

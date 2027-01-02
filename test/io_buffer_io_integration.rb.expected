@@ -49,3 +49,6 @@ false
 "private"
 true
 "MAPPED file contents"
+[:iobuffer_wbuf_order, 4, "PRE_POST"]
+[:iobuffer_epipe, true]
+[:iobuffer_closed, ["IOError", "closed stream"]]

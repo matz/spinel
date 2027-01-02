@@ -1,0 +1,8 @@
+[:gc_fin_blocking_pipe, :timeout, true]
+[:fork_detached_no_timeout, 0, "ok", true, "PC"]
+[:fork_detached_inflight, 0, true, "P_DETACHED"]
+[:exit_drain_sweep, true]
+[:rplus_reopen_before_unblock, true]
+[:concurrent_buffered_write_close, true]
+[:large_writes_whole, 0]
+[:write_beside_reopen_for_reading, true]

@@ -4078,7 +4078,10 @@ static int lr_mix_arg_ref(Compiler *c, int node, int *core) {
    known. SPINEL_ELAB_CHECK asks the map as it is too. */
 /* The memo of elab_class_ref_at, kept while what it reads holds, as
    lr_rclass_memo's, and the node count: a frame places a node by the tree
-   around it. */
+   around it. An entry stands while its generation is the memo's: a clear
+   moves the generation, where zeroing the two ints of every node cleared
+   some 30 GB over one pass of a large program, whose every edit under the
+   map's mark (nt->par_ver) cleared it again. */
 static int *lr_cref_memo(Compiler *c) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -4087,29 +4090,24 @@ static int *lr_cref_memo(Compiler *c) {
               r->cref_of.pgen != pgen || r->cref_of.nclasses != c->nclasses ||
               r->cref_of.const_ver != nt->const_ver || r->cref_of.par_ver != nt->par_ver ||
               nt->count < r->ncref;
+  if (nt->count > r->ccref) {
+    int nc = r->ccref ? r->ccref : 256;
+    while (nc < nt->count) nc *= 2;
+    r->cref = sp_xrealloc(r->cref, sizeof(int) * (2 * (size_t)nc + 2));
+    r->cref_gen = sp_xrealloc(r->cref_gen, sizeof(unsigned) * ((size_t)nc + 1));
+    memset(r->cref_gen + r->ccref, 0, sizeof(unsigned) * (size_t)(nc - r->ccref + (r->ccref ? 0 : 1)));
+    r->ccref = nc;
+  }
   if (stale) {
-    if (nt->count > r->ccref) {
-      int nc = r->ccref ? r->ccref : 256;
-      while (nc < nt->count) nc *= 2;
-      free(r->cref);
-      r->cref = sp_xcalloc(2 * (size_t)nc + 2, sizeof(int));
-      r->ccref = nc;
-    } else if (nt->count > 0) {
-      memset(r->cref, 0, sizeof(int) * (2 * (size_t)nt->count + 2));
+    if (++r->cref_cur == 0) {   /* (wrapped: every stamp reads as the new generation's) */
+      memset(r->cref_gen, 0, sizeof(unsigned) * ((size_t)r->ccref + 1));
+      r->cref_cur = 1;
     }
-    r->ncref = nt->count;
     r->cref_of.hgen = r->hgen; r->cref_of.shape = shape; r->cref_of.pgen = pgen;
     r->cref_of.nclasses = c->nclasses; r->cref_of.const_ver = nt->const_ver;
     r->cref_of.par_ver = nt->par_ver;
-    ((NodeTable *)nt)->cref_mark = nt->count;
-  } else if (nt->count > r->ncref) {
-    if (nt->count > r->ccref) {
-      int nc = r->ccref ? r->ccref : 256;
-      while (nc < nt->count) nc *= 2;
-      r->cref = sp_xrealloc(r->cref, sizeof(int) * (2 * (size_t)nc + 2));
-      r->ccref = nc;
-    }
-    memset(r->cref + 2 * (size_t)r->ncref, 0, sizeof(int) * (2 * (size_t)(nt->count - r->ncref) + 2));
+  }
+  if (stale || nt->count > r->ncref) {
     r->ncref = nt->count;
     ((NodeTable *)nt)->cref_mark = nt->count;
   }
@@ -4119,7 +4117,7 @@ int elab_class_ref_at(Compiler *c, int node, int *core) {
   LoadRecord *r = lr_get(c);
   if (!r->recorded || r->walk || r->plan_depth) return lr_class_ref_at(c, node, core);
   int *memo = !r->check && node >= 0 && node < c->nt->count ? lr_cref_memo(c) : NULL;
-  if (memo && memo[2 * node]) {
+  if (memo && r->cref_gen[node] == r->cref_cur && memo[2 * node]) {
     if (core) *core = memo[2 * node + 1] - 2;
     return memo[2 * node] + LR_BUILTIN - 1;
   }
@@ -4131,7 +4129,7 @@ int elab_class_ref_at(Compiler *c, int node, int *core) {
   if (core) *core = co;
   if (r->check) lr_check_class_ref(c, node, ci);
   /* (asked again: the answer's own asks can renew the memo under the one taken above; an unplaced node's unknown is not kept, since a later placement can answer it) */
-  if (memo && framed && ci >= LR_BUILTIN && co >= -1 && (memo = lr_cref_memo(c)) && node < r->ncref) { memo[2 * node] = ci - LR_BUILTIN + 1; memo[2 * node + 1] = co + 2; }
+  if (memo && framed && ci >= LR_BUILTIN && co >= -1 && (memo = lr_cref_memo(c)) && node < r->ncref) { memo[2 * node] = ci - LR_BUILTIN + 1; memo[2 * node + 1] = co + 2; r->cref_gen[node] = r->cref_cur; }
   return ci;
 }
 
@@ -40375,7 +40373,7 @@ void elab_free(Compiler *c) {
   free(r->nix); free(r->nix_head);
   free(r->chains); free(r->chain_mark);
   sp_strset_free_owned(&r->const_new); sp_strset_free_owned(&r->helper_sent);
-  free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
+  free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->cref_gen); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);
   free(r->hdr); free(r->hdr_head); free(r->nat_decl);

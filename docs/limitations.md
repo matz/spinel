@@ -140,7 +140,7 @@ registry, or stack reification -- none of which exist in a flat compiled binary.
 | `super` from a singleton override to an inherited builtin singleton method, such as `File.read` or `File.open` reaching `IO`, or `Kernel.puts` reaching the Kernel instance method through Object | refused at compile time | this dispatch has no compiled user method to call. A `super` that resolves to a user singleton method remains supported; a method with no superclass implementation still raises `NoMethodError`. |
 | `super` from a class method named `instance_methods`, `public_instance_methods`, `private_instance_methods` or `protected_instance_methods` into the builtin, for a class whose own list holds a method the run redefines (a reopening's second `def`), or with the inherited list of a class whose chain holds a builtin class such as an exception | refused at compile time | the list is made ahead of time for each class the method may run on, which neither knows. Any other such `super` answers the builtin's list of the receiving class (a subclass's too) as an Array the method's body uses, with the argument the run gives; so does `included_modules`'s. |
 | A bare `super` into `Module#include?` from a class or module method that takes `(...)`, where a call of that name passes keywords (`def self.include?(...) = super`, then `M.include?(k: Kernel)`) | refused at compile time | the method's parameters hold each keyword's value, where `include?` is handed the one Hash the keywords make; a call that passes the module alone works |
-| A `super` list that forwards `...`, as `super(...)` or `super(m, ...)`, into a builtin's `respond_to?`, `is_a?` or `instance_of?` from an instance method, and into `include?`, `superclass`, `subclasses` or `ancestors` from a class or module method | refused at compile time, except a `super(...)` from an instance method that takes `(...)` alone and whose calls of that name all pass one count and no keywords | the list forwarded is the method's, which these arms do not read; a bare `super` passes the same arguments and works, except into `include?` where a call passes keywords (the row above) |
+| A `super` list that forwards `...` after a parameter, as `super(m, ...)`, into a builtin's `respond_to?`, `is_a?` or `instance_of?` from an instance method, or any such list, `super(...)` among them, into `include?`, `superclass`, `subclasses` or `ancestors` from a class or module method | refused at compile time | the list forwarded is the method's, which these arms do not read; a bare `super` passes the same arguments and works, except into `include?` where a call passes keywords (the row above) |
 | `super` from a `!=` into one that the program gives a builtin class or module above the class, where the class's lookup does not find it. Past a builtin superclass (a String, Array, Hash, Range or Time subclass): Comparable's or Enumerable's, its own or a mixed-in module's (`module Comparable; def !=(o) = ...; end`, then `class K < String; def !=(o) = super; end`); a module's that BasicObject prepends, or that Kernel takes other than by a plain `include M` or `prepend M` (by a path, through another module); and, from a class below another one of the program's (`class B < String; end`, `class K < B`) or from a singleton method, Object's, BasicObject's and a module's that Object or Kernel takes plainly too. In any class: a module's that comes in under a condition and that the class holds no copy of (`module Comparable; include M if c; end`, then `class K; include Comparable; end`; one that Kernel takes so), or that Kernel prepends by a path or through another module | refused at compile time | BasicObject's own `!=` would answer in its place. One from a class or module of the program's own is found, and so are Object's, Kernel's and BasicObject's own from a class directly below the builtin (from the others, Kernel's raises NoMethodError) |
 | `Object#singleton_class` as an OBJECT (and `Class#attached_object`) | unsupported | the singleton class above is synthesized, not reified: there is no runtime class object to hand back. `class << obj` as a *definition* form works -- see the row above. `singleton_class.prepend(Mod)` / `singleton_class.include(Mod)` as a statement of a class or module body (activesupport's const_missing hook on Enumerable) is read as `extend Mod`, the precedence between Mod and the class's own singleton methods aside; so is `X.singleton_class.prepend(Mod)` as a statement of the program (X a class or module the program declares, or Process, Kernel, Math, GC, Signal or Warning, whose reopening takes Mod's methods as its own), and from a method the file calls as it loads (sqlite3's `ForkSafety.hook!` prepends its `_fork` hook onto `::Process`), where the mixin is hoisted to the program's start as a define_method in a method body is. `prepend Mod` / `include Mod` in a top-level `class << K` (K a class or module the program declares) is K's own `class << self` mixin; in any other `class << x`, or on any other builtin's singleton class, it is refused. Likewise a declaration told to a class's singleton class -- `attr_*`, `define_method`, `alias_method`, the same through `send` / `public_send`, or a `class_eval` block that reads no outer local -- is a `class << X` body when it is a statement of the program's or a class or module body and the receiver is a constant or self (`Foo.singleton_class.attr_accessor :a`), and so is an attr_* call of Symbols whose value an assignment statement keeps (`names = singleton_class.attr_accessor :a, :b` declares them and assigns `[:a, :a=, :b, :b=]`); in a method, under a condition, or on a value, it stays refused |
 | `attr_accessor(*NAMES)` (and `attr_reader` / `attr_writer` / `attr`) with a splat | supported when `NAMES` is an Array literal of Symbols or Strings (frozen or not) written once in the same class or module body ahead of the call and never changed, as a constant or as a local that no statement between the write and the call names; the call may be `singleton_class.attr_accessor(*NAMES)` or stand in the body's `class << self`; a class method the compiler runs with a class body's call (the next row) may hand on the names it is given, `def self.fields(*names) = attr_reader(*names)`; any other splat is refused at compile time | the attributes an attr call declares are fixed at compile time, so its names have to be readable there |
@@ -1984,10 +1984,10 @@ a pattern that also calls a group with `\g`, raises `RegexpError` too. `\X`
 (an extended grapheme cluster) is carried as far as the engine reads one
 without the grapheme tables: CRLF, a lone CR or LF, a control, a pair of regional indicators (a flag); an emoji
 with the combining marks (`\p{M}`), emoji modifiers and the joiner
-sequences (a ZWJ and the emoji after it) that follow it; or any other
-character with the marks, emoji modifiers or joiners that follow it, atomic, so a
-quantifier after it binds the whole cluster; on a binary string, CRLF or one byte. Conjoining
-Hangul jamo, prepend characters and the other rules of UAX #29 count per code
+sequences (a ZWJ and the emoji after it) that follow it; a Hangul syllable
+of conjoining jamo; or any other character with the marks, emoji modifiers or joiners that follow it, atomic, so a
+quantifier after it binds the whole cluster; on a binary string, CRLF or one byte. Prepend
+characters, Indic conjuncts and the other rules of UAX #29 count per code
 point here, where CRuby joins them; and as CRuby, a `\X` in a look-behind
 raises `RegexpError`.
 
@@ -2819,7 +2819,7 @@ nothing for the third name to distinguish. The 7-bit fact itself is not lost --
 spinel keeps it as a bit in the string header, where it makes indexing O(1)
 rather than naming anything.
 
-#### No `Encoding::CompatibilityError` from search methods
+#### No `Encoding::CompatibilityError` from a search for a String
 
 CRuby raises `Encoding::CompatibilityError` when a join or a search (`<<`,
 `+`, `include?`, `index`, ...) is handed operands whose encodings are
@@ -2833,8 +2833,14 @@ s << "\xFF".b            # CRuby and Spinel: Encoding::CompatibilityError
 "é" + "\xFF".b           # CRuby and Spinel: Encoding::CompatibilityError
 ```
 
+A search with a Regexp raises it too, where the pattern has a fixed encoding
+and the String has high bytes in the other one: `"\xFF".b =~ /é/`. Spinel
+does not know the encoding of a String forced to EUC-JP or Windows-31J, nor of
+a literal under a magic comment that names another encoding than UTF-8, so a
+`/e` or `/s` pattern does not raise it, nor does a program with such a file.
+
 The search and replace methods (`include?`, `index`, `start_with?`, `sub`,
-...) return a byte result:
+...) return a byte result for a String argument:
 
 ```ruby
 "café".include?("é".b)   # CRuby: Encoding::CompatibilityError

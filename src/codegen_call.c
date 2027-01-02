@@ -24474,7 +24474,7 @@ static void emit_call_asked(Compiler *c, int id, Buf *b) {
 
 /* Is node n a Bignum pointer that can be NULL, a nil? */
 int bigint_node_may_nil(Compiler *c, int n) {
-  if (n < 0) return 0;
+  if (n < 0 || view_nil_tested_mode(c, n) == 1) return 0;
   Repr r = repr_of(c, n);
   return r.big && r.may_nil && nn_bigint_can_be_nil(c->nt, n);
 }
@@ -28361,6 +28361,13 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
     if (cn && sp_streq(cn, "__cext_class_key")) {
       if(argc!=1 || nt_kind(c->nt,argv[0])!=NK_StringNode)unsupported_feature(c,id,"invalid C extension class key");
       buf_puts(b,"sp_cext_class_lookup(");emit_expr(c,argv[0],b);buf_puts(b,")");return 1;
+    }
+    if (nt_int(c->nt, id, "cext_ivars", 0)) {
+      if (argc != 1) unsupported_feature(c, id, "invalid C extension ivar list");
+      buf_puts(b, "sp_box_obj(");
+      emit_poly_ivar_list(c, argv[0], TY_POLY, b);
+      buf_puts(b, ", SP_BUILTIN_POLY_ARRAY)");
+      return 1;
     }
     if (cn && sp_streq(cn, "__cext_box")) {
       if (argc != 1) unsupported_feature(c, id, "invalid C extension boxed result");

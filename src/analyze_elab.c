@@ -38698,14 +38698,25 @@ static int lr_applied(Compiler *c, const LrHist *h, const LrDef *v) {
    give no entry but the visibility, where no applied entry gives one: the
    last one's, as the bodies leave it once they ran (a method they define
    has it wherever it is defined, as a word under a condition of a class
-   body is taken as run) */
+   body is taken as run). So do the defs of a begin with rescue clauses that
+   a raise ahead of them may skip, where all have the one visibility: the
+   method is not there or has it (`private; def m = 1` there). Not one that is a word's argument: the word may raise
+   after it (`private :none, def m = 1`) */
+static int lr_def_is_word_arg(Compiler *c, int node) {
+  const int *par = nt_parents((NodeTable *)c->nt);
+  return node >= 0 && nt_kind(c->nt, node) == NK_DefNode && par[node] >= 0 && nt_kind(c->nt, par[node]) != NK_StatementsNode;
+}
 int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
   *s = (ElabSurface){ h->name, NULL, -1, -1, -1, 0, 0, 0, 0 };
-  int body = -1, bvis = -1;
+  int body = -1, bvis = -1, part = -1, pvis = -1;
   for (int j = 0; j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if ((v->body || v->kept_source) && v->kind <= LR_VIS && v->kind != LR_UNDEF && v->kind != LR_REMOVE) bvis = v->vis, body = body < 0 ? v->node : body;
     int ap = v->kind > LR_VIS ? 0 : lr_applied(c, h, v);
+    if (!ap && !v->body && !v->absent && !v->unplaced && v->kind < LR_VIS && !lr_def_is_word_arg(c, v->node) && v->kind != LR_UNDEF && v->kind != LR_REMOVE) {
+      pvis = part < 0 || pvis == v->vis ? v->vis : SP_VIS_PUBLIC;
+      if (part < 0) part = v->node;
+    }
     if (!ap) continue;
     s->node = v->node;
     if (v->kind != LR_UNDEF && v->kind != LR_REMOVE) {
@@ -38720,6 +38731,10 @@ int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
   if (s->vis < 0 && body >= 0) {
     s->vis = (signed char)bvis, s->first = body;
     if (s->node < 0) s->node = body;
+  }
+  if (s->vis < 0 && part >= 0 && pvis > SP_VIS_PUBLIC) {
+    s->vis = (signed char)pvis, s->first = part;
+    if (s->node < 0) s->node = part;
   }
   return s->node >= 0;
 }

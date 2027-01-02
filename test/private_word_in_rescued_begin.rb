@@ -1,0 +1,100 @@
+# A def behind a statement that may raise, in a begin of a class body, has the visibility of the word above it
+class K
+  begin
+    Integer("3")
+    def pub = hid
+    private
+    def hid = 1
+    protected
+    def prot = 2
+    public
+    def open = 3
+    private def one = 4
+    def two = 5
+    private :two
+    attr_reader :r
+    private :r
+  rescue ArgumentError
+    p :no
+  end
+  def same?(o) = o.prot == prot
+end
+k = K.new
+p k.pub, k.open, k.same?(K.new)
+%i[hid prot one two r].each do |n|
+  p k.respond_to?(n), k.respond_to?(n, true)
+end
+[-> { k.hid }, -> { k.prot }, -> { k.one }, -> { k.two }, -> { k.r }].each do |f|
+  f.call
+rescue NoMethodError => e
+  puts e.message
+end
+p K.private_instance_methods(false).sort, K.protected_instance_methods(false), K.public_instance_methods(false).sort
+p k.send(:hid), k.public_send(:open)
+
+# ...and in a body with a rescue of its own
+class Hides
+  @seen = [1]
+  def pub = hid
+  private
+  def hid = 4
+  [2, 3].each { |n| @seen << n }
+rescue ArgumentError => e
+  puts e.message
+end
+begin
+  Hides.new.hid
+rescue NoMethodError => e
+  puts e.message
+end
+
+# a program that may have a definition hook
+class Other
+  @b = proc { self.class }
+  define_method(:z, &@b)
+end
+class Hooked
+  def pub = hid
+  private
+  def hid = 4
+rescue ArgumentError => e
+  puts e.message
+end
+p Hooked.new.pub
+begin
+  Hooked.new.hid
+rescue NoMethodError => e
+  puts e.message
+end
+
+# a later def outside the begin
+class Later
+  begin
+    Integer("3")
+    private
+    def hid = 1
+  rescue ArgumentError
+    p :no
+  end
+  def hid = 2
+  public
+  def three = 3
+end
+begin
+  p Later.new.hid
+rescue NoMethodError => e
+  puts e.message
+end
+class Sub < Later
+  def go = hid
+end
+p Sub.new.go, Later.new.three
+# ...but not of a def given to a word that raised ahead of it
+class Args
+  begin
+    private :none, def given = 4
+  rescue NameError => e
+    puts e.message
+  end
+end
+p Args.new.given

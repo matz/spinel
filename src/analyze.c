@@ -45840,7 +45840,9 @@ static int upl_kernel_warn(Compiler *c, int id) {
 }
 /* A builtin iterator that runs its block before it returns, as one frame
    of its own, by its receiver's class: Array#each, #map and #select,
-   Integer#times and #upto, Hash#each and #fetch, and Kernel#loop.
+   Integer#times and #upto, Hash#each, and Kernel#loop, and the fetch and
+   delete of an Array, a Hash, ENV and a boxed value, whichever of them it
+   is.
    Enumerable's methods (each_slice, Hash#map, Range#map, sort_by)
    call #each, a third frame, and are not counted; neither is a call the
    plan binds to a method of the program (a reopening, or a class of its
@@ -45851,8 +45853,13 @@ static int upl_builtin_iterator(Compiler *c, int call) {
   int recv = nt_ref(c->nt, call, "receiver");
   if (recv < 0) return sp_streq(nm, "loop");
   TyKind t = comp_ntype(c, recv);
+  /* (the block a missing key runs: a frame of the builtin's alike. A boxed receiver whose dispatch has an arm of the
+     program's own has a target of the plan, above) */
+  if (ty_is_array(t) || ty_is_hash(t) || t == TY_ENV || t == TY_POLY) {
+    if (sp_streq(nm, "fetch") || sp_streq(nm, "delete")) return 1;
+  }
   if (ty_is_array(t)) return sp_streq(nm, "each") || sp_streq(nm, "map") || sp_streq(nm, "select");
-  if (ty_is_hash(t)) return sp_streq(nm, "each") || sp_streq(nm, "fetch");
+  if (ty_is_hash(t)) return sp_streq(nm, "each");
   if (t == TY_INT) return sp_streq(nm, "times") || sp_streq(nm, "upto");
   return 0;
 }

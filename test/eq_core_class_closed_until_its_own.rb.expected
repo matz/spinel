@@ -1,0 +1,15 @@
+Text closed: private method '==' called for an instance of Text
+List closed: private method '==' called for an instance of List
+Table closed: private method '==' called for an instance of Table
+Fault closed: private method '==' called for an instance of Fault
+Row closed: private method '==' called for an instance of Row
+Text with its own: private method '==' called for an instance of Text
+List with its own: private method '==' called for an instance of List
+Table with its own: private method '==' called for an instance of Table
+Fault with its own: private method '==' called for an instance of Fault
+Row with its own: private method '==' called for an instance of Row
+Text beside Object's: private method '==' called for an instance of Text
+List beside Object's: private method '==' called for an instance of List
+Table beside Object's: private method '==' called for an instance of Table
+Fault beside Object's: private method '==' called for an instance of Fault
+Row beside Object's: private method '==' called for an instance of Row

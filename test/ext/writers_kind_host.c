@@ -60,6 +60,25 @@ static void with(sp_RbVal obj, const char *name, sp_RbVal v) {
   else printf("%s\n", sp_poly_inspect(s.obj));
 }
 
+static void ivar_body(void *p) {
+  set_t *s = (set_t *)p;
+  s->member = sp_ext_ivar_set(s->obj, s->name, s->arg);
+}
+/* a field stored in by its name, with what the program then reads */
+static void ivar(sp_RbVal obj, const char *name, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(obj);
+  SP_GC_ROOT_RBVAL(v);
+  set_t s = { obj, v, name, 0 };
+  const char *cls = 0, *msg = 0;
+  printf("ivar %s = %s: ", name, sp_poly_inspect(v));
+  if (Init_ext_writers_try(ivar_body, &s, &cls, &msg)) printf("%s: %s, ", cls, msg);
+  else printf("%d, ", s.member);
+  sp_RbVal now = sp_box_nil();
+  SP_GC_ROOT_RBVAL(now);
+  sp_ext_send(obj, "all", 0, NULL, &now);
+  printf("%s\n", sp_poly_inspect(now));
+}
+
 int main(void) {
   Init_ext_writers();
   sp_RbVal all = make("all");
@@ -93,12 +112,15 @@ int main(void) {
   /* an Integer in the form of a big one, whose value fits */
   set(all, "int", -1, sp_box_bigint(sp_bigint_new_int(6)));
   set(all, "float", -1, sp_box_bigint(sp_bigint_new_int(6)));
-  /* nil, where the field can hold it */
+  /* nil: taken where the program has one in the field itself (maybe, own) */
   set(all, "int", -1, sp_box_nil());
   set(all, "str", -1, sp_box_nil());
   set(all, "list", -1, sp_box_nil());
   set(all, "map", -1, sp_box_nil());
   set(all, "leaf", -1, sp_box_nil());
+  set(all, "time", -1, sp_box_nil());
+  set(all, "re", -1, sp_box_nil());
+  set(all, "own", -1, sp_box_nil());
   set(all, "maybe", -1, sp_box_int(8));
   set(all, "maybe", -1, s);
   set(all, "maybe", -1, sp_box_nil());
@@ -120,5 +142,42 @@ int main(void) {
   with(point, "x", s);
   with(point, "label", s);
   with(point, "label", sp_box_int(5));
+
+  /* an Integer for a Float: a big one as Integer#to_f has it */
+  sp_RbVal big = sp_box_bigint(sp_bigint_shl(sp_bigint_new_int(1), 70));
+  SP_GC_ROOT_RBVAL(big);
+  set(all, "float", -1, big);
+  sp_RbVal speed = make("speed");
+  SP_GC_ROOT_RBVAL(speed);
+  with(speed, "v", sp_box_int(2));
+  with(speed, "v", big);
+  with(speed, "v", s);
+
+  sp_RbVal hidden = make("hidden");
+  SP_GC_ROOT_RBVAL(hidden);
+  ivar(hidden, "@float", sp_box_float(2.5));
+  ivar(hidden, "@float", sp_box_int(3));
+  ivar(hidden, "@float", big);
+  ivar(hidden, "@float", s);
+  ivar(hidden, "@float", sp_box_nil());
+  ivar(hidden, "@sym", sym);
+  ivar(hidden, "@sym", s);
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  SP_GC_ROOT(h);
+  sp_PolyPolyHash_set(h, s, sp_box_int(7));
+  ivar(hidden, "@map", sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
+  sp_PolyPolyHash_set(h, s, sym);
+  ivar(hidden, "@map", sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
+  ivar(hidden, "@map", list);
+  ivar(hidden, "@span", list);
+  /* nil, where the program never has one */
+  ivar(hidden, "@map", sp_box_nil());
+  ivar(hidden, "@span", sp_box_nil());
+  /* a field only nil is stored in, one the program reads and never sets, and no field at all */
+  ivar(hidden, "@none", sp_box_nil());
+  ivar(hidden, "@none", s);
+  ivar(hidden, "@unset", s);
+  ivar(hidden, "@other", s);
+  ivar(list, "@float", s);
   return 0;
 }

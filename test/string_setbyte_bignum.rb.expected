@@ -1,0 +1,38 @@
+1180591620717411303424
+"0\u000023"
+1180591620717411303489
+"0\u0000A3"
+-1180591620717411303358
+"B\u0000A3"
+1208925819614629174706243
+"B\u0000AC"
+68
+"B\u0000AD"
+true
+"B,AD"
+1180591620717411303490
+"Bbc"
+1180591620717411303491
+"BCc"
+65.9
+"BAAD"
+[IndexError, "index 9 out of string"]
+[RangeError, "bignum too big to convert into 'long'"]
+[TypeError, "no implicit conversion of nil into Integer"]
+[TypeError, "no implicit conversion of String into Integer"]
+[TypeError, "no implicit conversion of nil into Integer"]
+[FrozenError, "can't modify frozen String: \"abc\""]
+[FrozenError, "can't modify frozen String: \"abc\""]
+[TypeError, "no implicit conversion of nil into Integer"]
+"BAAD"
+true
+"BAFD"
+65
+1208925819614629174706248
+"HAFD"
+74
+75
+"KIJD"
+1180591620717411303499
+"KIJD"
+"\u0000,X\x84"

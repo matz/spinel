@@ -1010,3 +1010,51 @@ class FxKinds
      k.key_default(x: :b), k.block(:a) { |v| v }, sym(:a)].size
   end
 end
+
+# The ivars that a script stores in (test/host/ivar_store.rb), each of one
+# kind in the kernel: by a method of the script and by instance_variable_set.
+class FxStore
+  def initialize
+    @sym = :a
+    @counts = { "a" => 1 }
+    @names = { 1 => "a" }
+    @span = 1..2
+    @letters = "a".."b"
+    @time = Time.at(0).utc
+    @re = /a/
+    @cls = String
+    @ratio = 1.5
+    @text = "t"
+    @list = [1, 2]
+    @maybe = nil
+    @maybe = 2.5 if @ratio > 1
+    @owner = FxKernel::Counter.new("o")
+    @count = 1
+  end
+
+  def half(x) = x / 2
+  def bump = @count += 1
+  def total = @counts.values.sum + @span.sum + @list.sum
+  def owner_name = @owner&.name
+  def late = @late
+  def late? = defined?(@late2) ? true : false
+  def state = [@sym, @counts, @names, @span, @letters, @time&.year, @re, @cls, @ratio, @text, @list, @maybe, @count]
+
+  def self.warm
+    s = new
+    [s.half(1.5), s.bump, s.total, s.owner_name, s.late, s.late?, s.state].size
+  end
+
+  # a class whose objects the kernel keeps its own inspect for, and one below
+  class Named
+    def initialize = (@n = 1; @f = 0.5)
+    def inspect = "named"
+    def n = @n
+    def f = @f
+  end
+
+  class Under < Named
+    def initialize = (super; @m = :m)
+    def m = @m
+  end
+end

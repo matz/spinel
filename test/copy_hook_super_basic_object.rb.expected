@@ -1,0 +1,6 @@
+super: no superclass method 'initialize_copy' for an instance of Blank
+super: no superclass method 'initialize_dup' for an instance of Blank
+super: no superclass method 'initialize_clone' for an instance of Blank
+copy
+:dup
+plain dup

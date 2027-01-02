@@ -1,0 +1,33 @@
+plain: [true, true, false]
+row: [true, true, false]
+oops: [true, true, false]
+list: [true, false, false]
+both: [true, true, false]
+plain: undefined method '==' for an instance of Plain
+plain, itself: undefined method '==' for an instance of Plain
+plain !=: undefined method '==' for an instance of Plain
+row: undefined method '==' for an instance of Row
+row, equal: undefined method '==' for an instance of Row
+oops: undefined method '==' for an instance of Oops
+oops, itself: undefined method '==' for an instance of Oops
+oops, equal: undefined method '==' for an instance of Oops
+list: undefined method '==' for an instance of List
+list, equal: undefined method '==' for an instance of List
+both: undefined method '==' for an instance of Both
+undefined method '==' for an instance of Plain
+none
+true
+false
+undefined method '==' for an instance of Again
+false
+true
+word: undefined method '==' for an instance of Word
+keys: undefined method '==' for an instance of Keys
+spot: undefined method '==' for an instance of Spot
+fault: undefined method '==' for an instance of Fault
+bounds: undefined method '==' for an instance of Bounds
+order: undefined method '==' for an instance of Order
+:gone
+self: undefined method '==' for an instance of Low
+send: undefined method '==' for an instance of Low
+safe: undefined method '==' for an instance of Low

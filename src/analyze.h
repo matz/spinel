@@ -81,6 +81,8 @@ int poly_recv_cls_method_owns(Compiler *c, int call, const char *name);
    class's instance), which no class it lists stands for? 1 also when the
    walk cannot bound it. */
 int poly_recv_builtin(Compiler *c, int call);
+/* As poly_recv_builtin, but 0 where the analysis does not bound the receiver */
+int poly_recv_known_builtin(Compiler *c, int call);
 /* The same walk for a value no call takes as its receiver (an argument of
    `p`): the classes node v, or with elems one of its elements, can be an
    instance of, marked in set (c->nclasses entries); 0 when it cannot bound

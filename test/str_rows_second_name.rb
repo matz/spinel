@@ -126,3 +126,17 @@ def optional_rows
 end
 
 optional_rows
+
+def conditional_rows
+  a = Array.new(2) { |i| i == 0 ? "a:b".split(":") : "c:a".split(":") }
+  a.each { |r| r.map! { |s| s == "a" ? 1 : s } }
+  p a
+
+  b = Array.new(2) do |i|
+    next (i == 0 ? "a:b".split(":") : "c:a".split(":"))
+  end
+  b.each { |r| r.map! { |s| s == "a" ? 1 : s } }
+  p b
+end
+
+conditional_rows

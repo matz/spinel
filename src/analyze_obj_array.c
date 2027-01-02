@@ -8794,7 +8794,12 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
   /* A walk can change a generated row even if a sibling exit was nil. */
   for (int i = 0; i < g_oa_generated.n; i++) {
     const OaInput *e = &g_oa_generated.v[i];
-    if (sl[oa_uf_find(sl, e->slot)].row_mut & 16)
+    if (!(sl[oa_uf_find(sl, e->slot)].row_mut & 16)) continue;
+    /* A typed conditional is boxed at the join. With a nil arm the
+       individual String rows are boxed before the join instead. */
+    if (infer_type(c, e->node) == TY_STR_ARRAY)
+      widen_boxed_arrays_of(c, e->node);
+    else
       for_each_value_position(c->nt, e->node, VPS_ALL, oa_widen_generated_row, c);
   }
   /* a table whose rows a walk's block may store another kind of value

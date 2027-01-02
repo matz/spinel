@@ -1,0 +1,6 @@
+[[:only, 1], [:only, 2]]
+[[:only, 1], [:only, 2]]
+[5]
+[6, 7, 8, Builder]
+[:main, 9]
+[10, [:only, Builder]]

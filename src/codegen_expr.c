@@ -7419,6 +7419,12 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
     TyKind want = repr_as_ty(c, id);
     if (g_cg.self.ie_rself_on) { emit_unbox_text(c, want, "_sp_rself", b); return; }
     if (ie_splice_self_boxed(c)) { emit_unbox_text(c, want, g_cg.self.self, b); return; }
+    /* (spliced on an object, the self is that object, which the block, reading its self at run time, has no class
+       marked on it to say) */
+    if (want == TY_POLY && g_cg.self.ie_class_id >= 0 && g_cg.self.self && !sp_streq(g_cg.self.self, "_sp_rself")) {
+      emit_boxed_text(c, ty_object(g_cg.self.ie_class_id), g_cg.self.self, b);
+      return;
+    }
     if (want == TY_POLY) {
       Buf tb = {0};
       g_ie_rself_raw = 1; emit_self_expr(c, id, &tb); g_ie_rself_raw = 0;

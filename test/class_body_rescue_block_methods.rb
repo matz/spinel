@@ -40,13 +40,21 @@ class UsesWords
 end
 p UsesWords.new.w
 
-# its value
-v = class Value
-  5
-rescue
-  6
+# a frozen class opened only to read its instance variables refuses nothing
+class ReadOnly
+  @x = 5
 end
-p v
+ReadOnly.freeze
+class ReadOnly
+  p @x, defined?(@x), defined?(@y)
+rescue FrozenError
+  puts "not reached"
+end
+class ReadOnly
+  @x = 6
+rescue FrozenError => e
+  puts "frozen: #{e.class}"
+end
 
 # such a body of a frozen class still refuses a def
 class Sealed; end

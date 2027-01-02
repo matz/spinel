@@ -65878,8 +65878,8 @@ static int cbv_const_placed(const NodeTable *nt, const int *par, int id) {
 }
 /* `class T; define_method(:x, &@b); rescue E; end`: the body of a definition with a rescue or an ensure of its own is a
    begin. It is the one statement of a list, as `class T; begin; ...; rescue E; end; end` has it, while a pass that reads
-   a body's statements runs (on: 1 for each definition, 2 for one whose value is taken), and the body again after it (0):
-   the rest know it there, and a def in it runs as one of the body does, which a frozen class refuses. */
+   a body's statements runs (on), and the body again after it: the rest know it there, and a def in it runs as one of
+   the body does, which a frozen class refuses. */
 int class_body_begins(Compiler *c, int on) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
@@ -65888,7 +65888,7 @@ int class_body_begins(Compiler *c, int on) {
     int b = nt_ref(nt, k, "body"), n = 0;
     if (b < 0) continue;
     if (on) {
-      if (nt_kind(nt, b) != NK_BeginNode || (on == 2 && !cbv_taken(c, nt_parents(nt), k))) continue;
+      if (nt_kind(nt, b) != NK_BeginNode) continue;
       int list = fwd_new_node_like(nt, b, "StatementsNode");
       nt_node_set_arr(nt, list, "body", &b, 1);
       nt_node_set_int(nt, list, "class_begin", 1);

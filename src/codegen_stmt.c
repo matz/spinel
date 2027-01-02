@@ -19972,7 +19972,10 @@ static int declaration_arg_runs(Compiler *c, int ci, int a) {
 static int class_body_changes_class(Compiler *c, int ci, int s, int *late) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, s);
-  if (k == NK_DefNode) { int r = nt_ref(nt, s, "receiver"); return r < 0 || nt_kind(nt, r) == NK_SelfNode; }
+  if (k == NK_DefNode) {   /* (an accessor the lowering of `@x` in the body made is no def of the program's) */
+    int r = nt_ref(nt, s, "receiver");
+    return !nt_int(nt, s, "civ_accessor", 0) && (r < 0 || nt_kind(nt, r) == NK_SelfNode);
+  }
   if (k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
   if (k != NK_CallNode || nt_ref(nt, s, "receiver") >= 0) return 0;
   const char *n = nt_str(nt, s, "name");

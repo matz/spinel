@@ -10,6 +10,9 @@ Both
 Both
 :word
 5
+"instance-variable"
+nil
+frozen: FrozenError
 frozen: FrozenError
 ensured
 4.0

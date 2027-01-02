@@ -4090,6 +4090,15 @@ static int cf_user_target(CF *f, int v, int mi, const int *argv, int argc, int b
       cf_bind_args(f, mi, argv, argc);
       cf_bind_block(f, mi, blk);
     }
+    /* (Numeric's, of builtins/numeric.rb, runs for the program's subclasses: `-x`, `+x` and `x.nonzero?` answer the
+       receiver or what the class's own operators do, where the builtin of the name answers a number or a bool. With no
+       such subclass in the program, the builtin's answer is the call's) */
+    else if (v >= 0 && k >= 0 && !ps->is_cmethod && k == comp_core_class(f->c, CORE_NUMERIC)) {
+      const ClsSet *d = &f->pool[f->desc[k]];
+      int i = cls_set_next(d, -1);
+      while (i >= 0 && f->c->classes[i].core_slot >= 0) i = cls_set_next(d, i);
+      if (d->all || i >= 0) cf_flow(f, f->ret_el[mi], v);   /* (all: more classes than the unified walk keeps, cf_pool) */
+    }
     return 0;
   }
   if (v >= 0) cf_flow(f, f->ret_el[mi], v);

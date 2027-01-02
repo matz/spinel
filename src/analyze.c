@@ -36486,7 +36486,9 @@ static void an_phase_desugar_register(Compiler *c) {
   prog_settle_files(c);                  /* (a file no live require reaches is dropped; one a nested require places is placed) */
   lower_run(c, &lc, LW_SINGLETON_CLASS_DEFINE_METHOD); /* singleton_class.define_method -> define_singleton_method */
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 1));   /* class A; x; rescue; end -> class A; begin; x; rescue; end; end */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG);     /* define_method(:m, -> { }) -> define_method(:m) { } */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 0));
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG_EVAL); /* the same in a `K.class_eval do .. end` */
   AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* ...and the blocks the two rows above made */
   /* (and its dead rescue LoadError dropped once here, ahead of the scope walk: a module_function of a method one

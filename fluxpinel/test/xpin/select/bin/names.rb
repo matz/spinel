@@ -21,7 +21,7 @@ end
 $calls = 0
 def calls = $calls += 1
 
-p load(File.join(__dir__, "../plugins/names.rb"))
+p load(File.join(__dir__, "../plugins", ARGV.fetch(0, "names.rb")))
 p TOTALS
 p calls
 

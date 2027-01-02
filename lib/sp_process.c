@@ -386,18 +386,24 @@ static void sp_spawn_env_check(sp_RbVal env, int *owned) {
 /* The child's environment for a checked Hash (or nil): unless cleared, this
    process's environment less every name the Hash mentions, then each name
    whose value is a String. One block, the entries after the pointers; NULL
-   when out of memory. */
-static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
+   when out of memory. Cleared, *path is this process's PATH (or NULL), at
+   the end of the block. */
+static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others, const char **path) {
   sp_int n = env.tag == SP_TAG_NIL ? 0 : sp_json_len_fn(env);
   size_t nenv = 0, bytes = 0;
-  while (!unsetenv_others && environ && environ[nenv]) nenv++;
+  /* (copies: another thread's setenv moves and frees the process's own) */
+  char **cur = unsetenv_others ? NULL : sp_env_snapshot();
+  char *own = unsetenv_others ? sp_env_dup("PATH") : NULL;
+  for (; cur && cur[nenv]; nenv++) bytes += strlen(cur[nenv]) + 1;
+  if (path) *path = NULL;
+  if (own) bytes += strlen(own) + 1;
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal key, val;
     sp_json_hpair_fn(env, i, &key, &val);
     if (sp_rbval_is_string(val)) bytes += strlen(sp_rbval_string_bytes(key)) + strlen(sp_rbval_string_bytes(val)) + 2;
   }
   char **envp = (char **)malloc(sizeof(char *) * (nenv + (size_t)n + 1) + bytes);
-  if (!envp) return NULL;
+  if (!envp) { free(cur); free(own); return NULL; }
   char *entry = (char *)(envp + nenv + (size_t)n + 1);
   size_t at = 0;
   for (size_t e = 0; e < nenv; e++) {
@@ -407,10 +413,14 @@ static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
       sp_json_hpair_fn(env, i, &key, &val);
       const char *name = sp_rbval_string_bytes(key);
       size_t len = strlen(name);
-      named = strncmp(environ[e], name, len) == 0 && environ[e][len] == '=';
+      named = strncmp(cur[e], name, len) == 0 && cur[e][len] == '=';
     }
-    if (!named) envp[at++] = environ[e];
+    if (named) continue;
+    size_t el = strlen(cur[e]) + 1;
+    envp[at++] = (char *)memcpy(entry, cur[e], el);
+    entry += el;
   }
+  free(cur);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal key, val;
     sp_json_hpair_fn(env, i, &key, &val);
@@ -423,6 +433,7 @@ static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
     memcpy(entry + kl + 1, v, vl + 1);
     entry += kl + vl + 2;
   }
+  if (own) { *path = (const char *)memcpy(entry, own, strlen(own) + 1); free(own); }
   envp[at] = NULL;
   return envp;
 }
@@ -441,7 +452,7 @@ int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char
   if (env.tag == SP_TAG_NIL) return sp_system_prog_envp(prog, argc, argv, NULL);
   SP_GC_ROOT_RBVAL(env);
   sp_system_env_check(env);
-  char **envp = sp_spawn_envp(env, 0);
+  char **envp = sp_spawn_envp(env, 0, NULL);
   if (!envp) sp_raise_cls("NoMemoryError", "out of memory");
   int ok = sp_system_prog_envp(prog, argc, argv, envp);
   free(envp);
@@ -925,13 +936,13 @@ static void spawn_prepare_cmd_env(sp_RbVal cmd, sp_RbVal args_box,
   }
 
   char **envp = NULL;
+  const char *search_path = NULL;
   if ((o->env.tag != SP_TAG_NIL || o->unsetenv_others) &&
-      !(envp = sp_spawn_envp(o->env, o->unsetenv_others))) {
+      !(envp = sp_spawn_envp(o->env, o->unsetenv_others, &search_path))) {
     free(argv);
     sp_process_spawn_fail(owned, "NoMemoryError", "out of memory");
   }
   /* A missing child PATH still uses the parent's for command lookup. */
-  const char *search_path = o->unsetenv_others ? getenv("PATH") : NULL;
   if (o->unsetenv_others) {
     for (char **e = envp; *e; e++)
       if (strncmp(*e, "PATH=", 5) == 0) search_path = NULL;
@@ -1074,8 +1085,10 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   extern void sp_sig_hold_begin(void), sp_sig_hold_end(void);   /* lib/sp_cold.c */
   sp_sig_hold_begin();
   sp_fork_exec_lock();
+  sp_env_lock();   /* (the child execs with its copy of environ) */
   pid_t pid = fork();
   int fork_err = pid < 0 ? errno : 0;
+  if (pid != 0) sp_env_unlock();
   if (pid != 0) { sp_fork_exec_unlock(); free(c.envp); }
   if (pid < 0) {
     close(err_pipe[0]);
@@ -1219,16 +1232,18 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
   sp_spawn_cmd c;
   spawn_prepare_cmd_env(cmd, args_box, &o, owned, &c);
   spawn_keys_check(opts_box, owned, &c, popen_marked);
-  char **env_was = environ;   /* (a failure gives the environment back) */
   sp_process_give_blocking(o.in_fd, o.out_fd, o.err_fd);
   int which = 0;
   int applied = spawn_opts_apply(&o, 1, &which);
+  sp_env_lock();
+  char **env_was = environ;   /* (a failure gives the environment back) */
   if (applied == 0) {
     if (c.envp) environ = c.envp;
     exec_prog(c.target, c.argv, c.search_path);
   }
   int e = errno;
   environ = env_was;
+  sp_env_unlock();
   const char *at = applied != 0 && which == 1 ? o.chdir_to :
                    applied != 0 && which >= 2 && o.xpath[which - 2] ? o.xpath[which - 2] : c.prog;
   const char *msg = sp_errf_path(e, at);

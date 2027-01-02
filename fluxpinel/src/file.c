@@ -671,7 +671,8 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
        the runtime opens by its path under /proc: no file system takes a
        write. Where that is not there, the copy goes in TMPDIR, or in
        /tmp when TMPDIR takes no file. */
-    const char *env = getenv("TMPDIR");
+    const char *env = sp_env_get("TMPDIR");
+    SP_GC_ROOT_STR(env);
     const char *const dirs[] = { env && *env ? env : "/tmp", "/tmp" };
     const char *dir = dirs[0];
     char tmp[PATH_MAX];

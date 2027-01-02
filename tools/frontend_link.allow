@@ -7,15 +7,12 @@
 # in codegen*.o. Remove entries as #20000 severs each remaining reverse edge.
 analyze.o                    proc_param_name                      codegen.o
 analyze.o                    scope_creates_returning_proc         codegen.o
-analyze_desugar.o            builtin_display_has_to_s             codegen.o
 analyze_desugar.o            emit_c_escaped                       codegen_util.o
 analyze_infer.o              builtin_arity_violation              codegen_call.o
 analyze_infer.o              builtin_count_refused_boxed          codegen_call.o
 analyze_nullable.o           proc_param_name                      codegen.o
-analyze_util.o               scope_is_shadowed                    codegen_util.o
 call_plan.o                  builtin_arity_violation              codegen_call.o
 call_plan.o                  call_args_need_spread                codegen_call.o
-call_plan.o                  cmethod_takes_self_cls               codegen.o
 call_plan.o                  dsend_table_cells                    codegen_dsend.o
 call_plan.o                  emit_self_class_body                 codegen_util.o
 call_plan.o                  fiber_body_uses_self                 codegen.o
@@ -24,7 +21,6 @@ call_plan.o                  g_cgp                                codegen_util.o
 call_plan.o                  g_debug                              codegen_stmt.o
 call_plan.o                  g_tmp                                codegen_util.o
 call_plan.o                  inline_splice_depth                  codegen_iter.o
-call_plan.o                  node_may_be_null_nil                 codegen.o
 call_plan.o                  poly_cmethod_collision               codegen_call.o
 call_plan.o                  poly_io_arm_name                     codegen_call_io.o
 call_plan.o                  poly_num_arm                         codegen_poly_plan.o
@@ -32,21 +28,12 @@ call_plan.o                  refl_md_dynamic_used                 codegen_call_c
 call_plan.o                  refl_md_table_cells                  codegen_call_class.o
 call_plan.o                  refl_md_version_reads                codegen_call_class.o
 call_plan.o                  resolve_forwarded_block              codegen_fold.o
-call_plan.o                  scope_is_shadowed                    codegen_util.o
 call_plan.o                  str_mut_var_recv                     codegen_util.o
 call_plan.o                  unsup_message                        codegen_util.o
 call_plan.o                  user_answers_call                    codegen_call.o
-compiler.o                   cmethod_takes_self_cls               codegen.o
-compiler.o                   codegen_caches_free                  codegen.o
-compiler.o                   codegen_call_caches_free             codegen_call.o
-compiler.o                   codegen_poly_plan_caches_free        codegen_poly_plan.o
-compiler.o                   codegen_stmt_caches_free             codegen_stmt.o
-compiler.o                   codegen_util_caches_free             codegen_util.o
-compiler.o                   root_kinds_free                      codegen_call_poly.o
 emit_types.o                 g_nd                                 codegen_util.o
 holder.o                     g_cg                                 codegen_util.o
 order_plan.o                 builtin_read_runs_no_code            codegen_stmt.o
-repr.o                       cmethod_takes_self_cls               codegen.o
 repr.o                       g_cg                                 codegen_util.o
 repr.o                       implicit_self_reader_cid             codegen_call.o
 repr.o                       resolve_forwarded_block              codegen_fold.o

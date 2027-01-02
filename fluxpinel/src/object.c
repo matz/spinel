@@ -3479,7 +3479,8 @@ static void fx_arysub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *
   for (sp_int i = 0; i < n; i++) sp_PolyArray_push(&s->a, sp_poly_arr_get(plain, i));
 }
 
-/* The entries and the default of the Hash from into the instance to. */
+/* The entries and the default of the Hash from into the instance to; one with no entries yet takes them as stored,
+   with no hash of a key computed again. */
 static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   SP_GC_ROOT_RBVAL(to);
   SP_GC_ROOT_RBVAL(from);
@@ -3490,7 +3491,20 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   h->dproc = o->dproc;
   h->dproc_self = o->dproc_self;
   h->ident = o->ident;
-  for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+  if (h->len) {
+    for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+    return;
+  }
+  while (h->cap < sp_hash_cap_for(SP_HLEN(o))) sp_PolyPolyHash_grow(h);
+  for (sp_int i = 0; i < SP_HLEN(o); i++) {
+    sp_int from_i = o->order[i], at = (sp_int)(o->hs[from_i] & h->mask);
+    while (h->occ[at]) at = (at + 1) & h->mask;
+    h->keys[at] = o->keys[from_i];
+    h->vals[at] = o->vals[from_i];
+    h->hs[at] = o->hs[from_i];
+    h->occ[at] = TRUE;
+    SP_HORD_APPEND(h, at, at);
+  }
 }
 
 /* Hash#initialize on an instance: the default of Hash.new with the same
@@ -3749,15 +3763,64 @@ static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self) {
   sp_raise_cls("FrozenError", msg);
 }
 
+#ifdef FX_KERNEL_IVARS
+/* Writes v to the field of the ivar of an object of the kernel, as the
+   compiled code does: the store, then the write barrier. 1 for a write,
+   0 for a field with no write. A value that does not fit the C type of
+   the field raises TypeError, with no conversion. The fields with no
+   write:
+   - an Array, a Hash, and each other kind that tools/ivar_gen.rb has no
+     write for
+   - an object of a class with subclasses in use (obj 2), and an Array of
+     objects (obj 3)
+   - in a class that keeps the order of the first writes (ranked), an
+     ivar that the object has not set: the table has no way to the order
+   nil does not fit a field that is a pointer. The compiled code calls a
+   method on a pointer that it holds as never nil with no test, and the
+   table does not tell which pointer that is. */
+static int fx_kernel_ivar_put(const sp_insp_cls *d, sp_RbVal self, sp_sym name, sp_RbVal v) {
+  char *o = (char *)self.v.p;
+  const char *nm = sp_sym_to_s(name);
+  for (int i = 0; i < d->niv; i++) {
+    const sp_insp_iv *f = &d->ivs[i];
+    if (strcmp(sp_insp_pool + f->name, nm)) continue;
+    if (sp_gc_is_frozen(o)) fx_raise_frozen(self);
+    if (d->ranked) {
+      int ix[d->niv], set = 0;
+      const int n = d->order(o, ix);
+      for (int k = 0; k < n; k++) set |= ix[k] == i;
+      if (!set) return 0;
+    }
+    void *s = o + f->off;
+    int put;
+    if (f->obj == 1) {
+      put = v.tag == SP_TAG_OBJ && v.v.p && (int)v.cls_id == f->arg;
+      if (put) *(void **)s = v.v.p;
+    } else if (f->obj) {
+      put = -1;
+    } else {
+      put = fx_iv_put[f->arg](s, f->nb >= 0 ? (uint8_t *)(o + f->nb) : NULL, v);
+    }
+    if (put < 0) return 0;
+    if (!put)
+      sp_raise_cls("TypeError", sp_sprintf("%s of a native %s takes no %s", nm, sp_poly_class_name(self),
+                                           v.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(v)));
+    if (f->set == SP_INSP_SET_FLAG) *(sp_bool *)(o + f->setoff) = 1;
+    sp_gc_wb_stored(o);
+    return 1;
+  }
+  return 0;
+}
+#endif
+
 static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(self);
   SP_GC_ROOT_RBVAL(v);
   /* An object of the kernel keeps an ivar that the kernel names in a
-     field of a C type. The walker has no conversion to that type, so a
-     method that the walker runs on such an object does not write such an
-     ivar. An ivar with no field goes to the table of the object. A class
-     with an inspect of its own has no row, so the walker does not know
-     its fields. */
+     field of a C type. The walker writes the field when the value fits
+     that type (fx_kernel_ivar_put). An ivar with no field goes to the
+     table of the object. A class with an inspect of its own has no row,
+     so the walker does not know its fields. */
 #ifdef FX_KERNEL
   if (self.tag == SP_TAG_OBJ && fx_kernel_cls(self.cls_id)) {
 #ifdef FX_KERNEL_IVARS
@@ -3766,6 +3829,7 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
       sp_bivar_set(self, name, v);
       return;
     }
+    if (d && fx_kernel_ivar_put(d, self, name, v)) return;
 #endif
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("the interpreter does not write %s of a native %s", sp_sym_to_s(name),

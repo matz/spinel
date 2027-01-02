@@ -1,0 +1,19 @@
+1
+true
+"levellevel"
+nil
+false
+"otherother"
+"levellevel"
+"otherother"
+[:level]
+[2, 3]
+'items' is not allowed as an instance variable name
+[]
+[:x]
+[:x, :y]
+"base"
+"second"
+3
+9
+nil

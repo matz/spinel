@@ -39,6 +39,10 @@ static int fx_random_class(const FxClass *k, const char *name, int argc, sp_RbVa
     *out = argc ? sp_rand_poly(d, argv[0], 0) : sp_box_float(sp_Random_rand_float(d));
     return 1;
   }
+  if (FX_IS("random_number") && argc <= 1) {
+    *out = argc ? sp_random_number(d, argv[0]) : sp_box_float(sp_Random_rand_float(d));
+    return 1;
+  }
   if (FX_IS("bytes") && argc == 1) { *out = sp_box_str_new(sp_Random_bytes(d, sp_random_bytes_count(argv[0]))); return 1; }
   if (FX_IS("seed") && argc == 0) { *out = sp_box_int(sp_Random_seed(d)); return 1; }
   return 0;
@@ -64,6 +68,10 @@ static int fx_random_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   sp_Random *g = (sp_Random *)r.v.p;
   if (FX_IS("rand") && argc == 1) { *out = sp_rand_poly(g, argv[0], 0); return 1; }
   if (FX_IS("rand") && argc > 1) fx_arity_error(argc, 0, 1, 0);
+  if (FX_IS("random_number") && argc <= 1) {
+    *out = argc ? sp_random_number(g, argv[0]) : sp_box_float(sp_Random_rand_float(g));
+    return 1;
+  }
   if (FX_IS("seed") && argc > 0) fx_arity_error(argc, 0, 0, 0);
   if (FX_IS("bytes") && argc != 1) fx_arity_error(argc, 1, 0, 0);
   if ((FX_IS("dup") || FX_IS("clone")) && argc == 0) { *out = fx_random_box(sp_Random_dup(g)); return 1; }

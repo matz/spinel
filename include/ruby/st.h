@@ -191,4 +191,49 @@ static inline void st_free_table(st_table *t) {
     ruby_xfree(t->entries);
     ruby_xfree(t);
 }
+/* each live entry in insertion order, as CRuby's st_foreach visits them
+   (nokogiri frees a document's unlinked nodes so); the callback answers
+   ST_CONTINUE, ST_STOP or ST_DELETE. It may insert: a rebuild moves the
+   entries, so the walk reads them by index and finds its place again by
+   the key it visited (or, when the callback deleted that key, by the
+   count of live entries before it, which a rebuild keeps in order) */
+typedef int st_foreach_callback_func(st_data_t, st_data_t, st_data_t);
+static inline int st_foreach(st_table *t, st_foreach_callback_func *func, st_data_t arg) {
+    st_index_t before = 0;
+    for (st_index_t i = 0; i < t->used; i++) {
+        if (!t->entries[i].live) continue;
+        st_data_t key = t->entries[i].key;
+        struct sp_st_entry *entries = t->entries;
+        int r = func(key, t->entries[i].value, arg);
+        if (t->entries != entries) {
+            st_index_t found = t->buckets[sp_st_bucket(t, key)];
+            if (!found) {
+                if (r == ST_STOP) break;
+                i = before - 1;   /* (wraps to the start when before is 0; the loop's i++ unwraps it) */
+                continue;
+            }
+            i = found - 1;
+        }
+        if (r == ST_STOP) break;
+        if (r == ST_DELETE) { st_data_t k = key; st_delete(t, &k, 0); }
+        else before++;
+    }
+    return 0;
+}
+/* CRuby's locale-independent ASCII comparisons */
+static inline int st_locale_insensitive_strncasecmp(const char *s1, const char *s2, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        int c1 = (unsigned char)s1[i], c2 = (unsigned char)s2[i];
+        if ('A' <= c1 && c1 <= 'Z') c1 += 'a' - 'A';
+        if ('A' <= c2 && c2 <= 'Z') c2 += 'a' - 'A';
+        if (c1 != c2) return c1 < c2 ? -1 : 1;
+        if (!c1) return 0;
+    }
+    return 0;
+}
+static inline int st_locale_insensitive_strcasecmp(const char *s1, const char *s2) {
+    return st_locale_insensitive_strncasecmp(s1, s2, (size_t)-1);
+}
+#define st_strcasecmp st_locale_insensitive_strcasecmp
+#define st_strncasecmp st_locale_insensitive_strncasecmp
 #endif

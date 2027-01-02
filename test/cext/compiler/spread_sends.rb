@@ -47,3 +47,12 @@ p back.class
 p w.instance_variables
 GC.start
 p CextSpread.wrap(Handler.new)[2].class
+
+class Built
+  attr_reader :made
+  def initialize(a, b = 1)
+    @made = block_given? ? yield(a + b) : [:no_block, a, b]
+  end
+end
+p CextSpread.make(Built, 2).made
+p CextSpread.make(Built, 2, 5) { |x| x * 10 }.made

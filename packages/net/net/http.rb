@@ -1132,7 +1132,15 @@ module Net
     # class-level instance variable of a class made at run time in one slot
     # for all the classes one `Class.new` makes, so two proxy classes would
     # share their settings there.
+    # Threads share it: each use stands between Lock__.lock and Lock__.unlock,
+    # with no call of a method in it (sp_sched_table_lock).
     PROXY_CLASSES = {}
+
+    module Lock__
+      native_func :lock,   [], :void, "sp_sched_table_lock"
+      native_func :unlock, [], :void, "sp_sched_table_unlock"
+    end
+    private_constant :Lock__
 
     # CRuby's Net::HTTP.Proxy: a subclass of Net::HTTP whose connections go
     # through the proxy at p_addr (Net::HTTP itself when p_addr is nil):
@@ -1144,23 +1152,31 @@ module Net
     def self.Proxy(p_addr = :ENV, p_port = nil, p_user = nil, p_pass = nil, p_use_ssl = nil)
       return self if p_addr.nil?
       klass = Class.new(HTTP)
-      PROXY_CLASSES[klass] = if p_addr == :ENV
+      settings = if p_addr == :ENV
         ProxySettings.new(true, nil, nil, p_user, p_pass, p_use_ssl)
       else
         ProxySettings.new(false, p_addr.to_s, p_port || default_port, p_user, p_pass, p_use_ssl)
       end
+      Lock__.lock
+      PROXY_CLASSES[klass] = settings
+      Lock__.unlock
       klass
     end
 
     # The proxy settings of a class Net::HTTP.Proxy made, nil for any other.
-    def self.__proxy_settings = PROXY_CLASSES[self]
+    def self.__proxy_settings
+      Lock__.lock
+      settings = PROXY_CLASSES[self]
+      Lock__.unlock
+      settings
+    end
 
-    def self.proxy_class? = !PROXY_CLASSES[self].nil?
-    def self.proxy_address = PROXY_CLASSES[self]&.address
-    def self.proxy_port = PROXY_CLASSES[self]&.port
-    def self.proxy_user = PROXY_CLASSES[self]&.user
-    def self.proxy_pass = PROXY_CLASSES[self]&.pass
-    def self.proxy_use_ssl = PROXY_CLASSES[self]&.use_ssl
+    def self.proxy_class? = !__proxy_settings.nil?
+    def self.proxy_address = __proxy_settings&.address
+    def self.proxy_port = __proxy_settings&.port
+    def self.proxy_user = __proxy_settings&.user
+    def self.proxy_pass = __proxy_settings&.pass
+    def self.proxy_use_ssl = __proxy_settings&.use_ssl
 
     attr_reader :address, :port
     attr_accessor :use_ssl, :open_timeout, :read_timeout, :write_timeout

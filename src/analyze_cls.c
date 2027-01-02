@@ -9296,6 +9296,7 @@ typedef struct AnClsCaches {
     struct CfjSlot *sl;
     int nsl, held;
     unsigned char *deny, *seen;
+    unsigned char *elem;   /* a join of the classes an object Array's stores put in (cls_fact_join_elems) */
   } us;
 } AnClsCaches;
 
@@ -9903,8 +9904,14 @@ static void cfj_marks(Compiler *c) {
     ac->us.seen = sp_xrealloc(ac->us.seen, (size_t)c->nclasses + 1);
     memset(ac->us.deny + ac->us.ndeny, 0, (size_t)(c->nclasses - ac->us.ndeny) + 1);
     memset(ac->us.seen + ac->us.ndeny, 0, (size_t)(c->nclasses - ac->us.ndeny) + 1);
+    ac->us.elem = sp_xrealloc(ac->us.elem, (size_t)c->nclasses + 1);
+    memset(ac->us.elem + ac->us.ndeny, 0, (size_t)(c->nclasses - ac->us.ndeny) + 1);
     ac->us.ndeny = c->nclasses;
   }
+}
+/* is a join at class j live: one a node's fact holds, or an object Array's stores make, and none denied? */
+static int cfj_live(const AnClsCaches *ac, int j) {
+  return (ac->us.seen[j] || ac->us.elem[j]) && !ac->us.deny[j];
 }
 static void cfj_deny(Compiler *c, int j) {
   an_cls_caches(c)->us.deny[j] = 1;
@@ -10283,7 +10290,7 @@ static void cfj_opw_slot_types(Compiler *c) {
     int k = one ? ty_object_class(t) : -1;
     AnClsCaches *ac = an_cls_caches(c);
     for (int j = 0; j < ac->us.ndeny; j++)
-      if (ac->us.seen[j] && !ac->us.deny[j] && (k < 0 || cfj_below(c, j, k))) cfj_deny(c, j);
+      if (cfj_live(ac, j) && (k < 0 || cfj_below(c, j, k))) cfj_deny(c, j);
   }
 }
 static void cfj_use_scan(Compiler *c) {
@@ -10316,7 +10323,7 @@ static void cfj_use_scan(Compiler *c) {
      it (an element read back into an @ivar), and the container's search
      has no arm for it (cfj_class_compares) */
   for (int j = 0; j < ac->us.ndeny; j++) {
-    if (!ac->us.seen[j] || ac->us.deny[j]) continue;
+    if (!cfj_live(ac, j)) continue;
     for (int k = 0; k < c->nclasses; k++)
       if (cfj_below(c, k, j) && cfj_class_compares(c, k)) { cfj_deny(c, j); break; }
   }
@@ -10326,7 +10333,7 @@ static void cfj_use_scan(Compiler *c) {
      read it, its slot's settled type says which joins it denies
      (cfj_opw_slot_types, from cls_fact_join_verify) */
   { int any = 0;
-    for (int j = 0; j < ac->us.ndeny && !any; j++) any = ac->us.seen[j] && !ac->us.deny[j];
+    for (int j = 0; j < ac->us.ndeny && !any; j++) any = cfj_live(ac, j);
     ac->us.opw_unfollowed = any && cfj_opw_reads_unfollowed(c);
   }
   cfj_slot_writes(c, sl, nsl, 0);
@@ -10346,7 +10353,7 @@ static int cfj_verify(Compiler *c, int by_type) {
      a change too) */
   cfj_use_scan(c);
   int live = 0;
-  for (int j = 0; j < ac->us.ndeny && !live; j++) live = ac->us.seen[j] && !ac->us.deny[j];
+  for (int j = 0; j < ac->us.ndeny && !live; j++) live = cfj_live(ac, j);
   if (!live) {
     int after = 0;
     for (int j = 0; j < ac->us.ndeny; j++) after += ac->us.deny[j];
@@ -10359,7 +10366,7 @@ static int cfj_verify(Compiler *c, int by_type) {
     TyKind t = infer_type(c, v);
     if (!ty_is_object(t)) continue;
     int j = ty_object_class(t);
-    if (j < 0 || j >= ac->us.ndeny || !ac->us.seen[j] || ac->us.deny[j]) continue;
+    if (j < 0 || j >= ac->us.ndeny || !cfj_live(ac, j)) continue;
     /* (a node whose fact is this class alone holds no other class's object;
        one whose fact is a join's set the scan walked) */
     const ClsSet *s = cls_fact_node(c, v);
@@ -10414,6 +10421,33 @@ int cls_fact_join(Compiler *c, int a, int b) {
      stay apart) */
   if (join >= ac->us.ndeny || ac->us.deny[join] || !ac->us.seen[join]) return -1;
   return join;
+}
+/* See compiler.h. */
+int cls_fact_join_elems(Compiler *c, int a, int b) {
+  if (!c || a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses || !c->cls_fact) return -1;
+  if (a == b) return a;
+  int join = cfj_lca(c, a, b);
+  if (!cfj_join_ok(c, join)) return -1;
+  cfj_use_scan(c);
+  AnClsCaches *ac = an_cls_caches(c);
+  if (join >= ac->us.ndeny || ac->us.deny[join]) return -1;
+  if (ac->us.elem[join]) return join;
+  if (c->repr_sealed) return -1;
+  /* (no fact of a node holds it yet: what the scan asks of a join it saw is asked here) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (cfj_below(c, k, join) && cfj_class_compares(c, k)) return -1;
+  ac->us.elem[join] = 1;
+  comp_touch_global();   /* (a literal of a subclass's objects takes the parent's kind from here on) */
+  if (!ac->us.opw_unfollowed) ac->us.opw_unfollowed = cfj_opw_reads_unfollowed(c);
+  return join;
+}
+
+/* See compiler.h. */
+int cls_fact_joined_elems(const Compiler *c, int a, int b) {
+  const AnClsCaches *ac = c ? c->an_cls : NULL;
+  if (!ac || a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses) return -1;
+  int join = a == b ? a : cfj_lca(c, a, b);
+  return join >= 0 && join < ac->us.ndeny && ac->us.elem[join] && !ac->us.deny[join] ? join : -1;
 }
 
 /* See compiler.h. */
@@ -10559,7 +10593,7 @@ void analyze_cls_caches_free(Compiler *c) {
   free(ac->mx.seen);
   free(ac->ent.e); free(ac->ent.head); free(ac->ent.next);
   free(ac->m.ok);
-  free(ac->us.deny); free(ac->us.seen); free(ac->us.sl);
+  free(ac->us.deny); free(ac->us.seen); free(ac->us.elem); free(ac->us.sl);
   free(ac);
   c->an_cls = NULL;
 }

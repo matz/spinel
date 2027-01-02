@@ -250,6 +250,7 @@ int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
+int call_block_unused(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
@@ -547,6 +548,7 @@ int an_name_maker_free(Compiler *c, const char *name, unsigned how);
 void an_name_makers_hold(Compiler *c, int on);
 /* Does no object have a method `name`: no core class has it, and the program can make it nowhere? (analyze_method_obj.c) */
 int an_name_never_made(Compiler *c, const char *name);
+int an_name_unmade(Compiler *c, const char *name);
 int an_native_defines_method(Compiler *c, const char *name);
 int an_user_recv_defines_method(Compiler *c, const char *name);
 int an_any_class_cmethod_at(Compiler *c, int id, const char *name);
@@ -802,7 +804,7 @@ void register_attrs(Compiler *c);
 void register_sg_civ_after_extends(Compiler *c);
 void register_builtin_bare_new(Compiler *c);
 void register_aliases(Compiler *c);
-void register_alias_methods(Compiler *c, int modules);   /* analyze_scope.c */
+void register_alias_methods(Compiler *c, int modules, int early);   /* analyze_scope.c */
 void scope_copy_method_shape(Scope *dst, Scope *src);    /* analyze_scope.c */
 void register_undefs(Compiler *c);
 int class_side_undef(Compiler *c, int id, int cls, const char *name);   /* analyze_scope.c: an undef takes name from cls's class side at call id (1), may (2) */
@@ -986,6 +988,7 @@ int capture_cells_shape(const NodeTable *nt, int id);
    methods', on self too where self is one class a class body or a class_eval block runs on, or a class method of a
    class (list_cmethod_class); 0 for any other */
 int list_cells_shape(Compiler *c, int id);
+void desugar_attr_flag(Compiler *c);
 /* The class whose own instance methods list id names (shape 2 of list_cells_shape): the class its receiver names, or
    for a receiverless list the class self is in a class body or a class_eval block; -1 for none (and for one in a
    class method, list_cmethod_class) */
@@ -1094,6 +1097,7 @@ void ty_recv_call_extra_args(const Compiler *c, const int *av, int argc,
                               TyKind *arg1, int *range_has_float_bound);
 /* The array a map-shaped call answers from its block's tail (analyze_infer_recv.c). */
 TyKind infer_sum_block_ty(Compiler *c, int block);
+int for_frame_of(const NodeTable *nt, const int *par, int id);   /* analyze.c: the nearest def, block, lambda, class body or program around id, a `for`'s own block aside */
 TyKind infer_map_block_ty(Compiler *c, int id, int block);
 TyKind infer_map_block_elem_ty(Compiler *c, int block);
 void step_kw_positional(Compiler *c, NodeTable *nt, int id, int args, int to_v, int by_v, int by_first);
@@ -1200,6 +1204,7 @@ int an_fiber_raise_defined(Compiler *c);
 int an_call_blk_is_own_param(Compiler *c, int id);   /* recv.m(.., &block), block the method's own `&block` */
 int lower_transform_keys_mapping(Compiler *c, int id, int late);   /* transform_keys(mapping) -> a block */
 int an_time_kwsplat_split(Compiler *c, int call);   /* Time.new(*a, **h) -> h.key?(:in) ? Time.new(*a, in: ..) : Time.new(*a) */
+void split_forwarded_kwsplat_calls(Compiler *c);   /* send(:puts, *, **) made of `...` -> **.empty? ? send(:puts, *) : .. */
 int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
                              const char **lo_exp, const char **hi_exp);
 int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
@@ -1383,6 +1388,7 @@ int desugar_outside_removals(Compiler *c);
 int desugar_outside_defs(Compiler *c);
 void odf_deepen(NodeTable *nt, int node, int lv);   /* node, moved into a block: the locals of a scope lv or more levels out of it stand one deeper */
 int desugar_class_eval_mixed(Compiler *c);
+int desugar_own_class_eval_defs(Compiler *c);
 int desugar_clone_rest(Compiler *c);
 int desugar_removals_over_enumerable(Compiler *c);
 int desugar_hash_subclass_patterns(Compiler *c);
@@ -1392,6 +1398,7 @@ int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
+int desugar_blockless_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_class_side_self_class_new(Compiler *c);
 int desugar_class_new_singletons(Compiler *c);
@@ -1492,7 +1499,7 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* not
 enum {
   LW_DEFINE_METHOD_ZSUPER, LW_SEQ_OPERAND, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_INTERP_UNDEF_ALIAS_NAMES, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_CONST_SET_WRITE, LW_TOP_CONST_PATH_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_KERNEL_GEM, LW_RANDOM_DRAWS, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
   LW_USER_BACKTICK, LW_LITERAL_UNDEF_METHOD, LW_EXPLICIT_INITIALIZE_CALLS, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS,
-  LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_BODY_MIXIN_EACH, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_RESCUE_NONLOCAL_REF, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
+  LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_DEF_SEND_DECL, LW_BODY_MIXIN_EACH, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_RESCUE_NONLOCAL_REF, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
   LW_REFUSE_SUPERCLASS_EXPRS, LW_RESCUE_BLOCK_BODIES, LW_BIND_MEMBER_HELPERS,
   LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_PAREN_DEF_BODY, LW_MARK_MATCH_RANGES,
   LW_MARK_RANGE_LOCALS, LW_DUPLICATE_UNDERSCORE_PARAMS, LW_ENCODING_QUERIES, LW_ALIAS_METHOD_STRING_NAMES, LW_ALIAS_METHOD_SELF,
@@ -1666,7 +1673,7 @@ LowerFn desugar_backtrace_locations_at, desugar_backtrace_locations_left;
 LowerFn desugar_io_popen_block_at, desugar_io_popen_block_left;
 LowerGate desugar_builtin_kwsplat_gate;
 LowerGate desugar_const_set_write_gate, desugar_top_const_path_write_gate;
-LowerFn desugar_body_send_decl_at, desugar_body_send_decl_left;              /* analyze_body_desugar.c */
+LowerFn desugar_body_send_decl_at, desugar_body_send_decl_left, desugar_def_send_decl_at, desugar_def_send_decl_left;              /* analyze_body_desugar.c */
 LowerFn desugar_body_mixin_each_at, desugar_body_mixin_each_left;
 LowerFn desugar_body_class_exec_args_at, desugar_body_class_exec_args_left;
 LowerFn desugar_builtin_reopen_self_calls_at, desugar_builtin_ivars_at;      /* analyze_desugar.c */
@@ -1779,8 +1786,11 @@ int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int ie_call_unknown(Compiler *c, int n);
+typedef struct { int *par, n; } LazyParents;   /* the parent of each node, while the table has n of them */
+int lazy_block_arg_one(Compiler *c, int id, LazyParents *m);
 int desugar_reduce_splat_args(Compiler *c);
 int desugar_zip_splat_args(Compiler *c);
+int desugar_zip_walk(Compiler *c);
 int zip_splat_splits(Compiler *c, int id);   /* is call id a zip(*a) { } that pass is to tell apart by its count? */
 int desugar_block_capture_wrap(Compiler *c);
 int desugar_user_not_match(Compiler *c);
@@ -1963,6 +1973,7 @@ int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 /* The streaming helper (synth_enum_stream) of the Enumerable method that method s of an object's singleton class stands in
    front of, where the object's class has the name from Enumerable alone; -1 for none (analyze_enum.c) */
 int an_enum_stream_behind(Compiler *c, const Scope *s);
+int enum_blockless_enumerates(const char *mn, int argc);   /* does the builtin mn answer an Enumerator for argc arguments and no block? */
 int disp_raise_undefined_on(Compiler *c, int cls, const char *name, int recv, const int *args, int n);
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
@@ -2264,6 +2275,7 @@ void cr_implied_begin(void);
 void cr_implied_end(void);
 void refuse_native_singleton_reopen(Compiler *c, Scope *s);
 void compute_instantiated(Compiler *c, int early);
+void mark_classes_never_made(Compiler *c);
 void aname_add(ANameSet *s, const char *nm);
 void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth);   /* names a closure reads through a lazy chain local */
 /* (ANameHash and anh_*: compiler.h / analyze.h) */

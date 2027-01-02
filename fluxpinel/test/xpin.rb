@@ -145,16 +145,15 @@ def section_aot(checks, root, prefix, sources)
   probe = 'p Tally.instance_method(:words).source_location&.last, Tally.instance_method(:total).source_location'
   out, err, st = run(built, "-e", probe, dir: dir)
   checks << ["fill: a private method is Ruby in the binary", st.success? && out == "67\nnil\n", out + err]
-  relabel = 't = Tally.new("a"); begin; t.send(:relabel, "b"); rescue NotImplementedError => e; puts e.message; end; p t.name'
+  relabel = 't = Tally.new("a"); t.send(:relabel, "b"); p t.name'
   out, err, st = run(built, "-e", relabel, dir: dir)
-  checks << ["fill: a write of an instance variable raises",
-             st.success? && out == "the interpreter does not write @name of a native Tally\n\"a\"\n", out + err]
+  checks << ["fill: a write of an instance variable goes to the field", st.success? && out == "\"b\"\n", out + err]
   top = 'p tally_of(%w[a b a]).count("a"), Object.private_method_defined?(:tally_of), method(:tally_of).source_location&.last'
   out, err, st = run(built, "-e", top, dir: dir)
   checks << ["fill: a method of the top level is Ruby in the binary", st.success? && out == "2\ntrue\n89\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
   list = "3 methods of the native part run in the interpreter:\n  Tally#words (lib/tally.rb:67)\n" \
-         "  Tally#relabel (lib/tally.rb:71): it writes an instance variable, so a call raises NotImplementedError\n" \
+         "  Tally#relabel (lib/tally.rb:71): it writes an instance variable, so a call raises for a value that does not fit the field\n" \
          "  Object#tally_of (lib/tally.rb:89)\n"
   checks << ["fill: xpin check lists the methods", st.success? && out.include?(list), out + err]
   record = File.read(File.join(dir, "build/xpin/built"))
@@ -1084,7 +1083,7 @@ def section_select(checks, root, _prefix, _sources)
          "xpin: spinel compiles the rest of the program, and the binary has the interpreter for those 4 places\n"
   checks << ["select: --dry-run tells each place that the interpreter runs", st.success? && out == told && err.empty?, out + err]
   out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/wrap.rb", dir: dir)
-  told = "xpin: bin/wrap.rb:5: unsupported call\n" \
+  told = "xpin: bin/wrap.rb:5: a second argument or a block is not compiled\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
          "xpin: the interpreter runs all of the program: bin/wrap.rb:5: a load with 2 arguments\n"
   checks << ["select: --dry-run tells the reason of a place with no rule", st.success? && out == told && err.empty?, out + err]
@@ -1175,7 +1174,7 @@ def section_select(checks, root, _prefix, _sources)
   checks << ["select: the block of a compiled class_eval runs with the stress of the collector",
              st.success? && out == want_helpers && err.empty?, out + err]
   _, err, st = run(XPIN, "compile", "--select", "bin/wrap.rb", "-o", "wrap", dir: dir)
-  head = "xpin: bin/wrap.rb:5: unsupported call\n" \
+  head = "xpin: bin/wrap.rb:5: a second argument or a block is not compiled\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
          "xpin: the interpreter runs all of the program: bin/wrap.rb:5: a load with 2 arguments\n" \
          "xpin: built wrap with the interpreter in "
@@ -1186,7 +1185,7 @@ def section_select(checks, root, _prefix, _sources)
   # that spinel compiles: the refusal has no column, so no call changes
   want_own, = Open3.capture2("ruby", "bin/own.rb", "plugins/sum.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "bin/own.rb", "-o", "own", dir: dir)
-  head = "xpin: bin/own.rb:12: unsupported call\n" \
+  head = "xpin: bin/own.rb:12: the compiler cannot tell the path, which may be computed when the program runs\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
          "xpin: the interpreter runs all of the program: bin/own.rb:12 has 2 calls of load, " \
          "and spinel does not tell which one it refuses\n" \
@@ -1255,7 +1254,8 @@ def section_select(checks, root, _prefix, _sources)
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "erbed", "bin/erb.rb", "-o", "erb", dir: dir)
   note = "the interpreter runs the template of the ERB (the template has copies of the locals, and does not see " \
          "the name of the method, the global variables and the class variables of the program, and " \
-         "before the first load of a file not its private methods; it does not write an instance variable)\n"
+         "before the first load of a file not its private methods; " \
+         "it writes an instance variable only with a value that fits the field)\n"
   places = [16, 21, 24, 29, 33, 47].map { |n| "xpin: bin/erb.rb:#{n}: #{note}" }.join +
            "xpin: built erb with the interpreter for those 6 places in "
   checks << ["select: a program with ERBs that take a binding", st.success? && err.start_with?(places), err]
@@ -1352,9 +1352,8 @@ def section_select(checks, root, _prefix, _sources)
   checks << ["select: the binary with those variables gives that output with the stress of the collector",
              st.success? && out == want_memo && err.empty?, out + err]
   out, err, st = run(File.join(dir, "memo"), "memo_field", dir: dir)
-  checks << ["select: a write of a variable that the compiled class names raises NotImplementedError",
-             st.success? && out == "200\nthe interpreter does not write @status of a native Request\n200\n" && err.empty?,
-             out + err]
+  checks << ["select: a write of a variable that the compiled class names goes to the field, with the output of CRuby",
+             st.success? && out == "200\n404\n/b\n" && err.empty?, out + err]
   # bin/names.rb: the file that the interpreter runs reads constants of
   # the program and calls methods of its top level
   want_names, = Open3.capture2("ruby", "bin/names.rb", chdir: dir)
@@ -1370,7 +1369,8 @@ def section_select(checks, root, _prefix, _sources)
              st.success? && out == want_names && err.empty?, out + err]
   # each assignment of a constant has the call that gives the constant
   # to the interpreter, on its line; one under an `if` and one with a
-  # path stay as they are
+  # path stay as they are. The call of a constant follows a loop on the
+  # constant that has a `const_set`.
   named = File.join(dir, "named")
   given = { "bin/names.rb" => ['TOTALS = [:start, 0]; ::Fluxpinel.constant(::Object, "TOTALS", TOTALS)',
                                'RATE = 1.5; ::Fluxpinel.constant(::Object, "RATE", RATE)',
@@ -1380,7 +1380,9 @@ def section_select(checks, root, _prefix, _sources)
                                 '  NONE = nil; ::Fluxpinel.constant(self, "NONE", NONE)',
                                 '    SIZE ||= 2; ::Fluxpinel.constant(self, "SIZE", SIZE)',
                                 '  FIRST = Box.new(7); ::Fluxpinel.constant(self, "FIRST", FIRST)',
-                                'Limits::LATE = "late"'] }
+                                'Limits::LATE = "late"',
+                                '  KINDS = { "Round" => 1, "Flat" => 2 }',
+                                '  end; ::Fluxpinel.constant(self, "KINDS", KINDS)'] }
   texts = given.keys.map { |f| File.read(File.join(named, f)) }
   checks << ["select: each assignment of a constant gives the constant to the interpreter",
              given.values.zip(texts).all? { |lines, text| (lines - text.lines(chomp: true)).empty? } &&

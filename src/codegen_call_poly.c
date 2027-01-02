@@ -2415,7 +2415,8 @@ static int emit_poly_bigint_block(Compiler *c, int id, int bc, int argc, const P
    answered (`bit_length`) or NoMethodError was raised. The call carries a
    call of its copy typed for a Bignum self (bx_big_call,
    desugar_builtin_scalar_calls): emitted with the box's Bignum in the
-   receiver's place and the arguments' temps, it is the Bignum's arm. */
+   receiver's place and the arguments' temps, it is the Bignum's arm. tr is
+   -1 for an assignment `x.v = e`, whose value is not the method's. */
 static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp,
                                      TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -2434,7 +2435,7 @@ static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const PolyAr
   if (!poly_prearm_args_fit(c, id, argc, argv, atmp_ty, atmp_h)) return 0;
   TyKind bt = repr_as_ty(c, bc);
   int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
-  if (bt == TY_UNKNOWN || (ret != TY_POLY && (bt != ret || slot_o))) return 0;
+  if (bt == TY_UNKNOWN || (tr >= 0 && ret != TY_POLY && (bt != ret || slot_o))) return 0;
   ViewMark mark = view_mark();
   view_bind(bav[0], "((sp_Bigint *)_t%d.v.p)", tv);
   for (int a = 0; a < argc; a++)
@@ -2447,9 +2448,13 @@ static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const PolyAr
   view_unwind(mark);
   char *arm_pre = poly_arm_take_pre(sv_pre);
   Buf ib; memset(&ib, 0, sizeof ib);
-  if (ret == TY_POLY && bt != TY_POLY) emit_boxed_text(c, bt, nb.p ? nb.p : "0", &ib);
-  else buf_puts(&ib, nb.p ? nb.p : "0");
-  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
+  if (tr < 0) buf_printf(&ib, "(void)(%s)", nb.p ? nb.p : "0");
+  else {
+    buf_printf(&ib, "_t%d = ", tr);
+    if (ret == TY_POLY && bt != TY_POLY) emit_boxed_text(c, bt, nb.p ? nb.p : "0", &ib);
+    else buf_puts(&ib, nb.p ? nb.p : "0");
+  }
+  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s %s; }\nelse ", tv, arm_pre ? arm_pre : "", ib.p);
   free(nb.p); free(ib.p); free(arm_pre);
   return 1;
 }
@@ -2488,8 +2493,8 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const PolyArgs
     else emit_boxed(c, argv[a], b);
     buf_puts(b, ");");
   }
-  buf_printf(b, " _t%d = sp_cext_invoke(&_sp_cext_%d, %d, %d, _t%d, _t%d, NULL); }\nelse ", tr,
-             ext, slot, arity, tv, ta);
+  if (tr >= 0) buf_printf(b, " _t%d =", tr);
+  buf_printf(b, " sp_cext_invoke(&_sp_cext_%d, %d, %d, _t%d, _t%d, NULL); }\nelse ", ext, slot, arity, tv, ta);
   return 1;
 }
 
@@ -3512,6 +3517,7 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
     return e;
   }
   if (!e) {
+    if (!c->nroot_kinds) comp_register_cleanup(root_kinds_free);
     SP_VEC_ENSURE(c->root_kinds, c->croot_kinds, c->nroot_kinds + 1, 16);
     e = &c->root_kinds[c->nroot_kinds++];
     memset(e, 0, sizeof *e);
@@ -6057,7 +6063,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
       emit_poly_str_prearm(c, id, recv, name, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
   }
   PolyArgs big_args = { argv, ps.pos_argc, D.atmp, D.atmp_ty, D.atmp_h, &D.kw, D.htmp };
-  emit_poly_bigint_prearm(c, id, argc, &big_args, blk_tmp2, D.ret, D.tv, D.tr, b);
+  emit_poly_bigint_prearm(c, id, argc, &big_args, blk_tmp2, D.ret, D.tv, D.is_setter_val ? -1 : D.tr, b);
   buf_puts(b, "switch (");
   size_t sw_start = b->len;
   emit_poly_method_key(c, id, &pform, D.tv, name, b);

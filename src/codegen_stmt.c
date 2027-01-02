@@ -18548,7 +18548,9 @@ static void masgn_guard_line(Buf *fb, Buf *b, int indent) {
    holds the value and `_tNo` the oint beside it (emit_multi_write_stmt);
    masgn_conv_o takes the oint for such a temp. */
 static int *g_masgn_otmps, g_masgn_notmps, g_masgn_otcap;
+static void codegen_stmt_caches_free_cb(Compiler *c) { (void)c; codegen_stmt_caches_free(); }
 static void masgn_otmp_add(int tv) {
+  if (!g_masgn_otmps) comp_register_cleanup(codegen_stmt_caches_free_cb);
   if (g_masgn_notmps == g_masgn_otcap) {
     g_masgn_otcap = g_masgn_otcap ? g_masgn_otcap * 2 : 64;
     g_masgn_otmps = sp_xrealloc(g_masgn_otmps, (size_t)g_masgn_otcap * sizeof g_masgn_otmps[0]);
@@ -24193,11 +24195,11 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
        scope at analyze time, so the call emits no runtime code. Mirror exactly the
        receivers analyze registers; an arbitrary-instance receiver is NOT no-op'd
        here -- it falls through to the normal unresolved-call reject at this site. */
-    /* (at the top level, a define_singleton_method of the program's own
-       that main answers runs instead: a call like any other) */
-    int dsm_own_main = cnm && is_define_singleton_method_name(cnm) && g_cg.self.class_body_id < 0 &&
-                       an_dsm_call_runs_own_on_main(c, id);
-    if (cnm && is_define_singleton_method_name(cnm) && !dsm_own_main && !nt_int(nt, id, "dsm_on_value", 0)) {
+    /* (a define_singleton_method of the program's own that main, or the class, answers runs instead: a call like any
+       other) */
+    int dsm_own = cnm && is_define_singleton_method_name(cnm) &&
+                  (nt_int(nt, id, "dsm_own", 0) || (g_cg.self.class_body_id < 0 && an_dsm_call_runs_own_on_main(c, id)));
+    if (cnm && is_define_singleton_method_name(cnm) && !dsm_own && !nt_int(nt, id, "dsm_on_value", 0)) {
       int dsm_recv = nt_ref(nt, id, "receiver");
       if (dsm_recv < 0) {
         if (!emit_definer_unrun(c, id, b, indent)) {

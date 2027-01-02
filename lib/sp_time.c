@@ -434,9 +434,14 @@ static int64_t sp_time_civil_epoch(int64_t y, int64_t mo, int64_t d,
    Unlike localtime, POSIX localtime_r need not act as if it called tzset. */
 static struct tm *sp_time_local_tm(time_t s, struct tm *bd) {
 #ifndef __wasi__  /* WASI has no time zone database and no tzset */
+  sp_env_lock();   /* (tzset reads TZ) */
   tzset();
 #endif
-  return localtime_r(&s, bd);
+  struct tm *r = localtime_r(&s, bd);
+#ifndef __wasi__
+  sp_env_unlock();
+#endif
+  return r;
 }
 
 static int32_t sp_time_tm_offset(const struct tm *l, time_t s) {
@@ -547,7 +552,9 @@ sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
   tm.tm_sec  = (int)s;
   tm.tm_isdst = -1;
   tm.tm_wday = -1;
+  sp_env_lock();   /* (mktime reads TZ) */
   time_t e = fits ? mktime(&tm) : (time_t)-1;
+  sp_env_unlock();
   if (e == (time_t)-1 && tm.tm_wday == -1) {
     /* Not the -1 epoch: mktime refused the year (macOS, before 1900); resolve via localtime, twice to settle an offset change. */
     int64_t guess = sp_time_civil_epoch(y, mo, d, h, mi, s);

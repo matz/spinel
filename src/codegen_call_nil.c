@@ -334,8 +334,12 @@ static void emit_nil_target_rest(Compiler *c, int v, const int *node, int n, Buf
   if (v >= 0 && nt_kind(nt, v) == NK_SplatNode) {
     int e = nt_ref(nt, v, "expression");
     if (e >= 0 && repr_of(c, e).kind == RK_BOXED) {
-      Buf sb; memset(&sb, 0, sizeof sb);
+      Buf sb, op; memset(&sb, 0, sizeof sb); memset(&op, 0, sizeof op);
+      Buf *sv = g_pre;
+      g_pre = &op;
       emit_boxed(c, e, &sb);
+      g_pre = sv;
+      buf_drain_to(&op, b);
       buf_printf(b, "(void)sp_splat_to_array(%s); ", sb.p ? sb.p : "sp_box_nil()");
       free(sb.p);
       return;

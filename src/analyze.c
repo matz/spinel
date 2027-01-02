@@ -40568,6 +40568,7 @@ static void an_phase_procs(Compiler *c) {
      drop `case` arms for classes that are never instantiated (the referenced
      method then DCEs as an unreferenced static). */
   compute_instantiated(c, 0);
+  mark_classes_never_made(c);
 
   /* Lower self-recursive yield methods: methods that use `yield` AND call
      themselves recursively. Their implicit block is forwarded as a proc

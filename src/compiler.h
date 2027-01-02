@@ -1384,6 +1384,9 @@ typedef struct {
                           (compute_instantiated): the class has no objects of
                           its own, but the methods that descendant inherits
                           run on it */
+  int never_made;      /* nothing in the program, reached or not, can make an
+                          object of this exact class, whose own initialize is
+                          no constructor then (mark_classes_never_made) */
   int live_sides;      /* the sides an earlier compute_reachable opened: 1 its
                           singleton methods, 2 its instances; kept open */
   /* Prepend shadow chain: when `prepend M` is called on this class,

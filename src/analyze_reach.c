@@ -2995,6 +2995,41 @@ void compute_instantiated(Compiler *c, int early) {
   comp_touch_global();   /* instantiated and ctor_reachable moved: inference reads them (respond_to? on a box, the plans) */
 }
 
+/* Is class k one of a family whose own initialize is asked whether it sets what its parents' does, and made nowhere the
+   census saw? */
+static int never_made_candidate(Compiler *c, int k) {
+  const ClassInfo *ci = &c->classes[k];
+  if (ci->instantiated || ci->is_struct || ci->is_data || ci->is_native_class || ci->is_singleton_of || ci->cext_extension ||
+      ci->parent < 0 || ci->parent == k || !class_def_is_class(c->nt, ci->def_node)) return 0;
+  return c->classes[ci->parent].def_node >= 0 && cplan_table_method(c, k, "initialize", CT_OWN) >= 0;
+}
+/* The classes no object can be of (ClassInfo.never_made): the census saw no construction, no code holds the class as a
+   value, and none names it ahead of a call, which the last census may find reached and open. A bare `new` in its own
+   body or class method counts as such a name. Where C or an interpreter may name a class, each may be made. */
+void mark_classes_never_made(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  for (int k = 0; k < c->nclasses; k++) n += c->classes[k].never_made = never_made_candidate(c, k);
+  if (!n) return;
+  if (c->n_cext_extensions || (g_ext_classes && *g_ext_classes)) {
+    for (int k = 0; k < c->nclasses; k++) c->classes[k].never_made = 0;
+    return;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver"), k = -1;
+    NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+    if (nt_is_const_ref_kind(rk)) k = const_node_class_index(c, recv);
+    else if (recv < 0 || rk == NK_SelfNode) {
+      const char *nm = nt_str(nt, id, "name");
+      const Scope *s = nm && (is_new_name(nm) || is_allocate_name(nm) || is_send_family(nm)) ? comp_scope_of(c, id) : NULL;
+      k = s ? s->class_id : -1;
+    }
+    if (k >= 0 && k < c->nclasses) c->classes[k].never_made = 0;
+  }
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].never_made && comp_class_may_be_value(c, k)) c->classes[k].never_made = 0;
+}
+
 void analyze_reach_caches_free(void) {
   anh_free_owned(&g_cr_live_dyn);
   anh_free_owned(&g_cr_live_adm);

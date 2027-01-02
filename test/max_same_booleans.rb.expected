@@ -1,0 +1,19 @@
+true
+false
+true
+true
+[true, true]
+[true, true]
+[true]
+[true, true]
+true
+[true, 2]
+nil
+comparison of TrueClass with false failed
+comparison of FalseClass with true failed
+comparison of NilClass with true failed
+comparison of TrueClass with 1 failed
+{a: 1}
+comparison of Hash with Hash failed
+1..2
+comparison of Range with Range failed

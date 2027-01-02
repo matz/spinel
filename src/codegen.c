@@ -21151,6 +21151,15 @@ static void zsuper_refuse_keywords(Compiler *c, Scope *s, Scope *pm) {
   free(txt.p);
 }
 
+/* Does m's parameter list end in `...`? It takes any count past the
+   leading parameters: the slots its calls gave it (`__fwd_0`, ...) are no
+   parameter of the program's, and positional_arity counts none of them. */
+static int def_takes_dots(Compiler *c, const Scope *m) {
+  int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1;
+  int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+  return kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode;
+}
+
 /* Lay out a bare super from s into pm: the keywords a `**nil` parent
    refuses, then gather, or the static layout and its count check, the
    keywords' check, and the parent's **kwrest. */
@@ -21165,7 +21174,7 @@ static void zsuper_begin(Compiler *c, Scope *s, Scope *pm, ZSuper *z) {
     arg_layout(c, pm, NULL, npos, -1, 0, &z->L);
     int req = 0, total = 0;
     positional_arity(c, pm, &req, &total);
-    int max = pm->rest_idx >= 0 ? -1 : total;
+    int max = pm->rest_idx >= 0 || def_takes_dots(c, pm) ? -1 : total;
     if (npos < req || (max >= 0 && npos > max)) {
       char kw[256], given[16];
       scope_arity_kw_suffix(c, pm, kw, sizeof kw);
@@ -34359,7 +34368,16 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
                  ext->init, x, ext->slots ? ext->slots : 1, x, ext->constants ? ext->constants : 1,
                  x, ext->init, x, ext->slots, x, ext->constants);
       emit_str_literal(b, ext->name);
-      buf_printf(b, ", _sp_cext_fn_names_%d, _sp_cext_const_names_%d};\n", x, x);
+      buf_printf(b, ", _sp_cext_fn_names_%d, _sp_cext_const_names_%d", x, x);
+      if (ext->supers) {
+        /* rb_call_super's table: per slot, the super method's slot and arity */
+        buf_puts(b, ", .supers = (const int[]){");
+        for (int s = 0; s < (ext->slots ? ext->slots : 1); s++)
+          buf_printf(b, "%s%d, %d", s ? ", " : "", s < ext->nsupers ? ext->supers[2 * s] : -1,
+                     s < ext->nsupers ? ext->supers[2 * s + 1] : -1);
+        buf_puts(b, "}");
+      }
+      buf_puts(b, "};\n");
     }
   }
   /* the frozen literals' file-scope objects go here, once the unit is done */
@@ -34546,6 +34564,10 @@ static void emit_cext_dispatch(Compiler *c, Buf *b) {
   for (int i = 0; i < c->n_cext_stubs; i++)
     if (c->cext_stubs[i].kind == 9) { alloc = 1; break; }
   if (alloc) buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal);\n");
+  buf_puts(b, "static int _sp_cext_glob(const char *g, const char *s) {\n"
+              "  if (!*g) return !*s;\n"
+              "  if (*g == '*') return _sp_cext_glob(g + 1, s) || (*s && _sp_cext_glob(g, s + 1));\n"
+              "  return *s && (*g == '?' || *g == *s) && _sp_cext_glob(g + 1, s + 1);\n}\n");
   buf_puts(b, "static sp_RbVal _sp_cext_dispatch(int kind, const char *key, sp_RbVal r, int argc, const sp_RbVal *argv, sp_Proc *block) {\n");
   if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
   /* Literal names first; a computed name the literal table does not hold
@@ -34554,7 +34576,14 @@ static void emit_cext_dispatch(Compiler *c, Buf *b) {
   for (int mi = 1; mi < c->nscopes; mi++) {
     CextStub *stub = scope_stub(c, mi);
     if (!stub || stub->kind != 5) continue;
-    buf_printf(b, "if (kind == 0 && argc == %d) return %s(r, sp_box_sym(sp_sym_intern(key))", stub->argc, mc_method(c, &c->scopes[mi]));
+    /* (a stub a recipe's glob bounds takes only the names it matches: another
+       extension's computed send of the arity goes on to its own) */
+    if (stub->key[0]) {
+      buf_printf(b, "if (kind == 0 && argc == %d && _sp_cext_glob(", stub->argc);
+      emit_str_literal(b, stub->key); buf_puts(b, ", key)) return ");
+    }
+    else buf_printf(b, "if (kind == 0 && argc == %d) return ", stub->argc);
+    buf_printf(b, "%s(r, sp_box_sym(sp_sym_intern(key))", mc_method(c, &c->scopes[mi]));
     for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
     buf_puts(b, ", block);\n");
   }

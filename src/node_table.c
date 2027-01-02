@@ -672,8 +672,8 @@ static void par_retire(NodeTable *nt, int *p) {
 }
 static void par_drop(NodeTable *nt) {
   if (nt->par) par_retire(nt, nt->par);
-  free(nt->par_nref);
-  nt->par = nt->par_nref = NULL; nt->par_cap = 0; nt->par_ahead = 0;
+  free(nt->par_nref); free(nt->par_prev);
+  nt->par = nt->par_nref = nt->par_prev = NULL; nt->par_cap = 0; nt->par_ahead = 0;
 }
 /* the map covers the nodes below count: a new node is a root no slot holds yet */
 static void par_cover(NodeTable *nt) {
@@ -684,20 +684,22 @@ static void par_cover(NodeTable *nt) {
   int cap = nt->par_cap * 2 > nt->count ? nt->par_cap * 2 : nt->count;
   int *p = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   int *r = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
+  int *q = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   memcpy(p, nt->par, sizeof(int) * (size_t)nt->par_cap);
   memcpy(r, nt->par_nref, sizeof(int) * (size_t)nt->par_cap);
-  for (int i = nt->par_cap; i <= cap; i++) { p[i] = -1; r[i] = 0; }
+  memcpy(q, nt->par_prev, sizeof(int) * (size_t)nt->par_cap);
+  for (int i = nt->par_cap; i <= cap; i++) { p[i] = -1; r[i] = 0; q[i] = -1; }
   /* (not realloc: a caller may still read the map it borrowed before the growth) */
   par_retire(nt, nt->par);
-  free(nt->par_nref);
-  nt->par = p; nt->par_nref = r; nt->par_cap = cap;
+  free(nt->par_nref); free(nt->par_prev);
+  nt->par = p; nt->par_nref = r; nt->par_prev = q; nt->par_cap = cap;
 }
 static void nt_elab_touch(NodeTable *nt, int id);
 static void par_link(NodeTable *nt, int parent, int child) {
   if (!nt->par || child < 0) return;
   if (child >= nt->count) { if (!nt->par_ahead || child < nt->par_ahead) nt->par_ahead = child; return; }
   nt->par_nref[child]++;
-  if (nt->par[child] < parent) nt->par[child] = parent;
+  if (nt->par[child] < parent) { nt->par_prev[child] = nt->par[child]; nt->par[child] = parent; }
 }
 static int par_holds(const SpNode *nd, int child) {
   if (nd->rmask)
@@ -710,7 +712,16 @@ static int par_holds(const SpNode *nd, int child) {
 /* parent's slot no longer holds child; called after the slot is written */
 static void par_unlink(NodeTable *nt, int parent, int child) {
   if (!nt->par || child < 0 || child >= nt->count) return;
-  if (--nt->par_nref[child] <= 0) { nt->par_nref[child] = 0; nt->par[child] = -1; return; }
+  if (--nt->par_nref[child] <= 0) { nt->par_nref[child] = 0; nt->par[child] = nt->par_prev[child] = -1; return; }
+  /* (the one slot left is the holder par[child] replaced, when that still holds it: a copy of a node that takes
+     children of its own, made by replacing the ones it shared, hands each back without a rebuild) */
+  if (nt->par[child] == parent && nt->par_nref[child] == 1 && !par_holds(&nt->nodes[parent], child)) {
+    int q = nt->par_prev[child];
+    if (q >= 0 && q < nt->count && q != parent && par_holds(&nt->nodes[q], child)) {
+      nt->par[child] = q; nt->par_prev[child] = -1;
+      return;
+    }
+  }
   /* (another node holds it too, and which is the highest is not kept: the rebuild finds it) */
   if (nt->par[child] == parent && !par_holds(&nt->nodes[parent], child)) par_drop(nt);
 }
@@ -731,8 +742,9 @@ static const int *parents_build_stored(NodeTable *nt) {
   int cap = nt->count;
   nt->par = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   nt->par_nref = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
+  nt->par_prev = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   nt->par_cap = cap;
-  for (int i = 0; i <= cap; i++) { nt->par[i] = -1; nt->par_nref[i] = 0; }
+  for (int i = 0; i <= cap; i++) { nt->par[i] = -1; nt->par_nref[i] = 0; nt->par_prev[i] = -1; }
   for (int id = 0; id < nt->count; id++) {
     NT_WORK();   /* (a rebuilt map is a walk of the table, which the scale test counts) */
     par_node(nt, id);
@@ -2603,7 +2615,7 @@ void nt_free(NodeTable *nt) {
   free(nt->load_cands);
   free(nt->aux);
   free(nt->counts);
-  free(nt->par); free(nt->par_nref);
+  free(nt->par); free(nt->par_nref); free(nt->par_prev);
   for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
   free(nt->par_old);
   for (int i = 0; i < NT_CACHE_COUNT; i++)
@@ -2688,8 +2700,10 @@ void nt_work_step(const char *name, unsigned long long since) {
      noted node at once: each kind they leave or join is merged anew, so a
      pass that retypes nodes while it loops over a kind costs one merge per
      ask, not one per node;
-   - a swap or a renumbering, which moves ids between kinds wholesale, and a
-     table cut back below the nodes indexed rebuild the index.
+   - a swap of two nodes exchanges the kinds of two ids: noted as two
+     retypes, moved at the next ask as above;
+   - a renumbering, which moves ids between kinds wholesale, and a table cut
+     back below the nodes indexed rebuild the index.
    An id array an open NT_FOREACH_KIND loop may be reading is retired, not
    freed, until the table's last open loop closes: the loop reads the ids it
    began with. nt_kind is O(1) (cached per node). */
@@ -2929,7 +2943,7 @@ static int load_cands_cmp(const void *x, const void *y) {
 }
 void nt_swap_nodes(NodeTable *nt, int a, int b) {
   if (a < 0 || b < 0 || a >= nt->count || b >= nt->count || a == b) return;
-  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) nt->lvw_low_ver++;
+  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) { nt->lvw_low_ver++; nt->lvw_ver++; }
   if (nt->par) par_trade(nt, a, b);
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];
@@ -2992,7 +3006,22 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   if (a < nt->elab_mark || b < nt->elab_mark) { nt->elab_ver++; nt->elab_touched = 1; }
   else { nt_elab_touch(nt, a); nt_elab_touch(nt, b); }
   nt_sof_touch(nt, a); nt_sof_touch(nt, b);
-  nki_drop(nt);   /* the kind index lists ids by kind: rebuild it */
+  /* The kind index lists ids by kind: the two numbers exchanged kinds, which
+     is noted as two retypes (nki_retyped) for the index to move at its next
+     question. Dropping the index here had a pass that moves a call into a
+     fresh node per site (fwd_move_call) rebuild it, a walk of every node of
+     the program, once per site. The counters a drop moves still move: a
+     swap renumbers, which the caches keyed on them rebuild for; the index
+     of local writes moves for a swap of a write (above), the only swap
+     that renumbers what it lists. */
+  nt->kind_retype_ver++; nt->kind_drop_ver++;
+  nt->const_ver++; nt->lit_str_ver++;
+  if (nt->nodes[a].kind != nt->nodes[b].kind) {
+    nki_retyped(nt, a, (NodeKind)nt->nodes[b].kind);
+    nki_retyped(nt, b, (NodeKind)nt->nodes[a].kind);
+  } else if (nt->kind_gen && nt->nodes[a].kind >= 0 && nt->nodes[a].kind < NK__COUNT) {
+    nt->kind_gen[nt->nodes[a].kind]++;   /* (the list stands; what two of its ids hold was exchanged) */
+  }
 }
 
 /* Return the ids of nodes of kind `k` (ascending), writing the count to *count.

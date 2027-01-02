@@ -7164,6 +7164,7 @@ int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   sp_RbVal hh = sp_obj_to_h_fn(recv);
   if (!(hh.tag == SP_TAG_OBJ && hh.cls_id == SP_BUILTIN_SYM_POLY_HASH)) return 0;
   sp_SymPolyHash *sh = (sp_SymPolyHash *)hh.v.p;
+  SP_GC_ROOT(sh);
   idx = sp_struct_key_off(idx);
   if (idx.tag == SP_TAG_SYM || sp_rbval_is_string(idx)) {
     const char *nm = idx.tag == SP_TAG_SYM ? NULL : sp_rbval_string_bytes(idx);
@@ -7387,6 +7388,7 @@ sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_re
     /* ...and one that has none is CRuby's NoMethodError, which `r[k] ||= v`
        raises before it stores: the reads below answered nil, and the store
        ran. A Struct's or a Data's members are read below. */
+    SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);   /* (the member table is allocated) */
     if (!(sp_obj_to_h_fn && sp_obj_to_h_fn(recv).tag == SP_TAG_OBJ))
       sp_raise_nomethod(sp_nomethod_msg_args("[]", recv, 1, &idx));
   }
@@ -26751,13 +26753,17 @@ sp_RbVal sp_enum_own_size(sp_Enumerator *e) {
   return ok ? sp_enum_cycle_size(s, e->size) : sp_box_nil();
 }
 /* The size of a walk of v (sp_enum_own): what v's class answers, asked now, or the Range's; of its windows where v is
-   the Array [v, n, cons] */
+   the Array [v, n, cons]; what v answers where it is a size block (sp_enum_sized) */
 sp_RbVal sp_enum_owner_size(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY) {
     sp_PolyArray *w = (sp_PolyArray *)v.v.p;
     sp_RbVal z = sp_enum_owner_size(w->data[0]);
     return sp_enum_window_count(z, w->data[1].v.i, w->data[2].v.i != 0);
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) {
+    (void)sp_proc_call((sp_Proc *)v.v.p, 0, NULL);
+    return _sp_proc_poly_ret;
   }
   sp_bool ok = FALSE;
   sp_RbVal s = sp_obj_size_hook ? sp_obj_size_hook(v, &ok) : sp_box_nil();
@@ -29424,8 +29430,6 @@ sp_oint sp_poly_str_index_text(sp_RbVal recv, sp_RbVal sub, sp_int start, int fr
 }
 
 sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
-  /* (nil has no value: CRuby's NoMethodError, where it answered nil) */
-  if (v.tag == SP_TAG_NIL) sp_raise_nomethod(sp_nomethod_msg_args("value", v, 0, NULL));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_value((sp_thread *)v.v.p);   /* a green thread carried in a poly slot */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FIBER) {
@@ -29437,6 +29441,7 @@ sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
      any other exception fails there as the call does */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) && v.v.p)
     return sp_exc_throw_value_acc((sp_Exception *)v.v.p);
+  sp_raise_nomethod(sp_nomethod_msg_args("value", v, 0, NULL));
   return sp_box_nil();
 }
 

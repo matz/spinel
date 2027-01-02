@@ -179,8 +179,9 @@ typedef struct {
   /* Bumped only when an existing node changes NodeKind, nodes are swapped,
      or the table is truncated (not on pure appends or string edits). */
   unsigned kind_retype_ver;
-  /* Bumped only when nki_drop runs (node swap or truncation), and per-kind
-     when a node is retyped into kind k (kind_join_ver[k], allocated lazily). */
+  /* Bumped only when nki_drop runs (a renumbering or truncation) or two
+     nodes are swapped, and per-kind when a node is retyped into kind k
+     (kind_join_ver[k], allocated lazily). */
   unsigned kind_drop_ver;
   unsigned *kind_join_ver;
   /* Bumped only when a local-variable write/target node is created, cloned,
@@ -350,8 +351,10 @@ typedef struct {
      maps a growth replaced, which a caller may still be reading, until the
      next ask. par is NULL until the first ask and after an edit it cannot
      follow. par_ahead is the lowest id past the count a slot names (0:
-     none), which the map counts once the node is made. */
-  int *par, *par_nref, par_cap, par_ahead, par_live;
+     none), which the map counts once the node is made. par_prev[ch] is
+     the holder par[ch] replaced (-1: none): the one an unlink from par[ch]
+     falls back to when its slot is the one left. */
+  int *par, *par_nref, *par_prev, par_cap, par_ahead, par_live;
   int **par_old, npar_old, cpar_old;
   /* Long-identifier bounded-name table (nt_name_bounded / nt_name_written),
      owned by this NodeTable and freed in nt_free. */
@@ -681,10 +684,23 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
   it->id = it->ids[it->i++];
   return 1;
 }
+/* the ids of kind k from id `from` on */
+static inline NtKindIter nt_kind_iter_begin_from(const NodeTable *nt, NodeKind k, int from) {
+  NtKindIter it = nt_kind_iter_begin(nt, k);
+  int lo = 0, hi = it.n;
+  while (lo < hi) { int mid = lo + (hi - lo) / 2; if (it.ids[mid] < from) lo = mid + 1; else hi = mid; }
+  it.i = lo;
+  return it;
+}
 /* `broke` stays 1 if the body exits the inner loop via `break`, exiting the
    outer loop too; direct while (nt_kind_iter_next(&it)) callers are unaffected. */
 #define NT_FOREACH_KIND(NT, KIND, IDV) \
   for (NtKindIter _it_##IDV __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin((NT), (KIND)); \
+       !_it_##IDV.broke && nt_kind_iter_next(&_it_##IDV); ) \
+    for (int IDV = _it_##IDV.id, _once_##IDV = (_it_##IDV.broke = 1); _once_##IDV; _once_##IDV = _it_##IDV.broke = 0)
+/* NT_FOREACH_KIND over the ids of KIND from FROM on */
+#define NT_FOREACH_KIND_FROM(NT, KIND, FROM, IDV) \
+  for (NtKindIter _it_##IDV __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin_from((NT), (KIND), (FROM)); \
        !_it_##IDV.broke && nt_kind_iter_next(&_it_##IDV); ) \
     for (int IDV = _it_##IDV.id, _once_##IDV = (_it_##IDV.broke = 1); _once_##IDV; _once_##IDV = _it_##IDV.broke = 0)
 

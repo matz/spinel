@@ -177,6 +177,7 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 }
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
+#define RB_FIX2LONG FIX2LONG
 #define FIX2INT(v) ((int)FIX2LONG(v))
 #define RB_INT2FIX INT2FIX
 #define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
@@ -191,6 +192,7 @@ VALUE rb_Integer(VALUE);
 #define LONG_LONG long long
 #endif
 VALUE rb_ll2inum(long long);
+VALUE rb_time_num_new(VALUE, VALUE);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))
 #define LL2NUM(v) rb_ll2inum((long long)(v))
@@ -362,6 +364,9 @@ void *sp_cext_allocv(volatile VALUE *, size_t, size_t);
 #define RB_ALLOCV(handle,size) rb_alloc_tmp_buffer(&(handle),(long)(size))
 #define RB_ALLOCV_END(handle) rb_free_tmp_buffer(&(handle))
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
+#define ALLOCV RB_ALLOCV
+#define ALLOCV_N RB_ALLOCV_N
+#define ALLOCV_END RB_ALLOCV_END
 /* CRuby's value_type.h numbers */
 #define RUBY_T_MASK 0x1f
 #define T_MASK RUBY_T_MASK
@@ -416,6 +421,10 @@ VALUE rb_locale_str_new(const char *, long);
 VALUE rb_locale_str_new_cstr(const char *);
 VALUE rb_filesystem_str_new(const char *, long);
 VALUE rb_filesystem_str_new_cstr(const char *);
+VALUE rb_usascii_str_new(const char *, long);
+VALUE rb_usascii_str_new_cstr(const char *);
+#define rb_usascii_str_new2 rb_usascii_str_new_cstr
+#define rb_usascii_str_new_static rb_usascii_str_new
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);
@@ -451,6 +460,10 @@ VALUE rb_path_to_class(VALUE);
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
+/* CRuby's reading of a Range over a sequence of `len`: Qfalse when the
+   argument is no Range, Qnil when the Range is out of it (err 0) and Qtrue
+   with its start and length otherwise */
+VALUE rb_range_beg_len(VALUE, long *, long *, long, int);
 
 void rb_gc_adjust_memory_usage(ssize_t);
 int rb_during_gc(void);
@@ -519,6 +532,7 @@ long sp_cext_string_len(VALUE);
 #define RSTRING_GETMEM(str, ptrvar, lenvar) \
     do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
 /* characters of a UTF-8 String, bytes of a binary one; nil out of range */
+VALUE rb_str_scrub(VALUE, VALUE);
 VALUE rb_str_substr(VALUE, long, long);
 long rb_str_strlen(VALUE);
 VALUE rb_str_length(VALUE);
@@ -625,6 +639,7 @@ void rb_gc_start(void);
 VALUE rb_ary_new(void);
 VALUE rb_range_new(VALUE, VALUE, int);
 int rb_range_values(VALUE, VALUE *, VALUE *, int *);
+VALUE rb_hash(VALUE);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
@@ -731,9 +746,13 @@ void rb_memerror(void) SP_CEXT_NORETURN;
 void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
 void rb_name_error(ID, const char *, ...) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
+/* super from a C method, reaching the method of its name an ancestor class
+   the same extension defined in C */
+VALUE rb_call_super(int, const VALUE *);
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)
 void rb_check_arity(int, int, int);
+void rb_notimplement(void) SP_CEXT_NORETURN;
 void rb_error_arity(int, int, int) SP_CEXT_NORETURN;
 void rb_check_frozen(VALUE);
 void rb_error_frozen_object(VALUE) SP_CEXT_NORETURN;

@@ -1,0 +1,8 @@
+"one(base)"
+"loud(one(base))"
+"loud(one(base))"
+[Loud, One, Base]
+"loud(two(base))"
+"loud(three(loud(base)))"
+"soft(loud(base))"
+"loud(soft(base))"

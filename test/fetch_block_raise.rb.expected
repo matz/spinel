@@ -1,0 +1,129 @@
+2
+RuntimeError: a
+"bx"
+KeyError: no z
+3.0
+3
+RuntimeError: n
+nil
+3
+"x"
+true
+RuntimeError: :c
+2
+2
+IndexError: no 9
+FrozenError: can't modify frozen String: "a"
+RuntimeError: a
+1.5
+[2, 3]
+nil
+1
+"s"
+RuntimeError: a
+{"a" => "bc"}
+["qr"]
+3
+-1
+2
+"brk"
+2
+"nx"
+RuntimeError: low
+"thrown"
+2
+2
+2
+RuntimeError: big
+RuntimeError: small
+RuntimeError: big
+0
+RuntimeError: four
+55
+RuntimeError: else
+nil
+RuntimeError: m
+2
+ens
+ArgumentError: in2
+2
+"rescued"
+String
+KeyError: no NOPE_X
+"NOPE_X1"
+4
+RuntimeError: b
+RuntimeError: a
+RuntimeError: inner
+RuntimeError: deep
+2
+"str"
+2
+2
+2
+5
+"a"
+2
+2
+false
+false
+false
+false
+false
+false
+RuntimeError: or
+2
+2
+2
+5
+"a"
+2
+2
+nil
+nil
+nil
+nil
+nil
+nil
+RuntimeError: or
+2
+2
+2
+5
+"a"
+2
+2
+RuntimeError: and
+RuntimeError: and
+nil
+RuntimeError: arr
+RuntimeError: str
+77
+true
+2
+2
+8
+8
+8
+8
+nil
+RuntimeError: x
+e
+RuntimeError: check
+lead
+nil
+nil
+nil
+e
+RuntimeError: check
+lead
+nil
+1.5
+nil
+8
+8
+2
+3
+nil
+RuntimeError: check
+RuntimeError: n3

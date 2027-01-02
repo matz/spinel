@@ -2767,6 +2767,7 @@ typedef struct {
     enum { PRINTF_EARLY, PRINTF_SETTLED, PRINTF_REST } printf_wait;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
+    int ivar_set_recv_boxed;   /* an instance_variable_set of a computed name on a receiver no round typed writes as on a boxed one (ivar_set_recv_open) */
     int ie_rself_done;
     int ie_bind_lambda;   /* a define_method of a Proc value runs it as a lambda (__ie_bind) */
     int yield_ret_boxed;   /* the return of a lowered yielder whose sites' blocks differ was boxed after its callers read it typed: a block that calls it may answer a box now (analyze_pass) */

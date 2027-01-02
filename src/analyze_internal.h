@@ -873,6 +873,8 @@ void inherit_members(Compiler *c);
 int infer_inherited_ivars(Compiler *c);
 int infer_cvar_types(Compiler *c, int nil_only);
 int infer_ivar_types(Compiler *c);
+/* Does the program call instance_variable_set with a computed name on a receiver no round has typed yet? */
+int ivar_set_recv_open(Compiler *c);
 /* 1 if `name` (incl '@') is an ivar pinned by an --rbs seed in class `ci`;
    the ivar inference write sites consult this to avoid widening a pinned slot. */
 int class_ivar_pinned(ClassInfo *ci, const char *name);

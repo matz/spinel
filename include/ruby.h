@@ -524,6 +524,7 @@ long sp_cext_string_len(VALUE);
 #define RSTRING_GETMEM(str, ptrvar, lenvar) \
     do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
 /* characters of a UTF-8 String, bytes of a binary one; nil out of range */
+VALUE rb_str_scrub(VALUE, VALUE);
 VALUE rb_str_substr(VALUE, long, long);
 long rb_str_strlen(VALUE);
 VALUE rb_str_length(VALUE);
@@ -630,6 +631,7 @@ void rb_gc_start(void);
 VALUE rb_ary_new(void);
 VALUE rb_range_new(VALUE, VALUE, int);
 int rb_range_values(VALUE, VALUE *, VALUE *, int *);
+VALUE rb_hash(VALUE);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
@@ -739,6 +741,7 @@ void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)
 void rb_check_arity(int, int, int);
+void rb_notimplement(void) SP_CEXT_NORETURN;
 void rb_error_arity(int, int, int) SP_CEXT_NORETURN;
 void rb_check_frozen(VALUE);
 void rb_error_frozen_object(VALUE) SP_CEXT_NORETURN;

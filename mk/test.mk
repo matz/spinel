@@ -713,6 +713,14 @@ inspect-super-reach-test: $(SPINEL)
 
 test-run: inspect-super-reach-test
 
+# An allocate on self in a class method gives a nil byte only to its class's
+# family: an unrelated class keeps none. One of test-run's legs.
+.PHONY: allocate-self-nilbit-test
+allocate-self-nilbit-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/allocate_self_nilbit_test.sh
+
+test-run: allocate-self-nilbit-test
+
 # A boxed receiver's freeze marks only the classes it can hold: a
 # String-or-nil's leaves a class no ivar rank. One of test-run's legs.
 .PHONY: freeze-poly-bound-test

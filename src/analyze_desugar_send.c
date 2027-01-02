@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include "analyze_desugar_send.h"
+#include "analyze_reach.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
@@ -2217,7 +2218,9 @@ int desugar_dynamic_send(Compiler *c) {
   changed |= desugar_nested_sends(c);
   dsn_memo_begin(c);
   dtop_shared_reset(c);
+  du_hold(1);
   changed |= desugar_dynamic_send_inner(c);
+  du_hold(0);
   dsn_memo_end(c);
   return changed;
 }

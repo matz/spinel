@@ -7987,7 +7987,8 @@ static int infer_poly_count_or_store(Compiler *c, int id, const char *name, int 
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   if (argc < 1 || blk >= 0) return 0;
   if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
-  if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))
+  if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze") ||
+      sp_streq(name, "strip") || sp_streq(name, "lstrip") || sp_streq(name, "rstrip"))
     { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
   if (argc == 2 && sp_streq(name, "store")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* count(v): the value-equality count (sp_poly_count_val). A user

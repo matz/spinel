@@ -770,9 +770,11 @@ pgo:
 	$(PGO_CLEAN)
 	$(PGO_SUBMAKE) COPT="$(COPT) $(PGO_USE)" OPT="$(OPT) $(PGO_USE)"
 
-$(SPINEL): $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
+# One ordered list for the compiler link and its translation unit inventory.
+SPINEL_LINK_INPUTS = $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
+$(SPINEL): $(SPINEL_LINK_INPUTS)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(SPINEL_LINK_INPUTS) $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) -o $@
 	@# Dev convenience: a repo-root `./spinel` pointing at the built binary
 	@# (the installed command is `spinel` too). Best-effort; gitignored.
 	@ln -sf $@ spinel 2>/dev/null || cp $@ spinel 2>/dev/null || true
@@ -1383,7 +1385,7 @@ bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/tom
 # The builds, gate driver, non-corpus verifiers and OpenSSL prefix probes need
 # no corpus scan. gate-legs and any mixed invocation with a test goal still load
 # mk/test.mk.
-SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_NO_RBS) \
+SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) compiler-boundary-check all deps regexp $(SPINEL) $(SPINEL_NO_RBS) \
     $(SPINEL_WORK) $(SPINEL_TRACE) $(SPINEL_SAN) $(SPINEL_TIMEOUT) $(RBS_EXTRACT_BIN) rbs_extract \
     tools bin/spin $(TOOL_BINS) bundled-cext pgo dist install fluxpinel \
     gate gate-full gate-nightly check openssl-prefix-show \
@@ -1402,7 +1404,7 @@ SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_
     timing-test shadow-check plan-check-test method-table-check repr-check-test arm-check-test \
     run-scale-test c-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
     process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
-    runtime-gvar-check frontend-include-check frontend-link-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
+    tu-ownership-check runtime-gvar-check frontend-include-check frontend-link-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
     doctor-test bisect-test reduce-test diff-test run-test \
     $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
 ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)

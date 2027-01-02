@@ -338,6 +338,18 @@ gate-test:
 	+@$(MAKE) --no-print-directory test OPT=$(GATE_TEST_OPT) TEST_PLAN_CHECK=--plan-check
 	@tools/plan_check.sh --from-results $(TEST_RESULT_DIR)
 
+# Check source ownership even for optional compiler builds. The lists are
+# expanded by Make, so this needs neither a build nor a clean object directory.
+.PHONY: tu-ownership-check compiler-boundary-check
+gate-props: compiler-boundary-check
+compiler-boundary-check: tu-ownership-check
+tu-ownership-check:
+	@ruby tools/tu_owners_check.rb 'core=$(SPINEL_OBJ)' 'parser=$(SP_PARSE_OBJ)' 'emit=$(CODEGEN_MEMBERS)' \
+	  'no-rbs=$(SP_PARSE_NO_RBS_OBJ)' 'inline=$(RBS_EXTRACT_TARGET)' \
+	  'variants=$(SPINEL_VARIANT_OBJS)' 'share=$(SHARE_CHECK_OBJ)' \
+	  'link=$(SPINEL_LINK_INPUTS)' 'support=$(RE_OBJ) $(PLATFORM_OBJ)' 'audit=$(FRONTEND_LINK_OBJS)'
+	@ruby tools/tu_owners_check_test.rb
+
 # The property gates `check` runs. They were in the fast pre-commit target and
 # NOT in the pre-push one, so the full gate was not a superset of the quick one
 # and a representation regression could pass every leg of it. infer-test caught

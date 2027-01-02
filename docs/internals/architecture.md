@@ -19,6 +19,24 @@ Three rules follow from it:
    the plan or the predicate rather than special-casing one call site. A
    fact that needs new analysis is its own change, made first.
 
+## Compiler translation units
+
+Add each compiler C source to `tools/tu_owners.tsv` alongside its Make entry.
+The role identifies the owner of the decisions in that file. The build group
+records how Make compiles it, including optional and instrumented builds.
+A parser helper can be part of the ordinary build (`parse`, `core`).
+The work, sanitizer, trace and share-check variants inherit their source's role.
+
+Use `base` for standalone utilities, `model` for the node and type vocabulary,
+`parse` for parser and input processing, `solve` for analysis and `plan` for
+queries that still depend on the live compiler. The current backend is `emit`,
+its diagnostic consumers are `report`, and orchestration belongs to `driver`.
+The reserved roles `facts`, `lower`, `lir` and `cprint` have no members yet.
+
+`make tu-ownership-check` compares the source tree and Make's expanded lists
+without building the compiler. `make compiler-boundary-check` runs the checks
+in the Linux Clang lane after the build.
+
 ## The layers
 
 | A change answers...                                                                                               | Layer                                              | Entry points                                                                                                                                                | The old way, in a diff                                                                                                                                                                                                                                                                                                 |

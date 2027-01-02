@@ -1452,6 +1452,7 @@ int args_seen_copies(Compiler *c, int args, int **out);
 int desugar_builtin_class_alias_reads(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
 int desugar_define_method_numbered_params(Compiler *c);
+void desugar_singleton_method_procs(Compiler *c);
 int desugar_errpos_gvar(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int attr_splat_may_name(Compiler *c, int call, int splat, const char *name);

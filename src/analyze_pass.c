@@ -31758,6 +31758,62 @@ static int widen_param_own_arrays(Compiler *c, int m) {
   }
   return ch;
 }
+/* The value a define_singleton_method's global is given (desugar_singleton_method_procs), out of its `proc(&e)`, or -1 */
+static int singleton_proc_value(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  int given = (int)nt_int(nt, w, "dsp_value", 0);
+  if (given != 1) return given - 2 >= 0 ? given - 2 : -1;
+  int n = 0, v = nt_kind(nt, w) == NK_CallNode ? -1 : nt_ref(nt, w, "value");
+  if (v < 0) { const int *av = nt_call_args(nt, w, &n); v = n ? av[n - 1] : -1; }
+  int blk = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "block") : -1;
+  return blk >= 0 && nt_int(nt, blk, "dsp_blk", 0) ? nt_ref(nt, blk, "expression") : v;
+}
+/* The locals the program reads for more than a call of the Proc they hold */
+static void locals_handed_on(Compiler *c, SpStrSet *out) {
+  static const NodeKind rw[] = { NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  static const char *const runs[] = { "call", "()", "[]", "yield", "===", "arity", "lambda?", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
+    int p = par[id];
+    const char *nm = nt_str(nt, id, "name"), *m = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id ? nt_str(nt, p, "name") : NULL;
+    if (nm && !(m && str_in(m, runs))) sp_strset_add_ref(out, nm, 16);
+  }
+  for (int i = 0; i < 3; i++)
+    NT_FOREACH_KIND(nt, rw[i], id) if (nt_str(nt, id, "name")) sp_strset_add_ref(out, nt_str(nt, id, "name"), 16);
+}
+/* Does literal id stand in `l = ->(x) { }`, a statement whose value nothing reads, with l only called? */
+static int literal_only_called(Compiler *c, int id, const SpStrSet *handed) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int w = par[id], st = w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode ? par[w] : -1, n = 0;
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || sp_strset_has(handed, nt_str(nt, w, "name"))) return 0;
+  const int *b = nt_arr(nt, st, "body", &n);
+  return (par[st] >= 0 && nt_kind(nt, par[st]) == NK_ProgramNode) || (n && b[n - 1] != w);
+}
+/* The method a define_singleton_method makes of a Proc value hands it boxed arguments, which the literal takes: the one
+   the value is where that is told, else (out of a Hash, a method's answer) each that is handed on somewhere. */
+static int widen_singleton_procs(Compiler *c) {
+  static const NodeKind kinds[] = { NK_CallNode, NK_LambdaNode, NK_GlobalVariableWriteNode };
+  int changed = 0, untold = 0;
+  if (!c->an.singleton_procs) return 0;
+  for (int i = 0; i < 3; i += 2)
+    NT_FOREACH_KIND(c->nt, kinds[i], id) {
+      int v = singleton_proc_value(c, id), lit = v >= 0 ? static_proc_literal(c, v) : -1;
+      if (lit >= 0) changed |= widen_proc_required(c, a_proc_body(c, lit), a_proc_params_node(c, lit));
+      else untold |= v >= 0;
+    }
+  if (!untold) return changed;
+  SpStrSet handed = { 0 };
+  int all = an_calls_named_first(c, "binding") >= 0;
+  if (!all) locals_handed_on(c, &handed);
+  for (int i = 0; i < 2; i++)
+    NT_FOREACH_KIND(c->nt, kinds[i], id)
+      if ((i || is_proc_create(c, id)) && (all || !literal_only_called(c, id, &handed)))
+        changed |= widen_proc_required(c, a_proc_body(c, id), a_proc_params_node(c, id));
+  sp_strset_free_refs(&handed);
+  return changed;
+}
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -31770,6 +31826,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   ParamTargets targets = {0};
   int *caps = NULL, *ctmi = NULL, ncaps = -1;   /* (bind_boxed_args_to_captures) */
   int *unbound = NULL, nunbound = -1;
+  if (widen_singleton_procs(c)) changed = 1;
   /* A class method `===` of the program's own is called by `when` and `in`
      arms, grep and a class held as a value, with any kind of value: its
      parameter takes a boxed value. */

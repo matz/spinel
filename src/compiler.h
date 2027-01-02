@@ -2749,6 +2749,7 @@ typedef struct {
     int infer_getter_write_pending;
     int ie_rself_done;
     int ie_bind_lambda;   /* a define_method of a Proc value runs it as a lambda (__ie_bind) */
+    int singleton_procs;   /* a define_singleton_method of a Proc value (widen_singleton_procs) */
     int yield_ret_boxed;   /* the return of a lowered yielder whose sites' blocks differ was boxed after its callers read it typed: a block that calls it may answer a box now (analyze_pass) */
     int yvt_unify_all;
     int yvt_poly_join;   /* yield_value_type: a site on a boxed receiver joins its unknown block, as poly */

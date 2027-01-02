@@ -5297,9 +5297,27 @@ static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth)
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth);
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
 
-/* Widens the parameters class `cls` assigns `inm` (`@c = a`, `@c ||= a`) to the
-   general Array, as a push through the parameter itself would, with its
-   callers' arrays. */
+static int array_answers_receiver(Compiler *c, int v);
+static int value_node_or_self(const NodeTable *nt, int n);
+static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
+/* The read of a parameter of method scope ws whose Array the value v is, itself or through calls that answer their
+   receiver (`a.to_a`, `a.freeze`, `Array(a)`); -1 for another value. */
+static int array_param_read_of(Compiler *c, Scope *ws, int v) {
+  const NodeTable *nt = c->nt;
+  for (v = value_node_or_self(nt, v); v >= 0 && nt_kind(nt, v) == NK_CallNode; v = value_node_or_self(nt, v)) {
+    int an = 0, rv = nt_ref(nt, v, "receiver");
+    const int *av = nt_call_args(nt, v, &an);
+    if (rv < 0 && an == 1 && nt_str_is(nt, v, "name", "Array") && backprop_call_target(c, v) < 0) v = av[0];
+    else if (rv >= 0 && array_answers_receiver(c, v)) v = rv;
+    else return -1;
+  }
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode || comp_scope_of(c, v) != ws) return -1;
+  LocalVar *lv = scope_local(ws, nt_str(nt, v, "name"));
+  return lv && lv->is_param && !lv->is_block_param ? v : -1;
+}
+/* Widens the parameters class `cls` assigns `inm` (`@c = a`, `@c ||= a`,
+   `@c = a || []`) to the general Array, as a push through the parameter
+   itself would, with its callers' arrays. */
 static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
   int changed = 0, na = 0;
@@ -5313,7 +5331,11 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
     Scope *ws = comp_scope_of(c, wi);
     if (!ws || ws->class_id != cls) continue;
     int wv = nt_ref(nt, wi, "value");
-    if (unassigned_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
+    int wl[16], nl = value_leaves(c, wv, wl, 0, 16);
+    for (int i = 0; i < nl; i++) {
+      int pr = array_param_read_of(c, ws, wl[i]);
+      if (pr >= 0) changed |= widen_arg_array(c, pr);
+    }
   }
   return changed;
 }

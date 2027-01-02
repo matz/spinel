@@ -514,6 +514,11 @@ static int emit_kconv_array(Compiler *c, int id, const int *av, Repr kr, Buf *b)
     buf_puts(b, "sp_kernel_array_v("); emit_boxed(c, av[0], b); buf_puts(b, ")");
     return 1;
   }
+  /* (a yield whose sites make several kinds of Array: a mixed one at each, array_conv_sites_differ) */
+  if (idt == TY_POLY_ARRAY && at != TY_POLY_ARRAY && array_conv_sites_differ(c, id)) {
+    buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
+    return 1;
+  }
   if (ty_is_array(at) && emit_kconv_nil_empty(c, av[0], b)) return 1;
   if (ty_is_array(at)) { emit_expr(c, av[0], b); return 1; }
   if (at == TY_RANGE) {

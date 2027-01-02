@@ -42,6 +42,7 @@
 
 #include "analyze_elab_internal.h"
 #include "builtin_ops.h"
+#include "pre_const.h"
 #include "cext_bridge.h"
 #include "call_plan.h"
 #include "holder.h"
@@ -27983,6 +27984,13 @@ static int lr_class_had(Compiler *c, int into, int mc, LoadPoint at) {
   int v = mc >= 0 && mc < r->lr_had.n ? r->lr_had.has[mc] : 1;
   return v == 2 ? ELAB_YES : v == 1 ? ELAB_UNKNOWN : ELAB_NO;
 }
+/* Does Object hold `name` before the program runs: a core class, or ARGV,
+   ENV, STDOUT and the like? Its lookup then ends there, before the modules
+   the top level includes, as no constant of theirs hides Object's own. */
+int lr_object_has_from_start(const char *name) {
+  return name && (comp_is_wellknown_const(name) || sp_streq(name, "ARGF") ||
+                  sp_pre_defined_const_fixed(name, strlen(name), 0) == 1);
+}
 static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, int late, int top, const LrDef **out, int *ov_out, int depth, int key, LrModMemo *memo) {
   LoadRecord *r = c->lrec;
   NT_WORK();
@@ -28033,6 +28041,7 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
           break;
         }
         if (eo == ELAB_YES) { o = ELAB_YES; hit = 1; break; }
+        if (eo == ELAB_NO && ec == LR_MAIN && key == LR_KEY_CONST && lr_object_has_from_start(name)) { o = ELAB_NO; hit = 1; break; }
         if (eo != ELAB_NO) {
           if (j == ch->orig) { unsure = 1; o = ELAB_UNKNOWN; hit = 1; break; }
           /* An uncertain write/autoload on a nested module stops that module's
@@ -28074,6 +28083,7 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
           own = 1;
           break;
         }
+        if (cls == LR_MAIN && key == LR_KEY_CONST && lr_object_has_from_start(name)) { own = 1; break; }
         if (cls >= 0 && builtin_mixin_module_id(c->classes[cls].name) &&
             !is_constless_builtin_name(c->classes[cls].name)) { o = ELAB_UNKNOWN; own = 1; break; }
       }

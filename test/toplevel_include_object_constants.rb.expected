@@ -1,0 +1,16 @@
+0
+false
+String
+"s"
+Time
+to stdout
+"mine"
+0
+[0, false, "mine"]
+[7, IO, "mine"]
+[0, "mine"]
+[1]
+[19, {"a" => 1}, :out, 3, 5, "t", "mine"]
+19
+5
+0

@@ -14401,9 +14401,27 @@ static int pattern_words_repeat(Compiler *c, int cls, const char *name) {
     if (v->kind != LR_VIS || v->inherited != ELAB_YES) return 0;
   return 1;
 }
+/* May module d come among class k's, by k's own mixin or by one of its modules', once an object of k exists, or not? */
+static int pattern_mixin_late(Compiler *c, int k, int d) {
+  for (int o = 0; o < c->nclasses; o++) {
+    if (o != k && (!comp_class_is_module(c, &c->classes[o]) || !comp_includes_module(c, k, o))) continue;
+    int n = 0;
+    const LrMixin *m = elab_class_mixins(c, o, &n);
+    for (int i = 0; i < n; i++) if (elab_mixin_module(c, &m[i]) == d && elab_mixin_may_not_run(&m[i])) return 1;
+  }
+  return 0;
+}
+/* Has class k a method `name` (a pattern's) behind its modules: a superclass's, or a core class's? */
+static int pattern_behind(Compiler *c, int k, const char *name) {
+  int p = c->classes[k].parent;
+  if (p >= 0 && call_target(c, -1, p, name, CT_METHODS | CT_SHARED, NULL) >= 0) return 1;
+  for (int n = 0; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++)
+    if (c->classes[k].is_struct || c->classes[k].is_data || c->classes[k].ary_root > 0) return 1;
+  return 0;
+}
 /* The module of class k's whose `name` stands behind k's own, or with *ahead, ahead of it (a prepend's); -1 for none. *late:
    may a word of such a module's run late? -2 where several modules have the name and one of them has such a word, or where
-   the module's own history tells nothing. */
+   the module's own history tells nothing, or where the module may come late, ahead of another method of the name. */
 static int pattern_module(Compiler *c, int k, const char *name, int *ahead, int *late) {
   const ClassInfo *ci = &c->classes[k];
   int init, made, n = 0, m = -1;
@@ -14415,6 +14433,7 @@ static int pattern_module(Compiler *c, int k, const char *name, int *ahead, int 
     if (!pre && !comp_includes_module(c, k, d)) continue;
     int own = pattern_own_cell(c, d, name, &init);
     if (own) *late = own;
+    if (pattern_mixin_late(c, k, d) && (pre || pattern_behind(c, k, name))) *late = -1;
     *ahead |= pre;
     m = d;
     n++;

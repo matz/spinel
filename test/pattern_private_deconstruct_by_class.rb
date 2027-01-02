@@ -227,3 +227,44 @@ r = (case y
     in [1, 3] then :a
     in [1, 2] then :b
     end) rescue p($!.class)
+
+puts "-- 11"
+module MX1; def deconstruct = [1]; end
+class CX1; def deconstruct = [1]; end
+x = CX1.new
+module MX1; private :deconstruct; end
+p((x in [1]))
+class CX1; prepend MX1; end
+
+puts "-- 12"
+module MX2
+  def deconstruct = [1]
+  private :deconstruct
+end
+class PX2; def deconstruct = [1]; end
+class CX2 < PX2; end
+SX2 = Struct.new(:a)
+x = CX2.new; s = SX2.new(1)
+p((x in [1]), (s in [1]))
+class CX2; include MX2; end
+class SX2; include MX2; end
+
+puts "-- 13"
+module MX3
+  def deconstruct = [1]
+  private :deconstruct
+end
+class CX3; end
+x = CX3.new
+p((x in [1]))
+class CX3; include MX3; end
+p((x in [1]))
+module NX3; def deconstruct = [1]; end
+class DX3
+  def deconstruct = [2]
+  prepend NX3
+end
+d = DX3.new
+p((d in [1]))
+module NX3; private :deconstruct; end
+p((d in [1]))

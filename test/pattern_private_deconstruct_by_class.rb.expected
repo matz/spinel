@@ -56,3 +56,13 @@ false
 1
 1
 NoMatchingPatternError
+-- 11
+true
+-- 12
+true
+true
+-- 13
+false
+false
+true
+false

@@ -1607,16 +1607,16 @@ static void cr_dead_marks_grow(int nn) {
    reached code reads @b for more than `defined?` or `.source_location`. Where
    none does, the body is not walked and the C writes an empty proc. */
 
-/* Is node u in the tree and in code the C writes? */
+/* May node u be in code the C writes? A copy of a method has its body in no
+   tree, so every node counts but one known to be in no code: the `&@b` a hook's
+   splice took off its call. */
 static int cr_stored_in_written_code(Compiler *c, const int *par, int u) {
   const NodeTable *nt = c->nt;
   int si = u < c->node_cap ? c->nscope[u] : 0;
   if (si > 0 && si < c->nscopes && !scope_written(c, &c->scopes[si])) return 0;
   int top = u;
   for (int d = 0; par[top] >= 0 && d < nt->count; d++) top = par[top];
-  for (int i = 0; i < nt_nroots(nt); i++)
-    if (nt_root(nt, i) == top) return 1;
-  return 0;   /* (a node an edit took out) */
+  return nt_kind(nt, top) != NK_BlockArgumentNode;
 }
 /* May read u of the ivar run what it holds? */
 static int cr_stored_read_runs(Compiler *c, const int *par, int u) {

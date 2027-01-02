@@ -464,6 +464,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "key?", 1, 1, 0 }, { "has_key?", 1, 1, 0 }, { "include?", 1, 1, 0 },
     { "member?", 1, 1, 0 }, { "value?", 1, 1, 0 }, { "has_value?", 1, 1, 0 },
     { "index", 0, 2, 0 }, { "rindex", 0, 2, 0 }, { "count", 0, 8, 1 }, { "squeeze", 0, 8, 1 }, { "squeeze!", 0, 8, 1 },
+    { "strip", 0, 8, 2 }, { "lstrip", 0, 8, 2 }, { "rstrip", 0, 8, 2 },
     { "split", 0, 2, 0 }, { "join", 0, 1, 0 }, { "match", 1, 2, 0 }, { "match?", 1, 2, 0 },
     { "start_with?", 0, 8, 2 }, { "end_with?", 0, 8, 2 },
     { "tr", 2, 2, 0 }, { "tr_s", 2, 2, 0 },
@@ -555,12 +556,16 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
         other = to[k] >= 0 && (c->scopes[to[k]].entry != ENTRY_NONE || c->scopes[to[k]].nparams != h || l != h);
       if (!other) continue;
     }
-    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
-    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || kn > 0) return 1;
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, nkw = 0;
+    if (pn >= 0) nt_arr(nt, pn, "keywords", &nkw);
+    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkw > 0) return 1;
     int req = 0;
     for (int p = 0; p < s->nparams; p++) if (s->pdefault && s->pdefault[p] < 0) req++;
-    if (req != l || s->nparams != h) return 1;
+    if (req == l && s->nparams == h) continue;
+    /* (an instance method of a class of the program's own that takes some of the builtin's counts is reached by their
+       arms too, and refuses the others there; a builtin's reopened one is not) */
+    const char *kn = s->class_id >= 0 && !s->is_cmethod ? c->classes[s->class_id].name : NULL;
+    if (!kn || is_builtin_reopen(kn) || is_builtin_module_name(kn) || req < l || s->nparams > h) return 1;
   }
   return 0;
 }

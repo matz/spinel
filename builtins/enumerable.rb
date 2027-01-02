@@ -38,8 +38,11 @@ module Enumerable
   def tally(hash = nil)
     __no_false(hash, "Hash") unless nil.equal?(hash)
     if hash
-      each { |x| hash[x] = hash.fetch(x, 0) + 1; nil }
-      hash
+      given = Hash === hash ? hash : Hash.try_convert(hash)
+      raise TypeError, "no implicit conversion of #{TrueClass === hash ? hash : Kernel === hash ? hash.class : "BasicObject"} into Hash" unless given
+      # (Hash's own fetch, []= and try_convert, not a subclass's or the program's: bi_mark_given_hash)
+      each { |x| given[x] = __enum_tally_count(given.fetch(x, 0)) + 1; nil }
+      given
     else
       counts = {}
       each { |x| counts[x] = counts.fetch(x, 0) + 1; nil }
@@ -920,6 +923,12 @@ module Enumerable
   # the ArgumentError <=> raises for a key it cannot order (rb_cmperr)
   def __nmin_cmp_fail(a, b)
     raise ArgumentError, "comparison of #{a.class} with #{(b.nil? || b == true || b == false || b.is_a?(Numeric) || b.is_a?(Symbol)) ? b.inspect : b.class} failed"
+  end
+
+  # A count in the Hash given to tally (CRuby refuses a negative Fixnum, and counts on from a negative Bignum)
+  def __enum_tally_count(n)
+    raise TypeError, "wrong argument type #{nil.equal?(n) ? "nil" : TrueClass === n || FalseClass === n ? n : Kernel === n ? n.class : "BasicObject"} (expected Integer)" unless Integer === n && (n >= 0 || n < -0x4000000000000000)
+    n
   end
 
   def __no_false(opt, what)

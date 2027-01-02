@@ -47032,6 +47032,25 @@ static void bi_flag_calls(NodeTable *nt, int id) {
   if (nt_kind(nt, id) == NK_CallNode) nt_node_set_int(nt, id, "enum_dead_arm", 1);
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bi_flag_calls(nt, _ch); }
 }
+/* A tally's reads and writes of the Hash given are Hash's own, whatever a subclass defines */
+static void bi_mark_given_hash(NodeTable *nt, int from) {
+  for (int j = from; j < nt->count; j++) {
+    int r = nt_kind(nt, j) == NK_CallNode ? nt_ref(nt, j, "receiver") : -1;
+    if (r < 0) continue;
+    if ((nt_kind(nt, r) == NK_LocalVariableReadNode && nt_str_is(nt, r, "name", "given")) || nt_str_is(nt, j, "name", "try_convert")) nt_mark_builtin_call(nt, j);
+  }
+}
+/* A tally with no argument never runs its `if hash`, whose answer is the Hash given: left in, a counts Hash of the
+   elements' own types would be boxed with it */
+static void bi_drop_given_hash(NodeTable *nt, int copy) {
+  int st = nt_ref(nt, copy, "body"), n = 0;
+  const int *b = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+  for (int k = 0; k < n; k++) {
+    int p = nt_kind(nt, b[k]) == NK_IfNode ? nt_ref(nt, b[k], "predicate") : -1;
+    if (p >= 0 && nt_kind(nt, p) == NK_LocalVariableReadNode && nt_str_is(nt, p, "name", "hash"))
+      nt_node_set_ref(nt, b[k], "statements", -1);
+  }
+}
 
 /* The calls in the `else` of the copy `copy`'s closing `if block_given?`,
    flagged enum_dead_arm: the copy serves a call with a literal block and
@@ -47073,6 +47092,7 @@ static int enum_own_copy(NodeTable *nt, int bdef, int bi, int id, int in_copy, i
   }
   { int sb = nt_ref(nt, id, "block");
     if (sb >= 0 && nt_kind(nt, sb) == NK_BlockNode) bi_flag_dead_else(nt, oc); }
+  if (sp_streq(sp_builtin_enum_names[bi], "tally")) bi_mark_given_hash(nt, obase);
   if (*nbn >= *cap) {
     int nc = *cap * 2;
     int *g = (int *)realloc(*nb, sizeof(int) * (size_t)nc);
@@ -47248,6 +47268,10 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     }
     { int sb = nt_ref(nt, id, "block");
       if (bi < x->nbuiltin && sb >= 0 && nt_kind(nt, sb) == NK_BlockNode) bi_flag_dead_else(nt, copy); }
+    if (bi < x->nbuiltin && sp_streq(sp_builtin_enum_names[bi], "tally") && !enum_site_gdef_flag(x, bi, NT_PF_ENUM_PROG_DEF)) {
+      if (!super_site && nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "arguments") < 0) bi_drop_given_hash(nt, copy);
+      else bi_mark_given_hash(nt, cbase);
+    }
     if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) RET(0); nb = g; }
     nb[nbn++] = copy;
     /* the builtins/ definition the reopening replaced, for a receiver whose
@@ -47807,6 +47831,7 @@ int desugar_builtins(Compiler *c) {
         if (nt_kind(nt, j) == NK_CallNode && (nt_name_is(nt, j, SYM_U_ENUM_NAMED) || nt_name_is(nt, j, SYM_U_ENUM_SIZELESS)))
           nt_node_set_str(nt, j, "enum_label", sp_builtin_enum_names[bi]);
       }
+      if (bi < nbuiltin && sp_streq(sp_builtin_enum_names[bi], "tally") && !nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) bi_mark_given_hash(nt, cbase);
       if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
       nb[nbn++] = copy;
       *slot = copy;
@@ -51926,8 +51951,8 @@ static void enum_alias_bare_refuse(Compiler *c, EnumDefKindCache *dk) {
   }
 }
 
-/* builtins/enumerable.rb's copies that check an argument with __no_false,
-   which a Range of the program's objects does not answer (cycle's copy
+/* builtins/enumerable.rb's copies that check an argument (__no_false, or
+   tally's conversion to a Hash), which a Range of the program's objects does not answer (cycle's copy
    does too, but a Range of objects never reaches it: its emitter walks one) */
 static int enum_copy_checks_arg(const char *name, int blk) {
   if (sp_streq(name, "tally")) return 1;

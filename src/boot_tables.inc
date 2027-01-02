@@ -16,12 +16,12 @@ static const char *const sp_gen_boot_builtins_encoding_converter[] = {
   "c:Encoding::Converter", "c:Spinel__Econv"
 };
 static const char *const sp_gen_boot_builtins_enumerable[] = {
-  "l:__cycle_enum", "l:__drop_while_enum", "l:__nmin_by", "l:__nmin_by_enum", "l:__nmin_cmp_fail",
-  "l:__nmin_filter", "l:__nmin_sort", "l:__no_false", "l:__take_while_enum", "m:all?", "m:any?",
-  "m:count", "m:cycle", "m:drop_while", "m:each_with_index", "m:each_with_object", "m:filter_map",
-  "m:find", "m:find_index", "m:flat_map", "m:grep", "m:grep_v", "m:group_by", "m:inject",
-  "m:max_by", "m:min_by", "m:minmax", "m:minmax_by", "m:none?", "m:one?", "m:partition", "m:reduce",
-  "m:rfind", "m:take_while", "m:tally"
+  "l:__cycle_enum", "l:__drop_while_enum", "l:__enum_tally_count", "l:__nmin_by",
+  "l:__nmin_by_enum", "l:__nmin_cmp_fail", "l:__nmin_filter", "l:__nmin_sort", "l:__no_false",
+  "l:__take_while_enum", "m:all?", "m:any?", "m:count", "m:cycle", "m:drop_while",
+  "m:each_with_index", "m:each_with_object", "m:filter_map", "m:find", "m:find_index", "m:flat_map",
+  "m:grep", "m:grep_v", "m:group_by", "m:inject", "m:max_by", "m:min_by", "m:minmax", "m:minmax_by",
+  "m:none?", "m:one?", "m:partition", "m:reduce", "m:rfind", "m:take_while", "m:tally"
 };
 static const char *const sp_gen_boot_builtins_enumerator[] = {
   "l:__enumw_each_cons", "l:__enumw_each_entry", "l:__enumw_each_slice",
@@ -162,7 +162,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/comparable", sp_gen_boot_builtins_comparable, 3 },
   { "builtins/did_you_mean", sp_gen_boot_builtins_did_you_mean, 1 },
   { "builtins/encoding_converter", sp_gen_boot_builtins_encoding_converter, 2 },
-  { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 35 },
+  { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 36 },
   { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 68 },
   { "builtins/enumerator_lazy", sp_gen_boot_builtins_enumerator_lazy, 62 },
   { "builtins/enumerator_produce_size", sp_gen_boot_builtins_enumerator_produce_size, 1 },
@@ -204,9 +204,10 @@ static const char *const sp_gen_builtin_defs_enum[] = {
   "minmax", "filter_map", "flat_map", "count", "any?", "all?", "none?", "one?", "find", "rfind",
   "find_index", "each_with_index", "take_while", "drop_while", "__take_while_enum",
   "__drop_while_enum", "inject", "reduce", "grep", "grep_v", "__nmin_by", "__cycle_enum",
-  "__nmin_by_enum", "__nmin_filter", "__nmin_sort", "__nmin_cmp_fail", "__no_false"
+  "__nmin_by_enum", "__nmin_filter", "__nmin_sort", "__nmin_cmp_fail", "__enum_tally_count",
+  "__no_false"
 };
-#define SP_GEN_BUILTIN_DEFS_ENUM_N 35
+#define SP_GEN_BUILTIN_DEFS_ENUM_N 36
 static const char *const sp_gen_builtin_defs_integer[] = {
   "digits", "bit_length", "gcd", "lcm", "gcdlcm", "ceildiv", "remainder", "fdiv"
 };

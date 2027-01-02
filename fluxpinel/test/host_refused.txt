@@ -31,6 +31,7 @@ each_byte_mutation
 enum_stream_aliased_helpers
 enum_stream_own_array_methods
 extend_no_receiver_undefined
+extreme_own_method
 fast_array_ends
 fast_calls
 fast_calls_reopen

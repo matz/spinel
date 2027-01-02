@@ -2492,10 +2492,10 @@ static int ml_const_assigned(const NodeTable *nt, const char *cn) {
   }
   return 0;
 }
-/* A class the program writes under a name that is never Array's: not Array, and no constant the program assigns */
+/* A class outside Array and its ancestors, under a name the program never assigns. */
 static int ml_other_class(const NodeTable *nt, int cls) {
   const char *cn = class_def_name(nt, cls);
-  return cn && !sp_streq(cn, "Array") && !ml_const_assigned(nt, cn);
+  return cn && !sp_streq(cn, "Array") && !is_object_root(cn) && !ml_const_assigned(nt, cn);
 }
 /* The class, module, block or def node `n` is written in (-1: the top level) */
 static int ml_definee(const NodeTable *nt, const int *par, int n) {
@@ -2537,7 +2537,7 @@ static int ml_mixes_elsewhere(const NodeTable *nt, const int *par, int call) {
 }
 static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int depth) {
   const char *mn = class_def_name(nt, mod);
-  if (!mn || depth > 8) return 1;
+  if (!mn || depth > 8 || is_builtin_module_name(mn) || ml_const_assigned(nt, mn)) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, c) {
     int first;
     const char *nm = ml_call_name(nt, c, &first);
@@ -2627,7 +2627,12 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     int an = 0; const int *av = nt_call_args(nt, k, &an);
     int r = nt_ref(nt, k, "receiver");
     if (is_code_eval_name(nm) || is_class_exec_name(nm)) {
-      if (an > first) return 1;
+      if (an <= first) continue;
+      /* An eval string can name any class. The arguments of class_exec
+         and module_exec are block values: check where the block defines
+         methods, keeping an implicit or unknown receiver conservative. */
+      if (is_code_eval_name(nm) || r < 0 || nt_kind(nt, r) == NK_SelfNode ||
+          ml_def_takes(nt, par, k, r, op)) return 1;
       continue;
     }
     int definer = sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") || sp_streq(nm, "alias_method") ||

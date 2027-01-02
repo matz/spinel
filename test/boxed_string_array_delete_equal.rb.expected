@@ -7,3 +7,9 @@ nil
 FrozenError
 FrozenError
 ["keep", nil, "needle"]
+true
+false
+[]
+false
+true
+[]

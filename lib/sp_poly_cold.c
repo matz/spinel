@@ -484,16 +484,20 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
 /* Compact a typed array in place, comparing each element with Ruby's ==.
    A frozen receiver raises only at the first store or removal. */
 static sp_RbVal sp_typed_array_delete_found(sp_RbVal ary, sp_RbVal item, int *matched) {
-  *matched = 0;
-  sp_RbVal removed = sp_box_nil(), e = sp_box_nil();
+  sp_RbVal removed = item, e = sp_box_nil();
   SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item); SP_GC_ROOT_RBVAL(removed); SP_GC_ROOT_RBVAL(e);
   sp_int kept = 0;
   for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) {
     e = sp_poly_arr_get(ary, i);
-    if (sp_poly_rb_equal(e, item)) { removed = e; *matched = 1; continue; }
+    if (sp_poly_rb_equal(e, item)) { removed = e; continue; }
     if (kept != i) sp_poly_arr_set(ary, kept, e);
     kept++;
   }
+  /* As in sp_PolyArray_delete_found, == may shrink the receiver.
+     Only the final length tells whether delete missed. */
+  *matched = sp_poly_arr_len(ary) != kept;
+  if (!*matched) return sp_box_nil();
+  if (sp_poly_array_frozen(ary)) sp_raise_frozen_array_v(ary);
   while (sp_poly_arr_len(ary) > kept) (void)sp_poly_pop(ary);
   return removed;
 }

@@ -18,3 +18,24 @@ a.freeze
   end
 end
 p words
+
+# Equality can empty the array before delete finishes compacting it.
+class ClearingKey
+  def initialize(array, answer)
+    @array = array
+    @answer = answer
+  end
+  def to_str = "x"
+  def ==(other)
+    @array.clear
+    @answer
+  end
+end
+
+[false, true].each do |answer|
+  words = ["x"]
+  array = [words, 0][ARGV.size]
+  key = ClearingKey.new(array, answer)
+  result = array.delete(key)
+  p result.equal?(key), result.nil?, array
+end

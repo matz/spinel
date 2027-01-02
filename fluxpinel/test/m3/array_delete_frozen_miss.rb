@@ -32,3 +32,29 @@ trace.push(nil, "needle").freeze
   end
 end
 p trace
+
+# Equality can empty the array before delete finishes compacting it.
+class ClearingKey
+  def initialize(array, answer)
+    @array = array
+    @answer = answer
+  end
+  def to_str = "x"
+  def ==(other)
+    @array.clear
+    @answer
+  end
+end
+
+[false, true].each do |answer|
+  begin
+    raise "test"
+  rescue RuntimeError => ex
+    array = ex.backtrace
+  end
+  array.clear
+  array.push("x")
+  key = ClearingKey.new(array, answer)
+  result = array.delete(key)
+  p result.equal?(key), result.nil?, array
+end

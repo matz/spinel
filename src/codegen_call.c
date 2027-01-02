@@ -17422,6 +17422,16 @@ int protected_self_cond(Compiler *c, int id, int owner, int rcv, Buf *b) {
                   "_sk%d >= 0 && sp_class_le((sp_Class){_sk%d}, (sp_Class){%d}); })", t, t, t, t, owner);
     return 1;
   }
+  /* (ahead of owner's def the call reaches the method above it, which is open) */
+  char cell[32];
+  HolderRef gh;
+  int from = cplan_protected_from(c, id, owner, nt_str(c->nt, id, "name"), cell);
+  LocalVar *g = from && holder_gvar(c, cell + 1, &gh) ? gh.lv : NULL;
+  if (g && !cplan_cell_dropped(c, g)) {
+    buf_puts(b, "(");
+    emit_cell_match(c, cell, from, b);
+    buf_puts(b, ") && ");
+  }
   buf_printf(b, "!sp_class_le((sp_Class){sp_obj_cls_id_of((void *)%s)}, (sp_Class){%d})", g_cg.self.self, owner);
   return 1;
 }

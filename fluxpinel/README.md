@@ -116,8 +116,8 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   spinel does not export a method (a private method is one example), the
   interpreter runs that method from its source on the compiled object.
   `xpin build` prints the count of such methods, and `xpin check` lists
-  them. There is one limit. Such a method cannot write an instance
-  variable.
+  them. There is one limit. Such a method writes an instance variable
+  only with a value that fits the field of the compiled class.
 - **A method of the top level is one of the interpreter too.** spinel
   does not export such a method, so the interpreter runs its own copy
   from the source. It has no copy of a method that names a global
@@ -559,6 +559,10 @@ Compiled code raises `NotImplementedError` for such a feature.
 - `yaml` (`psych`): the interpreter loads and dumps values that need a
   tag, such as an object of the program, a Regexp or a Range. Compiled
   code does not. It loads a Time and a Date, and does not dump them.
+- `random/formatter`: the interpreter has `Random.is_a?(Random::Formatter)`,
+  a call on a value that is `Random` or another generator, and a method
+  the program adds to the module, called on `Random`. Compiled code
+  answers false to the first and does not run the other two.
 
 `xpin compile` does not tell this difference. This is a defect of
 Fluxpinel. [docs/work_items.md](docs/work_items.md), section 7, tells

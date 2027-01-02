@@ -1694,13 +1694,17 @@ static const char *fx_gem_default;
 static const char *fx_gem_roots(void) {
   static char *roots;
   if (roots) return roots;
-  const char *home = getenv("GEM_HOME"), *path = getenv("GEM_PATH");
+  char *home = sp_env_dup("GEM_HOME"), *path = sp_env_dup("GEM_PATH");
   if ((home && *home) || (path && *path)) {
     size_t n = (home ? strlen(home) : 0) + (path ? strlen(path) : 0) + 2;
     roots = malloc(n);
     snprintf(roots, n, "%s" FX_PATH_SEP_S "%s", home ? home : "", path ? path : "");
+    free(home);
+    free(path);
     return roots;
   }
+  free(home);
+  free(path);
   char buf[4096];
   size_t n = 0;
   FILE *p = popen("ruby -e \"print Gem.default_dir, 0.chr, Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");
@@ -2013,7 +2017,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     /* (set and set.rb are one library) */
     const int pre = fx_lib_in(sp_sprintf("%.*s", (int)nl, name), preloaded);
     fx_load_preloaded = pre;
+    /* random/formatter: the interpreter wires the package's module into Random itself (lib/fluxpinel/random) */
+    const int formatter = !strcmp(name, "random/formatter");
+    if (formatter) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/random/formatter.rb")), NULL);
     int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
+    if (formatter) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/random/formatter_class.rb")), NULL);
     /* (a require that waited for the package waits for the add-on below as well) */
     const int after = ran || fx_load_waited;
     /* pty: PTY.open and the block form of PTY.spawn, which the package

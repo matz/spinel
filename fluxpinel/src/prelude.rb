@@ -119,6 +119,7 @@ class Array
       n = n.to_int
     end
     raise ArgumentError, "negative size (#{n})" if n < 0
+    return [] if n == 0
     keyed = []
     self.each_with_index { |e, i| keyed << [yield(e), i, e] }
     keyed.sort! do |x, y|

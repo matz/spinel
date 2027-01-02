@@ -1,0 +1,64 @@
+[P1, P2, P3]
+P1
+[P1, P2, P3]
+true
+2
+[P3, P2]
+[P8, P3, P2]
+P5
+P0
+[P2, P3, P8]
+[P8, P3]
+[P8, P3, P2, P4]
+[]
+true
+6
+[P0, P1, P2, P3]
+[P1, P2, P3, P4]
+Array
+[P3, P4]
+[[P2, P4], [P1, P3]]
+[P2, P3, P4, nil, nil, P50]
+nil
+[nil, P3, P4, nil, nil, P50]
+[P1]
+[]
+[P1, P2]
+[P1, P2]
+[P1, P2, P3]
+false
+FrozenError
+"can't modify frozen Array: [P1, P2]"
+FrozenError
+"can't modify frozen Array: []"
+[]
+nil
+0
+[P1, R]
+[1, 7]
+[P1, nil]
+nil
+[P1]
+[P1, nil, 3]
+[P1, P2]
+[P1, P2]
+[[1, 2], [3, 4]]
+[3, 7]
+true
+[P1, 0]
+[P2, 1]
+6
+0
+[0, 1, 2, 3, 4, 9]
+19
+19
+0
+9
+nil
+2
+1
+3
+true
+0
+1
+true

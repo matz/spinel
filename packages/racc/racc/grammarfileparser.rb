@@ -651,11 +651,26 @@ module Racc
       '<' => '>'
     }
 
+    # spinel: threads share the cache: each use stands between Lock__.lock and
+    # Lock__.unlock, with no call of a method in it (sp_sched_table_lock).
     CACHE = {}
 
+    module Lock__
+      native_func :lock,   [], :void, "sp_sched_table_lock"
+      native_func :unlock, [], :void, "sp_sched_table_unlock"
+    end
+
     def get_quoted_re(left)
+      Lock__.lock
+      re = CACHE[left]
+      Lock__.unlock
+      return re if re
       term = Regexp.quote(LEFT_TO_RIGHT[left] || left)
-      CACHE[left] ||= /\A[^#{term}\\]*(?:\\.[^\\#{term}]*)*#{term}/
+      re = /\A[^#{term}\\]*(?:\\.[^\\#{term}]*)*#{term}/
+      Lock__.lock
+      CACHE[left] = re
+      Lock__.unlock
+      re
     end
 
     def scan_error!(msg)

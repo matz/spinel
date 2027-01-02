@@ -286,11 +286,12 @@ Limits that this step shows:
 - The compiled part does not see a method of `helpers`. A call there of
   a method that the app has too runs the method of the app, with no
   error.
-- A block or a helper of the loaded app does not write an instance
-  variable that the framework names, such as `@status`. The write
-  raises `NotImplementedError`. The change is a candidate in
-  [work_items.md](work_items.md), section 3. A variable of the app
-  alone works: a helper with a memo (`@user ||= ...`) is an example.
+- A block or a helper of the loaded app writes an instance variable
+  that the framework names, such as `@status` and `@body`, with a value
+  that fits the field ([app_guide.md](app_guide.md), section 3.14). A
+  write of `@headers` raises `NotImplementedError`: the field is a
+  Hash. A variable of the app alone works too: a helper with a memo
+  (`@user ||= ...`) is an example.
 - A file that the program loads has no app in the modular style. A
   class of that file under `Spinatra::Base` calls no method of
   `Spinatra::Base`: `new` and each word of the app raise

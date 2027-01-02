@@ -1315,11 +1315,12 @@ such method from the source, and runs it on the native object.
   object through the table, and other filled methods. It reads an
   instance variable through the table of the default `inspect`
   (section 5.1).
-- **A write of an instance variable.** The interpreter has no conversion
-  to the C type of the field. A write of a variable that the native
-  class names raises `NotImplementedError`. A filled method that writes
-  one is in the list with a note. A variable that the native class does
-  not name has no field, and the interpreter keeps it (section 5.1).
+- **A write of an instance variable.** A variable that the native class
+  names is a field of a C type. The interpreter writes the field when
+  the value fits that type, and raises for each other value
+  (section 5.1). A filled method that writes one is in the list with a
+  note. A variable that the native class does not name has no field,
+  and the interpreter keeps it (section 5.1).
 - **Two copies of a private method.** Native code calls the native
   copy. A filled method calls the copy of the interpreter. The source is
   the same.
@@ -1637,9 +1638,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - a variable of the last match, such as `$1`
   - a global variable that the two sides do not share (section 3.3.19)
   - a class variable
-  - an assignment of an instance variable: the interpreter reads an
-    instance variable of an object of the compiled part, and does not
-    write it
+  - an assignment of an instance variable: the write raises for a
+    value that does not fit the field (section 5.1)
   - a `def`, a class body or an assignment of a constant
   - a call of `binding`, `local_variables` or `eval`, with no receiver
     or on `self` or `Kernel`
@@ -1834,8 +1834,9 @@ spinel refuses. spinel compiles the rest of the program. With no
   - These cases stop with an error:
     - `return` (`LocalJumpError`)
     - a class variable (`NameError`)
-    - a write of an instance variable that the compiled class names
-      (`NotImplementedError`)
+    - a write of an instance variable that the compiled class names,
+      with a value that does not fit the field (`TypeError`, or
+      `NotImplementedError` for a field with no write, section 5.1)
     - a call of a private method or a protected method of the class,
       or of a method of the top level, before the first `load` of a
       file (`NoMethodError`). That `load` defines these methods in the
@@ -2850,8 +2851,35 @@ owns the socket, and gives each line to the session.
   - An ivar that the object has not set reads as nil, as in CRuby.
   - A class that defines its own `inspect` has no row, so its ivars are a
     gap.
-  - A write of an ivar with a field raises `NotImplementedError`: it
-    needs a conversion to the type of the field.
+  - A script writes an ivar with a field when the value fits the C type
+    of the field (`fx_kernel_ivar_put`, `src/object.c`). The write has
+    the store and the write barrier of the compiled code.
+    `tools/ivar_gen.rb` writes the function of each kind from a fixed
+    list of kinds.
+    - The kinds with a write are a String, an Integer, a Float, a
+      Symbol, a Boolean, a field of any value, and an object of a class
+      with no subclass in use.
+    - A value of another class raises `TypeError`. The write has no
+      conversion: an Integer does not go to a Float field.
+    - nil goes to an Integer or a Float field that has a nil byte, and
+      to a field of any value. For a String or an object field it
+      raises `TypeError`. The compiled code calls a method on a pointer
+      that it holds as never nil with no test, and the table does not
+      tell which pointer that is (matz/spinel#22054).
+    - A field of any value takes each value. The compiled code tests
+      the class of such a value at each use. A field that the compiled
+      code fills with objects of 2 classes only has a closed list of
+      classes: a call on an object of a third class raises
+      `NoMethodError`.
+    - These writes raise `NotImplementedError`:
+      - an Array, a Hash, and an object of a class with subclasses in
+        use
+      - in most classes, a write of an ivar that `initialize` does not
+        always set, while the object does not have it yet. The object
+        keeps the order of the first writes, and the table has no way
+        to it.
+    - In a class with one ivar, a write of nil can make the ivar not
+      set: `instance_variables` and `defined?` then leave it out.
   - An ivar that the kernel does not name has no field. A script writes
     such an ivar, for example `@user ||= find_user` in a method of a
     loaded file. The ivar lives in the table of the object in the

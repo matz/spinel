@@ -2688,6 +2688,7 @@ static void sp_sched_globals_mark(void) {
      literal) was freed by the next collection and Thread#name read the
      freed slot. */
   sp_mark_rbval(g_main_thread.name);
+  sp_mark_rbval(g_main_thread.group);
   /* The main thread runs on worker 0's root fiber, which is thread-local, so
      sp_mark_fiber_root_storage reaches it only when worker 0 collects. Its
      storage (Fiber[:k] = v, Fiber.current.storage = h at top level) is marked
@@ -2755,6 +2756,7 @@ void sp_sched_init(void) {
   g_main_thread.arg = sp_box_nil();
   g_main_thread.retval = sp_box_nil();
   g_main_thread.name = sp_box_nil();
+  g_main_thread.group = sp_box_nil();
   g_current = &g_main_thread;
   sp_exc_kill_threads_fn = sched_exit_kill_on_exit;
   g_prev_globals_hook = sp_gc_mark_globals_hook;
@@ -3893,6 +3895,7 @@ static void sp_thread_scan(void *p) {
   sp_mark_rbval(t->arg);
   sp_mark_rbval(t->retval);
   sp_mark_rbval(t->name);
+  sp_mark_rbval(t->group);
   if (t->exc_obj) sp_gc_mark(t->exc_obj);
   /* the message beside it is the copy a raise put on the exception stack,
      not the object's own: a root until a join or value re-raises it */
@@ -3949,10 +3952,12 @@ static sp_thread *thread_spawn(sp_Fiber *f, sp_RbVal arg, int internal) {
   t->arg = arg;
   t->retval = sp_box_nil();
   t->name = sp_box_nil();
-  /* CRuby: a new thread starts at its creator's priority */
+  t->group = sp_box_nil();
+  /* CRuby: a new thread starts at its creator's priority, in its group (below) */
   t->priority = g_current ? g_current->priority : 0;
   t->report_on_exception = SP_ATOMIC_LOAD(&g_report_default, __ATOMIC_RELAXED);
   SCHED_LOCK();
+  if (g_current) t->group = g_current->group;
   t->id = g_next_id++;
   reg_add(t);
   /* A new thread goes to the worker with the fewest pinned threads
@@ -4182,6 +4187,29 @@ sp_bool sp_Thread_get_abort(sp_thread *t) { return SP_ATOMIC_LOAD(&t->abort_on_e
 
 sp_thread *sp_Thread_main(void) { return &g_main_thread; }
 
+extern const char *sp_convert_src_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
+/* ThreadGroup's two: any thread may set or read another's, and a value is two
+   words. Under the scheduler lock, which thread_spawn holds as it copies its
+   creator's: its holder never waits, and a caller may hold a lock of its own. */
+static sp_thread *sp_thread_of_group_arg(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_THREAD || !v.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected VM/thread)", sp_convert_src_name(v)));
+  return (sp_thread *)v.v.p;
+}
+void sp_Thread_set_group(sp_RbVal th, sp_RbVal group) {
+  sp_thread *t = sp_thread_of_group_arg(th);
+  sp_gc_wb((void*)t);
+  SCHED_LOCK();
+  t->group = group;
+  SCHED_UNLOCK();
+}
+sp_RbVal sp_Thread_get_group(sp_RbVal th) {
+  sp_thread *t = sp_thread_of_group_arg(th);
+  SCHED_LOCK();
+  sp_RbVal group = t->group;
+  SCHED_UNLOCK();
+  return group;
+}
 sp_RbVal sp_Thread_get_name(sp_thread *t) { return t->name; }
 sp_RbVal sp_Thread_set_name(sp_thread *t, sp_RbVal v) { sp_gc_wb((void*)t); t->name = v; return v; }
 /* #priority= as CRuby's rb_thread_priority_set: the Integer value (a Float
@@ -6911,7 +6939,29 @@ static void sp_sched_fork_abandon(sp_thread *t) {
   t->rq_next = NULL; t->tm_armed = 0; t->wait_timer = 0;
   t->io_fd = -1; t->io_set = NULL; t->io_nset = 0;
 }
+/* ---- the lock of the tables Ruby-written library code shares ----
+   The Arrays and Hashes that builtins/ and packages/ keep for every thread of
+   the program. The holder does one operation on a table, with no loop, no
+   block and no call of a Ruby method in it: it may collect but takes no
+   safepoint poll, so no other green thread of its worker runs meanwhile, no
+   signal's block does, and nothing raises. A worker that waits leaves the
+   world, and a collection does not wait on it. A Mutex would make every
+   program that requires such a file a threaded one. */
+static int g_table_locked;
+static int sp_sched_table_trylock(void) {
+  int z = 0;
+  return SP_ATOMIC_CAS(&g_table_locked, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+void sp_sched_table_lock(void) {
+  SP_STACK_ASK(16384);   /* (an overflow raises here, not under the lock) */
+  if (SP_EXPECT(sp_sched_table_trylock(), 1)) return;
+  sp_native_enter();
+  while (SP_ATOMIC_LOAD(&g_table_locked, __ATOMIC_RELAXED) || !sp_sched_table_trylock()) sched_yield();
+  sp_native_leave();
+}
+void sp_sched_table_unlock(void) { SP_ATOMIC_STORE(&g_table_locked, 0, __ATOMIC_RELEASE); }
 static void sp_sched_fork_child(void) {
+  SP_ATOMIC_STORE(&g_table_locked, 0, __ATOMIC_RELEASE);   /* (held by a thread the child does not have) */
   pthread_mutex_init(&g_sched_lock, NULL);
   pthread_mutex_init(&g_reg_lock, NULL);
   for (int w = 0; w < SP_MAX_WORKERS; w++) pthread_mutex_init(&g_rq_lock[w].m, NULL);
@@ -7024,6 +7074,7 @@ static void sp_sched_fork_heir(sp_thread *self) {
   SP_ATOMIC_STORE(&m->slot_fiber, self->slot_fiber, __ATOMIC_RELAXED);   /* the Fiber that forked */
   m->tvars = self->tvars;
   m->name = self->name;
+  m->group = self->group;
   m->has_exc = 0; m->woken = 0; m->timer_expired = 0; m->in_trap = self->in_trap;
   SP_ATOMIC_STORE(&m->preempt_request, 0, __ATOMIC_RELAXED);
   SP_ATOMIC_STORE(&m->park, SP_PK_RUN, __ATOMIC_RELAXED);
@@ -7312,4 +7363,8 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
   if (p[0] >= 0) sp_offload_close(p);
   sp_fiber_fire_inject_if_pending();
 }
+#endif
+#ifndef SP_THREADS
+void sp_sched_table_lock(void) { }
+void sp_sched_table_unlock(void) { }
 #endif

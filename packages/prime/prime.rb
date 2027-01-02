@@ -525,12 +525,17 @@ class Prime
       @ulticheck_index = 3            # @primes.index(@primes.reverse.find {|n|
       #   n < Math.sqrt(@@next_to_check) })
       @ulticheck_next_squared = 121   # @primes[@ulticheck_index + 1] ** 2
+      @lock = Thread::Mutex.new       # spinel: threads run at once, and share the table
     end
 
     # Returns the +index+th prime number.
     #
     # +index+ is a 0-based index.
     def [](index)
+      @lock.synchronize { nth(index) }
+    end
+
+    private def nth(index)
       while index >= @primes.length
         # Only check for prime factors up to the square root of the potential primes,
         #   but without the performance hit of an actual square root calculation.
@@ -559,11 +564,28 @@ class Prime
       @primes = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101]
       # @max_checked must be an even number
       @max_checked = @primes.last + 1
+      @lock = Thread::Mutex.new
     end
 
+    # spinel: threads run at once, and share the table. One at a time, under
+    # @lock, sieves for more; what it adds, and a read beside it, stand
+    # between Lock__.lock and Lock__.unlock, with no call of a method there
+    # (sp_sched_table_lock).
+    module Lock__
+      native_func :lock,   [], :void, "sp_sched_table_lock"
+      native_func :unlock, [], :void, "sp_sched_table_unlock"
+    end
+    private_constant :Lock__
+
     def get_nth_prime(n)
-      compute_primes while @primes.size <= n
-      @primes[n]
+      Lock__.lock
+      prime = @primes[n]
+      Lock__.unlock
+      return prime if prime
+      @lock.synchronize do
+        compute_primes while @primes.size <= n
+        @primes[n]
+      end
     end
 
     private
@@ -591,7 +613,10 @@ class Prime
         end
       end
 
-      @primes.concat(segment.compact!)
+      segment.compact!
+      Lock__.lock
+      @primes.concat(segment)
+      Lock__.unlock
 
       @max_checked = segment_max
     end

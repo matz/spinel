@@ -1,47 +1,35 @@
 # ThreadGroup, spliced by the parser when a program names `ThreadGroup` and
 # defines none of its own: a group lists the threads added to it while they
-# are alive, and a thread added to one group leaves the group it was in.
-# Every thread not added elsewhere is in ThreadGroup::Default. webrick's
-# GenericServer#start gathers its request threads in one and joins them on
-# shutdown. Fluxpinel uses __of for Thread#group. Groups cannot be
-# enclosed.
+# are alive, and a thread added to one group leaves the group it was in. A
+# new thread is in the group of the one that made it, the first thread in
+# ThreadGroup::Default. webrick's GenericServer#start gathers its request
+# threads in one and joins them on shutdown. The runtime's thread holds its
+# group (lib/sp_sched.c), so threads adding at once share no list. Fluxpinel
+# uses __of for Thread#group. Groups cannot be enclosed.
 class ThreadGroup
-  @groups = []
+  module Slot__
+    native_func :set, [:any, :any], :void, "sp_Thread_set_group"
+    native_func :get, [:any], :any, "sp_Thread_get_group"
+  end
+  private_constant :Slot__
 
-  def self.__groups = @groups
-
+  # (state of its own, out of reflection's sight, which Marshal refuses as
+  # CRuby's does)
   def initialize
-    @__sp_threads = []
-    ThreadGroup.__groups << self
+    @__sp_native = true
   end
 
   def add(thread)
-    ThreadGroup.__groups.each { |g| g.__remove(thread) }
-    @__sp_threads << thread unless equal?(Default)
+    Slot__.set(thread, self)
     self
   end
 
-  def list
-    if equal?(Default)
-      Thread.list.reject { |t| ThreadGroup.__groups.any? { |g| g.__member?(t) } }
-    else
-      @__sp_threads.select(&:alive?)
-    end
-  end
+  def list = Thread.list.select { |t| ThreadGroup.__of(t).equal?(self) }
 
   def enclosed? = false
-
-  def __remove(thread)
-    @__sp_threads.reject! { |t| t.equal?(thread) }
-  end
-
-  def __member?(thread) = @__sp_threads.any? { |t| t.equal?(thread) }
 
   Default = new
 
   # the group of a thread, which a dead one keeps
-  def self.__of(thread)
-    @groups.each { |group| return group if group.__member?(thread) }
-    Default
-  end
+  def self.__of(thread) = Slot__.get(thread) || Default
 end

@@ -55,7 +55,7 @@ module Fluxpinel
           WHAT = "template of the ERB"
           NOTE = "the template has copies of the locals, and does not see the name of the method, " \
                  "the global variables and the class variables of the program, and before the first load of a file " \
-                 "not its private methods; it does not write an instance variable"
+                 "not its private methods; it writes an instance variable only with a value that fits the field"
           SRC = "__fx_src"
           # `eval` and `print` of Kernel, as in ERB: the self of the
           # place can have a method of the name

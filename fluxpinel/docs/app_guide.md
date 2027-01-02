@@ -271,13 +271,26 @@ This rule applies only when you give `--ext-class`.
 
 ### 3.14 Give a loaded file its own instance variables
 
-- **Rule.** In a file that the app loads, write only the instance
-  variables that the compiled class does not name. Change a variable of
-  the compiled class with a method of that class.
+- **Rule.** In a file that the app loads, give a variable that the
+  compiled class names a value of the class that the compiled part
+  gives it. For each other value, use a variable that the compiled
+  class does not name.
 - **Reason.** A variable that the compiled class names is a field of a
-  C type in the object. The interpreter has no conversion to that type,
-  and a write raises `NotImplementedError`. The interpreter keeps a
-  variable with any other name on the object.
+  C type in the object. The interpreter writes the field when the value
+  fits that type. The interpreter keeps a variable with any other name
+  on the object.
+- **A value that does not fit raises `TypeError`.** The write has no
+  conversion. Many variables, such as one with an Integer, take each
+  value.
+  - An Integer does not go to a Float variable (`@ratio = 2`). Write
+    `@ratio = 2.0`.
+  - nil does not go to a String variable or to a variable that holds
+    an object.
+- **A write of these raises `NotImplementedError`:**
+  - a variable that holds an Array or a Hash. Change the Array or the
+    Hash itself (`@headers["x-a"] = "1"`).
+  - a variable that `initialize` does not always set, while the object
+    does not have it yet. The write can raise.
 - **No error tells these cases.** The compiled part does not see a
   variable that a loaded file has set. These places of the compiled
   part answer with no such variable:
@@ -292,7 +305,7 @@ This rule applies only when you give `--ext-class`.
   (`dup.call(env)`) loses the variables of the copy.
 - Example: in the `spinatra` example, a helper of the app has a memo,
   `def user = @user ||= find_user`. The compiled class has `@status`,
-  so the app calls `status 404` and does not write `@status = 404`.
+  and a block of the app writes `@status = 404`.
 
 ### 3.15 Make the ERB where the app gives it the binding
 
@@ -326,7 +339,7 @@ end
     has not run a `load` of a file.
   - A global variable of the app is `nil`, and so is `__method__`.
   - A write of an instance variable that the compiled class has raises
-    `NotImplementedError` (section 3.14).
+    for a value that does not fit the field (section 3.14).
 - The build tells these limits on the line of each such place.
 
 ### 3.16 Require `stringio` and `strscan` in a loaded file that uses them
@@ -346,4 +359,8 @@ end
   the class from one part works in the other.
 - Do not do this for a package in Ruby that the compiled part
   requires, such as `uri`. `URI.parse` works in a loaded file with no
-  `require`, and raises `TypeError` after a `require "uri"` there.
+  `require`. There, write `URI.parse(base).merge(path)` in place of
+  `URI.join` (matz/spinel#22041), and `URI.parse(text)` in place of
+  `URI(text)`. After a `require "uri"` there, a method that writes nil
+  to a String variable of a URI raises `TypeError` (`URI.join`,
+  `merge`, `+`).

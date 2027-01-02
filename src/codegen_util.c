@@ -6480,6 +6480,18 @@ int sg_held_scope(Compiler *c, int si) {
   const Scope *s = &c->scopes[si];
   return s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].sg_self == 2 && sg_repl_bit(c, s->name) >= 0;
 }
+/* See codegen_internal.h. */
+int sg_held_enter(Compiler *c, int si) {
+  int sv = c->sg_held;
+  if (sg_held_scope(c, si)) c->sg_held = si + 1;
+  return sv;
+}
+const char *mc_method_held(Compiler *c, int si) {
+  int sv = sg_held_enter(c, si);
+  const char *out = mc_method(c, &c->scopes[si]);
+  c->sg_held = sv;
+  return out;
+}
 const char *mc_method(Compiler *c, const Scope *s) {
   /* a call that names one would run the wrong version without a word */
   if (mc_version_unkept(s)) {

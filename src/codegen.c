@@ -7231,21 +7231,33 @@ static int sg_name_replaceable(Compiler *c, const char *name) {
   return 0;
 }
 
-/* The bit of _sp_sgrepl that says a def has replaced the accessor `name` on an object; -1 where no def can. */
-int sg_repl_bit(Compiler *c, const char *name) {
-  if (!c->n_self_attrs || !name) return -1;
-  const char *seen[32];
-  int n = 0;
-  for (int s = 1; s < c->nscopes && n < 32; s++) {
+/* The accessor names a def can replace, numbered in scope order: the number of `name`, -1 where no def can
+   replace it; *count, where asked, how many names there are. */
+static int sg_repl_scan(Compiler *c, const char *name, int *count) {
+  const char **seen = sp_xcalloc((size_t)c->nscopes + 1, sizeof *seen);
+  int n = 0, at = -1;
+  for (int s = 1; c->n_self_attrs && s < c->nscopes && at < 0; s++) {
     const Scope *o = &c->scopes[s];
     if (o->class_id < 0 || c->classes[o->class_id].sg_self != 2 || !o->name) continue;
     int had = 0;
     for (int i = 0; i < n && !had; i++) had = sp_streq(seen[i], o->name);
     if (had || !sg_name_replaceable(c, o->name)) continue;
-    if (sp_streq(o->name, name)) return n;
+    if (name && sp_streq(o->name, name)) at = n;
     seen[n++] = o->name;
   }
-  return -1;
+  free(seen);
+  if (count) *count = n;
+  return at;
+}
+/* The bit of _sp_sgrepl that says a def has replaced the accessor `name` on an object; -1 where no def can. */
+int sg_repl_bit(Compiler *c, const char *name) {
+  return name ? sg_repl_scan(c, name, NULL) : -1;
+}
+/* The words of _sp_sgrepl, one bit a name. */
+int sg_repl_words(Compiler *c) {
+  int n = 0;
+  sg_repl_scan(c, NULL, &n);
+  return n > 32 ? (n + 31) / 32 : 1;
 }
 
 /* The cls_id a fresh instance is stamped with. A synthesized singleton subclass
@@ -15820,8 +15832,9 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
   if (ci->nsub_root > 0) buf_printf(b, "  union { %s nbase; sp_int cls_id; };\n", c->classes[ci->nsub_root - 1].c_struct);
   else buf_puts(b, "  sp_int cls_id;\n");
   if (ci->cext_layout) buf_puts(b, "  void *cext_data;\n  const rb_data_type_t *cext_type;\n");  /* runtime class tag for virtual dispatch */
-  if (sg_self_family(c, cid)) buf_puts(b, "  uint32_t _sp_sgdefs;   /* which statements gave the object accessors of its own */\n"
-                                          "  uint32_t _sp_sgrepl;   /* which of those a def of the object's own has replaced */\n");
+  if (sg_self_family(c, cid)) buf_printf(b, "  uint32_t _sp_sgdefs;   /* which statements gave the object accessors of its own */\n"
+                                           "  uint32_t _sp_sgrepl[%d];   /* which of those a def of the object's own has replaced */\n",
+                                         sg_repl_words(c));
   /* the nil bytes of the Integer / Float ivars that can hold nil (byte i:
      ivar i is nil); sized for the whole hierarchy so the fields after it
      sit at one offset in every struct of it (class_nilbyte_count) */
@@ -15979,7 +15992,7 @@ static void emit_ivar_nil_inits_from(Compiler *c, Buf *b, ClassInfo *ci, int fro
     }
   }
   if (sg_def_bits(c, cid) || sg_self_family(c, cid)) buf_printf(b, "%s%s_sp_sgdefs = 0%s", lead, lv, term);
-  if (sg_self_family(c, cid)) buf_printf(b, "%s%s_sp_sgrepl = 0%s", lead, lv, term);
+  if (sg_self_family(c, cid)) buf_printf(b, "%smemset(%s_sp_sgrepl, 0, sizeof(%s_sp_sgrepl))%s", lead, lv, lv, term);
   for (int i = from; i < ci->nivars; i++) {
     if (!comp_ivar_on(ci, i, IVS_INST)) continue;
     const char *name = iv_c(ci->ivars[i] + 1);  /* skip leading '@', mangle to a C field */

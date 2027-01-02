@@ -1777,8 +1777,7 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
       t = &c->bmt_cls[c->nbmt_cls++];
       *t = (struct BmtCls){ mi, self_cls, 0, 0, 0, name_dup(nm) };
       int ok, tmin = 0, tmax = 0, ix = (int)(t - c->bmt_cls);
-      int sv_held = c->sg_held;
-      if (sg_held_scope(c, mi)) c->sg_held = mi + 1;
+      int sv_held = sg_held_enter(c, mi);
       ok = emit_method_tramp_fn(c, ts, 0, nm, 1, self_cls, &tmin, &tmax);   /* (may bind more: t moves) */
       c->sg_held = sv_held;
       t = &c->bmt_cls[ix];
@@ -1805,8 +1804,7 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
     int ok = 0, tmin = 0, tmax = 0;
     char nm[48]; snprintf(nm, sizeof nm, "_bmt_%d_%d", mi, recv_bound ? 1 : 0);
     if (!cmethod_takes_self_cls(c, tm) && tm->body >= 0 && tm->name && !tm->cs_synth) {
-      int sv_held = c->sg_held;
-      if (sg_held_scope(c, mi)) c->sg_held = mi + 1;
+      int sv_held = sg_held_enter(c, mi);
       ok = emit_method_tramp_fn(c, tm, shift, nm, 1, -1, &tmin, &tmax);
       c->sg_held = sv_held;
     }

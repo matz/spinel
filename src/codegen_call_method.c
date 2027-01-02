@@ -1857,7 +1857,7 @@ static void emit_held_function(Compiler *c, const CplanClassArm *a, int mi, Buf 
   (void)ud;
   int fn = a->kind == CP_CARM_ENTRY ? cplan_held_function(c, a->cls, mi) : mi;
   if (fn < 0) buf_puts(b, "0");
-  else buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[fn]));
+  else buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method_held(c, fn));
 }
 
 /* Keep the wrapper for invocation. For a known user object the
@@ -1921,7 +1921,7 @@ static int emit_method_definition(Compiler *c, int mi, int source, MethodOrigin 
   if (o.cls >= 0 && !class_has_subclass(c, o.cls) && !c->classes[o.cls].is_singleton_of &&
       an_calls_named_first(c, "super_method") < 0) o = (MethodOrigin){ .cls = -1 };
   if (!copy && !def && original < 0 && o.cls < 0 && !o.self_cls && o.boxed <= 0) return 0;
-  if (original >= 0) buf_printf(b, "sp_bm_set_alias_target((sp_int)(uintptr_t)&%s, ", mc_method(c, &c->scopes[original]));
+  if (original >= 0) buf_printf(b, "sp_bm_set_alias_target((sp_int)(uintptr_t)&%s, ", mc_method_held(c, original));
   else if (copy) buf_printf(b, "sp_bm_copy_definition(_t%d, ", source);
   else {
     buf_puts(b, "sp_bm_set_definition(");
@@ -1998,7 +1998,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "const char *_i%d = sp_bm_unbind_ident(_t%d); ", tvu, tvu);
   if (!nh) emit_unbind_copy(c, mnu, tmu, tvu, b);
   for (int i = 0; i < nh; i++) {
-    if (i < nh - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvu, mc_method(c, &c->scopes[held[i]]));
+    if (i < nh - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvu, mc_method_held(c, held[i]));
     emit_unbind_copy(c, mnu, held[i], tvu, b);
     if (i < nh - 1) buf_puts(b, " : ");
   }
@@ -2049,7 +2049,7 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
   buf_puts(b, sup_unb ? "sp_bm_set_unbound(" : "");
   if (self) buf_printf(b, "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(%s, (sp_int)(uintptr_t)&", self);
   else buf_printf(b, "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(_t%d->self, _t%d->self_kind, (sp_int)(uintptr_t)&", tvp, tvp);
-  buf_puts(b, mc_method(c, &c->scopes[fmip]));
+  buf_puts(b, mc_method_held(c, fmip));
   buf_puts(b, ", ");
   emit_str_literal(b, comp_scope_user_name(&c->scopes[pmip]));
   emit_scope_arity_arg(c, pmip, b);
@@ -2264,7 +2264,7 @@ static int emit_held_super_method(Compiler *c, int recv, int boxed, Buf *b) {
       snprintf(self, sizeof self, "sp_bm_target_self(_t%d), _t%d->self_kind", tvp, tvp);
     }
     else buf_printf(b, "_t%d->fn", tvp);
-    buf_printf(b, " == (sp_int)(uintptr_t)&%s ? ", mc_method(c, &c->scopes[arm[i].fn]));
+    buf_printf(b, " == (sp_int)(uintptr_t)&%s ? ", mc_method_held(c, arm[i].fn));
     SuperCapture sc = { recv, tvp, arm[i].unbound, arm[i].held ? self : NULL };
     emit_super_undef_open(c, arm[i].fn, b);
     emit_super_target(c, arm[i].parent, sc, b);
@@ -2408,7 +2408,7 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
       const int pf = scope_proc_form_of(c, to[i]), fm = pf >= 0 ? pf : to[i];
       int next = cplan_super_method_next(c, tests, n, i);
       buf_printf(b, "if (!_t%d) { if (!_t%d) { if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = %d; } else if (_t%d <= %d) ",
-                 tr, own, tvp, mc_method(c, &c->scopes[fm]), own, next, own, i);
+                 tr, own, tvp, mc_method_held(c, fm), own, next, own, i);
       if (t[0] >= 0 || t[1] >= 0) {
         buf_puts(b, "if (");
         emit_arm_cells_test(c, t, b);
@@ -2787,7 +2787,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   if (ident) buf_puts(b, "sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(_t%d, %s, (sp_int)(uintptr_t)&", bt, self_kind);
-  buf_puts(b, mc_method(c, &c->scopes[t2]));
+  buf_puts(b, mc_method_held(c, t2));
   buf_puts(b, ", ");
   emit_str_literal(b, osym);
   emit_scope_arity_arg(c, t2, b);
@@ -2899,7 +2899,7 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind at = repr_as_ty(c, argv[0]);
   int family = cplan_method_family(c, plan.method_node);
   for (int i = 0; i < n; i++) {
-    if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
+    if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method_held(c, to[i]));
     /* a subclass's method of a family capture, bound to an object typed as
        one of its superclasses: whether it is an instance of the subclass,
        or of one under it, is the run's to tell (CRuby's TypeError where not) */
@@ -3126,7 +3126,7 @@ int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b) {
   emit_held_method_open(c, x->recv, tr, "source_location", b);
   int vr = view_bind_temp(x->recv, tr);
   for (int i = 0; i < n; i++) {
-    if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
+    if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method_held(c, to[i]));
     if (nil[i]) buf_puts(b, "(sp_PolyArray *)NULL");
     else if (!emit_method_source_target(c, x, b, to[i], plan.method_node)) {
       if (vr >= 0) view_unbind(vr);
@@ -3327,7 +3327,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
       if (cplan_arm_builtin(c, to[i], &bo, NULL) && !bo) return 0;
     emit_held_method_open(c, recv, tr, "owner", b);
     for (int i = 0; i < n; i++) {
-      if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
+      if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method_held(c, to[i]));
       emit_method_owner_class(c, mn, to[i], unbound, b);
       if (i < n - 1) buf_puts(b, " : ");
     }
@@ -4635,12 +4635,7 @@ int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap) {
   return na;
 }
 static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
-  if (sg_held_scope(c, mi)) {
-    c->sg_held = mi + 1;
-    buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));
-    c->sg_held = 0;
-    return;
-  }
+  if (sg_held_scope(c, mi)) { buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method_held(c, mi)); return; }
   int arms[16], preds[16];
   int na = cond_capture_arms(c, mi, arms, preds, 16);
   if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
@@ -5098,7 +5093,7 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
   for (int i = 0; i < n; i++) {
     /* (a singleton method's bind has no typed form to share: the error below) */
     if (targets[i].singleton_ci) continue;
-    buf_printf(b, "if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = ", source, mc_method(c, &c->scopes[targets[i].mi]), tr);
+    buf_printf(b, "if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = ", source, mc_method_held(c, targets[i].mi), tr);
     int wrapper = c->scopes[targets[i].mi].class_id < 0, to = wrapper ? ++g_tmp : 0;
     if (wrapper) { buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], to, " ", b); }
     if (!(wrapper ? emit_wrapper_bind_boxed(c, &x, b, argv[0], targets[i].mi, targets[i].capture, source, to)
@@ -6002,7 +5997,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   if (on_self) {
     snprintf(obj, sizeof obj, "%s", g_cg.self.self);
     buf_puts(b, "switch (");
-    if (hk >= 0) buf_printf(b, "(((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", c->classes[hk].c_name, obj, 1u << hb);
+    if (hk >= 0) buf_printf(b, "(((sp_%s *)%s)->_sp_sgrepl[%d] & 0x%xu) ? -2 : ", c->classes[hk].c_name, obj, hb / 32, 1u << (hb % 32));
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, ") { ");
   }
@@ -6013,7 +6008,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     buf_printf(b, "__auto_type %s = (", obj);
     emit_expr(c, recv, b);
     buf_puts(b, "); switch (");
-    if (hk >= 0) buf_printf(b, "%s && (((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", obj, c->classes[hk].c_name, obj, 1u << hb);
+    if (hk >= 0) buf_printf(b, "%s && (((sp_%s *)%s)->_sp_sgrepl[%d] & 0x%xu) ? -2 : ", obj, c->classes[hk].c_name, obj, hb / 32, 1u << (hb % 32));
     buf_printf(b, "%s ? (int)", obj);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, " : -1) { ");

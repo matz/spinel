@@ -1669,7 +1669,7 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
   for (int i = 0; i < nheld; i++) {
     if (dispatch) {
       int ti = targets[i].mi;
-      buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s", tu, mc_method(c, &c->scopes[ti]));
+      buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s", tu, mc_method_held(c, ti));
       /* (a Method taken from a builtin value holds its __bam_ wrapper: it is known by its name and owner) */
       if (!targets[i].singleton_ci && builtin_class_method(c, ti))
         buf_printf(b, " || (%s.cls_id == %d && !strcmp(((sp_BoundMethod *)_t%d.v.p)->name, \"%s\"))",
@@ -1704,8 +1704,11 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
       wrapped = emit_bind_call_wrapper(c, id, recv, targets[i].mi, targets[i].capture, tu, to, tr, argv, argc, b);
       g_staged_block.id = sv_id; g_staged_block.blk = sv_blk;
     }
-    if (!wrapped)
+    if (!wrapped) {
+      int sv_held = sg_held_enter(c, targets[i].mi);
       emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, targets[i].singleton_ci, blk, b);
+      c->sg_held = sv_held;
+    }
     if (dispatch) buf_puts(b, " }\nelse ");
   }
   if (dispatch)
@@ -1780,11 +1783,14 @@ static int emit_bind_call_program_target(Compiler *c, int id, int recv, int targ
   int plain = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode;
   int arms[16], preds[16], na = plain && repr_of(c, recv).kind != RK_BOXED ? cond_capture_arms(c, target, arms, preds, 16) : 0;
   Buf one; memset(&one, 0, sizeof one);
-  if (!emit_bind_call_program_one(c, id, recv, target, target, argv, argc, &one)) { free(one.p); return 0; }
+  int sv_held = sg_held_enter(c, target);
+  int made = emit_bind_call_program_one(c, id, recv, target, target, argv, argc, &one);
+  c->sg_held = sv_held;
+  if (!made) { free(one.p); return 0; }
   /* (the arms' calls are the target's text with the arm's function in its place, its one call: the operands it
      hoisted run once, ahead of the choice) */
   char dn[256];
-  snprintf(dn, sizeof dn, "%s(", mc_method(c, &c->scopes[target]));
+  snprintf(dn, sizeof dn, "%s(", mc_method_held(c, target));
   const char *at = one.p ? strstr(one.p, dn) : NULL;
   if (!na || !at || strstr(at + 1, dn)) { buf_puts(b, one.p); free(one.p); return 1; }
   int tf = ++g_tmp;

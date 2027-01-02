@@ -37814,6 +37814,15 @@ int cplan_capture_parents(Compiler *c, int mi, int **out) {
   if (!live) { free(*out); *out = NULL; return 0; }
   return n;
 }
+/* Is t a def of some object's own over the accessor mi that a method gives its self? The accessor stands in the
+   object's singleton class, where that def replaces it, though the def's link is the parent of the accessor's class:
+   the def is not above the accessor. */
+static int def_replaces_accessor(const Compiler *c, int mi, int t) {
+  const Scope *a = &c->scopes[mi], *d = &c->scopes[t];
+  if (a->class_id < 0 || c->classes[a->class_id].sg_self != 2 || d->class_id < 0) return 0;
+  return c->classes[d->class_id].is_singleton_of && c->classes[d->class_id].sg_self != 2 &&
+         d->sg_def > 0 && !d->origin_module_ci;
+}
 /* What a Method's super_method names for the method of scope mi: its super's target, the entry over it where that is a
    layer (the one a super of its program made, any arity: a Method's arms tell the versions apart, not the call's
    arguments) or a copy the super runs through its guard (super_through_guard), else the target itself; -1 for none,
@@ -37832,6 +37841,7 @@ int cplan_super_method_target(Compiler *c, int mi) {
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == mi) from = c->ver_entries[i].from - 1;
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
+  while (t >= 0 && def_replaces_accessor(c, mi, t)) t = cplan_super_target(c, -1, &c->scopes[t], NULL);
   /* A lone accessor needs no callable method for ordinary sends.
      Reflection can still bind the body registered for captures. */
   if (t < 0 && from == mi) {

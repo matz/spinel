@@ -2589,7 +2589,13 @@ const char *mc_top(Compiler *c, const char *name);
 /* A method's C function, spelled from the method (codegen_util.c) */
 const char *mc_method(Compiler *c, const Scope *s);
 int sg_repl_bit(Compiler *c, const char *name);   /* the bit of _sp_sgrepl for the accessor name, or -1 */
+int sg_repl_words(Compiler *c);                   /* the words of _sp_sgrepl */
 int sg_held_scope(Compiler *c, int si);           /* does scope si have a second entry for a Method taken of it? */
+/* Every site that stores, compares or calls a Method's function names it by these, so that a Method of an accessor
+   a def can replace is one function to all of them: mc_method_held for the one name, sg_held_enter (which answers
+   the value to put back in c->sg_held) around code that spells the calls itself. */
+const char *mc_method_held(Compiler *c, int si);
+int sg_held_enter(Compiler *c, int si);
 int mc_version_unkept(const Scope *s);
 /* The next of the eight names mc_method's answers live in, set to the
    formatted text: valid for the next seven spellings */

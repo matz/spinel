@@ -857,6 +857,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);
 static int fx_is_method_value(sp_RbVal v);
 static const FxBlock *fx_method_value_block(sp_RbVal v);
+static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk);
 static sp_RbVal fx_method_value_step(void *ctx, int argc, sp_RbVal *argv);
 static sp_RbVal fx_method_value_params(const FxMethodValue *mv);
 static sp_RbVal fx_proc_params(const FxBlock *b, int as_lambda);
@@ -991,6 +992,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
 /* iter.c: the blocks of C of a curried Proc and of a composed one */
 static sp_RbVal fx_yield_under(const FxBlock *b, sp_RbVal self, FxClass *k, int argc, sp_RbVal *argv);
 static sp_RbVal fx_curry_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_RbVal fx_compose_call(void *ctx, int argc, sp_RbVal *argv, const FxBlock *blk);
 static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv);
 static sp_RbVal fx_hash_proc_step(void *ctx, int argc, sp_RbVal *argv);
 static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name);

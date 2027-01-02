@@ -50,6 +50,23 @@ begin; f.curry(2); rescue ArgumentError => e; p e.message; end
 dbl = ->(x) { x * 2 }; inc = ->(x) { x + 1 }
 p (dbl >> inc).call(3), (dbl << inc).call(3), (dbl >> inc).lambda?, (1.method(:+) >> dbl).call(3), (dbl >> 1.method(:+)).call(3), 1.method(:+).curry[2]
 begin; dbl >> 1; rescue TypeError => e; p e.message; end
+# Only the first call of a composition gets the block and keywords.
+def transform(n, delta:, &block)
+  block ? block.call(n + delta) : n + delta
+end
+
+first = ->(n, delta:, &b) { transform(n, delta: delta, &b) }
+last = ->(x, &b) { [x, b.nil?] }
+[first >> last, last << first, method(:transform) >> last].each do |chain|
+  p chain.call(3, delta: 4) { |x| x * 2 }
+  p chain.call(3, delta: 4)
+end
+
+# A break from the supplied block skips the second call.
+log = []
+chain = ->(&b) { b.call } >> ->(x) { log << x }
+p chain.call { break :done }
+p log
 class B0; end; class Kid1 < B0; end; class Kid2 < B0; end; class GK < Kid1; end
 p B0.subclasses.map(&:name).sort, Kid1.subclasses, Kid2.subclasses, B0.subclasses.length
 class P; attr_accessor :v; def initialize_copy(o); @copied = true; super; end; end

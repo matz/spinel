@@ -1,0 +1,13 @@
+ato_str
+to_str
+only-1-only-mod-Plain-obj-String
+a-b-to_str
+a,to_str
+a-nil_to_s
+asked
+asked
+asked
+a-count-count
+asked
+a-1-count
+can't convert Class to String (Class#to_str gives Integer)

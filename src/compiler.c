@@ -1056,7 +1056,7 @@ void comp_free(Compiler *c) {
   comp_free_node_arrays(c);
   free(c->cmp_reach);
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
-  free(c->ctr_site_why_scope); free(c->ctr_site_why_node);
+  free(c->ctr_site_why_scope); free(c->ctr_site_why_node); free(c->ctr_site_ivar);
   free(c->oa_walked_node);
   free(c->oa_walked_kind);
   free(c->arr_want_ptr_ids);

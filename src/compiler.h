@@ -564,6 +564,7 @@ typedef struct {
                        type, so its nil mark is left as the callers make it (mark_nullable_pattern_locals) */
   int owner;        /* the scope that holds the slot (Scope.idx), -1 for a global
                        or a constant: the owner its writes move (comp_touch_scope) */
+  int arm_boxed;    /* an arm of a value written made it a boxed value (infer_write_reads_widened) */
   int *ctr_sites, nctr_sites;  /* (#10930) the allocation sites (indices
                        into Compiler.ctr_site_node) of the containers this
                        slot may hold that another slot may hold too (the
@@ -1778,6 +1779,7 @@ typedef struct {
      of the group held it before the join (two kinds that disagree), -2
      when more than one did or a rule set it */
   int *ctr_site_why_scope, *ctr_site_why_node;
+  unsigned char *ctr_site_ivar;   /* a site an ivar may hold, or one that shares a group with it (join_container_alias_groups): the ivar's kind does not follow the group's */
   unsigned char *ctr_site_excl;   /* (#12009) a site an --rbs-pinned ivar may hold: it is copied there, so no group holds it */
   SP_TY_FIELD TyKind *arr_want;  /* [node_cap] array kind a node takes from its use context
                         rather than from its own contents: an empty `[]`

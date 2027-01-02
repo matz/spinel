@@ -1,0 +1,41 @@
+{}
+true
+false
+true
+true
+false
+true
+[:hash, {}]
+[:late, {}]
+[:late, {}]
+[[:string, "text"], [:string, "text"], [:string, "text"], [:string, "text"], [:string, "text"], [:string, "text"]]
+[[:other, [1]], [:other, [1]], [:other, [1]], [:other, [1]], [:other, [1]], [:other, [1]]]
+[[:other, 5], [:other, 5], [:other, 5], [:other, 5], [:other, 5], [:other, 5]]
+1
+2
+true
+"own 8"
+a symbol
+a string
+"b"
+[:float, 1.5]
+[:float, 1.5]
+[:float, 1.5]
+[:float, 1.5]
+[:float, 1.5]
+[:hash, {}]
+[:hash, {}]
+false
+[:hash, {}]
+1
+"z"
+:added
+2.5
+[[1, "z", :added, 2.5], [1, "z", :added, 2.5]]
+{"a" => 1, n: "z", 3 => nil}
+[1, nil]
+{8 => [1, nil]}
+[5, "t"]
+{8 => [5, "t"]}
+2
+[3]

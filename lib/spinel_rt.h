@@ -10403,7 +10403,8 @@ static inline sp_int sp_poly_index_int(sp_RbVal a, sp_int i) {
       }
       _sp_proc_poly_args[0] = sp_box_int(i);
       sp_int slots[1]; slots[0] = i;
-      return sp_poly_to_i(sp_poly_callable_call(a, 1, slots));
+      sp_RbVal r = sp_poly_callable_call(a, 1, slots); SP_GC_ROOT_RBVAL(r);
+      return sp_poly_to_i(r);
     }
     /* a nil element or a miss reads as 0, as sp_poly_to_i reads the nil the
        other kinds answer below */
@@ -14384,6 +14385,11 @@ static inline void sp_proc_arg_set(sp_int k, sp_RbVal v) {
 /* The boxed result of the call that entered, as its caller reads it: the fn
    of a Proc that a host makes (sp_proc_new) answers with it. */
 static inline void sp_proc_ret_set(sp_RbVal v) { _sp_proc_poly_ret = v; }
+/* ...and as a caller reads it that needs the slot as a root no longer: the
+   slot is a GC root, and a value left in it lived until the next call. */
+static inline sp_RbVal sp_proc_ret_take(void) { sp_RbVal v = _sp_proc_poly_ret; _sp_proc_poly_ret = sp_box_nil(); return v; }
+/* ...where the value is dropped */
+static inline void sp_proc_ret_drop(void) { _sp_proc_poly_ret = sp_box_nil(); }
 /* The block channel (_sp_proc_blk, declared above): the kernel TU owns it. */
 #ifndef SPINEL_EXT_HOST
 SP_TLS sp_Proc *_sp_proc_blk;
@@ -15380,7 +15386,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
     sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, NULL);
-    return _sp_proc_poly_ret;
+    return sp_proc_ret_take();
   }
   /* anything else that is not a Proc is CRuby's NoMethodError -- the raw
      cast below read a boxed Integer as a proc pointer and crashed (a
@@ -15399,7 +15405,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
     ((sp_int (*)(void *, sp_int, sp_int *))(uintptr_t)mt->thunk)((void *)mt, n, slots);
   }
   else sp_proc_call((sp_Proc *)v.v.p, n, slots);
-  return _sp_proc_poly_ret;
+  return sp_proc_ret_take();
 }
 static SP_O0_INLINE sp_RbVal sp_poly_callable_call(sp_RbVal v, sp_int n, const sp_int *args) {
   return sp_poly_callable_call_kw(v, n, args, 0);
@@ -15431,7 +15437,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_blk(sp_RbVal v, sp_int n, con
       sp_bm_enter(sp_method_proc_thunk_of((sp_Proc *)v.v.p), n, slots, kwpos, blk);
     }
     else { _sp_proc_kwpos = kwpos; sp_proc_call_blk((sp_Proc *)v.v.p, blk, n, slots); }
-    return _sp_proc_poly_ret;
+    return sp_proc_ret_take();
   }
   return sp_poly_callable_call_kw(v, n, args, kwpos);
 }
@@ -15442,7 +15448,7 @@ static SP_O0_INLINE sp_RbVal sp_bm_call_boxed_kw(sp_BoundMethod *m, sp_int n, in
   sp_int slots[16];
   for (sp_int i = 0; i < n && i < 16; i++) slots[i] = _sp_proc_poly_args[i].v.i;
   sp_bm_enter(m, n < 16 ? n : 16, slots, kwpos, NULL);
-  return _sp_proc_poly_ret;
+  return sp_proc_ret_take();
 }
 /* Call a bound Method with a dynamic argument list, as the site laid it
    out: every positional, each splat spread, the keywords last (kwpos says

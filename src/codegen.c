@@ -2475,7 +2475,7 @@ static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf
   if (yield_runs && g_cg.fn.current_scope_is_lowered) {
     buf_puts(b, "((void)");
     emit_lowered_yield(c, node, b);
-    buf_puts(b, ", _sp_proc_poly_ret)");
+    buf_printf(b, ", %s)", proc_ret_read(node));
     RC(RF_YIELD, RW_YIELD);
     return 1;
   }

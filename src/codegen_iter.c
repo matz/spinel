@@ -1366,8 +1366,10 @@ void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_
   const char *ref = recv.p ? recv.p : g_cg.yield.proc_ref;
   if (!as_expr && blk < 0) {
     emit_indent(b, indent);
+    /* (a spread yield is a void expression) */
+    buf_puts(b, "((void)");
     emit_proc_yield(c, ref, yargc, yargv, b);
-    buf_puts(b, ";\n");
+    buf_puts(b, ", sp_proc_ret_drop());\n");
     free(recv.p);
     return;
   }
@@ -1387,7 +1389,8 @@ void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_
   }
   else emit_proc_yield(c, ref, yargc, yargv, &cb);
   free(recv.p);
-  buf_puts(&cb, ", _sp_proc_poly_ret)");
+  /* (the temp below is its root) */
+  buf_printf(&cb, ", %s)", !as_expr || g_pre ? "sp_proc_ret_take()" : proc_ret_read(site));
   if (!as_expr) {
     emit_indent(b, indent); buf_puts(b, cb.p); buf_puts(b, ";\n");
     free(cb.p);

@@ -7581,10 +7581,11 @@ static void emit_lowered_yield_value(Compiler *c, int id, Buf *b) {
   emit_lowered_yield(c, id, b);
   buf_puts(b, ", ");
   Repr r = repr_of(c, id);
-  if (r.kind == RK_BOXED) buf_puts(b, "_sp_proc_poly_ret");
+  if (r.kind == RK_BOXED) buf_puts(b, proc_ret_read(id));
   else if (r.as_ty == TY_INT)
     buf_puts(b, r.opt_producer ? "sp_poly_as_int_or_nil(_sp_proc_poly_ret)" : "sp_poly_to_i(_sp_proc_poly_ret)");
   else if (ty_is_nil_void_or_unknown(r.as_ty)) buf_puts(b, "_sp_proc_poly_ret.v.i");
+  else if (g_cg.arm.proc_ret_done == id) emit_proc_ret_unbox(c, id, r.as_ty, b);
   else emit_unbox_text(c, r.as_ty, "_sp_proc_poly_ret", b);
   buf_puts(b, ")");
 }

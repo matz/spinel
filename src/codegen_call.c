@@ -4486,26 +4486,48 @@ int diagnose_eval_call(Compiler *c, int id) {
    so a `.call` reads it back through here. sp_poly_to_i/f coerce defensively
    (matching the historical float arm); pointer kinds read the union member the
    matching sp_box_* wrote (strings live in v.s, other heap values in v.p). */
-void emit_proc_ret_unbox(Compiler *c, TyKind rty, Buf *b) {
-  if (ty_is_untyped(rty)) { buf_puts(b, "_sp_proc_poly_ret"); return; }
+static void emit_proc_ret_unbox_from(Compiler *c, TyKind rty, const char *src, Buf *b) {
+  if (ty_is_untyped(rty)) { buf_puts(b, src); return; }
   /* an Integer or a Float slot can carry nil (the nil join): a proc that
      answers nil on one path and a number on another reads back its nil */
-  if (rty == TY_FLOAT)  { buf_puts(b, "sp_unbox_ofloat(_sp_proc_poly_ret)"); return; }
-  if (rty == TY_INT) { buf_puts(b, "sp_unbox_oint(_sp_proc_poly_ret)"); return; }
+  if (rty == TY_FLOAT)  { buf_printf(b, "sp_unbox_ofloat(%s)", src); return; }
+  if (rty == TY_INT) { buf_printf(b, "sp_unbox_oint(%s)", src); return; }
   /* sp_poly_slot_i: this coercion is SPECULATIVE (see the comment above -- the
      proc's inferred return is what the call site wants, not what the body
      actually hands back, and a statement-position call discards it), so an
      object here is not the program indexing by an object and must not raise. */
-  if (rty == TY_SYMBOL) { buf_puts(b, "(sp_sym)sp_poly_slot_i(_sp_proc_poly_ret)"); return; }
-  if (proc_slot_is_direct(rty)) { buf_puts(b, "sp_poly_slot_i(_sp_proc_poly_ret)"); return; }  /* int/bool/nil */
+  if (rty == TY_SYMBOL) { buf_printf(b, "(sp_sym)sp_poly_slot_i(%s)", src); return; }
+  if (proc_slot_is_direct(rty)) { buf_printf(b, "sp_poly_slot_i(%s)", src); return; }  /* int/bool/nil */
   /* Everything else unboxes the way the rest of the compiler does. The
      by-value arms used to be listed again here and had drifted: Range, Time
      and Class were named, Rational / Complex / the other Ranges were not, so
      they took the generic pointer cast at the end -- casting a pointer to a
      struct, which does not compile. The hash variants were missing too, and
      those read another variant's layout silently (#3998). */
-  if (rty == TY_BIGINT) { emit_unbox_nilable_text(c, rty, "_sp_proc_poly_ret", b); return; }
-  emit_unbox_text(c, rty, "_sp_proc_poly_ret", b);
+  if (rty == TY_BIGINT) { emit_unbox_nilable_text(c, rty, src, b); return; }
+  emit_unbox_text(c, rty, src, b);
+}
+/* The value of call or yield `id` is dropped, stored in a rooted variable or
+   returned by the statement being written: its read empties the return slot,
+   a GC root, which held the value until the next Proc call. Answers the mark
+   to put back. An operand's read leaves the slot: it may be the only root
+   while the other operands allocate. */
+int proc_ret_done_open(Compiler *c, int id) {
+  int sv = g_cg.arm.proc_ret_done;
+  g_cg.arm.proc_ret_done = id >= 0 ? nt_paren_single(c->nt, id) : -1;
+  return sv;
+}
+const char *proc_ret_read(int id) {
+  return id >= 0 && g_cg.arm.proc_ret_done == id ? "sp_proc_ret_take()" : "_sp_proc_poly_ret";
+}
+void emit_proc_ret_unbox(Compiler *c, int id, TyKind rty, Buf *b) {
+  const char *src = proc_ret_read(id);
+  if (g_cg.arm.proc_ret_done != id || ty_is_untyped(rty)) { emit_proc_ret_unbox_from(c, rty, src, b); return; }
+  /* (the unboxing may read its source twice) */
+  char tn[24]; snprintf(tn, sizeof tn, "_t%d", ++g_tmp);
+  buf_printf(b, "({ sp_RbVal %s = %s; ", tn, src);
+  emit_proc_ret_unbox_from(c, rty, tn, b);
+  buf_puts(b, "; })");
 }
 
 /* Emit the `<argc>, (sp_int[16]){...}` argument tail of an sp_proc_call.

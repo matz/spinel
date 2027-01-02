@@ -15510,7 +15510,10 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent);
    `return err if err` in a poly method stored the oint into an sp_RbVal. */
 void emit_return(Compiler *c, int id, Buf *b, int indent) {
   const char *sv = g_cg.fn.res.var; g_cg.fn.res.var = NULL;
+  int n; const int *a = nt_call_args(c->nt, id, &n);
+  int sv_ret = proc_ret_done_open(c, n == 1 ? a[0] : -1);
   emit_return_1(c, id, b, indent);
+  g_cg.arm.proc_ret_done = sv_ret;
   g_cg.fn.res.var = sv;
 }
 
@@ -24011,7 +24014,11 @@ static void emit_lambda_body_break(Compiler *c, int id, Buf *b, int indent) {
 }
 
 void emit_stmt_inner(Compiler *c, int id, Buf *b, int indent) {
+  NodeKind k = nt_kind(c->nt, id);
+  int sv_ret = proc_ret_done_open(c, k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode
+                                     ? nt_ref(c->nt, id, "value") : id);
   emit_stmt_node(c, id, b, indent);
+  g_cg.arm.proc_ret_done = sv_ret;
   emit_ivar_write_marks(c, id, b, indent);
 }
 /* A refusal raised directly for one statement of a singleton class body: under
@@ -24278,8 +24285,9 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
   if (ty_k == NK_YieldNode) {
     if (g_cg.fn.current_scope_is_lowered) {
       emit_indent(b, indent);
+      buf_puts(b, "((void)");
       emit_lowered_yield(c, id, b);
-      buf_puts(b, ";\n");
+      buf_puts(b, ", sp_proc_ret_drop());\n");
       return;
     }
     if (g_cg.yield.proc_ref) {
@@ -25743,7 +25751,10 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_LocalVariableOperatorWriteNode && emit_tail_celled_op_write(c, id, b, indent, nt)) return;
   if (k == NK_CallNode && emit_tail_iter_call(c, id, b, indent, nt)) return;
   if (k == NK_CallNode && emit_tail_str_mutate_call(c, id, b, indent, nt)) return;
+  /* (a value the function returns has no root at its caller either way) */
+  int sv_ret = proc_ret_done_open(c, g_cg.fn.res.var ? -1 : id);
   emit_tail_value_expr(c, id, k, b, indent);
+  g_cg.arm.proc_ret_done = sv_ret;
 }
 
 /* A lookup that raises never assigns a value. Its unreachable

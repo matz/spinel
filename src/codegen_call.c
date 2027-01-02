@@ -1389,7 +1389,7 @@ static int np_block_node = -1;
 /* Does reading n run nothing a program can see, so a check may go ahead
    of it: a local, an instance variable, self, a constant or a literal, an
    Array literal, an Array's element read (`a[0]`, the splat arms'
-   reads), a splat of one? */
+   reads), a splat of one, keywords of such values? */
 static int np_operand_pure(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
@@ -1403,6 +1403,17 @@ static int np_operand_pure(Compiler *c, int n) {
   case NK_ArrayNode: {
     int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
     for (int i = 0; i < en; i++) if (!np_operand_pure(c, ev[i])) return 0;
+    return 1;
+  }
+  case NK_KeywordHashNode: {
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      int v = nt_ref(nt, ev[i], "value");
+      /* (a `**v` of a Hash: any other converts by its to_hash) */
+      if (nt_kind(nt, ev[i]) == NK_AssocSplatNode ? v < 0 || !ty_is_hash(repr_as_ty(c, v))
+                                                  : !np_operand_pure(c, nt_ref(nt, ev[i], "key"))) return 0;
+      if (!np_operand_pure(c, v)) return 0;
+    }
     return 1;
   }
   case NK_CallNode: {
@@ -1487,12 +1498,23 @@ int np_check_ahead_ok(Compiler *c, int id, int fe) {
 static int np_unused_boxed_conv(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-  const char *name = nt_str(nt, id, "name");
-  if (blk < 0 || recv < 0 || !name || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  if (blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk, "expression");
   if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || repr_of(c, fe).kind != RK_BOXED || nt_held_block_conv(nt, fe)) return 0;
-  if (repr_of(c, recv).kind != RK_BOXED || !builtin_ignores_block_at(c, id, name)) return 0;
-  return !comp_name_answered(c, name, 0) && call_block_reaches_no_method_missing(c, id);
+  return repr_of(c, recv).kind == RK_BOXED && call_block_unused(c, id);
+}
+/* Call id, its `&` argument checked already, emitted into b. One every
+   receiver of which leaves the block unused goes out without it: the arms of
+   a boxed receiver's numeric methods with arguments (`x.round(1, &b)`, pow,
+   fdiv, digits) take the call only where no block is written. */
+static void np_emit_checked_call(Compiler *c, int id, Buf *b) {
+  int sv = np_block_node;
+  int recv = nt_ref(c->nt, id, "receiver");
+  int nb = recv >= 0 && repr_of(c, recv).kind == RK_BOXED && call_block_unused(c, id) ? view_push_ref(c, id, "block", -1) : -1;
+  np_block_node = id;
+  emit_call(c, id, b);
+  np_block_node = sv;
+  if (nb >= 0) view_pop(c, nb);
 }
 /* Does the check of call id's `&` argument, where it cannot go ahead of the call (np_check_ahead_ok), go between
    the operands, run into temps, and the call? A builtin that leaves the block unused converts it nowhere else, and
@@ -1514,6 +1536,28 @@ static int np_check_held(Compiler *c, int id, int fe) {
          !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
          (cplan_builtin_call(c, id) || (!comp_name_answered(c, nm, 0) && call_block_reaches_no_method_missing(c, id)));
 }
+/* An emitter of a builtin that leaves its block unused, which holds its operands in temps itself: can it take the
+   block of call id (none, a block written there, nil, a Symbol, a local), whose check, where the run has one to make,
+   emit_unused_block_held_check writes behind those temps? */
+int unused_block_held_ok(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || np_block_node == id) return 1;
+  int fe = nt_ref(nt, blk, "expression");
+  if (fe < 0 || nt_kind(nt, fe) == NK_NilNode || nt_kind(nt, fe) == NK_SymbolNode) return 1;
+  const char *cn;
+  return nt_kind(nt, fe) == NK_LocalVariableReadNode && cplan_block_arg(c, id, &cn) != CB_RAISE;
+}
+void emit_unused_block_held_check(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && np_block_node != id ? nt_ref(nt, blk, "expression") : -1;
+  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || nt_held_block_conv(nt, fe)) return;
+  const char *cn = NULL;
+  int cb = cplan_block_arg(c, id, &cn);
+  if (cb == CB_BINDS && repr_of(c, fe).kind != RK_BOXED) return;
+  buf_puts(b, "(void)"); emit_block_arg_check(c, fe, cb == CB_BINDS ? NULL : cn, b); buf_puts(b, "; ");
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
@@ -1533,7 +1577,7 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
      arguments and fe run nothing. */
   if (!np_check_ahead_ok(c, id, fe)) {
     if (!np_check_held(c, id, fe)) return 0;
-    int sv_argov = g_argov.n, sv_np = np_block_node;
+    int sv_argov = g_argov.n;
     emit_args_before_range_ends(c, &recv, 1, g_pre);
     emit_args_off_self_raising(c, av, an, g_pre);
     emit_indent(g_pre, g_indent);
@@ -1541,17 +1585,12 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
     emit_block_arg_check(c, fe, cn, &cb1);
     buf_printf(g_pre, "(void)%s;\n", cb1.p);
     free(cb1.p);
-    np_block_node = id;
-    emit_call(c, id, b);
-    np_block_node = sv_np;
+    np_emit_checked_call(c, id, b);
     view_unbind(sv_argov);
     return 1;
   }
-  int sv = np_block_node;
   Buf call = {0};
-  np_block_node = id;
-  emit_call(c, id, &call);
-  np_block_node = sv;
+  np_emit_checked_call(c, id, &call);
   /* (a call that only raises stays one that text_diverges sees, for the slot or the arm it stands in) */
   int raises = text_diverges(call.p ? call.p : "");
   buf_puts(b, raises ? "({ (void)" : "((void)");

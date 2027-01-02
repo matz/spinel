@@ -60,12 +60,25 @@ module ByKeeper
   keep { puts "by the keeping method" }
 end
 
+module ByBinding
+  def self.append_features(base)
+    super
+    base.class_eval(&@by_binding) if instance_variable_defined?(:@by_binding)
+  end
+  def self.keep(&block)
+    @by_binding = block
+    binding.local_variable_get(:block).call
+  end
+  keep { puts "by binding" }
+end
+
 class Includer
   include ByReader
   include ByGet
   include BySend
   include ByAttr
   include ByKeeper
+  include ByBinding
 end
 
 ByReader.block.call

@@ -31254,6 +31254,13 @@ static int lr_feat_blk_only_stored(Compiler *c, int d, int w) {
     while (a >= 0 && a != d) a = par[a];
     if (a == d && !lr_feat_blk_param_kept(nt, par, r, w)) return 0;
   }
+  /* (`binding.local_variable_get(:block)` and eval reach it by name) */
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    if (!nt_str(nt, u, "name") || !is_local_reflection(nt_str(nt, u, "name"))) continue;
+    int a = par[u];
+    while (a >= 0 && a != d) a = par[a];
+    if (a == d) return 0;
+  }
   for (int n = w; n != d;) {
     int list = par[n], owner = list >= 0 ? par[list] : -1, sn = 0;
     if (owner < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;

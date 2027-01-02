@@ -1627,9 +1627,10 @@ static int cr_stored_read_runs(Compiler *c, const int *par, int u) {
   const char *nm = nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == u ? nt_str(nt, p, "name") : NULL;
   return !(nm && sp_streq(nm, "source_location"));
 }
+static int self_rebinding_block(Compiler *c, int call);
 /* Is the self call u reads from an object no stored block is held by: an
-   instance method of a class, or of a module nothing extends, outside a block
-   that rebinds self? */
+   instance method of a class, or of a module nothing extends, outside a lambda
+   or block that may run with another self? */
 static int cr_stored_self_is_instance(Compiler *c, const int *par, int u) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, u, "receiver"), si = u < c->node_cap ? c->nscope[u] : 0;
@@ -1643,8 +1644,8 @@ static int cr_stored_self_is_instance(Compiler *c, const int *par, int u) {
   if (comp_class_is_module(c, &c->classes[sc->class_id]) &&
       (sc->is_module_function || cr_module_extended(c, sc->class_id, 0))) return 0;
   for (int a = par[u], d = 0; a >= 0 && d < nt->count && nt_kind(nt, a) != NK_DefNode; a = par[a], d++) {
-    const char *an = nt_kind(nt, a) == NK_CallNode && nt_ref(nt, a, "block") >= 0 ? nt_str(nt, a, "name") : NULL;
-    if (an && (is_eval_exec_family(an) || sp_streq(an, "define_singleton_method"))) return 0;
+    if (nt_kind(nt, a) == NK_LambdaNode) return 0;
+    if (nt_kind(nt, a) == NK_BlockNode && self_rebinding_block(c, par[a])) return 0;
   }
   return 1;
 }

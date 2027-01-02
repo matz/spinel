@@ -3035,6 +3035,10 @@ int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational 
 int an_rational_operand_conv_free(Compiler *c, TyKind t);   /* a Kernel#Rational operand no number that no program #to_r or #to_int reaches (analyze_infer.c) */
 int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
 int an_complex_operand_object(Compiler *c, TyKind t);      /* a Kernel#Complex operand that is a program object (analyze_infer.c) */
+/* a Kernel#Complex operand of a builtin value's type that is no number and no String, nil, Boolean or OpenStruct (a
+   Symbol, an Array, a Hash, a Range), where every to_c of the program is a plain class's and no method_missing is
+   defined: the conversion raises CRuby's TypeError for it, or answers nil with exception: false (analyze_infer.c) */
+int an_complex_operand_other_builtin(Compiler *c, TyKind t);
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational operand that is no number (analyze_infer.c) */
 int an_aliases_name(Compiler *c, const char *a, const char *b);

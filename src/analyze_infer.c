@@ -14333,6 +14333,110 @@ int an_complex_operand_object(Compiler *c, TyKind t) {
   return !(num >= 0 && is_descendant(c, ty_object_class(t), num));
 }
 
+/* Is class k a plain class of the program: no module, no reopened builtin, and below Object alone (not an
+   exception, Struct or Data class, nor a builtin's subclass)? */
+static int cpx_plain_class(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  int r = k;
+  for (int d = 0; d < 64; d++) {
+    const ClassInfo *ci = &c->classes[r];
+    if (comp_class_is_module(c, ci) || ci->is_builtin_const || is_builtin_reopen(ci->name) || ci->is_native_class) return 0;
+    if (ci->parent < 0) break;
+    r = ci->parent;
+  }
+  return class_builtin_superclass(c, r) == -116;
+}
+/* Can no to_c of the program's reach a builtin value? Every def of to_c, and every reader or member of the name, is
+   a plain class's instance method (cpx_plain_class), the program defines no method_missing, and no Symbol or String
+   names to_c (an alias, alias_method, define_method, define_singleton_method, a send: each may give the name to
+   another class, a builtin's too) */
+static int cpx_to_c_plain_only_scan(Compiler *c) {
+  if (an_user_defines_method(c, "method_missing")) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, "to_c")) continue;
+    if (sc->is_cmethod || !cpx_plain_class(c, sc->class_id)) return 0;
+  }
+  /* (the classes with a to_c of their own, found once for the constant writes below) */
+  int nto = 0, *to = calloc((size_t)c->nclasses + 1, sizeof(int));
+  for (int s = 1; s < c->nscopes; s++) {
+    int k = c->scopes[s].class_id;
+    if (k >= 0 && k < c->nclasses && c->scopes[s].name && sp_streq(c->scopes[s].name, "to_c")) to[k] = 1;
+  }
+  for (int q = 0; q < c->nclasses; q++)
+    for (int r = 0; r < c->classes[q].nreaders; r++)
+      if (c->classes[q].readers[r] && sp_streq(c->classes[q].readers[r], "to_c")) to[q] = 1;
+  for (int q = 0; q < c->nclasses; q++)
+    if (to[q]) to[nto++] = q;
+  const NodeTable *nt = c->nt;
+  /* (the calls that give a class a method by a name, or call one by a name, with a name other than a plain Symbol
+     literal: one the run builds, `:"to_#{x}"` or `"to_" "c"`, may be to_c) */
+  static const char *const namers[] = { "alias_method", "define_method", "define_singleton_method", "instance_method",
+    "method", "public_method", "singleton_method", "send", "__send__", "public_send", "attr_reader", "attr_accessor",
+    "attr", "attr_writer", "define_attribute_methods", NULL };
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      int named = 0;
+      for (int i = 0; cn && namers[i] && !named; i++) named = sp_streq(cn, namers[i]);
+      if (named) {
+        int an = 0;
+        const int *av = nt_call_args(nt, id, &an);
+        /* (the names: both of alias_method's, each of an attr word's, the first of the others') */
+        int nn = sp_streq(cn, "alias_method") ? 2 : strncmp(cn, "attr", 4) == 0 || sp_streq(cn, "define_attribute_methods") ? an : 1;
+        for (int i = 0; i < an && i < nn; i++)
+          if (nt_kind(nt, av[i]) != NK_SymbolNode) { free(to); return 0; }
+      }
+    }
+    if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      if (nn < 0 || nt_kind(nt, nn) != NK_SymbolNode) { free(to); return 0; }
+    }
+    /* (a class whose constant a write sets, `A = [].class`, may be a builtin: `class A` reopens it) */
+    /* (every form of a constant write: `A ||= Array`, `A += x`, `M::A = ...`, a target of `A, B = ...` or `for A in`) */
+    int plain_w = k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+                  k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode;
+    int path_w = k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+                 k == NK_ConstantPathOperatorWriteNode || k == NK_ConstantPathTargetNode;
+    if (plain_w || path_w) {
+      const char *wn = plain_w || k == NK_ConstantPathTargetNode ? nt_str(nt, id, "name") : NULL;
+      int tg = path_w && k != NK_ConstantPathTargetNode ? nt_ref(nt, id, "target") : -1;
+      if (!wn && tg >= 0) wn = nt_str(nt, tg, "name");
+      for (int q = 0; wn && q < nto; q++)
+        if (c->classes[to[q]].name && sp_streq(c->classes[to[q]].name, wn)) { free(to); return 0; }
+    }
+    if ((k == NK_SymbolNode && sp_streq(nt_str(nt, id, "value"), "to_c")) ||
+        (k == NK_StringNode && sp_streq(nt_str(nt, id, "content"), "to_c")) ||
+        (k == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 && sp_streq(nt_str(nt, id, "name"), "to_c")))
+      { free(to); return 0; }
+  }
+  free(to);
+  for (int k = 0; k < c->nclasses; k++)
+    for (int r = 0; r < c->classes[k].nreaders; r++)
+      if (c->classes[k].readers[r] && sp_streq(c->classes[k].readers[r], "to_c") && !cpx_plain_class(c, k)) return 0;
+  return 1;
+}
+/* cpx_to_c_plain_only_scan, kept while the program stays the same: the nodes, the scopes, the classes and their
+   readers, and the method tables (each Complex operand asks, in inference and in the emitter) */
+static int cpx_to_c_plain_only(Compiler *c) {
+  static const Compiler *mc;
+  static int mnodes = -1, mscopes, mclasses, mreaders, mans;
+  static unsigned mgen;
+  int nr = 0;
+  for (int k = 0; k < c->nclasses; k++) nr += c->classes[k].nreaders;
+  if (mc == c && mnodes == c->nt->count && mscopes == c->nscopes && mclasses == c->nclasses && mreaders == nr &&
+      mgen == comp_table_gen)
+    return mans;
+  mans = cpx_to_c_plain_only_scan(c);
+  mc = c, mnodes = c->nt->count, mscopes = c->nscopes, mclasses = c->nclasses, mreaders = nr, mgen = comp_table_gen;
+  return mans;
+}
+int an_complex_operand_other_builtin(Compiler *c, TyKind t) {
+  return !ty_is_untyped(t) && !ty_is_nil_or_void(t) && t != TY_BOOL && !ty_is_numeric(t) && t != TY_STRING &&
+         t != TY_COMPLEX && t != TY_RATIONAL && !ty_is_object(t) && t != TY_OPENSTRUCT && cpx_to_c_plain_only(c);
+}
+
 int an_complex_operand_no_number(Compiler *c, TyKind t) {
   if (ty_is_untyped(t) || ty_is_nil_or_void(t) || t == TY_BOOL || ty_is_numeric(t) || t == TY_STRING ||
       t == TY_COMPLEX || t == TY_RATIONAL)
@@ -14438,7 +14542,8 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
   if (sp_streq(name, "Rational") && an_rational_conv_maybe(c) && an_rational_operand_conv_free(c, a0)) return 1;
-  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0)) &&
+  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0) ||
+       an_complex_operand_other_builtin(c, a0)) &&
       sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   /* an empty `[]` or `{}`, whose type reads untyped (node_is_empty_container) */

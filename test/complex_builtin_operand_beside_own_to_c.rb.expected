@@ -1,0 +1,19 @@
+"TypeError: can't convert Symbol into Complex"
+"TypeError: can't convert Array into Complex"
+"TypeError: can't convert Hash into Complex"
+"TypeError: can't convert Range into Complex"
+"TypeError: can't convert Regexp into Complex"
+"TypeError: not a real"
+"TypeError: not a real"
+nil
+nil
+"TypeError: can't convert Symbol into Complex"
+"TypeError: can't convert Symbol into Complex"
+"TypeError: can't convert Symbol into Complex"
+"TypeError: can't convert Symbol into Complex"
+(4+1i)
+(2+3i)
+(1.5+0i)
+(3+4i)
+((2/1)+0i)
+"TypeError: can't convert nil into Complex"

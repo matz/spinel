@@ -1172,6 +1172,7 @@ CgEmitState g_cg = {
     .ie_poly_node = -1,
     .cls_value_recv = -1,
     .sn_proc_node = -1,
+    .proc_ret_done = -1,
     .sn_skip = -1,
     .one_elem_raw = -1,
     .poly_new_skip = -1,

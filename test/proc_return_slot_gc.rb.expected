@@ -1,0 +1,21 @@
+dropped freed
+250000
+stored freed
+250000
+returned freed
+yielded freed
+nested freed
+"after"
+raised freed
+3
+thrown freed
+1
+broken freed
+4
+fiber freed
+5
+thread freed
+[1, 2]
+[3, 4]
+spread freed
+[["s0", "s1", "s2"], ["s0", "s1", "s2", "s3"], ["s0", "s1"], [["s0"], ["s0", "s1"]]]

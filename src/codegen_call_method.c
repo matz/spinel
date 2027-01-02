@@ -4333,7 +4333,7 @@ static void emit_proc_call_arm(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (proc_nil_raises) buf_printf(b, ", \"%s\")", proc_meth);
     if (blk_tmp[0]) buf_printf(b, ", %s", blk_tmp);
     buf_printf(b, ", sp_box_poly_array(_t%d), %s), ", spread_args, kwp);
-    emit_proc_ret_unbox(c, rty, b);
+    emit_proc_ret_unbox(c, id, rty, b);
     buf_puts(b, ")");
     return;
   }
@@ -4362,7 +4362,7 @@ static void emit_proc_call_arm(Compiler *c, int id, Buf *b, const NodeTable *nt,
   buf_puts(b, ", ");
   emit_proc_call_args(c, id, argc, argv, b, 1);
   buf_puts(b, ", ");
-  emit_proc_ret_unbox(c, rty, b);
+  emit_proc_ret_unbox(c, id, rty, b);
   buf_puts(b, ")");
 }
 

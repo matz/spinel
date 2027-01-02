@@ -545,6 +545,7 @@ typedef struct {
   int ie_poly_node;
   int cls_value_recv;
   int sn_proc_node;
+  int proc_ret_done;     /* call or yield whose boxed result needs the return slot as a root no longer, or -1 (proc_ret_done_open) */
   int sn_skip;
   CgKwCall kwc;
   int one_elem_raw;
@@ -2023,7 +2024,9 @@ int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kw
 void emit_lowered_yield(Compiler *c, int id, Buf *b);
 void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, Buf *b);
 /* Unbox the boxed proc result (_sp_proc_poly_ret) to a call's inferred type. */
-void emit_proc_ret_unbox(Compiler *c, TyKind rty, Buf *b);
+void emit_proc_ret_unbox(Compiler *c, int id, TyKind rty, Buf *b);
+int proc_ret_done_open(Compiler *c, int id);
+const char *proc_ret_read(int id);
 void emit_case_expr(Compiler *c, int id, Buf *b);
 
 

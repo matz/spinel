@@ -12585,7 +12585,7 @@ sp_RbVal sp_bm_call_spread(sp_BoundMethod *m, sp_Proc *blk, sp_RbVal arr, int kw
              : sp_poly_to_i(e);
   }
   sp_bm_enter(m, n, slots, kwpos, blk);
-  return _sp_proc_poly_ret;
+  return sp_proc_ret_take();
 }
 
 /* --- Cold runtime helpers moved from lib/spinel_rt.h --- */
@@ -20157,7 +20157,7 @@ sp_RbVal sp_poly_callable_spread_blk(sp_RbVal v, sp_RbVal arr, int kwpos, sp_Pro
     return sp_bm_call_spread((sp_BoundMethod *)v.v.p, blk, arr, kwpos);
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_PROC) {
     sp_proc_call_spread_blk((sp_Proc *)v.v.p, blk, arr, kwpos);
-    return _sp_proc_poly_ret;
+    return sp_proc_ret_take();
   }
   sp_raise_cls("NoMethodError", sp_nomethod_msg("call", v));
   return sp_box_nil();
@@ -24913,7 +24913,7 @@ sp_RbVal sp_bm_call_boxed(void *m, sp_int n) {
   for (sp_int i = 0; i < n && i < 16; i++) slots[i] = _sp_proc_poly_args[i].v.i;
   _sp_proc_blk = NULL;   /* entered as sp_proc_call enters a proc: no block */
   sp_method_proc_tramp(m, n < 16 ? n : 16, slots);
-  return _sp_proc_poly_ret;
+  return sp_proc_ret_take();
 }
 sp_PolyArray *sp_PolyArray_combination(sp_PolyArray *a, sp_int k) {
   SP_GC_ROOT(a);
@@ -29352,7 +29352,8 @@ sp_Random *sp_poly_random_recv(sp_RbVal v, const char *name) {
 static sp_int sp_random_drawn_by(void *by, sp_int n) {
   sp_int args[16] = {n};
   _sp_proc_poly_args[0] = sp_box_int(n);
-  return sp_poly_to_i(sp_poly_callable_call(sp_box_proc((sp_Proc *)by), 1, args));
+  sp_RbVal r = sp_poly_callable_call(sp_box_proc((sp_Proc *)by), 1, args); SP_GC_ROOT_RBVAL(r);
+  return sp_poly_to_i(r);
 }
 sp_Random *sp_poly_random_draws(sp_RbVal v, const char *name) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p)

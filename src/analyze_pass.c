@@ -31272,6 +31272,11 @@ static void bind_object_receiver(Compiler *c, int id, int cls, const char *name,
      equality method. Its != then delegates to that ==. */
   if (target == name && sp_streq(name, "!=") && call_target(c, id, cls, "==", 0, NULL) < 0)
     bind_param_overrides(c, id, cls, "==", 0, 1, changed);
+  /* (nil, where the receiver may be it, hands the operand to NilClass's, Object's, Kernel's, BasicObject's or main's ==) */
+  if (is_eq_op(name) && cplan_nil_eq_reopened(c)) {
+    CplanNilLookup nl = cplan_nil_lookup(c, id, "==");
+    if (nl.mi >= 0) *changed |= bind_delegated_params(c, id, nl.mi);
+  }
 }
 
 /* A bare super in self.new forwards the contents of *args and **kw.
@@ -31332,7 +31337,8 @@ static void bind_super_site(Compiler *c, int id, Scope *s, NodeKind kind, int *c
     return;
   }
   if (s->is_proc_form) return;
-  int mi = cplan_user(c, id).mi;
+  const CallPlan plan = cplan_user(c, id);
+  int mi = plan.mi >= 0 ? plan.mi : plan.nil_mi;
   if (mi < 0) return;
   *changed |= forward ? bind_zsuper_params(c, id, s, &c->scopes[mi]) : bind_call_params(c, id, mi);
 }

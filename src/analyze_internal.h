@@ -2013,6 +2013,7 @@ int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash);
 const char *an_builtin_one_keyword(const char *name, const char **default_kind);
 int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els);
 int disp_cell_and(NodeTable *nt, int pred, const char *sel, int val);
+int disp_is_nil(NodeTable *nt, int operand);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_super_call(NodeTable *nt, int ar, int blk);
 /* Why a call runs method_missing, the reason BasicObject#method_missing tells its error by (sp_exc_mm_why,

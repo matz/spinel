@@ -1,0 +1,34 @@
+List: [true, false, true]
+Text: [true, false]
+Keys: [true, false]
+Row: [true, false]
+Oops: [true, false]
+Plain: [false, false]
+List: [false, true, false]
+Text: [false, true]
+Keys: [false, true]
+Row: [true, true]
+Oops: [true, true]
+Plain: [true, true]
+RemovesList: [false, true, false]
+RemovesKeys: [false, true, false]
+RemovesList: [true, false, true]
+RemovesKeys: [true, false, true]
+Undefines: true
+Undefines: false
+Undefines: true
+UndefinesRow: true
+UndefinesRow: false
+UndefinesRow: true
+UndefinesOops: true
+UndefinesOops: false
+UndefinesOops: true
+Undefines: undefined method '==' for an instance of Undefines
+Undefines: undefined method '==' for an instance of Undefines
+Undefines: undefined method '==' for an instance of Undefines
+UndefinesRow: undefined method '==' for an instance of UndefinesRow
+UndefinesRow: undefined method '==' for an instance of UndefinesRow
+UndefinesRow: undefined method '==' for an instance of UndefinesRow
+UndefinesOops: undefined method '==' for an instance of UndefinesOops
+UndefinesOops: undefined method '==' for an instance of UndefinesOops
+UndefinesOops: undefined method '==' for an instance of UndefinesOops

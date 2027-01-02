@@ -828,6 +828,9 @@ sp_Exception *sp_exc_dup(sp_Exception *e) {
     sp_String *mh = sp_String_new_shared(e->msg);
     sp_exc_attach_msg(e, mh);
   }
+  /* ...and one backtrace Array, made now of the frame a raise left: another raise there leaves the same frame, and only
+     the Array tells the copy from it (sp_exc_eq_known). A debug build's frames are not named for it. */
+  if (!e->bt_frames) sp_exc_backtrace(e);
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)e - sizeof(sp_gc_hdr));
   size_t payload = h->size - sizeof(sp_gc_hdr);
   sp_Exception *n = (sp_Exception *)sp_gc_alloc(payload, h->finalize, h->scan);

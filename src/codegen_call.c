@@ -5329,8 +5329,10 @@ static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq,
   if (!eq && user) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
   if (eq && user) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
-  /* (super of a subclass's == is Array's or Hash's own: the boxed compare would ask the subclass's again) */
-  if (eq && cplan_builtin_call(c, id) && (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
+  /* (super of a subclass's == is Array's or Hash's own, and so is a version entry's: the boxed compare would ask the
+     subclass's again) */
+  if (eq && (cplan_builtin_call(c, id) || eq_in_version_entry(c, id)) &&
+      (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
     emit_poly_cmp_ordered(c, "sp_open_own_eq", recv, arg, b);
     return;
   }
@@ -9574,7 +9576,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   int scalar = (ar.kind == RK_SCALAR || ar.kind == RK_OPT) &&
                (at == TY_INT || at == TY_FLOAT || at == TY_BOOL || at == TY_SYMBOL);
   if (!lit_nil && ar.kind != RK_PTR && ar.kind != RK_BOXED && !scalar) return 0;
-  if (cplan_core_eq_overridden(c, id, CORE_NILCLASS)) return 0;
+  if (cplan_core_eq_overridden(c, id, CORE_NILCLASS) || cplan_nil_eq_live(c, id) >= 0) return 0;
   int st;
   Buf selfb = emit_cmp_self(c, recv, rt, &st);
   int mark = -1;
@@ -10564,6 +10566,22 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "; sp_poly_truthy(sp_poly_eq_value(_t%d, _t%d, 1)); })", ta, tb);
     return 1;
   }
+  /* super in an exception's own == */
+  if (argc == 1 && recv >= 0 && ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)) &&
+      nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t); emit_expr(c, recv, b);
+    buf_puts(b, "); "); emit_gc_root_tmp(c, TY_EXCEPTION, t, b); buf_puts(b, " ");
+    if (cplan_nil_eq_live(c, id) >= 0) {
+      buf_printf(b, "sp_exc_own_eq(_t%d, ", t); emit_boxed(c, argv[0], b);
+      buf_puts(b, "); })");
+    } else {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; _t%d ? sp_exc_own_eq(_t%d, _t%d) : sp_poly_nil_p(_t%d); })", t, t, tv, tv);
+    }
+    return 1;
+  }
   /* Object#equal? (and BasicObject#== builtin_only) pointer identity */
   if (argc == 1 && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) &&
       (is_equal_name(name) ? cplan_builtin_call(c, id) || !call_answers(c, -1, ty_object_class(rt), "equal?", 0, &ml)
@@ -10627,7 +10645,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (op == CVE_STRICT && (ty_is_array(rt) || ty_is_array(a0) || ty_is_hash(rt) || ty_is_hash(a0))) {
-    emit_poly_cmp_ordered(c, "sp_poly_eql", recv, argv[0], b);
+    /* (super of a Hash subclass's eql?, which is not asked again) */
+    emit_poly_cmp_ordered(c, cplan_builtins_own(c, id) ? "sp_poly_own_eql" : "sp_poly_eql", recv, argv[0], b);
     return 1;
   }
   {
@@ -10753,6 +10772,17 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   /* (an operand that raises: nothing is compared) */
   if (recv >= 0 && (operand_only_raises(c, argv[0]) || operand_only_raises(c, recv))) {
     emit_voided_effects(c, recv, argv[0], 0, b);
+    return 1;
+  }
+  /* (an object whose class gets its own == later: the one it has until then, as the boxed compare finds it. Not for a !=
+     or === that reads the answer as that own == types it, emit_delegated_equality) */
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  if (recv >= 0 && ty_is_object(rt) && (boxed || repr_as_ty(c, id) == TY_BOOL) &&
+      !eq_in_version_entry(c, id) &&
+      call_answers(c, -1, ty_object_class(rt), "==", 0, &ml)) {
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
+    if (boxed) buf_puts(b, ")");
     return 1;
   }
   unsupported(c, id, "equality");

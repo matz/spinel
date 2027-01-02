@@ -1,0 +1,94 @@
+true
+false
+false
+true
+false
+true
+true
+false
+true
+false
+false
+true
+false
+false
+false
+false
+true
+true
+false
+false
+true
+true
+false
+false
+false
+true
+Err
+[true, false, false, true, true, false]
+[false, false, false, false, false, false]
+[true, 1, 2, true]
+[:hit, true, false]
+[false, false, true]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+Under
+[true, false, false, true, true, false]
+[false, false, false, false, false, false]
+[true, 1, 2, true]
+[:hit, true, false]
+[false, false, true]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+Not
+[false, true, true, false, false, true]
+[true, true, true, true, false, true]
+[false, 0, 2, false]
+[:miss, false, true]
+[false, false, true]
+[true, false, true, false, false, true]
+[true, true, false, true, true]
+[true, false, true, false, false, true]
+[true, true, false, true, true]
+ByModule
+[true, false, false, true, true, false]
+[false, false, false, false, false, false]
+[true, 1, 2, true]
+[:hit, true, false]
+[false, false, true]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+OwnText
+[true, false, false, true, true, false]
+[false, false, false, false, false, false]
+[true, 1, 2, true]
+[:hit, true, false]
+[false, false, true]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+[false, true, false, true, true, false]
+[false, false, true, false, false]
+Loud#== 1 Loud
+Loud#== 1 Loud
+true
+false
+Loud#== 1 Loud
+Loud#== 1 Loud
+false
+false
+Loud#== 1 Loud
+Loud#== 1 Integer
+true
+false
+false
+false
+true
+true
+false
+true

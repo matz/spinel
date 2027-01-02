@@ -921,6 +921,8 @@ int elab_method_vis_varies(Compiler *c, const char *name);
    ancestor's body, or any word of the name where the record does not hold the chain?
    With inherited_only, skip owners with a definition. elab_version_vis checks the visibility of each definition. */
 int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int inherited_only);
+/* ...an instance method the class it stands in only inherits: may a private or protected word close that one? */
+int elab_inherited_closed(Compiler *c, int cls, const char *name);
 /* ...is every entry of `name` a def or a visibility word that runs whenever
    the program does (on a straight-line path, under no condition, not cut
    short by a raise, in no body), so that the record's answer at a point is
@@ -1439,6 +1441,9 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* ...and how many of those of class cls's instances stand ahead of a core superclass's own method of the name, where
+   the lookup ends (String#== for a class below String, past which are Object's), -1 with no such superclass. */
+int elab_versions_ahead_of_core(Compiler *c, int cls, const char *name, ElabVersion *out, int cap);
 /* ...the def the super in def `node`, a version of cls's singleton method `name`, reaches at point p, while the walk
    makes the record too: the next one on the chain, where each def of the name on it surely ran before p; ELAB_ABOVE_NONE
    where no other class or module on it has one */

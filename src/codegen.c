@@ -14930,9 +14930,12 @@ static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv,
     emit_root_boxed_node(c, argv[0], ta, " ", b);
   }
   for (int i = ta >= 0 ? 1 : 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); "); }
-  if (ta >= 0 && nil_eq)
-    buf_printf(b, "(_t%d.tag == SP_TAG_NIL) ? %s(_t%d.tag %s SP_TAG_NIL) : ", tv,
-               nil_eq == NEA_EQ_BOXED || nil_eq == NEA_NE_BOXED ? "sp_box_bool" : "", ta, nil_eq == NEA_EQ || nil_eq == NEA_EQ_BOXED ? "==" : "!=");
+  if (ta >= 0 && nil_eq) {
+    int bx = nil_eq == NEA_EQ_BOXED || nil_eq == NEA_NE_BOXED;
+    int ne = nil_eq == NEA_NE || nil_eq == NEA_NE_BOXED;
+    buf_printf(b, "(_t%d.tag == SP_TAG_NIL) ? %ssp_poly_eq_value(_t%d, _t%d, %d)%s : ", tv,
+               bx ? "" : "sp_poly_truthy(", tv, ta, ne, bx ? "" : ")");
+  }
   if (ta >= 0 && same) buf_printf(b, "(_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) ? (%s) : ", tv, ta, tv, ta, same);
   if (nil_ans) buf_printf(b, "(_t%d.tag == SP_TAG_NIL) ? (%s) : ", tv, nil_ans);
   emit_nomethod_raise_boxed(b, name, tv, dflt);
@@ -14993,10 +14996,11 @@ int emit_delegate_undef_arm(Compiler *c, int id, int recv, int argc, const int *
       if (r.kind == RK_BOXED) buf_printf(&same, "sp_box_bool(%d)", yes);
       else buf_printf(&same, "(%s)%d", ct.p ? ct.p : "int", yes);
     }
-    /* (a nil receiver has its own `!=` and `===`) */
+    /* (a nil receiver has its own `!=` and `===`, unless NilClass itself undefined it) */
     const char *nm = nt_str(c->nt, id, "name");
     int bx = r.kind == RK_BOXED;
-    NilEqAns nea = argc != 1 || !nm ? NEA_NONE : is_neq_name(nm) ? (bx ? NEA_NE_BOXED : NEA_NE)
+    int nil_ok = argc == 1 && nm && cplan_nil_program_responds(c, id, nm, 1) != 0;
+    NilEqAns nea = !nil_ok ? NEA_NONE : is_neq_name(nm) ? (bx ? NEA_NE_BOXED : NEA_NE)
                  : is_case_eq(nm) ? (bx ? NEA_EQ_BOXED : NEA_EQ) : NEA_NONE;
     nomethod_raise_expr(c, recv, argc, argv, p.delegate, dflt.p ? dflt.p : "sp_box_nil()", same.p, NULL, nea, b);
     done = 1;
@@ -22995,6 +22999,26 @@ static int emit_super_class_builtin(Compiler *c, int id, Scope *s, BsuperArm bar
   }
   return 0;
 }
+static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b);
+/* Super id in s, which Struct's or Data's own == or eql? answers, or Object's method mi where self is nil (CallPlan.nil_mi).
+   One of the two arms runs, with the arguments. */
+static void emit_super_or_nil(Compiler *c, int id, Scope *s, int mi, Buf *b) {
+  int box = repr_of(c, id).kind == RK_BOXED;
+  for (int nil = 0; nil < 2; nil++) {
+    Buf arm = {0}, pre = {0};
+    CgPre saved = cg_pre_enter(&pre, 0);
+    if (nil) emit_super_instance_target(c, id, s, mi, &arm);
+    else emit_super_value(c, id, &arm);
+    cg_pre_leave(saved);
+    buf_printf(b, nil ? " : " : "(%s ? ", g_cg.self.self);
+    if (pre.len) buf_printf(b, "({ %s", pre.p);
+    if (box && nil) emit_boxed_ret_call(c, &c->scopes[mi], arm.p, b);
+    else buf_printf(b, box ? "sp_box_bool(%s)" : nil && c->scopes[mi].ret != TY_BOOL ? "(%s, FALSE)" : "%s", arm.p);
+    if (pre.len) buf_puts(b, "; })");
+    free(arm.p); free(pre.p);
+  }
+  buf_puts(b, ")");
+}
 static void emit_super_asked(Compiler *c, int id, Buf *b);
 /* (a super in a body or a block emitted within a call has none of that call's keywords) */
 void emit_super(Compiler *c, int id, Buf *b) {
@@ -23032,7 +23056,9 @@ static void emit_super_asked(Compiler *c, int id, Buf *b) {
     }
   }
   if (self_val) buf_puts(b, "({ (void)(");
-  emit_super_value(c, id, b);
+  int nil_mi = cplan_user(c, id).nil_mi;
+  if (nil_mi >= 0) emit_super_or_nil(c, id, s, nil_mi, b);
+  else emit_super_value(c, id, b);
   if (self_val) {
     buf_puts(b, "); ");
     TyKind st = repr_as_ty(c, id);
@@ -23954,7 +23980,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       barm == BSUP_STRUCT_EQL) {
     int cid = s->class_id, na = barm == BSUP_STRUCT_ASET ? 2 : 1;
     ClassInfo *sc = &c->classes[cid];
-    int an = 0; const int *av = nt_kind(c->nt, id) == NK_SuperNode ? call_args(c->nt, id, &an) : NULL;
+    int an = 0; const int *av = cplan_super_args_shape(c, id, s) & SAS_BARE ? NULL : call_args(c->nt, id, &an);
     int ta = ++g_tmp, tself = ++g_tmp;
     buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, tself, g_cg.self.self, tself);
     for (int k = 0; k < na; k++) {
@@ -23973,7 +23999,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     else {
       /* (CRuby's: self, or an object of self's own class, each member == (eql?) the other's. A pair met again
          inside its own comparison is equal; only a member that can hold an object leads back to it.) */
-      const char *cmp = barm == BSUP_STRUCT_EQL ? "sp_poly_eql_strict" : "sp_poly_eq";
+      const char *cmp = barm == BSUP_STRUCT_EQL ? "sp_poly_eql_strict" : "sp_poly_rb_equal";
       const char *walk = barm == BSUP_STRUCT_EQL ? "SP_POLY_RECUR_SUPER_EQL" : "SP_POLY_RECUR_SUPER_EQ";
       int to = ++g_tmp, tm = 0;
       for (int i = 0; i < sc->nmembers && !tm; i++) {
@@ -25629,7 +25655,18 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     int cid = k;
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
     else buf_printf(b, "    case %d: {\n", cid);
-    if (eq_undef) buf_puts(b, "      if (strcmp(op, \"==\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"==\", a, 1, (sp_RbVal[]){b}));\n");
+    if (eq_undef) {
+      CplanCells eq_uc;
+      int eq_ug = cplan_undef_cells(c, k, "==", 0, &eq_uc) && cplan_cells_testable(c, &eq_uc);
+      if (eq_ug) {
+        eq_uc.els = 1;
+        eq_uc.mask = 7;
+        buf_puts(b, "      if (strcmp(op, \"==\") == 0 && !(");
+        emit_cells_answer(c, &eq_uc, b);
+        buf_puts(b, ")) sp_raise_nomethod(sp_nomethod_msg_args(\"==\", a, 1, (sp_RbVal[]){b}));\n");
+      }
+      else buf_puts(b, "      if (strcmp(op, \"==\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"==\", a, 1, (sp_RbVal[]){b}));\n");
+    }
     for (int u = 0; u < 4; u++) {
       if (closed[u] == 1 + SP_VIS_PRIVATE)
         buf_printf(b, "      if (strcmp(op, \"%s\") == 0) {\n        SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);\n"

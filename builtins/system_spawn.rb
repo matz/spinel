@@ -8,7 +8,9 @@
 # raises the spawn's Errno instead of nil and a RuntimeError for a failed
 # status.
 def __sp_system_spawn(*args)
-  opts = args.size >= 2 && args.last.is_a?(Hash) ? args.pop.dup : {}
+  # (the entries alone: a subclass of Hash may have a dup or a delete of its own)
+  opts = {}
+  opts.update(args.pop) if args.size >= 2 && Hash === args.last
   raise_on = opts.delete(:exception)
   pid = begin
     Process.spawn(*args, opts)

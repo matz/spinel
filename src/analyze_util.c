@@ -12504,6 +12504,12 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
   if ((flags & LR_NO_ARGS) && a >= 0) return 0;
   if ((flags & LR_KWHASH) && nt_argv_kwh(nt, av, an) < 0 &&
       !(an >= 2 && nt_kind(nt, av[an - 1]) == NK_HashNode)) return 0;
+  if (flags & LR_MAYBE_HASH) {
+    NodeKind k = an >= 2 ? nt_kind(nt, av[an - 1]) : NK_StringNode;
+    int maybe = k != NK_StringNode && k != NK_InterpolatedStringNode && k != NK_SymbolNode && k != NK_IntegerNode && k != NK_ArrayNode;
+    for (int i = 0; !maybe && i < an; i++) maybe = nt_kind(nt, av[i]) == NK_SplatNode;
+    if (!maybe) return 0;
+  }
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;

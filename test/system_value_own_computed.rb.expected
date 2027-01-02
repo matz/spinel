@@ -1,0 +1,4 @@
+[:system, ["echo", "x"]]
+[:system, ["a", "b"]]
+:two
+true

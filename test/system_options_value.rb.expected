@@ -1,0 +1,30 @@
+true
+true
+true
+{chdir: "/"}
+true
+true
+false
+true
+true
+false
+true
+true
+{chdir: "/"}
+true
+true
+true
+false
+1
+nil
+127
+true
+true
+false
+3
+RuntimeError: Command failed with exit 4: exit 4
+ArgumentError: wrong exec option symbol: bogus
+TypeError: no implicit conversion of Integer into String
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+Errno::ENOENT: No such file or directory - no_such_command_sov

@@ -1100,7 +1100,8 @@ enum {
   LR_PLAIN_ARGS = 64,    /* no argument is a splat, a keyword hash or a block argument */
   LR_HAS_RECV = 128,     /* the call has a receiver (for the receiver call: of its own) */
   LR_NO_ARGS = 256,      /* no ArgumentsNode at all (a synthesized call may carry an empty one) */
-  LR_SPLATS = 512        /* every argument is a splat */
+  LR_SPLATS = 512,       /* every argument is a splat */
+  LR_MAYBE_HASH = 1024   /* the last of two arguments or more may be a Hash (it is no literal of another kind), or one is a splat */
 };
 typedef struct {
   int family;                      /* LR_*: the desugar that reads it */

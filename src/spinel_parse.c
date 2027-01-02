@@ -5078,6 +5078,12 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
     if ((flags & LR_PLAIN_ARGS) && (k == PM_KEYWORD_HASH_NODE || k == PM_BLOCK_ARGUMENT_NODE)) return 0;
   }
   if ((flags & LR_KWHASH) && !kwh) return 0;
+  if (flags & LR_MAYBE_HASH) {
+    pm_node_type_t k = an >= 2 ? PM_NODE_TYPE(args->nodes[an - 1]) : PM_STRING_NODE;
+    int maybe = k != PM_STRING_NODE && k != PM_INTERPOLATED_STRING_NODE && k != PM_SYMBOL_NODE && k != PM_INTEGER_NODE && k != PM_ARRAY_NODE;
+    for (int i = 0; !maybe && i < an; i++) maybe = PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
+    if (!maybe) return 0;
+  }
   if ((flags & LR_BREAKS) && !sp_pm_block_breaks(((const pm_block_node_t *)blk)->body)) return 0;
   return 1;
 }

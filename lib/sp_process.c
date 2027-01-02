@@ -918,11 +918,8 @@ static void spawn_prepare_cmd_env(sp_RbVal cmd, sp_RbVal args_box,
     int wn = 0;
     if (!(argv = sp_cmdline_words(prog, &wn)))
       sp_process_spawn_fail(owned, "NoMemoryError", "out of memory");
-    if (wn == 0) {
-      free(argv);
-      sp_process_spawn_fail(owned, "Errno::ENOENT", sp_errf_path(ENOENT, prog));
-    }
-    prog = target = argv[0];
+    /* (a line of no word is a program of no name, which is not there: the child's exec says so, and $? is the child's) */
+    prog = target = wn > 0 ? argv[0] : "";
   } else {
     if (na < 0 || (uint64_t)na > SIZE_MAX / sizeof(char *) - 4)
       sp_process_spawn_fail(owned, "NoMemoryError", "out of memory");

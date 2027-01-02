@@ -305,6 +305,9 @@ int oa_seed_row_literal(int lit) { return lit >= 0 && lit < g_oa_empt_mine_cap &
    assigning it to a narrowed one -- which does not compile. The empty-literal
    list beside this one does the same job for `[]`. */
 static OaInputs g_oa_src;
+/* Keep generator exits separate from builders that inherit the table type.
+   A nil exit keeps the table boxed even when another exit builds a String row. */
+static OaInputs g_oa_generated;
 
 static void oa_add_input(OaInputs *inputs, int slot, int node) {
   SP_VEC_ENSURE(inputs->v, inputs->cap, inputs->n + 1, 64);
@@ -4371,6 +4374,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
       int gn = 0;
       const int *gs = gbody >= 0 ? nt_arr(nt, gbody, "body", &gn) : NULL;
       int ec = (gs && gn > 0) ? oa_elem_evidence(c, sl, S, gs[gn - 1], read_slot) : -1;
+      if (gs && gn > 0) oa_add_input(&g_oa_generated, S, gs[gn - 1]);
       /* a `next v` is an element too (`Array.new(n) { |i| next a if i.odd?; b }`):
          its value joins the tail's, and one with no class of its own (boxed,
          not typed yet, nil) keeps the Array boxed as such a tail does below,
@@ -4385,7 +4389,11 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
         int ac; const int *av = nt_call_args(nt, nx[q], &ac);
         if (ac == 0) continue;
         if (ec == -1) ec = -2;
-        int nv = ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode ? oa_elem_evidence(c, sl, S, av[0], read_slot) : -2;
+        int nv = -2;
+        if (ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode) {
+          oa_add_input(&g_oa_generated, S, av[0]);
+          nv = oa_elem_evidence(c, sl, S, av[0], read_slot);
+        }
         ec = oa_cls_join(c, ec, nv == -1 ? -2 : nv);
       }
       /* `Array.new(n) { [] }`: the row is an empty literal, neutral here and
@@ -8702,6 +8710,13 @@ static OaSlots oa_candidates(Compiler *c) {
   return slots;
 }
 
+static int oa_widen_generated_row(const VpLeaf *leaf, void *ud) {
+  Compiler *c = ud;
+  if (leaf->kind == VPK_EXPR && infer_type(c, leaf->node) == TY_STR_ARRAY)
+    widen_boxed_arrays_of(c, leaf->node);
+  return 0;
+}
+
 /* A boxed table can still contain typed String arrays. When a walk can
    change the element kind, widen a fresh row (such as split's result)
    as the map places it in the table, before any alias can see it. */
@@ -8776,6 +8791,17 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
         (OA_CLS_IS_NESTED(sl[i].cls) ? oa_empty_rows(c, &sl[i], sl[i].cls) < 0 && !sl[i].seeded
                                      : sl[i].printed || (sl[i].cls >= 0 && sl[i].rows)))
       sl[i].alive = 0;
+  /* A walk can change a generated row even if a sibling exit was nil. */
+  for (int i = 0; i < g_oa_generated.n; i++) {
+    const OaInput *e = &g_oa_generated.v[i];
+    if (!(sl[oa_uf_find(sl, e->slot)].row_mut & 16)) continue;
+    /* A typed conditional is boxed at the join. With a nil arm the
+       individual String rows are boxed before the join instead. */
+    if (infer_type(c, e->node) == TY_STR_ARRAY)
+      widen_boxed_arrays_of(c, e->node);
+    else
+      for_each_value_position(c->nt, e->node, VPS_ALL, oa_widen_generated_row, c);
+  }
   /* a table whose rows a walk's block may store another kind of value
      into keeps its rows boxed */
   for (int i = 0; i < n; i++)
@@ -9047,6 +9073,7 @@ static int narrow_object_arrays(Compiler *c) {
   oa_index_reset();
   g_oa_empt.n = 0;
   g_oa_src.n = 0;
+  g_oa_generated.n = 0;
   g_oa_efrom_n = 0;
   g_oa_carg_n = 0;
   if (g_oa_joined_cap) memset(g_oa_joined, 0, (size_t)g_oa_joined_cap);
@@ -9075,6 +9102,7 @@ void analyze_obj_array_caches_free(void) {
   free(g_oa_empt.v); g_oa_empt = (OaInputs){0};
   free(g_oa_empt_mine); g_oa_empt_mine = NULL; g_oa_empt_mine_cap = 0;
   free(g_oa_empt_mine_ids); g_oa_empt_mine_ids = NULL; g_oa_empt_mine_n = 0; g_oa_empt_mine_ids_cap = 0;
+  free(g_oa_generated.v); g_oa_generated = (OaInputs){0};
   free(g_oa_src.v); g_oa_src = (OaInputs){0};
   free(g_oa_carg_slot); free(g_oa_carg_node);
   g_oa_carg_slot = g_oa_carg_node = NULL; g_oa_carg_n = g_oa_carg_cap = 0;

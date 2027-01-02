@@ -96,3 +96,47 @@ def mixed_store
 end
 
 mixed_store
+
+def generated_rows
+  rs = Array.new(2) do |i|
+    next "a:b".split(":") if i == 0
+    "c:a".split(":")
+  end
+  rs.each { |r| r.map! { |s| s == "a" ? 1 : s } }
+  p rs
+end
+
+generated_rows
+
+def optional_rows
+  a = Array.new(2) { |i| i == 0 ? "a:b".split(":") : nil }
+  a.each { |r| r.map! { |s| s == "a" ? 1 : s } if r }
+  p a
+
+  b = Array.new(2) do |i|
+    next "a:b".split(":") if i == 0
+    nil
+  end
+  b.each { |r| r.map! { |s| s == "a" ? 1 : s } if r }
+  p b
+
+  c = Array.new(2) { |i| "a:b".split(":") if i == 0 }
+  c.each { |r| r.map! { |s| s == "a" ? 1 : s } if r }
+  p c
+end
+
+optional_rows
+
+def conditional_rows
+  a = Array.new(2) { |i| i == 0 ? "a:b".split(":") : "c:a".split(":") }
+  a.each { |r| r.map! { |s| s == "a" ? 1 : s } }
+  p a
+
+  b = Array.new(2) do |i|
+    next (i == 0 ? "a:b".split(":") : "c:a".split(":"))
+  end
+  b.each { |r| r.map! { |s| s == "a" ? 1 : s } }
+  p b
+end
+
+conditional_rows

@@ -5929,7 +5929,17 @@ static void emit_array_new_tail(Compiler *c, Repr ar, const char *k, int bbody, 
   /* (one representation: a String Array holds the String the tail
      answers, its handle, where its bytes became a new one) */
   int tail_hdl = typed_elem_is_handle(at) && !tail_o && !sfx[0];
-  if (sp_streq(k, "Poly")) emit_boxed(c, tail, &vb);
+  if (sp_streq(k, "Poly")) {
+    /* A tail next supplies its argument directly. Box that value where
+       analysis marked it for widening, as an earlier next does. */
+    int value = tail;
+    if (nt_kind(c->nt, tail) == NK_NextNode && next_is_block_value(c, tail)) {
+      int argc;
+      const int *argv = nt_call_args(c->nt, tail, &argc);
+      if (argc == 1 && repr_array_box_lift(c, argv[0], repr_as_ty(c, argv[0]))) value = argv[0];
+    }
+    emit_boxed(c, value, &vb);
+  }
   else if (tail_o) emit_oint_expr(c, tail, elem_t, &vb);
   else if (tail_hdl) emit_strbuf_handle_of(c, tail, &vb);
   else emit_expr(c, tail, &vb);

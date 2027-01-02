@@ -1027,6 +1027,7 @@ void comp_free(Compiler *c) {
   free(c->class_def_next);
   free(c->class_cname_slots);
   free(c->cls_value);
+  free(c->cls_nonval);
   free_lv_vec(c->gvars, c->ngvars);
   free_str_vec(c->gvar_alias_from, c->ngvar_aliases);
   free_str_vec(c->gvar_alias_to, c->ngvar_aliases);
@@ -7304,60 +7305,52 @@ static const char *cv_send_literal_name(const NodeTable *nt, int n) {
   if (nt_kind(nt, av[0]) == NK_StringNode) return nt_str(nt, av[0], "content");
   return NULL;
 }
-static void cv_build(Compiler *c) {
+/* The marks the nodes from n0 on add to v, and the positions among them
+   that are no value (nonval): the build runs it over the whole program,
+   cv_extend over the nodes appended since. The flags a call sets for
+   every class at once go to c->cls_value_flags (cv_apply_flags). */
+static void cv_scan(Compiler *c, unsigned char *v, unsigned char *nonval, const int *par, int n0) {
   const NodeTable *nt = c->nt;
-  int nk = c->nclasses, nn = nt->count;
-  unsigned char *v = calloc((size_t)nk + 1, 1), *nonval = sp_xcalloc((size_t)nn + 1, 1);
-  const int *par = comp_parent_map(c);
-  if (!v || !nonval) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  cv_leaf_build(c);
-  int all = 0, rel = 0, cls_call = 0, owner = 0, methods = 0;
-  for (int k = 0; k < nk; k++) {
-    int named_struct = (c->classes[k].is_struct || c->classes[k].is_data) && !c->classes[k].is_anon_struct &&
-                       !c->classes[k].is_native_class && !c->classes[k].is_singleton_of;
-    if ((!(class_def_is_class(nt, c->classes[k].def_node) || comp_class_is_module(c, &c->classes[k])) && !named_struct) || c->classes[k].is_singleton_of ||
-        c->classes[k].is_native_class || class_is_prim_reopen(c, k))
-      v[k] = 1;
-  }
+  int nk = c->nclasses;
   /* the positions that are no value */
-  NT_FOREACH_KIND(nt, NK_ConstantPathNode, n) { int p = nt_ref(nt, n, "parent"); if (p >= 0) nonval[p] = 1; }
-  NT_FOREACH_KIND(nt, NK_ClassNode, n) {
+  NT_FOREACH_KIND_FROM(nt, NK_ConstantPathNode, n0, n) { int p = nt_ref(nt, n, "parent"); if (p >= 0) nonval[p] = 1; }
+  NT_FOREACH_KIND_FROM(nt, NK_ClassNode, n0, n) {
     int p = nt_ref(nt, n, "constant_path"), s = nt_ref(nt, n, "superclass");
     if (p >= 0) nonval[p] = 1;
     if (s >= 0) nonval[s] = 1;
   }
-  NT_FOREACH_KIND(nt, NK_ModuleNode, n) { int p = nt_ref(nt, n, "constant_path"); if (p >= 0) nonval[p] = 1; }
-  NT_FOREACH_KIND(nt, NK_RescueNode, n) {
+  NT_FOREACH_KIND_FROM(nt, NK_ModuleNode, n0, n) { int p = nt_ref(nt, n, "constant_path"); if (p >= 0) nonval[p] = 1; }
+  NT_FOREACH_KIND_FROM(nt, NK_RescueNode, n0, n) {
     int en = 0; const int *ev = nt_arr(nt, n, "exceptions", &en);
     for (int i = 0; i < en; i++) nonval[ev[i]] = 1;
   }
-  NT_FOREACH_KIND(nt, NK_CaseNode, n) {
+  NT_FOREACH_KIND_FROM(nt, NK_CaseNode, n0, n) {
     int wn = 0; const int *wv = nt_arr(nt, n, "conditions", &wn);
     for (int w = 0; w < wn; w++) {
       int en = 0; const int *ev = nt_arr(nt, wv[w], "conditions", &en);
       for (int i = 0; i < en; i++) nonval[ev[i]] = 1;
     }
   }
-  NT_FOREACH_KIND(nt, NK_DefinedNode, n) { int p = nt_ref(nt, n, "value"); if (p >= 0) nonval[p] = 1; }
-  NT_FOREACH_KIND(nt, NK_DefNode, n) { int r = nt_ref(nt, n, "receiver"); if (r >= 0) nonval[r] = 1; }
-  NT_FOREACH_KIND(nt, NK_SingletonClassNode, n) { int e = nt_ref(nt, n, "expression"); if (e >= 0) nonval[e] = 1; }
-  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+  NT_FOREACH_KIND_FROM(nt, NK_DefinedNode, n0, n) { int p = nt_ref(nt, n, "value"); if (p >= 0) nonval[p] = 1; }
+  NT_FOREACH_KIND_FROM(nt, NK_DefNode, n0, n) { int r = nt_ref(nt, n, "receiver"); if (r >= 0) nonval[r] = 1; }
+  NT_FOREACH_KIND_FROM(nt, NK_SingletonClassNode, n0, n) { int e = nt_ref(nt, n, "expression"); if (e >= 0) nonval[e] = 1; }
+  NT_FOREACH_KIND_FROM(nt, NK_CallNode, n0, n) {
     const char *nm = nt_str(nt, n, "name");
     int recv = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
     if (!nm) continue;
-    if (nt_name_has(nt, n, BN_CONSTANT_OR_OBJECT_REFLECTION)) all = 1;
+    if (nt_name_has(nt, n, BN_CONSTANT_OR_OBJECT_REFLECTION)) c->cls_value_flags.all = 1;
     /* Marshal.load can make any class's object; a program's own `load` is no
        such call */
     if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && is_marshal_load(key_name(c, recv), nm))
-      all = 1;
-    if (is_method_owner_query(nm)) owner = 1;
-    if (nt_name_has(nt, n, BN_METHOD_OBJECT_MAKER)) methods = 1;
-    if (nt_name_has(nt, n, BN_CLASS_RELATIVES_QUERY)) rel = 1;
-    if (is_class_query(nm) && cv_argc(nt, n) == 0 && !cv_class_read_plain(c, par, n)) cls_call = 1;
+      c->cls_value_flags.all = 1;
+    if (is_method_owner_query(nm)) c->cls_value_flags.owner = 1;
+    if (nt_name_has(nt, n, BN_METHOD_OBJECT_MAKER)) c->cls_value_flags.methods = 1;
+    if (nt_name_has(nt, n, BN_CLASS_RELATIVES_QUERY)) c->cls_value_flags.rel = 1;
+    if (is_class_query(nm) && cv_argc(nt, n) == 0 && !cv_class_read_plain(c, par, n)) c->cls_value_flags.cls_call = 1;
     /* `x.send(:class)`: the same call, and a computed name may be "class" */
     if (is_send_family(nm)) {
       const char *sn = cv_send_literal_name(nt, n);
-      if ((!sn || is_class_query(sn)) && !cv_class_read_plain(c, par, n)) cls_call = 1;
+      if ((!sn || is_class_query(sn)) && !cv_class_read_plain(c, par, n)) c->cls_value_flags.cls_call = 1;
     }
     if (nt_name_has(nt, n, BN_P_IS_MIXIN_CALL) || nt_name_has(nt, n, BN_P_IS_KIND_QUERY) || is_raise_alias(nm))
       cv_nonval_args(nt, nonval, n);
@@ -7383,7 +7376,7 @@ static void cv_build(Compiler *c) {
     }
     if (plain) nonval[recv] = 1;
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+  NT_FOREACH_KIND_FROM(nt, NK_CallNode, n0, n) {
     const char *nm = nt_str(nt, n, "name");
     if (!nm || !(nt_name_has(nt, n, BN_CLASS_EVAL_FAMILY) || sp_streq(nm, "instance_eval") ||
                  sp_streq(nm, "instance_exec") || sp_streq(nm, "define_singleton_method"))) continue;
@@ -7397,28 +7390,58 @@ static void cv_build(Compiler *c) {
     }
   }
   /* constants read as values, and self in a class's own body */
-  NT_FOREACH_KIND(nt, NK_ConstantReadNode, n) if (!nonval[n]) cv_mark_name(c, v, key_name(c, n));
-  NT_FOREACH_KIND(nt, NK_ConstantPathNode, n) if (!nonval[n]) cv_mark_name(c, v, key_name(c, n));
+  NT_FOREACH_KIND_FROM(nt, NK_ConstantReadNode, n0, n) if (!nonval[n]) cv_mark_name(c, v, key_name(c, n));
+  NT_FOREACH_KIND_FROM(nt, NK_ConstantPathNode, n0, n) if (!nonval[n]) cv_mark_name(c, v, key_name(c, n));
   /* a Class.new evaluated more than once whose family keeps the one class
      the site makes answers that class itself, where no constant names it
      (cplan_class_new) */
-  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+  NT_FOREACH_KIND_FROM(nt, NK_CallNode, n0, n) {
     int site = -1;
     if (!nonval[n] && cplan_class_new(c, n, &site) == CNEW_STATIC && site >= 0 && site < nk) v[site] = 1;
-  }
-  for (int k = 0; k < nk; k++) {
-    int dn = c->classes[k].def_node;
-    if (!class_def_opens_frame(nt, dn)) continue;
-    if (cv_self_value(nt, nonval, class_def_body(nt, dn), class_def_is_module(nt, dn))) cv_mark_tree(c, v, k);
   }
   /* a named Struct.new / Data.define block is a class body: `self` read as a
      value in it, or in its `def self.x`, names the class, and a subclass
      that inherits the class method (`Q < P`, `Q.me`) */
-  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+  NT_FOREACH_KIND_FROM(nt, NK_CallNode, n0, n) {
     int blk = nt_ref(nt, n, "block"), w = par[n];
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !class_def_is_record_call(nt, n) ||
         w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode) continue;
     if (cv_self_value(nt, nonval, nt_ref(nt, blk, "body"), 0)) cv_mark_name_tree(c, v, nt_str(nt, w, "name"));
+  }
+}
+/* v for every class the program's reflection, class queries or relative
+   queries make a value (cv_scan's flags) */
+static void cv_apply_flags(Compiler *c, unsigned char *v) {
+  int nk = c->nclasses;
+  const CvFlags *f = &c->cls_value_flags;
+  int all = f->all || (f->owner && f->methods), rel = f->rel, cls_call = f->cls_call;
+  for (int k = 0; k < nk; k++) {
+    if (all || (cls_call && !comp_class_is_module(c, &c->classes[k]))) v[k] = 1;
+    if (rel && c->classes[k].parent >= 0) v[k] = v[c->classes[k].parent] = 1;
+    for (int e = 0; rel && e < c->classes[k].nincluded_mods; e++) v[c->classes[k].included_mods[e]] = 1;
+    for (int e = 0; rel && e < c->classes[k].nextended_mods; e++) v[c->classes[k].extended_mods[e]] = 1;
+  }
+}
+static void cv_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int nk = c->nclasses, nn = nt->count;
+  unsigned char *v = calloc((size_t)nk + 1, 1), *nonval = sp_xcalloc((size_t)nn + 1, 1);
+  const int *par = comp_parent_map(c);
+  if (!v || !nonval) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  cv_leaf_build(c);
+  memset(&c->cls_value_flags, 0, sizeof c->cls_value_flags);
+  for (int k = 0; k < nk; k++) {
+    int named_struct = (c->classes[k].is_struct || c->classes[k].is_data) && !c->classes[k].is_anon_struct &&
+                       !c->classes[k].is_native_class && !c->classes[k].is_singleton_of;
+    if ((!(class_def_is_class(nt, c->classes[k].def_node) || comp_class_is_module(c, &c->classes[k])) && !named_struct) || c->classes[k].is_singleton_of ||
+        c->classes[k].is_native_class || class_is_prim_reopen(c, k))
+      v[k] = 1;
+  }
+  cv_scan(c, v, nonval, par, 0);
+  for (int k = 0; k < nk; k++) {
+    int dn = c->classes[k].def_node;
+    if (!class_def_opens_frame(nt, dn)) continue;
+    if (cv_self_value(nt, nonval, class_def_body(nt, dn), class_def_is_module(nt, dn))) cv_mark_tree(c, v, k);
   }
   /* (a reopened class's other bodies, and methods defined on a constant) */
   NT_FOREACH_KIND(nt, NK_ClassNode, n) {
@@ -7441,18 +7464,78 @@ static void cv_build(Compiler *c) {
   }
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
     cv_self_answers(c, v, nt_ref(nt, nt_root(nt, r), "statements"), NULL, 1, 0);
-  if (owner && methods) all = 1;
-  for (int k = 0; k < nk; k++) {
-    if (all || (cls_call && !comp_class_is_module(c, &c->classes[k]))) v[k] = 1;
-    if (rel && c->classes[k].parent >= 0) v[k] = v[c->classes[k].parent] = 1;
-    for (int e = 0; rel && e < c->classes[k].nincluded_mods; e++) v[c->classes[k].included_mods[e]] = 1;
-    for (int e = 0; rel && e < c->classes[k].nextended_mods; e++) v[c->classes[k].extended_mods[e]] = 1;
-  }
+  cv_apply_flags(c, v);
   cv_leaf_free(comp_caches(c));
-  free(nonval);
+  free(c->cls_nonval);
+  c->cls_nonval = nonval;
   free(c->cls_value);
   c->cls_value = v;
   c->cls_value_n = nk;
+  c->cls_value_nodes = nn;
+  c->cls_value_retype_ver = nt->kind_retype_ver;
+}
+/* A `self` appended since the table was built (n, no nonval) read as a
+   value where the build would have found it (cv_self_value): up the
+   parents to the body it stands in. An instance method's self is no
+   class, but a module's is (its methods run with the class that extends
+   it as self), and so is one in a `class << self` body; a `def X.m` or
+   `class << X` body names X; a class or module body, or a named
+   Struct.new / Data.define block, names the class and its descendants. */
+static void cv_self_appended(Compiler *c, unsigned char *v, const int *par, int n) {
+  const NodeTable *nt = c->nt;
+  int in_def = 0, child = n;
+  for (int p = par[n]; p >= 0; child = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) {
+      int r = nt_ref(nt, p, "receiver");
+      if (r < 0) { in_def = 1; continue; }
+      if (nt_kind(nt, r) == NK_SelfNode) continue;
+      if (!in_def) cv_mark_name(c, v, nt_str(nt, r, "name"));
+      return;
+    }
+    if (k == NK_SingletonClassNode) {
+      int e = nt_ref(nt, p, "expression");
+      if (e >= 0 && nt_kind(nt, e) != NK_SelfNode) { cv_mark_name(c, v, nt_str(nt, e, "name")); return; }
+      in_def = 0;
+      continue;
+    }
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      if (child == class_def_body(nt, p) && (!in_def || k == NK_ModuleNode)) cv_mark_name_tree(c, v, class_def_key(c, p));
+      return;
+    }
+    if (k == NK_BlockNode && par[p] >= 0 && class_def_is_record_call(nt, par[p])) {
+      int w = par[par[p]];
+      if (!in_def && w >= 0 && nt_kind(nt, w) == NK_ConstantWriteNode) cv_mark_name_tree(c, v, nt_str(nt, w, "name"));
+      return;
+    }
+  }
+}
+/* The marks of the nodes appended since the table was built, added to it:
+   a pass that hoists a value into a local per site appended nodes and
+   asked again at the next site, which rebuilt the table, a walk of every
+   node of the program with a method lookup per call on a constant, once
+   per site. The nodes it holds stand as read then, which is what the build
+   keyed on their count did; a kind changed under one (nt->kind_retype_ver)
+   rebuilds. A class-answering call appended in a class body (include,
+   private_class_method: cv_self_answers) names its class whether or not
+   its answer is used. */
+static void cv_extend(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n0 = c->cls_value_nodes, nn = nt->count;
+  unsigned char *v = c->cls_value, *nonval = sp_xrealloc(c->cls_nonval, (size_t)nn + 1);
+  memset(nonval + n0, 0, (size_t)(nn - n0) + 1);
+  c->cls_nonval = nonval;
+  const int *par = comp_parent_map(c);
+  cv_leaf_build(c);
+  cv_scan(c, v, nonval, par, n0);
+  NT_FOREACH_KIND_FROM(nt, NK_SelfNode, n0, n) if (!nonval[n]) cv_self_appended(c, v, par, n);
+  NT_FOREACH_KIND_FROM(nt, NK_CallNode, n0, n) {
+    if (nt_ref(nt, n, "receiver") >= 0 || !nt_name_has(nt, n, BN_CLASS_SELF_ANSWER)) continue;
+    for (int p = par[n]; p >= 0; p = par[p])
+      if (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) { cv_mark_name(c, v, class_def_key(c, p)); break; }
+  }
+  cv_apply_flags(c, v);
+  cv_leaf_free(comp_caches(c));
   c->cls_value_nodes = nn;
 }
 int comp_class_may_be_value(Compiler *c, int k) {
@@ -7463,7 +7546,11 @@ int comp_class_may_be_value(Compiler *c, int k) {
   if (c->cls_value && c->cls_value_n == c->nclasses && c->cls_value_nodes < c->nt->count &&
       nt_appended_only_local_reads(c->nt, c->cls_value_nodes))
     c->cls_value_nodes = c->nt->count;
+  if (c->cls_value && c->cls_nonval && c->cls_value_n == c->nclasses && c->cls_value_nodes < c->nt->count &&
+      c->cls_value_retype_ver == c->nt->kind_retype_ver)
+    cv_extend(c);
   if (!c->cls_value || c->cls_value_n != c->nclasses || c->cls_value_nodes != c->nt->count) cv_build(c);
+
   return c->cls_value[k];
 }
 

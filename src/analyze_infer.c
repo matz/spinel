@@ -13104,6 +13104,9 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
     { *out = TY_ENUMERATOR; return 1; }
   }
 
+  /* `x.send(:loop)`, whose target is Kernel's: the bare call's Enumerator, as its emitter writes */
+  if (recv >= 0 && is_loop_name(name) && nt_ref(nt, id, "block") < 0 && cplan_send_kernel_fn(c, id)) { *out = TY_ENUMERATOR; return 1; }
+
   /* catch(:tag) { ... } -> unify the block's last value with every throw
      value that can target the tag, across method boundaries (the throw need
      not be syntactically inside the body). */

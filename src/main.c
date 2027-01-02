@@ -2433,8 +2433,9 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   if (!o->target_wasi && !cc_newlib) add_platform_flags(cmd, bi, SPINEL_PLATFORM_LIBS, lib_dir);
 #endif
   bi_put(bi, "define", ov_define);
-#if !defined(__APPLE__)
-  if (o->debug && !o->target_wasi) s_add(cmd, "-rdynamic ");  /* ELF: name user frames in backtraces */
+#if !defined(__APPLE__) && !defined(_WIN32)
+  /* ELF: name user frames in backtraces. MinGW's gcc refuses the option. */
+  if (o->debug && !o->target_wasi && !strstr(o->cc_cmd, "mingw")) s_add(cmd, "-rdynamic ");
 #endif
   /* An ffi_lib name whose archive already arrived as an explicit --link
      input (spin's [[build]] artifacts) is satisfied: also emitting the -l

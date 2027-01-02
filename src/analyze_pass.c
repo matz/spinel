@@ -3691,20 +3691,50 @@ static void alias_local_writes(Compiler *c, Scope *sc, const char *nm, const Ali
 /* The values of the jumps of `kind` (VJ_) that bind to the block whose body
    is `body`, added to out[n..]: a `break v` is a value of the block's call, a
    `next v` one of the method's `yield`. Answers the count, or -1 for a jump
-   with several values or more jumps than cap. */
-typedef struct { int *out, n, cap; } JumpValues;
+   with several values or more jumps than cap. With `part` a jump with several
+   values adds none. */
+typedef struct { int *out, n, cap, part; } JumpValues;
 static int jump_values_add(const NodeTable *nt, int jump, void *ud) {
   JumpValues *jv = ud;
   int an = 0;
   const int *av = nt_call_args(nt, jump, &an);
   if (an == 0) return 0;
-  if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || jv->n >= jv->cap) return 1;
+  if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode) return !jv->part;
+  if (jv->n >= jv->cap) return 1;
   jv->out[jv->n++] = av[0];
   return 0;
 }
-static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap) {
-  JumpValues jv = { out, n, cap };
+static int block_jump_values_ex(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap, int part) {
+  JumpValues jv = { out, n, cap, part };
   return vp_each_jump(nt, body, kind, jump_values_add, &jv) ? -1 : jv.n;
+}
+static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap) {
+  return block_jump_values_ex(nt, body, kind, out, n, cap, 0);
+}
+/* The values a literal block answers: its body's (value_leaves_ex), and what
+   each `next v` leaves it with. A path no expression shows (a `return` of
+   several values, a `next *x`) adds none, and the others stay. The caller frees the list. */
+static int *block_value_leaves(Compiler *c, int blk, int *count) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, blk, "body"), n = 0, cap = 16, big = nt->count + 1;
+  int *out = sp_xcalloc((size_t)cap, sizeof *out), *nx = sp_xcalloc((size_t)cap, sizeof *nx);
+  int nn = body >= 0 ? block_jump_values_ex(nt, body, VJ_NEXT, nx, 0, cap, 1) : 0;
+  if (nn < 0) {
+    nx = sp_xrealloc(nx, (size_t)big * sizeof *nx);
+    nn = block_jump_values_ex(nt, body, VJ_NEXT, nx, 0, big, 1);
+  }
+  for (int i = -1; i < nn || i < 0; i++) {
+    int v = i < 0 ? body : nx[i];
+    int m = value_leaves_ex(c, v, out, n, cap, VL_NIL | VL_PART);
+    if (m < 0 && cap < big) {
+      out = sp_xrealloc(out, (size_t)big * sizeof *out); cap = big;
+      m = value_leaves_ex(c, v, out, n, cap, VL_NIL | VL_PART);
+    }
+    if (m >= 0) n = m;
+  }
+  free(nx);
+  *count = n;
+  return out;
 }
 static void alias_block_jumps(Compiler *c, int body, unsigned kind, const AliasFrame *fr, AliasSlots *as) {
   int jv[16];
@@ -16703,13 +16733,13 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, r, "block");
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-    int lv[16];
-    int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+    int nl, *lv = block_value_leaves(c, blk, &nl);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
       if (out->calls && array_new_fill_call(c, l, out)) add_container_literal(out, l, nt->count);
       else container_literals(c, lv[i], out, depth + 1);
     }
+    free(lv);
     return;
   }
   int an; const int *av = nt_call_args(nt, r, &an);
@@ -18243,12 +18273,12 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
 typedef struct {
   const NodeTable *nt;
   int *out;
-  int nout, cap, nil_ok;
+  int nout, cap, nil_ok, part;
 } ValueLeaves;
 
 /* One value position of the walk (value_pos.h). A nil adds nothing under
    nil_ok and fails the walk otherwise; so do a return that hands out several
-   values or a splat and a walk that gave up. A next or break is the leaf it
+   values or a splat (with VL_PART it adds none) and a walk that gave up. A next or break is the leaf it
    always was: the walk follows only the return. */
 static int value_leaf_collect(const VpLeaf *leaf, void *ud) {
   ValueLeaves *v = ud;
@@ -18256,8 +18286,9 @@ static int value_leaf_collect(const VpLeaf *leaf, void *ud) {
     if (!v->nil_ok) v->nout = -1;
     return v->nout < 0;
   }
-  if (leaf->kind == VPK_GAVE_UP || (leaf->kind == VPK_JUMP && nt_kind(v->nt, leaf->node) == NK_ReturnNode) ||
-      v->nout >= v->cap) {
+  int several = leaf->kind == VPK_JUMP && nt_kind(v->nt, leaf->node) == NK_ReturnNode;
+  if (several && v->part) return 0;
+  if (leaf->kind == VPK_GAVE_UP || several || v->nout >= v->cap) {
     v->nout = -1;
     return 1;
   }
@@ -18266,7 +18297,7 @@ static int value_leaf_collect(const VpLeaf *leaf, void *ud) {
 }
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts) {
   if (nout < 0) return -1;
-  ValueLeaves v = { c->nt, out, nout, cap, (opts & VL_NIL) != 0 };
+  ValueLeaves v = { c->nt, out, nout, cap, (opts & VL_NIL) != 0, (opts & VL_PART) != 0 };
   for_each_value_position(c->nt, n, VP_FOLLOW_RETURN | VPS_ALL, value_leaf_collect, &v);
   return v.nout;
 }
@@ -23496,6 +23527,7 @@ static const struct { const char *name; int on, min, max, what; } elem_hand_ons[
   { "difference", HO_ARRAY, 0, 127, HO_SAME }, { "intersection", HO_ARRAY, 0, 127, HO_SAME },
   { "union", HO_ARRAY, 0, 127, HO_SAME }, { "slice!", HO_ARRAY, 2, 2, HO_SAME },
   { "itself", HO_ARRAY | HO_HASH, 0, 0, HO_SAME },
+  { "dup", HO_ARRAY | HO_HASH | HO_PLAIN, 0, 0, HO_SAME }, { "clone", HO_ARRAY | HO_HASH | HO_PLAIN, 0, 1, HO_SAME },
   { "product", HO_ARRAY | HO_PLAIN, 0, 127, HO_NESTED }, { "permutation", HO_ARRAY | HO_PLAIN, 0, 1, HO_NESTED },
   { "combination", HO_ARRAY | HO_PLAIN, 1, 1, HO_NESTED }, { "chunk_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
   { "slice_when", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
@@ -24261,12 +24293,15 @@ static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
       continue;
     }
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-    int lv[16];
-    int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+    int nl, *lv = block_value_leaves(c, blk, &nl);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
-      if (l >= 0 && nt_kind(nt, l) == NK_CallNode && !is_fresh_array(c, l)) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
+      NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE;
+      /* (an `Array.new(n, v)` is container_literals' own, which tells the call it is asked for from a helper's others) */
+      if (lk == NK_CallNode && nt_name_is(nt, l, SYM_NEW) && is_fresh_array(c, l)) continue;
+      if (lk == NK_CallNode || lk == NK_LocalVariableReadNode) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
     }
+    free(lv);
   }
   free_container_literals(&lits);
   return ch;

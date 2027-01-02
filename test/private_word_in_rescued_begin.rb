@@ -194,3 +194,54 @@ class Ordered
   end
 end
 p Ordered.new.respond_to?(:size)
+# ...on the class side
+class SeededAbove
+  class << self
+    attr_reader :m
+    def seed = @m = 5
+  end
+end
+class SkipsReader < SeededAbove
+  seed
+  class << self
+    begin
+      Integer("bad")
+      private
+      def m = 99
+    rescue ArgumentError
+    end
+  end
+end
+p SkipsReader.respond_to?(:m)
+p SkipsReader.m
+class HidesOwn
+  class << self
+    begin
+      Integer("3")
+      private
+      def hid = 99
+    rescue ArgumentError
+    end
+    public
+    def pub = hid
+  end
+end
+p HidesOwn.respond_to?(:hid), HidesOwn.pub
+begin
+  HidesOwn.hid
+rescue NoMethodError => e
+  puts e.message
+end
+class ExtendsOnly
+  extend Comparable
+  def <=>(o) = 0
+  begin
+    Integer("3")
+    private
+    def clamp(a) = a
+  rescue ArgumentError
+  end
+  public
+  def pub = clamp(4)
+end
+p ExtendsOnly.new.pub, ExtendsOnly.new.respond_to?(:clamp)

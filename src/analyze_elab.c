@@ -38707,14 +38707,16 @@ static int lr_def_is_word_arg(Compiler *c, int node) {
   return node >= 0 && nt_kind(c->nt, node) == NK_DefNode && par[node] >= 0 && nt_kind(c->nt, par[node]) != NK_StatementsNode;
 }
 /* May something above history h's class give its name publicly, with no def of the program's: an attr_*, a Struct or Data
-   member, Struct's or Data's own method, or one of a builtin module included there, reopened or not? Where a raise
+   member, Struct's or Data's own method, or one of a builtin module included there, reopened or not; on the class side
+   Class's own method, or one of a builtin module that is extended? Where a raise
    skips the def, a call reaches that one, with the visibility it has. */
 static int lr_name_from_above(Compiler *c, const LrHist *h) {
   LoadRecord *r = c->lrec;
-  if (h->b || h->a < 0) return 0;
+  if (h->a < 0) return 0;
+  if (h->b && core_method_vis(comp_class_is_module(c, &c->classes[h->a]) ? "Module" : "Class", h->name, 1, NULL) == 1) return 1;
   int depth = 0, owners[64];
   const char *wr = setter_base(h->name);
-  for (int k = h->a; k >= 0; k = lr_super(c, k)) {
+  for (int k = h->b ? -1 : h->a; k >= 0; k = lr_super(c, k)) {
     const ClassInfo *ci = &c->classes[k];
     if (++depth > lr_chain_bound(c)) return 1;
     const char *root = ci->is_data ? "Data" : ci->is_struct ? "Struct" : lr_record_root(c, k);
@@ -38739,7 +38741,8 @@ static int lr_name_from_above(Compiler *c, const LrHist *h) {
   for (int k = 0; k < no; k++) {
     const LrClass *kc = lr_class(r, owners[k]);
     for (int j = 0; kc && j < kc->nmix; j++) {
-      int m = lr_mixin_class(c, &kc->mix[j]);
+      int m = elab_mix_on_singleton(kc->mix[j].kind) == h->b ? lr_mixin_class(c, &kc->mix[j]) : LR_MAIN;
+      if (m == LR_MAIN) continue;
       const char *bn = m < LR_MAIN ? lr_builtin_mixin_name(m) : m >= 0 ? c->classes[m].name : NULL;
       if (m >= LR_MAIN && !(bn && is_builtin_module_name(bn))) continue;
       int vis = bn ? core_method_vis(bn, h->name, 1, NULL) : -1;
@@ -38751,7 +38754,7 @@ static int lr_name_from_above(Compiler *c, const LrHist *h) {
     const LrHist *o = &r->hist[i];
     int acc = 0;
     for (int j = 0; j < o->n && !acc; j++) acc = o->v[j].kind == LR_READER || o->v[j].kind == LR_WRITER;
-    if (!acc || o->b || o->a == h->a) continue;
+    if (!acc || o->b != h->b || o->a == h->a) continue;
     for (int k = 0; k < no; k++) if (owners[k] == o->a) return 1;
   }
   return 0;

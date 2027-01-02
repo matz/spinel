@@ -42,3 +42,10 @@ true
 private method 'm=' called for an instance of DataWriter
 true
 false
+true
+5
+false
+99
+private method 'hid' called for class HidesOwn
+4
+false

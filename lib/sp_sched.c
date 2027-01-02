@@ -6495,12 +6495,19 @@ static inline int sp_mutex_spin_acquire(sp_mutex *m, sp_thread *self) {
 static int g_trap_depth_main;
 void sp_sched_trap_enter(void) { if (g_current) g_current->in_trap++; else g_trap_depth_main++; }
 void sp_sched_trap_leave(void) { if (g_current) g_current->in_trap--; else g_trap_depth_main--; }
+/* In a trap proc: the thread runs one, and it is open on the running fiber
+   (one parked on another fiber by a Fiber.yield inside it is not this
+   fiber's context, as in CRuby) */
+int sp_sig_open_on_fiber(void);   /* lib/sp_cold.c */
+static int sp_sched_in_trap(sp_thread *t) {
+  return (t ? t->in_trap : g_trap_depth_main) && sp_sig_open_on_fiber();
+}
 /* The re-acquire of Mutex#sleep and ConditionVariable#wait, which released
    the mutex first. In a trap proc the lock raises, as CRuby's does after the
    release; a deferred injection is undone before the raise. */
 static void mutex_lock(sp_mutex *m, sp_thread *self, int ask);
 static void sp_mutex_relock(sp_mutex *m, int deferred) {
-  if (g_current ? g_current->in_trap : g_trap_depth_main) {
+  if (sp_sched_in_trap(g_current)) {
     if (deferred) sp_fiber_undefer_inject();
     sp_raise_cls("ThreadError", "can't be called from trap context");
   }
@@ -6510,7 +6517,7 @@ static void sp_mutex_relock(sp_mutex *m, int deferred) {
 /* What the lock touches holds the frame of an unlock at its depth too. */
 void sp_Mutex_lock(sp_mutex *m) {
   sp_thread *self = g_current;
-  if (self ? self->in_trap : g_trap_depth_main)
+  if (sp_sched_in_trap(self))
     sp_raise_cls("ThreadError", "can't be called from trap context");
   sp_stack_touch(4096);
   mutex_lock(m, self, 1);

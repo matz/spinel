@@ -1417,6 +1417,28 @@ static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, 
   }
   return r | w;
 }
+/* A lambda returning a local can hand back a captured array or a positional argument, unless the call runs a method of
+   the program's. */
+static int lambda_array_source(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  if (cplan_targets(c, call, NULL, 0) != 0) return -1;
+  int rc = nt_ref(nt, call, "receiver");
+  if (rc < 0 || infer_type(c, rc) != TY_PROC) return -1;
+  int lit = nt_kind(nt, rc) == NK_LocalVariableReadNode ? local_sole_write(c, rc) : rc;
+  if (lit < 0 || nt_kind(nt, lit) != NK_LambdaNode) return -1;
+  int one;
+  if (vp_one(nt, a_proc_body(c, lit), VPS_NONE, &one) != VP1_NODE || nt_kind(nt, one) != NK_LocalVariableReadNode)
+    return -1;
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (proc_has_rest(c, lit) || proc_post_count(c, lit) || nt_argv_has(nt, av, an, NT_ARG_SPLAT)) return -1;
+  const char *nm = nt_str(nt, one, "name");
+  for (int i = 0; i < an; i++) {
+    const char *pn = proc_param_name(c, lit, i);
+    if (pn && nm && sp_streq(pn, nm)) return av[i];
+  }
+  return one;
+}
+
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   const NodeTable *nt = c->nt;
   int r = 0;
@@ -1464,6 +1486,10 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   { int one, cv = vp_one(nt, v, VPS_NONE, &one) == VP1_NODE ? one : -1;
     int cb = cv >= 0 && nt_kind(nt, cv) == NK_CallNode ? nt_ref(nt, cv, "block") : -1;
     if (cb >= 0 && nt_kind(nt, cb) == NK_BlockNode) r |= elem_slots_jumps(c, cb, NK_BreakNode, 1, depth, fn, ud); }
+  if (nt_kind(nt, v) == NK_CallNode && is_proc_invoke(nt_str(nt, v, "name"))) {
+    int src = lambda_array_source(c, v);
+    if (src >= 0) return r | elem_slots_d(c, src, tail, depth + 1, fn, ud);
+  }
   /* A begin with ensure can have a single value inside the body. */
   int one;
   if (vp_one(nt, v, VPS_ALL, &one) == VP1_MANY)

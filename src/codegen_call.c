@@ -4034,6 +4034,7 @@ CodegenCallCaches *cg_call_caches(Compiler *c) {
     cc->pvr_nclasses = -1;
     cc->eval_count = -1;
     c->cg_call_caches = cc;
+    comp_register_cleanup(codegen_call_caches_free);
   }
   return c->cg_call_caches;
 }
@@ -8262,13 +8263,13 @@ static void emit_splat_class_aref(Compiler *c, int id, int argc, const int *argv
   const char *names[] = { "Array", "Hash", "Dir" };
   for (int i = 0; i < 3; i++) {
     int k = comp_builtin_class_named(c, names[i]);
-    if (k >= 0 && call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    if (k >= 0 && cplan_cmethod_target(c, id, k, "[]", 0) >= 0) continue;
     buf_printf(b, "case %d: ", k >= 0 ? k : builtin_class_id(names[i]));
     if (test) buf_printf(b, "_t%d = TRUE; break; ", res);
     else buf_printf(b, "_t%d = sp_builtin_class_aref('%c', _args->len, _args->data); break; ", res, names[i][0]);
   }
   for (int k = next_aref_subclass(c, 0); k >= 0; k = next_aref_subclass(c, k + 1)) {
-    if (!cls_value_reaches(c, argv[0], k) || call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    if (!cls_value_reaches(c, argv[0], k) || cplan_cmethod_target(c, id, k, "[]", 0) >= 0) continue;
     if (test) buf_printf(b, "case %d: _t%d = TRUE; break; ", k, res);
     else {
       buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', _args->len, _args->data); ",

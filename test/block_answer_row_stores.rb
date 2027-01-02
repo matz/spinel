@@ -58,3 +58,14 @@ p b, c, d
 b = [[1], [2]].map { |r| r.map { |x| x + 1 } }
 b[0] << 7
 p b
+
+# a row a next leaves the block with
+b = [1, 2].map { |i| next "ab".bytes if i == 1; "cd".bytes }
+b[0] << "s"
+p b
+b = (1..3).map { |i| next if i == 2; next(i == 1 ? "ab".bytes : [1.5].sort) if i != 3; [3] }
+b[0] << "s"
+p b
+b = Array.new(2) { |i| next [3, 4] if i == 1; [5].map { |x| x } }
+b[1] << "s"
+p b

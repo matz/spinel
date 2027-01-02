@@ -94049,6 +94049,7 @@ static int orm_removal(NodeTable *nt, int n, const char *word, int from) {
   nt_node_set_ref(nt, call, "receiver", -1);
   nt_node_set_ref(nt, call, "arguments", args);
   nt_node_set_ref(nt, call, "block", -1);
+  nt_node_set_int(nt, n, "removal_moved", 1);   /* (out of the tree: oreu_removals) */
   free(av);
   return call;
 }
@@ -94170,7 +94171,7 @@ int desugar_outside_removals(Compiler *c) {
   return changed;
 }
 
-/* ---- a remove_method that uncovers Enumerable's or Comparable's ----
+/* ---- a remove_method that uncovers Enumerable's or Comparable's, Struct's or an exception's ----
  *
  *   class S; include Enumerable; def sum = 9; end
  *   class S; remove_method :sum; end        -> class S; remove_method :sum; def sum(*a, &b) = super; end
@@ -94206,7 +94207,7 @@ static int oreu_removals(const NodeTable *nt, const int *par, const char *path, 
   char at[512];
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int an = 0;
-    const int *av = is_remove_method_name(nt_str(nt, id, "name")) ? nt_call_args(nt, id, &an) : NULL;
+    const int *av = is_remove_method_name(nt_str(nt, id, "name")) && !nt_int(nt, id, "removal_moved", 0) ? nt_call_args(nt, id, &an) : NULL;
     int up = an && nt_ref(nt, id, "receiver") < 0 ? par[id] : -1;
     if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
     if (up >= 0 && nt_kind(nt, up) == NK_ClassNode && dmu_class_path(nt, par, up, at, sizeof at) && !sp_streq(at, path)) continue;
@@ -94244,17 +94245,96 @@ static const char *oreu_hides(const NodeTable *nt, const int *par, const char *p
   }
   return def ? inc : NULL;
 }
+/* Has list, a class's body, a def of nm, or `private def nm`? */
+static int oreu_body_defines(const NodeTable *nt, int list, const char *nm) {
+  int n = 0, an = 0;
+  const int *b = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    int d = b[i];
+    const int *av = nt_kind(nt, d) == NK_CallNode ? nt_call_args(nt, d, &an) : NULL;
+    if (av && an == 1) d = av[0];
+    if (nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), nm)) return 1;
+  }
+  return 0;
+}
+/* The core class, Struct, Data or an exception, that class `path` descends from and whose method nm one of its bodies defines
+   over: by the superclasses the headers name, up to the first that is no class of the program. NULL for none and where a
+   class between them defines nm. A member's reader or writer is "Struct member" of a record above, and "no method" of
+   the class's own record, whose reader the def replaced. */
+static const char *oreu_core_hides(const NodeTable *nt, const int *par, const char *path, const char *nm) {
+  char at[512], cur[512];
+  snprintf(cur, sizeof cur, "%s", path);
+  for (int depth = 0; depth < 32; depth++) {
+    int up = -1, rec = -1, seen = 0, def = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, h) {
+      if (!dmu_class_path(nt, par, h, at, sizeof at) || !sp_streq(at, cur)) continue;
+      seen = 1;
+      if (nt_ref(nt, h, "superclass") >= 0) up = nt_ref(nt, h, "superclass");
+      def |= oreu_body_defines(nt, class_def_body(nt, h), nm);
+    }
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+      if (!nt_str_is(nt, w, "name", cur) || class_def_record(nt, w) < 0) continue;
+      if (rec >= 0) return NULL;
+      rec = class_def_record(nt, w);
+      def |= oreu_body_defines(nt, class_def_body(nt, w), nm);
+    }
+    if (!seen && rec < 0) return depth && is_builtin_exception_name(cur) && core_method_vis(cur, nm, 1, NULL) == 1 ? "Exception" : NULL;
+    if (depth ? def : !def) return NULL;
+    int own = rec >= 0 && !depth;
+    if (rec < 0 && class_def_is_record_call(nt, up)) rec = up;
+    if (rec >= 0) {
+      int an = 0;
+      const int *av = nt_call_args(nt, rec, &an);
+      size_t ln = strlen(nm);
+      for (int i = 0; i < an; i++) {
+        const char *m = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+        if (m && !strncmp(m, nm, strlen(m)) && (ln == strlen(m) || (ln == strlen(m) + 1 && nm[ln - 1] == '='))) return own ? "no method" : "Struct member";
+      }
+    }
+    if (rec >= 0) {
+      const char *k = class_def_record_is_data(nt, rec) ? "Data" : "Struct";
+      return core_method_vis(k, nm, 1, NULL) == 1 ? k : NULL;
+    }
+    const char *k = up >= 0 && nt_kind(nt, up) == NK_ConstantReadNode ? nt_str(nt, up, "name") : NULL;
+    if (!k) return NULL;
+    snprintf(cur, sizeof cur, "%s", k);
+  }
+  return NULL;
+}
+/* The parameters of the `def nm(...) = super` that stands for Struct's, Data's or Exception's nm; NULL for one it cannot */
+static const char *oreu_core_params(const NodeTable *nt, const char *mod, const char *nm) {
+  static const struct { const char *name, *params; } st[] = {
+    { "to_s", "" }, { "inspect", "" }, { "to_a", "" }, { "deconstruct", "" }, { "members", "" }, { "size", "" }, { "length", "" },
+    { "values", "" }, { "each", "(&__sp_b)" }, { "each_pair", "(&__sp_b)" }, { "[]", "(__sp_o)" },
+    { "==", "(__sp_o)" }, { "eql?", "(__sp_o)" },
+  };
+  if (sp_streq(mod, "no method")) return "";
+  if (sp_streq(mod, "Struct member")) return nm[strlen(nm) - 1] == '=' ? "(__sp_o)" : "";
+  if (sp_streq(nm, "to_h")) {   /* (Struct's takes no block through a super here) */
+    NT_FOREACH_KIND(nt, NK_CallNode, u) if (nt_str_is(nt, u, "name", nm) && nt_ref(nt, u, "block") >= 0) return NULL;
+    return "";
+  }
+  if (sp_streq(mod, "Data") && sp_streq(nm, "with")) return "(**__sp_o)";
+  int exc = sp_streq(mod, "Exception");
+  if (exc && sp_streq(nm, "full_message")) return "(**__sp_o)";
+  if (exc) return sp_streq(nm, "message") || sp_streq(nm, "to_s") || sp_streq(nm, "inspect") || sp_streq(nm, "backtrace") ? "" : NULL;
+  for (size_t i = 0; i < sizeof st / sizeof *st; i++) if (sp_streq(st[i].name, nm)) return st[i].params;
+  return sp_streq(mod, "Struct") && core_method_vis("Enumerable", nm, 0, NULL) == 1 ? "(*__sp_a, &__sp_b)" : NULL;
+}
 /* `def nm(*a, &b) = super`, an operator's with the one operand */
 static int oreu_def(Compiler *c, const char *mod, const char *nm) {
   char text[256];
+  const char *ps = !strncmp(mod, "Struct", 6) || sp_streq(mod, "no method") || sp_streq(mod, "Data") || sp_streq(mod, "Exception") ? oreu_core_params(c->nt, mod, nm) : NULL;
   int op = !(isalpha((unsigned char)nm[0]) || nm[0] == '_'), tn = 0;
-  snprintf(text, sizeof text, op ? "def %s(o) = super\n" : "def %s(*a, &b) = super\n", nm);
+  if (ps && sp_streq(mod, "no method")) snprintf(text, sizeof text, "undef_method :%s\n", nm);
+  else if (ps) snprintf(text, sizeof text, "def %s%s\nsuper\nend\n", nm, ps);   /* (a writer's def takes no `=` body) */
+  else snprintf(text, sizeof text, op ? "def %s(o) = super\n" : "def %s(*a, &b) = super\n", nm);
   NodeTable *tmp = sp_parse_snippet(text);
   int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1;
   const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tn) : NULL;
   int def = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
   nt_free(tmp);
-  if (def < 0) return -1;
+  if (def < 0 || sp_streq(mod, "no method")) return def;
   nt_node_set_int((NodeTable *)c->nt, def, "mixin_stand_in", 1);
   nt_node_set_str((NodeTable *)c->nt, def, "mixin_stand_in_of", mod);
   return def;
@@ -94288,6 +94368,10 @@ int desugar_removals_over_enumerable(Compiler *c) {
       for (int k = 0; k < an; k++) {
         const char *nm = sym_or_str_literal(nt, nt_call_args(nt, b[i], &an)[k]);
         const char *mod = nm && strlen(nm) < 100 && oreu_removals(nt, par, path, nm) == 1 ? oreu_hides(nt, par, path, nm) : NULL;
+        if (!mod && nm && strlen(nm) < 100 && oreu_removals(nt, par, path, nm) == 1) {
+          mod = oreu_core_hides(nt, par, path, nm);
+          if (mod && !oreu_core_params(nt, mod, nm)) mod = NULL;
+        }
         if (mod && oreu_seen(nt, nm)) mod = NULL;
         int d = mod ? oreu_def(c, mod, nm) : -1;
         if (d < 0) continue;

@@ -38840,6 +38840,12 @@ static int lr_entry_arg(const NodeTable *nt, int node, const char *name, int wri
 unsigned long elab_hist_gen(Compiler *c) {
   return c->lrec && c->lrec->recorded ? c->lrec->hgen + 1 : 0;
 }
+/* ...does node's statement, in a begin body with rescue clauses, surely run (lr_word_stmt_runs)? */
+static int lr_partial_runs(Compiler *c, int node) {
+  LrStmt f;
+  const LrStmt *s = lr_form_stmt(c, node, &f);
+  return s && s->region >= 0 && s->fpartial && !s->fmay && !s->may && !s->skip && !s->unsure;
+}
 ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
   LoadRecord *r = c->lrec;
   int k = 0, cap = 0;
@@ -38867,6 +38873,7 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
         ap = pb >= 0 ? lr_def_from(c->lrec, pb) != LR_NEVER : 1;
       }
       else ap = lr_applied(c, h, d);
+      if (!ap && d->kind == LR_COPY && !d->body && !d->absent && !d->unplaced && !d->may && lr_partial_runs(c, d->node)) ap = 1;
       if (ap != 1 && !(ap == 2 && (mask & ELAB_ENTRY_MAY))) continue;
       v = lr_grow(v, &cap, k, sizeof *v);
       v[k++] = (LrEntryKey){ { h->a, h->b, d->kind, d->node, h->name, d->target, d->scope,

@@ -1652,6 +1652,13 @@ static int prog_decl_place(Compiler *c, int st) {
   }
   return PROG_AT_TOP;
 }
+/* ...in a module's, which alone has module_function? */
+static int prog_in_module(const NodeTable *nt, int st) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int p = par[st];
+  while (p >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_SingletonClassNode) p = par[p];
+  return p >= 0 && nt_kind(nt, p) == NK_ModuleNode;
+}
 /* Is statement v[i] of a rescued begin's list a declaration that cannot raise there: a visibility word with no
    argument, an attr_* of literal names, an include of Comparable or Enumerable, or an `undef` or visibility word of names a `def` or an attr_* earlier in
    the list defines? (An alias is prog_alias_quiet's.) Any other may raise (a NameError of a name not there yet). */
@@ -1682,7 +1689,8 @@ static int prog_decl_quiet(const NodeTable *nt, int st, const DeclIndex *x, int 
       }
       return 1;
     }
-    if (!nm || !(sp_streq(nm, "private") || sp_streq(nm, "public") || sp_streq(nm, "protected"))) return 0;
+    if (!nm || !(sp_streq(nm, "private") || sp_streq(nm, "public") || sp_streq(nm, "protected") ||
+                 (sp_streq(nm, "module_function") && prog_in_module(nt, st)))) return 0;
   }
   for (int q = 0; q < ac; q++) {
     const char *want = av[q] >= 0 ? vis_arg_name(nt, av[q]) : NULL;
@@ -1694,7 +1702,7 @@ static int prog_decl_quiet(const NodeTable *nt, int st, const DeclIndex *x, int 
   return 1;
 }
 static int prog_decl_word(const char *n) {
-  static const char *const words[] = { "private", "public", "protected", "attr_reader", "attr_writer", "attr_accessor" };
+  static const char *const words[] = { "private", "public", "protected", "module_function", "attr_reader", "attr_writer", "attr_accessor" };
   for (size_t i = 0; n && i < sizeof words / sizeof words[0]; i++)
     if (sp_streq(n, words[i])) return 1;
   return 0;

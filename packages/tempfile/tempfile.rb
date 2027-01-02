@@ -63,14 +63,25 @@ class Tempfile
   # The paths of the files `new` made and nothing has unlinked yet, each
   # with the pid that made it. Paths and not the Tempfiles, so a dropped
   # Tempfile is still collected and its descriptor closed.
+  # Threads share it: each use stands between Lock__.lock and Lock__.unlock,
+  # with no call of a method in it (sp_sched_table_lock).
   @@pending = {}
+
+  module Lock__
+    native_func :lock,   [], :void, "sp_sched_table_lock"
+    native_func :unlock, [], :void, "sp_sched_table_unlock"
+  end
+  private_constant :Lock__
 
   # Registered when the package loads, so it runs after every at_exit the
   # program sets up from then on (handlers run newest first), as CRuby's
   # finalizers run after them all. One set up before `require "tempfile"`
   # runs after the sweep.
   at_exit do
-    @@pending.each do |path, pid|
+    Lock__.lock
+    pending = @@pending.dup
+    Lock__.unlock
+    pending.each do |path, pid|
       next unless pid == Process.pid
       begin
         File.unlink(path)
@@ -224,7 +235,11 @@ class Tempfile
     @mode = mode | File::RDWR
     @encoding = encoding
     @unlinked = false
-    @@pending[@tmpfile.path] = Process.pid
+    path = @tmpfile.path
+    pid = Process.pid
+    Lock__.lock
+    @@pending[path] = pid
+    Lock__.unlock
   end
 
   # The path, or nil once the file is unlinked.
@@ -242,7 +257,9 @@ class Tempfile
     rescue Errno::ENOENT
       # Removed or renamed by the program already.
     end
+    Lock__.lock
     @@pending.delete(path)
+    Lock__.unlock
     @unlinked = true
   end
   alias delete unlink

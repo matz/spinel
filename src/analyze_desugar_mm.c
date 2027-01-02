@@ -5889,6 +5889,21 @@ static int mm_program_written_node(const Compiler *c, int id) {
   return 0;
 }
 
+/* Is call id, on a self read at run time, in a block that only stands in one an instance_eval runs, and is kept to be
+   run later (`guard { add(1) }` in a proxy's)? The class the outer one gives it is not the class of every self it runs
+   on: it is asked class by class, as a receiver written out is. */
+static int mm_in_kept_block(Compiler *c, const int *parent, int pmax, int id) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || !parent || nt_kind(nt, r) != NK_SelfNode || !nt_int(nt, r, "ie_rself", 0) || ie_class_of(c, id) < 0) return 0;
+  for (int n = id; n >= 0 && n < pmax; n = parent[n])
+    if (nt_kind(nt, n) == NK_BlockNode || nt_kind(nt, n) == NK_LambdaNode) {
+      int body = nt_ref(nt, n, "body");
+      if (body < 0 || ie_own_class_of(c, body) >= 0) return 0;
+      if (nt_int(nt, body, "ie_rself_lit", 0)) return 1;
+    }
+  return 0;
+}
 int desugar_missing_method_calls(Compiler *c) {
   int renamed = enum_name_alias_checks(c);   /* (method_missing is given the name the program called) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -5980,12 +5995,25 @@ int desugar_missing_method_calls(Compiler *c) {
     int made = s.r >= 0 && nroot >= 0;
     s.ie_self = s.r >= 0 && nt_kind(nt, s.r) == NK_SelfNode && !s.rself &&
                 (ie_block_self_class_of(c, id) >= 0 || s.r >= c->cls_fact_n || made || !cls_fact_node(c, s.r));
+    int kept_cls = -1;
+    if (s.ie_self && nt_int(nt, s.r, "ie_rself", 0)) {
+      if (!mp.parent) mp.parent = an_parent_map(nt);
+      /* (where that class has no hook, the walk of a bare call's classes finds who has) */
+      int k = mm_in_kept_block(c, mp.parent, mp.pmax, id) ? ie_class_of(c, id) : -1;
+      if (k >= 0 && mm_user_cached(c, id, k, mp.mm_cls_cache) >= 0) { s.ie_self = 0; s.rself = 1; kept_cls = k; }
+    }
     s.vcall_site = ((s.r < 0 || made) && s.a < 0 && nt_vcall(nt, id)) || (s.rself && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL));
     s.why = s.vcall_site ? MM_WHY_VCALL : MM_WHY_NONE;
     if (s.r < 0 || s.ie_self) {
       if (!mm_collect_bare_misses(c, &mp, &s, nroot, nmm)) continue;
     } else {
       if (!mm_collect_recv_misses(c, &mp, &s)) continue;
+      /* (more classes have a hook than a split lists: the class of the block it stands in, the one known) */
+      if (s.nmiss < 0 && kept_cls >= 0 && !mm_answers(c, id, kept_cls, s.nm, 0)) {
+        s.miss[0] = kept_cls;
+        s.nmiss = s.others = 1;
+        s.nansg = 0;
+      }
     }
     if (s.revisit && s.nmiss > 0) {
       int keep = 0;

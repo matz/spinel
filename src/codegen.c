@@ -2875,6 +2875,18 @@ int operand_may_change_string(Compiler *c, int n) {
 
 static int emit_boxed_routes(Compiler *c, int node, Buf *b);
 static void emit_boxed_by_repr(Compiler *c, int node, Buf *b);
+/* The boxed class argument `arg` of is_a? / kind_of? / instance_of?, as an sp_Class. A splat kept whole (`is_a?(*list)`)
+   gives its one element, and CRuby's arity error for any other count. */
+void emit_isa_class_arg(Compiler *c, int arg, Buf *b) {
+  if (nt_kind(c->nt, arg) != NK_SplatNode) {
+    buf_puts(b, "sp_isa_class_arg("); emit_expr(c, arg, b); buf_puts(b, ")");
+    return;
+  }
+  int inner = nt_ref(c->nt, arg, "expression"), t = ++g_tmp;
+  buf_printf(b, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", t);
+  if (inner >= 0) emit_boxed(c, inner, b); else buf_puts(b, "sp_box_nil()");
+  buf_printf(b, ")); if (_t%d->len != 1) sp_raise_arity(_t%d->len, 1, 1, 0); sp_isa_class_arg(sp_PolyArray_get(_t%d, 0)); })", t, t, t);
+}
 void emit_boxed(Compiler *c, int node, Buf *b) {
   if (b == g_pre) { emit_into_pre_line(c, emit_boxed, node); return; }
   if (emit_const_class_call_wrap(c, node, b, emit_boxed)) return;
@@ -24950,6 +24962,7 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   Scope *m = &c->scopes[mi];
   int pi;
   LocalVar *p = arm_arg_local(c, m, &pi);
+  if (init_copy_takes_star(m)) pi = 0;
   if (!(init_copy_takes_star(m) || (p && (ty_is_object(p->type) || p->type == TY_POLY))) || !scope_written(c, m) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
   for (int i = 0; i < m->nparams; i++)
@@ -24972,7 +24985,7 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
 int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *copy, const char *orig_box,
                            const char *orig_ptr, Buf *b) {
   int defcls = -1, mi = cplan_copy_hook_fn(c, id, k, clone ? "initialize_clone" : "initialize_dup", &defcls);
-  if (mi < 0 || defcls < 0 || !arm_arg_local(c, &c->scopes[mi], NULL)) return 0;
+  if (mi < 0 || defcls < 0 || !(init_copy_takes_star(&c->scopes[mi]) || arm_arg_local(c, &c->scopes[mi], NULL))) return 0;
   emit_user_init_copy_call(c, mi, defcls, clone ? "1" : "0", copy, orig_box, orig_ptr, b);
   return 1;
 }
@@ -25012,7 +25025,7 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
   /* (a hook of the reopened Object takes its self boxed: the original's box around the copy) */
   if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "({ sp_RbVal _cp = %s; _cp.v.p = %s; _cp; })", orig_box, copy);
   else snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
-  if (init_copy_takes_star(m)) init_copy_star_arg(orig_box, a0, sizeof a0);
+  if (init_copy_takes_star(m)) { init_copy_star_arg(orig_box, a0, sizeof a0); pi = 0; }
   else if (p->type == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
   else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(p->type)].c_name, orig_ptr);
   emit_init_copy_call(c, -1, m, self, pi, a0, -1, clone, b);
@@ -34013,6 +34026,7 @@ static void emit_entry_startup(Compiler *c, Buf *body) {
     buf_puts(body, threads ? "    sp_sig_install_thread_defaults();\n" : "    sp_sig_install_defaults();\n");
   }
   if (g_cgp.reads_match_regs) buf_puts(body, "    sp_re_track_last = 1;\n");
+  if (c->nt->other_encoding) buf_puts(body, "    sp_re_any_encoding = 1;\n");
   if (!g_ext_init_name) {
     emit_main_args(c, body);
     if (g_opt_debug) emit_main_debug(c, body);

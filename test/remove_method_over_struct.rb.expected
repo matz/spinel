@@ -1,0 +1,35 @@
+"own"
+:own
+:own
+:own
+:own
+:own
+:own
+:own
+30
+"#<struct Pt a=1, b=2>"
+true
+[1, 2]
+3
+2
+1
+1
+2
+1
+2
+9
+own
+:own
+3
+#<struct Seg from=1, to=2>
+undefined method 'from' for an instance of Seg
+"own"
+:own
+"#<data Dt n=1>"
+{n: 1}
+[Leaf, "leaf"]
+[Leaf, "base"]
+[Leaf, "m"]
+[Base, "Base"]
+"again"
+"again"

@@ -41,6 +41,8 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v);
    Anything else -- a range error, a payload the handle does not own --
    takes sp_str_setbyte_cow's route. Answers the value. */
 sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v);
+/* What setbyte writes of a value that may be no Integer: a Bignum's low 8 bits, else its Integer, whose low 8 it takes */
+sp_int sp_poly_low_byte(sp_RbVal v);
 #include "sp_random.h"  /* shared Kernel-level PRNG stream (lib/sp_random.c) */
 #include "sp_rtconst.h" /* the constants set by a name only the run gives (lib/sp_rtconst.c) */
 #include "sp_dsend.h"   /* the run-time method table of a send by a run-time name (lib/sp_dsend.c) */
@@ -15164,6 +15166,7 @@ void sp_sig_run_pending(void);
 void sp_sig_after_wait(void);   /* after a child wait stored $? */
 void sp_sig_exit_dispatch(void);
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler);
+sp_RbVal sp_signal_trap_block(sp_RbVal sig, sp_Proc *blk);
 /* Process.kill: send `sig` to one pid; raises the errno family on failure and
    counts 1 on success (the emitter sums per-pid calls). Signal 0 probes. */
 sp_int sp_process_kill1(sp_RbVal sig, sp_int pid);

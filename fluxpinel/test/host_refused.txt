@@ -27,6 +27,7 @@ class_sort_undef_class
 comparable_clamp_order
 const_missing
 defined_super_private
+dig_integer_respond_to
 each_byte_mutation
 enum_stream_aliased_helpers
 enum_stream_own_array_methods
@@ -60,6 +61,7 @@ process_fork_hook
 raise_set_backtrace
 range_bignum_ends
 redefined_include
+send_kernel_redefined
 singleton_methods_arity
 singleton_methods_main
 singleton_object

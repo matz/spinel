@@ -40,9 +40,10 @@ extern int re_num_named(const mrb_regexp_pattern *pat);
 extern const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);
 extern int sp_re_positions_size(const mrb_regexp_pattern *pat);
 extern int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, const int *caps, int ncaps);
-/* ArgumentError for a subject that is not valid UTF-8, as CRuby's scanner
-   raises before a regexp search (lib/sp_re.c) */
-extern void sp_re_check_subject(const char *str);
+/* ArgumentError for a subject that is not valid UTF-8, and
+   Encoding::CompatibilityError for one pat's encoding does not fit, as CRuby's
+   scanner raises before a regexp search (lib/sp_re.c) */
+extern void sp_re_check_subject(const void *pat, const char *str);
 
 
 void sp_StringScanner_scan_gc(void *p) {
@@ -307,7 +308,7 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
     for (int i = 2; i < *ncap_out; i++) caps[i] = -1;
     return caps[1] - pos;
   }
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   int at;
   int64_t base = fixed ? 0 : pos;
   int64_t off = pos - base;
@@ -335,7 +336,7 @@ static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, 
     *mlen = (int64_t)llen;
     return at;
   }
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   int64_t base = fixed ? 0 : pos;
   int n = spinel_re_exec(pat, str + base, slen - base, pos - base, caps, size, sp_str_is_binary(str));
   *ncap_out = sc_clamp_ncaps(n, size);

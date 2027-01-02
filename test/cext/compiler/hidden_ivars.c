@@ -26,6 +26,10 @@ static VALUE fetch_kept(VALUE self, VALUE obj) {
     (void)self;
     return rb_iv_get(obj, "-kept");
 }
+static VALUE names(VALUE self, VALUE obj) {
+    (void)self;
+    return rb_obj_instance_variables(obj);
+}
 void Init_hidden_ivars(void) {
     VALUE mod = rb_define_module("CextHidden");
     rb_define_module_function(mod, "stash", stash, 2);
@@ -33,4 +37,5 @@ void Init_hidden_ivars(void) {
     rb_define_module_function(mod, "stashed?", stashed_p, 1);
     rb_define_module_function(mod, "keep", keep, 1);
     rb_define_module_function(mod, "fetch_kept", fetch_kept, 1);
+    rb_define_module_function(mod, "names", names, 1);
 }

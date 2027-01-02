@@ -436,11 +436,15 @@ static char *fx_kit_value(const char *key) {
 /* the directory of the cache, made when absent; NULL, with the problem
    set, when it cannot be used */
 static char *fx_ffi_source_dir(void) {
-  const char *env = getenv("FLUXPINEL_CACHE");
+  const char *env = sp_env_get("FLUXPINEL_CACHE");
+  SP_GC_ROOT_STR(env);
   FxBuf d = { 0 };
   if (env && *env) fx_buf_add(&d, env);
   else {
-    const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    const char *xdg = sp_env_get("XDG_CACHE_HOME");
+    SP_GC_ROOT_STR(xdg);
+    const char *home = sp_env_get("HOME");
+    SP_GC_ROOT_STR(home);
     if (xdg && *xdg) fx_buf_add(&d, xdg);
     else if (home && *home) {
       fx_buf_add(&d, home);

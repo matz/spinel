@@ -1,0 +1,14 @@
+2
+3
+20
+4
+{half: 1}
+2
+2.5
+ArgumentError
+wrong number of arguments (given 2, expected 0..1)
+{half: :even}
+ArgumentError
+wrong number of arguments (given 2, expected 1)
+ArgumentError
+wrong number of arguments (given 2, expected 0..1)

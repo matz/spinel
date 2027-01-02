@@ -1621,7 +1621,7 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     definee = k->attached;
     sdefs = 1;
   }
-  L.kwnone = NULL;   /* (CRuby's instance_exec drops an empty `**h`) */
+  L.kwnone = NULL;   /* (the block does not take the class of an empty `**h`) */
   *out = fx_yield_in(blk, exec ? argc : 1, exec ? argv : &self, 0, &self, definee, sdefs, NULL, NULL);
   return 1;
 }
@@ -2103,7 +2103,7 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
   /* a flagged Hash at the end of the splats that end the arguments (a
      trailing empty splat adds nothing) is the keywords of the call */
   if (fx_r2k_used && last_splat && out->len > 0 && fx_r2k_flagged(out->data[out->len - 1])) {
-    sp_RbVal kv = fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(out->data[out->len - 1])));
+    sp_RbVal kv = fx_keywords_copy(out->data[out->len - 1]);
     if (sp_poly_length(kv) == 0) {
       out->len--;
     } else {
@@ -2807,12 +2807,11 @@ static sp_RbVal fx_trap(int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
   sp_RbVal h = argc == 2 ? argv[1] : sp_box_nil();
   SP_GC_ROOT_RBVAL(h);
-  if (blk) {
+  if (argc == 1) {
+    if (!blk) return sp_signal_trap_block(argv[0], NULL);   /* raises */
     FxBlock l = *blk;
     l.site = NULL;
     h = fx_block_proc(&l);
-  } else if (argc == 1) {
-    sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
   }
   /* fx_trap_fn yields to the block of a Proc of the walker */
   h = fx_proc_in(h);
@@ -3162,7 +3161,7 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, const pm_param
   if (!ps->keywords.size && !kr) {
     /* the flagged Hash of a ruby2_keywords method is the keywords again */
     if (!fx_r2k_used || !ps->rest || ps->posts.size || !out->len || !fx_r2k_flagged(out->data[out->len - 1])) return NULL;
-    sp_RbVal kv = fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(out->data[out->len - 1])));
+    sp_RbVal kv = fx_keywords_copy(out->data[out->len - 1]);
     if (sp_poly_length(kv) == 0) {
       out->len--;
       return NULL;

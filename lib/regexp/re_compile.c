@@ -4655,9 +4655,10 @@ compile_atom(re_compiler *c)
          character with the marks, a
          joiner or a selector that follow it, a joiner after a letter
          extending the letter and no more. That is what a line editor or a
-         width counter meets of the cluster; conjoining Hangul jamo, prepend
-         characters and the other rules of UAX #29 count per code point. On a
-         binary subject, only CRLF spans two bytes.
+         width counter meets of the cluster. Conjoining Hangul jamo join to
+         syllables; prepend characters, Indic conjuncts and the other rules of
+         UAX #29 count per code point. On a binary subject, only CRLF spans two
+         bytes.
          Read from that spelling in its place, as `\R` is, atomic so a quantifier after it
          binds the whole cluster, and read without the /i of the pattern: the
          marks are what they are, where a folded mark class would take an iota
@@ -4666,16 +4667,36 @@ compile_atom(re_compiler *c)
       /* Emoji_Modifier is Sk, outside M. It extends both an emoji before
          a joiner and the last character of any ordinary cluster. */
 #define GC_EXTEND "\\p{M}|\\p{Emoji_Modifier}"
+#define GC_L "[\\u{1100}-\\u{115F}\\u{A960}-\\u{A97C}]"
+#define GC_V "[\\u{1160}-\\u{11A7}\\u{D7B0}-\\u{D7C6}]"
+#define GC_T "[\\u{11A8}-\\u{11FF}\\u{D7CB}-\\u{D7FB}]"
       static const char gc_utf8[] =
         "(?>\\r\\n|[\\r\\n]|" RE_GCB_CONTROL "|(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|"
         "\\p{Extended_Pictographic}(?:" GC_EXTEND "|[\\u{200D}]\\p{Extended_Pictographic})*|"
+        GC_L "*(?:[@]" GC_V "*|" GC_V "+|[\\u{AC00}-\\u{D7A3}])" GC_T "*|" GC_L "+|" GC_T "+|"
         "[\\s\\S])(?:" GC_EXTEND "|[\\u{200D}])*)";
 #undef GC_EXTEND
+#undef GC_L
+#undef GC_V
+#undef GC_T
       static const char gc_bytes[] = "(?>\\r\\n|[\\s\\S])";
       for (uint32_t i = 0; i < c->level_count; i++)
         if (c->levels[i].kind == RE_LEVEL_LOOKBEHIND) compile_error(c, "invalid pattern in look-behind");
       next_char(c);
-      const char *sub = c->binary ? gc_bytes : gc_utf8;
+      /* the syllables without a final, every 28th: only those take a vowel */
+      char utf8[sizeof gc_utf8 + 399 * 8];
+      if (!c->binary) {
+        const char *at = strchr(gc_utf8, '@');
+        char *w = utf8 + (at - gc_utf8);
+        memcpy(utf8, gc_utf8, (size_t)(at - gc_utf8));
+        for (uint32_t cp = 0xAC00; cp <= 0xD7A3; cp += 28) {
+          *w++ = '\\'; *w++ = 'u'; *w++ = '{';
+          for (int sh = 12; sh >= 0; sh -= 4) *w++ = "0123456789ABCDEF"[cp >> sh & 15];
+          *w++ = '}';
+        }
+        strcpy(w, at + 1);
+      }
+      const char *sub = c->binary ? gc_bytes : utf8;
       const char *sv_p = c->p, *sv_end = c->src_end;
       mrb_bool sv_syn = c->synthetic;
       uint32_t sv_flags = c->flags;

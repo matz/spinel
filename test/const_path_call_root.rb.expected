@@ -42,3 +42,59 @@ nil
 3
 "constant"
 5
+tree
+[:x, 1]
+tree
+[:x, 2]
+2
+tree
+[:x, []]
+[]
+tree
+tree
+[5, 2]
+tree
+6
+tree
+1
+2
+tree
+8
+tree
+tree
+[[1], [2]]
+tree
+tree
+[[12]]
+tree
+[:x, 3]
+3
+13
+root
+arg 1
+1
+root
+arg 2
+root
+arg 3
+arg 4
+[4, 3]
+root
+arg 5
+5
+root
+arg 6
+[:x, 6]
+6
+root
+arg 7
+arg 8
+[7, 8]
+arg 9
+root
+arg 10
+arg 11
+[9, 10, 11]
+root
+root
+2

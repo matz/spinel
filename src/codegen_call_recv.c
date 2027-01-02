@@ -12577,9 +12577,8 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
           int nk = builtin_class_id("NilClass");
           buf_puts(b, "({ sp_Class _nc = ");
           Repr class_arg = repr_of(c, argv[0]);
-          if (class_arg.kind == RK_BOXED) buf_puts(b, "sp_isa_class_arg(");
-          emit_expr(c, argv[0], b);
-          if (class_arg.kind == RK_BOXED) buf_puts(b, ")");
+          if (class_arg.kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
+          else emit_expr(c, argv[0], b);
           if (exact) buf_printf(b, "; _nc.cls_id == %d; })", nk);
           else buf_printf(b, "; sp_class_le((sp_Class){%d}, _nc); })", nk);
         }
@@ -13349,7 +13348,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
       Buf apre = {0}, aexpr = {0};
       Buf *saved_pre = g_pre;
       g_pre = &apre;
-      if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(&aexpr, "sp_isa_class_arg("); emit_expr(c, argv[0], &aexpr); buf_puts(&aexpr, ")"); }
+      if (repr_of(c, argv[0]).kind == RK_BOXED) emit_isa_class_arg(c, argv[0], &aexpr);
       else emit_expr(c, argv[0], &aexpr);
       g_pre = saved_pre;
       if (apre.p) buf_puts(b, apre.p);
@@ -13360,7 +13359,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
       return 1;
     }
     buf_printf(b, "({ sp_Class _t%d = ", k);
-    if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    if (repr_of(c, argv[0]).kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     if (exc_sub) {

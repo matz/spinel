@@ -22194,6 +22194,8 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
   TyKind ivt = cls->ivar_types[a];
   int ivt_h = repr_storage_is_handle(ivt);
   if (super_member_nilbit(c, cls, a, v, b)) return;
+  /* (an empty `{}` or `[]` is built at the member's kind, as an ivar's write builds it) */
+  if ((ty_is_array(ivt) || ty_is_hash(ivt)) && emit_empty_container_for_slot(c, nt_paren_single(c->nt, v), ivt, b)) return;
   Repr vr = repr_of(c, v);
   int at_boxed = vr.kind == RK_BOXED;
   if (ivt_h && !at_boxed && (ty_is_string(vr.as_ty) || vr.as_ty == TY_NIL)) emit_strbuf_handle_of(c, v, b);

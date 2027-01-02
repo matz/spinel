@@ -31446,8 +31446,10 @@ static int fwd_enum_copy_call(const NodeTable *nt, int id) {
 static int fwd_split_safe_nav(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, encl = c->nscope[id], owner = id, rv = nt_ref(nt, id, "receiver"), stm[3], ns = 0, r = rv;
-  while (nt_kind(nt, rv) == NK_CallNode && (nt_str(nt, rv, "enum_hop") || nt_str(nt, rv, "enum_recv")) && nt_ref(nt, rv, "receiver") >= 0) {
+  while (nt_kind(nt, rv) == NK_CallNode && (nt_str(nt, rv, "enum_hop") || nt_str(nt, rv, "enum_recv") || nt_int(nt, rv, "recv_hop", 0)) &&
+         nt_ref(nt, rv, "receiver") >= 0) {
     owner = rv;
+    nt_set_safe_nav(nt, rv, 0);
     rv = nt_ref(nt, rv, "receiver");
   }
   if (bo_may_act(c, rv) || !fwd_stable_operand(c, rv)) {
@@ -31466,6 +31468,34 @@ static int fwd_split_safe_nav(Compiler *c, int id) {
   nt_node_set_arr(nt, nt_ref(nt, id, "body"), "body", stm, ns + 1);
   comp_stamp_new_scope(c, base, encl);
   return call;
+}
+
+/* A `&.` call with a block, or a search by a value, on an Enumerator or a Range, which the passes below read as the
+   plain call and which may leave its walk ahead of the end: `v.nil? ? nil : v.m { }` (an each or a window of an
+   Enumerator is guarded as it is: an_sn_hop_source) */
+int desugar_safe_nav_walk(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    const char *nm = nt_str(nt, id, "name");
+    if (r < 0 || !nm || !nt_safe_nav(nt, id) || ext_def_in_builtins(nt, id)) continue;
+    if (recv_is_lazy_chain(c, r)) continue;
+    int an = 0;
+    nt_call_args(nt, id, &an);
+    /* (a search by a value, whose own answer is no boxed one) */
+    int asks = blk < 0 && (is_quantifier(nm) ||
+               (an == 1 && (sp_streq(nm, "include?") || sp_streq(nm, "member?") || sp_streq(nm, "count"))));
+    /* (each_entry's plain call makes the members' Array first, which an endless Range has not) */
+    if ((!asks && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) || sp_streq(nm, "each_entry")) continue;
+    /* (a Range may have its to_a by now) */
+    int src = nt_kind(nt, r) == NK_CallNode && nt_int(nt, r, "recv_hop", 0) && nt_name_is(nt, r, SYM_TO_A) ? nt_ref(nt, r, "receiver") : r;
+    TyKind rt = infer_type(c, src);
+    if (!ty_is_range(rt) && (rt != TY_ENUMERATOR || src != r || is_each_or_index(nm) || is_each_window(nm))) continue;
+    fwd_split_safe_nav(c, id);
+    changed = 1;
+  }
+  return changed;
 }
 
 /* Ask both of each `&local` among the calls (fwa), ahead of any rewrite */

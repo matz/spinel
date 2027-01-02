@@ -1280,6 +1280,7 @@ int lazy_chain_held(const NodeTable *nt, int id, int *indexed);
 int lazy_source_known(const NodeTable *nt, int id);   /* is its source surely asked for Enumerable's lazy? */
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
+int desugar_safe_nav_walk(Compiler *c);
 int desugar_catch_without_block(Compiler *c);
 int desugar_eval_without_block(Compiler *c);
 int desugar_quant_callable_pattern(Compiler *c);

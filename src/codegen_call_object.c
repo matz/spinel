@@ -3087,7 +3087,7 @@ static int emit_sn_concrete_guard(Compiler *c, int id, const NodeTable *nt,
 int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   if (recv < 0 || !comp_safe_nav(c, id)) return 0;
   int lzsrc = an_lazy_sn_guard_src(c, id);
-  if (lzsrc >= 0) recv = lzsrc;
+  recv = lzsrc >= 0 ? lzsrc : an_sn_hop_source(nt, recv);
   Repr rrr = repr_of(c, recv), idr = repr_of(c, id);
   TyKind rrt = rrr.as_ty, idt = idr.as_ty;
   int only_nil = 0;

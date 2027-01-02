@@ -14,6 +14,12 @@ p a.any? { |x| x > 8 }
 p a.all? { |x| x > 0 }
 p a.none? { |x| x > 9 }
 p a.one? { |x| x == 9 }
+seen = []
+p a.one? { |x| seen << x; x.odd? }
+p seen
+seen = []
+p a.one?(proc { |x| seen << x; x.odd? })
+p seen
 p a.inject { |s, x| s + x }
 p a.reduce(100) { |s, x| s - x }
 p a.inject(:+)

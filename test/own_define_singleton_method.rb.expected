@@ -1,0 +1,15 @@
+[:own, "first", 0]
+[:own, :second, 1]
+[:own, :third, 0]
+[:own, :third, 0]
+[:own, :fourth, 0]
+[:own, :fifth, 0]
+0
+false
+false
+[:own, :sixth, 0]
+quiet seventh
+[1, 1]
+[1, 2]
+[:ninth]
+false

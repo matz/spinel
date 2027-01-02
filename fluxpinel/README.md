@@ -559,6 +559,10 @@ Compiled code raises `NotImplementedError` for such a feature.
 - `yaml` (`psych`): the interpreter loads and dumps values that need a
   tag, such as an object of the program, a Regexp or a Range. Compiled
   code does not. It loads a Time and a Date, and does not dump them.
+- `random/formatter`: the interpreter has `Random.is_a?(Random::Formatter)`,
+  a call on a value that is `Random` or another generator, and a method
+  the program adds to the module, called on `Random`. Compiled code
+  answers false to the first and does not run the other two.
 
 `xpin compile` does not tell this difference. This is a defect of
 Fluxpinel. [docs/work_items.md](docs/work_items.md), section 7, tells

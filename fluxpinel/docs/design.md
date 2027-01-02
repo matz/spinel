@@ -1884,6 +1884,12 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The statement follows `NAME = value` and `NAME ||= value`, at the
     top level or in the body of a class or of a module. In a body, the
     module of the call is `self`.
+  - A later statement of the same body can be a loop on the constant
+    with a `const_set` in its block (`KINDS.each { ... }`). The
+    statement then follows the last such loop. spinel makes the classes
+    of such a loop over a Hash literal at compile time, and only when
+    nothing takes the Hash before the loop. Until the end of the loop,
+    the interpreter does not have the constant.
   - Any other assignment stays as it is, such as one under an `if`. The
     interpreter does not see such a constant, and a read of it there
     raises `NameError`.

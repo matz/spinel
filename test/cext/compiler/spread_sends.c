@@ -64,6 +64,15 @@ static VALUE wrap(VALUE self, VALUE handler) {
     rb_iv_set(inst, "-wrapper", w);
     return rb_ary_new3(3, w, inst, rb_iv_get(rb_iv_get(inst, "-wrapper"), "-handler"));
 }
+/* an object made as Node.new makes one: initialize gets the method's block */
+static VALUE make(int argc, VALUE *argv, VALUE self) {
+    (void)self;
+    if (argc < 1) rb_raise(rb_eArgError, "expected a class");
+    VALUE obj = rb_obj_alloc(argv[0]);
+    rb_obj_call_init(obj, argc - 1, argv + 1);
+    return obj;
+}
+
 void Init_spread_sends(void) {
     VALUE mod = rb_define_module("CextSpread");
     VALUE tracker = rb_define_class_under(mod, "Tracker", rb_cObject);
@@ -75,6 +84,7 @@ void Init_spread_sends(void) {
     rb_define_module_function(mod, "scan_args", scan, -1);
     rb_define_module_function(mod, "scan_opt", scan_opt, -1);
     rb_define_module_function(mod, "wrap", wrap, 1);
+    rb_define_module_function(mod, "make", make, -1);
     cWrapper = rb_funcall(rb_cClass, rb_intern("new"), 0);
     rb_gc_register_mark_object(cWrapper);
     cInstance = rb_funcall(rb_cClass, rb_intern("new"), 0);

@@ -121,6 +121,11 @@ jobs:
       - name: Build the bundled packages
         run: make -j$(nproc) runtime-pic
 
+      # The bundled C extensions (racc, sqlite3), which `make all` builds: the
+      # recorder compiles include/ruby/*.h with the extension's own flags.
+      - name: Build the bundled C extensions
+        run: make -j$(nproc) bundled-cext
+
       # The probe built the package (its _pic object is there), and a
       # program that requires it links statically: libcrypto.a needs the
       # Windows libraries it calls after it on the line, which

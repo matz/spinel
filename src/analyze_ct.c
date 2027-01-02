@@ -2499,11 +2499,15 @@ static int ct_macro_class_plain(void *host, const CtNamed *a, const char *meth) 
   return k < 0 || (elab_method_at(m->c, k, meth, 1, m->p, NULL) == ELAB_NO && !elab_name_body_any(m->c, meth, k, 0));
 }
 
-/* A read of the class whose body the macro runs in, by its name; -1 for one inside another */
+/* A read of the class whose body the macro runs in, by its name; -1 for one inside another. Marked ct_self: what a call
+   answered, whose statement a read written in its place would leave to run */
 static int ct_macro_self_read(void *host) {
   const CtMacroHost *m = host;
   const char *n = class_ruby_name(m->c, m->cls);
-  return n && !strchr(n, ':') && !comp_class_anonymous(m->c, m->cls) ? ct_const_read((NodeTable *)m->c->nt, n) : -1;
+  if (!n || strchr(n, ':') || comp_class_anonymous(m->c, m->cls)) return -1;
+  int r = ct_const_read((NodeTable *)m->c->nt, n);
+  nt_node_set_int((NodeTable *)m->c->nt, r, "ct_self", 1);
+  return r;
 }
 
 /* A method whose answer tells nothing of its receiver's object: the
@@ -3497,7 +3501,13 @@ static void ct_write_literal(CtBind *b, int id, Mv mv, int arr) {
 }
 static const char *ct_hidden_name(CtBind *b, int tmp);
 static int ct_str_exposed(const CtEnv *e, const char *s);
-static const char *ct_hidden_name(CtBind *b, int tmp);
+/* Local read id becomes a read of the constant that read cr names */
+static void ct_write_const(NodeTable *nt, int id, int cr) {
+  const char *cn = nt_str(nt, cr, "qc_orig_name");
+  if (!cn) cn = nt_str(nt, cr, "name");
+  nt_node_reset_keep_loc(nt, id, "ConstantReadNode");
+  nt_node_set_str(nt, id, "name", cn);
+}
 /* The kept block of define_method b->each reads local id of a loop's block it ran in: the value of that round, which
    no later statement of the round wrote (ct_fx_round). One a literal spells: no String but a frozen literal's, or
    one interpolated that no statement left as written holds, and no Array or Hash. */
@@ -3508,6 +3518,10 @@ static int ct_bind_round(CtBind *b, int id, int lv, int par, int gpar) {
   for (int i = 0; nm && i < b->each->nround && !r; i++) if (sp_streq(b->each->round[i].name, nm)) r = &b->each->round[i];
   /* (a statement runs there, but for a block in it) */
   if (!r || ((!b->residual || lv > 0) && (r->lost || !r->done)) || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode) return 0;
+  if (r->v.k == MV_REF && r->v.i > 0 && nt_kind(nt, (int)r->v.i) == NK_ConstantReadNode && b->e->self_const_stays && b->e->self_const_stays(b->e->host, (int)r->v.i)) {
+    if (b->apply) ct_write_const(b->nt, id, (int)r->v.i);
+    return 1;
+  }
   int bytes = nt_kind(nt, par) == NK_StatementsNode && nt_kind(nt, gpar) == NK_EmbeddedStatementsNode;
   MvKind k = r->v.k;
   /* (one a hidden local of the call's statements holds, which stands outside the loops: `old = instance_method(n)`) */
@@ -3611,17 +3625,14 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
     return 1;
   }
-  /* (a constant the macro was handed: a read of it) */
-  if (v && (v->v.k == CT_CONST || (v->v.k == CT_CODE && v->v.node >= 0)) &&
-      nt_kind(nt, par) != NK_DefinedNode && nt_kind(nt, par) != NK_BlockArgumentNode &&
-      b->e->self_const_stays && b->e->self_const_stays(b->e->host, v->v.node)) {
-    if (b->apply) {
-      const char *cn = nt_str(nt, v->v.node, "qc_orig_name");
-      if (!cn) cn = nt_str(nt, v->v.node, "name");
-      nt_node_reset_keep_loc(nt, id, "ConstantReadNode");
-      nt_node_set_str(nt, id, "name", cn);
+  /* (a constant the macro was handed, itself or in a Hash or an Array: a read of it) */
+  int cr = !v ? -1 : v->v.k == CT_CONST || v->v.k == CT_CODE ? v->v.node : v->v.k == CT_VALUE && v->v.mv.k == MV_REF ? (int)v->v.mv.i : -1;
+  if (cr >= 0 && nt_kind(nt, cr) == NK_ConstantReadNode && !nt_int(nt, cr, "ct_self", 0) && nt_kind(nt, par) != NK_DefinedNode && nt_kind(nt, par) != NK_BlockArgumentNode) {
+    if (b->e->self_const_stays && b->e->self_const_stays(b->e->host, cr)) {
+      if (b->apply) ct_write_const(nt, id, cr);
+      return 1;
     }
-    return 1;
+    if (v->v.k != CT_CODE) return 0;
   }
   /* (a value the run does not know, read by a define_method's block or a statement left as written: the hidden local
      that holds it, which nothing writes again) */

@@ -1225,7 +1225,7 @@ int desugar_own_methods_list_gate(Compiler *c, LowerCtx *lc) {
       NodeKind ak = nt_kind(nt, av[i]);
       const char *v = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
       if (own_methods_name(v)) return 0;
-      if (!sp_streq(cn, "attr_reader") && !sp_streq(cn, "attr_accessor")) break;
+      if (!is_attr_reader_family(cn)) break;
     }
   }
   return any;
@@ -1631,7 +1631,7 @@ static int send_decl_bindings(const NodeTable *nt, const char *nm) {
     int an = 0;
     const int *av = nt_call_args(nt, cl, &an);
     /* (a send of a binder by a literal name binds as the binder does: `__send__(:alias_method, :send, :__send__)`) */
-    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) && an >= 1 &&
+    if (is_send_family(cn) && an >= 1 &&
         (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode))
       cn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content"), av++, an--;
     int b = 0;
@@ -1644,10 +1644,6 @@ static int send_decl_bindings(const NodeTable *nt, const char *nm) {
     }
   }
   return n;
-}
-/* Is the send-family name cn one of Kernel's own? */
-static int send_decl_send_family(const char *cn) {
-  return cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__"));
 }
 /* Is the method body or parameter list n (of a def or block whose rest parameter is named rest) surely quiet: it
    can't hand the call on to Kernel's send or run a declaration? Only a short list of shapes counts, since Ruby also
@@ -1792,8 +1788,8 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
     const char *cn = nt_str(nt, cl, "name");
     int an = 0;
     const int *av = nt_call_args(nt, cl, &an);
-    if (send_decl_send_family(cn) && (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
-    if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
+    if (is_send_family(cn) && (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
+    if (!is_method_removal_name(cn)) continue;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
       if ((ak != NK_SymbolNode && ak != NK_StringNode) || sp_streq(nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content"), nm))
@@ -1814,8 +1810,7 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
         if (send_decl_bindings(nt, cn)) continue;   /* (the program's own class_eval or define_method may not run the block) */
         if (sp_streq(cn, "define_method") && send_decl_define_method_gives(nt, x, nm)) return 1;
         int bl = nt_ref(nt, x, "block");
-        if ((sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "class_exec") ||
-             sp_streq(cn, "module_exec")) && bl >= 0 && nt_kind(nt, bl) == NK_BlockNode)
+        if (is_class_eval_family(cn) && bl >= 0 && nt_kind(nt, bl) == NK_BlockNode)
           body = nt_ref(nt, bl, "body");
       } else if (send_decl_gives(nt, x, nm, at)) return 1;
       if (body < 0) continue;
@@ -2296,7 +2291,7 @@ static void ml_index(MixList *m) {
       else if (nt_kind(nt, av[0]) == NK_StringNode) { cn = nt_str(nt, av[0], "content"); at = 1; }
     }
     /* (text evaluated may write a constant) */
-    if (cn && (sp_streq(cn, "eval") || sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval")) && an > at)
+    if (is_code_eval_name(cn) && an > at)
       m->any_rewritten = 1;
     if (!cn || !(sp_streq(cn, "const_set") || sp_streq(cn, "remove_const") || sp_streq(cn, "autoload")) || an <= at) continue;
     const char *w = nt_kind(nt, av[at]) == NK_SymbolNode ? nt_str(nt, av[at], "value") :
@@ -2497,37 +2492,50 @@ static int ml_const_assigned(const NodeTable *nt, const char *cn) {
   }
   return 0;
 }
-/* A class the program writes under a name that is never Array's: not Array, and no constant the program assigns */
+/* A class outside Array and its ancestors, under a name the program never assigns. */
 static int ml_other_class(const NodeTable *nt, int cls) {
   const char *cn = class_def_name(nt, cls);
-  return cn && !sp_streq(cn, "Array") && !ml_const_assigned(nt, cn);
+  return cn && !sp_streq(cn, "Array") && !is_object_root(cn) && !ml_const_assigned(nt, cn);
 }
-/* The class, module, block or def node `n` is written in (-1: the top level) */
+/* The class (including a singleton class), module, block or def containing n, or -1 at the top level. */
 static int ml_definee(const NodeTable *nt, const int *par, int n) {
   for (int p = par[n], d = 0; p >= 0 && d < 200; p = par[p], d++) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode || k == NK_LambdaNode || nt_is_block_kind(k)) return p;
+    if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode || nt_is_block_kind(k)) return p;
   }
   return -1;
 }
-/* Is the argument at `v` of call `call` a method name a `send` hands on? */
+/* Peel literal sends and leave first at the first argument of the underlying call. */
 static const char *ml_call_name(const NodeTable *nt, int call, int *first) {
   const char *nm = nt_str(nt, call, "name");
   int an = 0; const int *av = nt_call_args(nt, call, &an);
   *first = 0;
-  if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) && an >= 1) {
-    *first = 1;
-    return an_literal_name(nt, av[0]);
+  while (is_send_family(nm) && *first < an) {
+    /* A splat supplying the selector can also supply the arguments.
+       Leave it in the argument range when the name is unknown. */
+    if (nt_kind(nt, av[*first]) == NK_SplatNode) return NULL;
+    nm = an_literal_name(nt, av[(*first)++]);
   }
   return nm;
 }
-/* May module `mod`, which defines a list method, be prepended to what the compiler cannot name? It may where the
-   program mixes in a module an expression names, or uses the module's own name other than as a mixin of another
-   class or module (and then of that one, the same way) */
+/* An exec block can use a value passed to it as the mixin target, even
+   when its own receiver is unrelated to Array. A computed send or an
+   opaque block cannot rule that out. */
+static int ml_exec_mixes(const NodeTable *nt, int node, int depth) {
+  if (node < 0 || depth > 200) return 1;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    int first;
+    const char *nm = ml_call_name(nt, node, &first);
+    if (!nm || is_send_family(nm) || is_mixin_call(nm) || is_hook_protocol_name(nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ml_exec_mixes(nt, ch, depth + 1)) return 1;
+  return 0;
+}
 /* Does mixin call `call`, of a module an expression names, reach something that is surely not Array: a class of the
    program written as its target, or the top level */
-static int ml_mixes_elsewhere(const NodeTable *nt, const int *par, int call) {
-  int r = nt_ref(nt, call, "receiver");
+static int ml_mixes_elsewhere(const NodeTable *nt, const int *par, int call, int r) {
   if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
     const char *rn = nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
     NT_FOREACH_KIND(nt, NK_ClassNode, k) if (rn && class_def_name(nt, k) && sp_streq(class_def_name(nt, k), rn)) return ml_other_class(nt, k);
@@ -2540,17 +2548,113 @@ static int ml_mixes_elsewhere(const NodeTable *nt, const int *par, int call) {
   }
   return 1;
 }
-static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int depth) {
-  const char *mn = class_def_name(nt, mod);
-  if (!mn || depth > 8) return 1;
+/* A helper can pass its module as self without naming it. In a module
+   body or its def self.foo, compare names across reopenings. Otherwise
+   the call site can supply self. */
+static int ml_self_may_be(const NodeTable *nt, const int *par, int call, const char *mn) {
+  int in = ml_definee(nt, par, call);
+  if (in >= 0 && nt_kind(nt, in) == NK_DefNode) {
+    int r = nt_ref(nt, in, "receiver");
+    if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) in = ml_definee(nt, par, in);
+  }
+  const char *owner = in >= 0 && nt_kind(nt, in) == NK_ModuleNode ? class_def_name(nt, in) : NULL;
+  return !owner || sp_streq(owner, mn);
+}
+/* A module's singleton methods can come from an extend, then from
+   includes and prepends of the extended modules. Follow those names
+   across reopenings. The worklist also breaks cycles (extend self).
+   Return 0 when an assigned name prevents identifying the helper. */
+static int ml_helper_sources(const NodeTable *nt, const int *par, const char *mn, SpNameList *helpers) {
+  for (int i = -1; i < helpers->n; i++) {
+    const char *into = i < 0 ? mn : helpers->v[i];
+    NT_FOREACH_KIND(nt, NK_CallNode, c) {
+      int first;
+      const char *name = ml_call_name(nt, c, &first);
+      if (!name || !is_mixin_call(name)) continue;
+      int r = nt_ref(nt, c, "receiver"), singleton = 0;
+      if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+        r = ml_definee(nt, par, c);
+        if (r >= 0 && nt_kind(nt, r) == NK_SingletonClassNode) {
+          singleton = 1;
+          int expr = nt_ref(nt, r, "expression");
+          r = expr >= 0 && nt_kind(nt, expr) == NK_SelfNode ? ml_definee(nt, par, r) : expr;
+        }
+      }
+      if ((i < 0) != (singleton || is_extend_name(name))) continue;
+      /* An unknown receiver (for example self in an exec block) can
+         still be the target. Exclude only a known different owner. */
+      const char *target = NULL;
+      if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) target = nt_str(nt, r, "name");
+      else if (r >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, r))) target = class_def_name(nt, r);
+      if (target && !sp_streq(target, into) && !ml_const_assigned(nt, target)) continue;
+      int an = 0; const int *av = nt_call_args(nt, c, &an);
+      for (int a = first; a < an; a++) {
+        NodeKind k = nt_kind(nt, av[a]);
+        if (k == NK_SelfNode) sp_namelist_add(helpers, into, 4);
+        else if (nt_is_const_ref_kind(k)) {
+          const char *helper = nt_str(nt, av[a], "name");
+          if (!helper || ml_const_assigned(nt, helper)) return 0;
+          sp_namelist_add(helpers, helper, 4);
+        }
+      }
+    }
+  }
+  return 1;
+}
+/* A computed send can take either mixin role. Only treat arbitrary
+   expressions as aliases of the module in code that can run on it. */
+static int ml_indirect_escape(const NodeTable *nt, const int *par, const char *mn, SpNameList *helpers) {
+  int scanned = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, c) {
     int first;
     const char *nm = ml_call_name(nt, c, &first);
-    if (!nm || !is_mixin_call(nm) || !nt_int(nt, c, "node_line", 0) || ml_mixes_elsewhere(nt, par, c)) continue;
+    if ((nm && !is_mixin_call(nm) && !is_hook_protocol_name(nm)) || !nt_int(nt, c, "node_line", 0)) continue;
+    int r = nt_ref(nt, c, "receiver");
     int an = 0; const int *av = nt_call_args(nt, c, &an);
-    for (int i = first; i < an; i++)
-      if (nt_kind(nt, av[i]) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 1;
+    /* The module is the argument of target.prepend(mod), but the
+       receiver of mod.prepend_features(target). A local or a call
+       such as itself can carry the module in either position. */
+    int local_send = 0;
+    if (!nm) {
+      int in = mixin_each_encl(nt, par, c);
+      const char *owner = in >= 0 && nt_kind(nt, in) == NK_ModuleNode ? class_def_name(nt, in) : NULL;
+      if (owner && ml_self_may_be(nt, par, c, mn)) {
+        if (sp_streq(owner, mn)) local_send = 1;
+        else {
+          if (!scanned && !ml_helper_sources(nt, par, mn, helpers)) return 1;
+          scanned = 1;
+          local_send = sp_namelist_has(helpers, owner);
+        }
+      }
+    }
+    int on_self = r < 0 || nt_kind(nt, r) == NK_SelfNode;
+    int hook = nm && is_hook_protocol_name(nm);
+    if ((hook || local_send) && an > first && (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) &&
+        !ml_mixes_elsewhere(nt, par, c, av[first]) && ml_self_may_be(nt, par, c, mn)) return 1;
+    if (hook) continue;
+    if (ml_mixes_elsewhere(nt, par, c, r)) continue;
+    for (int i = first; i < an; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (k == NK_SelfNode) {
+        /* extend self exposes methods on the module itself. */
+        if (on_self && is_extend_name(nm)) continue;
+        if (ml_self_may_be(nt, par, c, mn)) return 1;
+      }
+      else if ((nm || local_send) && !nt_is_const_ref_kind(k)) return 1;
+    }
   }
+  return 0;
+}
+/* May module `mod`, which defines a list method, be prepended to what the compiler cannot name? It may where the
+   program mixes in a module an expression names, or uses the module's own name other than as a mixin of another
+   class or module (and then of that one, the same way) */
+static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int depth) {
+  const char *mn = class_def_name(nt, mod);
+  if (!mn || depth > 8 || is_builtin_module_name(mn) || ml_const_assigned(nt, mn)) return 1;
+  SpNameList helpers = {0};
+  int escapes = ml_indirect_escape(nt, par, mn, &helpers);
+  sp_namelist_free(&helpers);
+  if (escapes) return 1;
   for (int u = 0; u < nt->count; u++) {
     if (!nt_is_const_ref_kind(nt_kind(nt, u))) continue;
     const char *un = nt_str(nt, u, "name");
@@ -2561,8 +2665,7 @@ static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int d
     if (pk == NK_ModuleNode || pk == NK_ClassNode || pk == NK_ConstantPathNode || pk == NK_StatementsNode) continue;
     if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == u) {
       const char *rn = nt_str(nt, p, "name");
-      if (rn && (sp_streq(rn, "append_features") || sp_streq(rn, "prepend_features") || sp_streq(rn, "send") ||
-                 sp_streq(rn, "__send__") || sp_streq(rn, "tap") || sp_streq(rn, "then") || sp_streq(rn, "itself"))) return 1;
+      if (rn && (is_hook_protocol_name(rn) || is_send_family(rn) || object_self_only_method(rn))) return 1;
       continue;
     }
     if (pk != NK_ArgumentsNode || par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode) return 1;
@@ -2586,6 +2689,18 @@ static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int d
 }
 /* May a definition written at `node` stand for Array's method `op` (`each` or `+`)? */
 static int ml_def_takes(const NodeTable *nt, const int *par, int node, int recv, const char *op) {
+  int in = -1;
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    in = ml_definee(nt, par, node);
+    if (in < 0) return 0;
+    /* In class << self, look up self where the singleton class opens.
+       For class << expr, check the expression like an explicit receiver. */
+    if (nt_kind(nt, in) == NK_SingletonClassNode) {
+      recv = nt_ref(nt, in, "expression");
+      if (recv < 0) return 1;
+      if (nt_kind(nt, recv) == NK_SelfNode) in = ml_definee(nt, par, in);
+    }
+  }
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
     if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 1;
     const char *rn = nt_str(nt, recv, "name");
@@ -2594,8 +2709,7 @@ static int ml_def_takes(const NodeTable *nt, const int *par, int node, int recv,
       return sp_streq(op, "+") || ml_module_escapes(nt, par, k, 0);
     return 1;
   }
-  int in = ml_definee(nt, par, node);
-  if (in < 0) return 0;
+  if (in < 0) return 1;
   if (nt_kind(nt, in) == NK_ClassNode) return !ml_other_class(nt, in);
   if (nt_kind(nt, in) == NK_ModuleNode) return sp_streq(op, "+") || ml_module_escapes(nt, par, in, 0);
   return 1;
@@ -2631,9 +2745,16 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     }
     int an = 0; const int *av = nt_call_args(nt, k, &an);
     int r = nt_ref(nt, k, "receiver");
-    if (sp_streq(nm, "eval") || sp_streq(nm, "class_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_eval") ||
-        sp_streq(nm, "instance_eval")) {
-      if (an > first) return 1;
+    if (is_code_eval_name(nm) || is_class_exec_name(nm)) {
+      if (an <= first) continue;
+      /* An eval string can name any class. Exec arguments are block
+         values. In a class or module body self names the body owner,
+         so the usual definition check applies to implicit calls too. */
+      if (is_code_eval_name(nm)) return 1;
+      int block = nt_ref(nt, k, "block");
+      if (block < 0 || nt_kind(nt, block) != NK_BlockNode || ml_exec_mixes(nt, block, 0)) return 1;
+      if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && ml_definee(nt, par, k) < 0) return 1;
+      if (ml_def_takes(nt, par, k, r, op)) return 1;
       continue;
     }
     int definer = sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") || sp_streq(nm, "alias_method") ||
@@ -2643,7 +2764,7 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     for (int i = first; i < an && !hit; i++) {
       const char *w = an_literal_name(nt, av[i]);
       hit = w ? sp_streq(w, op) : definer;
-      if (definer && !sp_streq(nm, "undef_method") && !sp_streq(nm, "remove_method")) break;
+      if (definer && !is_method_removal_name(nm)) break;
     }
     if (hit && ml_def_takes(nt, par, k, r, op)) return 1;
   }
@@ -2676,10 +2797,6 @@ static int ml_redefined(const NodeTable *nt, const int *par) {
         (sp_streq(rn, "Module") || sp_streq(rn, "Class") || sp_streq(rn, "Object") || sp_streq(rn, "Kernel"))) return 1;
   }
   return ml_taken(nt, par, "freeze");
-}
-static int ml_hook_name(const char *n) {
-  return n && (sp_streq(n, "included") || sp_streq(n, "extended") || sp_streq(n, "prepended") ||
-               sp_streq(n, "append_features") || sp_streq(n, "prepend_features") || sp_streq(n, "extend_object"));
 }
 /* Can `node` run ahead of the list's later modules without seeing whether
    they are there? Accepted: method definitions, attr_* and define_method of
@@ -2780,7 +2897,7 @@ static void ml_hooks(MixList *m) {
   const NodeTable *nt = m->nt;
   m->hooks_made = 1;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    if (!ml_hook_name(nt_str(nt, d, "name"))) continue;
+    if (!is_mixin_hook_name(nt_str(nt, d, "name"))) continue;
     const char *on = NULL;
     int r = nt_ref(nt, d, "receiver"), own = mixin_each_encl(nt, m->par, d);
     if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) on = nt_str(nt, r, "name");
@@ -2796,7 +2913,7 @@ static void ml_hooks(MixList *m) {
     int an = 0; const int *av = nt_call_args(nt, k, &an);
     const char *made = an < 1 ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
       : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (ml_hook_name(made) || (an >= 1 && !made && sp_streq(nm, "define_singleton_method"))) m->hooks_loud = 1;
+    if (is_mixin_hook_name(made) || (an >= 1 && !made && sp_streq(nm, "define_singleton_method"))) m->hooks_loud = 1;
   }
 }
 /* Is every hook that mixing in the module at `path` runs quiet? Its own

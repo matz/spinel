@@ -1716,7 +1716,7 @@ static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
       if (nt_kind(nt, id) != NK_CallNode) continue;
       const char *nm = nt_str(nt, id, "name");
       /* (and the sends that may call one: dmu_const_reflected reads the name sent) */
-      if (!nm || (!str_in(nm, R) && !sp_streq(nm, "send") && !sp_streq(nm, "__send__") && !sp_streq(nm, "public_send"))) continue;
+      if (!nm || (!str_in(nm, R) && !is_send_family(nm))) continue;
       SP_VEC_ENSURE(sc->dmu_reflect.ids, sc->dmu_reflect.cap, sc->dmu_reflect.n + 1, 16);
       sc->dmu_reflect.ids[sc->dmu_reflect.n++] = id;
     }
@@ -1929,7 +1929,7 @@ static int dmu_error_read(const NodeTable *nt, const int *par) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *m = nt_str(nt, id, "name");
     if (str_in(m, DMU_ERROR_READS) && dmu_answer_kept_at(nt, par, id)) { r = 1; break; }
-    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+    if (is_send_family(m)) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
       if (an < 1 || (!an_literal_name(nt, av[0]) && !dmu_send_name_literal(nt, par, av[0]) &&
                      !dmu_send_forwards_missing(nt, par, id, av[0]))) { r = 1; break; }
@@ -2128,7 +2128,7 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *p
     const char *nm = nt_str(nt, id, "name");
     int an = 0; const int *av = nm ? nt_call_args(nt, id, &an) : NULL;
     /* (`send(:const_set, :T, ..)` and its kin: the name sent, the rest its arguments) */
-    if (nm && an >= 1 && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) {
+    if (nm && an >= 1 && is_send_family(nm)) {
       const char *sm = an_literal_name(nt, av[0]);
       if (sm && str_in(sm, DMU_REFLECT)) { nm = sm; av++; an--; }
       /* (a name sent the source does not tell, `send(op, :T, ..)`: one of
@@ -2587,7 +2587,7 @@ static void dmu_fold_names(Compiler *c, int node) {
       if (k == NK_CallNode) {
         const char *cn = nt_str(nt, v, "name");
         int r = nt_ref(nt, v, "receiver"), ca = nt_ref(nt, v, "arguments"), cb = nt_ref(nt, v, "block");
-        if (!cn || !(sp_streq(cn, "to_sym") || sp_streq(cn, "intern")) || r < 0 || ca >= 0 || cb >= 0) continue;
+        if (!is_symbol_conversion(cn) || r < 0 || ca >= 0 || cb >= 0) continue;
         NodeKind rk = nt_kind(nt, r);
         if (rk != NK_StringNode && rk != NK_InterpolatedStringNode) continue;
         /* (a program's own String#to_sym or #intern answers what it does) */
@@ -2757,7 +2757,7 @@ static const int *dmu_file_stmts(const NodeTable *nt, int f, int *n) {
 /* Is ld a require that is a statement of a file's top level? */
 static int dmu_plain_load(const NodeTable *nt, const int *par, int ld) {
   const char *m = nt_str(nt, ld, "method"), *how = nt_str(nt, ld, "how");
-  if (!m || !how || !(sp_streq(m, "require") || sp_streq(m, "require_relative")) || !sp_streq(how, "file")) return 0;
+  if (!m || !how || !is_require_name(m) || !sp_streq(how, "file")) return 0;
   int p = par[ld];
   return p >= 0 && nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_ProgramNode;
 }
@@ -3750,7 +3750,7 @@ static int dmu_vis_from(const NodeTable *nt, int node) {
   const char *m = nt_str(nt, node, "name");
   int r = nt_ref(nt, node, "receiver"), an = 0;
   if (!m || (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, r)))) return -1;
-  if (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send")) {
+  if (is_send_family(m)) {
     const int *av = nt_call_args(nt, node, &an);
     const char *w = an > 0 ? an_literal_name(nt, av[0]) : NULL;
     return an > 0 && (!w || dmu_visibility_word(w)) ? 1 : -1;
@@ -4340,7 +4340,7 @@ static int sce_defines_in(const NodeTable *nt, int s, const char *name) {
 static int ccp_call_ahead(const NodeTable *nt, const int *par, int id, const char *cls) {
   const char *m = nt_str(nt, id, "name");
   /* (`cls.send(:prepend, M)` and its kin) */
-  if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+  if (is_send_family(m)) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     const char *sm = an >= 1 ? an_literal_name(nt, av[0]) : NULL;
     if (!sm || (!sp_streq(sm, "prepend") && !sp_streq(sm, "refine"))) return 0;
@@ -4716,7 +4716,7 @@ static int sce_def_below_module(const Compiler *c, const NodeTable *nt, int def)
       if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
       const char *cn = key_name(c, cp);
       if (!cn || !(h == 0 ? sp_streq(cn, "Kernel")
-                          : (sp_streq(cn, "Object") || sp_streq(cn, "BasicObject")))) continue;
+                          : is_object_base_name(cn))) continue;
       int body = class_def_body(nt, it.id), bn = 0;
       const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
       for (int i = 0; i < bn && !found; i++) found = bb[i] == def;
@@ -4737,7 +4737,7 @@ static int sce_def_below_module_at(const Compiler *c, const SceIx *x, const Node
   if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
   const char *cn = key_name(c, cp);
   return cn && (k == NK_ModuleNode ? sp_streq(cn, "Kernel")
-                                   : sp_streq(cn, "Object") || sp_streq(cn, "BasicObject"));
+                                   : is_object_base_name(cn));
 }
 /* Could a call naming its method by a value (`undef_method m`) reach the
    class_eval a class body calls? That one is Module's, so only a call whose
@@ -4843,7 +4843,7 @@ static void sce_scoped_free(SceScoped *sc) {
    descend from one (by the superclass constants the program writes)? */
 static int sce_class_is_module_kind(const SceIx *x, const NodeTable *nt, const char *nm, int depth) {
   if (!nm || depth > 32) return 1;
-  if (sp_streq(nm, "Module") || sp_streq(nm, "Class")) return 1;
+  if (is_class_or_module_const(nm)) return 1;
   int hit = 0;
   for (int i = anh_find(&x->defs.h, nm); i >= 0 && !hit; i = x->defs.h.next[i]) {
     int id = x->defs.node[i];
@@ -4903,7 +4903,7 @@ static int hr_users(HookReach *h, const char *owner, int kind);
 
 /* `name` gets the carriers' methods by `kind` (include or extend). */
 static int hr_target(HookReach *h, const char *name, int kind) {
-  if (sp_streq(name, "Object") || sp_streq(name, "BasicObject") || sp_streq(name, "Kernel")) return 0;
+  if (is_object_root(name)) return 0;
   if (sce_class_is_module_kind(h->ix, h->nt, name, 0)) return 0;
   /* (a hook runs for whoever mixes its owner in, by either call) */
   if (kind == HR_EXTEND || h->recipients) {
@@ -5022,7 +5022,7 @@ static int hr_body_stmt(const HookReach *h, int call) {
 static int hr_literal_mixin(HookReach *h, int call) {
   const NodeTable *nt = h->nt;
   const char *m = nt_str(nt, call, "name");
-  if (!m || !(sp_streq(m, "extend") || sp_streq(m, "include") || sp_streq(m, "prepend"))) return 0;
+  if (!is_mixin_call(m)) return 0;
   int rcv = nt_ref(nt, call, "receiver");
   if (rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode) {
     if (!hr_body_stmt(h, call)) return 0;
@@ -5332,7 +5332,7 @@ static int sce_super_unseen(const SceIx *x, const NodeTable *nt, const SceScoped
   if (!sce_scoped_has(sc, "*")) return 0;
   if (!sn) return 1;
   if (sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject")) return 1;
-  if (sp_streq(sn, "Object") || sp_streq(sn, "BasicObject")) return 0;
+  if (is_object_base_name(sn)) return 0;
   if (builtin_class_known(sn) || sp_strset_has(&x->writes, sn)) return 1;
   return !sce_written_as(x, nt, sn, NK_ClassNode);
 }
@@ -5390,7 +5390,7 @@ static int sce_scoped_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc
 /* the same of class_eval / module_eval / class_exec / module_exec */
 static int sce_name_eval_family(const char *nm) {
   if (nm && *nm == ':') nm++;
-  return nm && is_class_eval_family(nm);
+  return is_class_eval_family(nm);
 }
 /* Is def an instance method written in the body of a program class other
    than Module or Class (`class Q; def class_eval = ...; end`)? Its objects
@@ -5406,7 +5406,7 @@ static int sce_def_plain_class_instance(const NodeTable *nt, const int *parent, 
   }
   if (a < 0 || nt_kind(nt, a) != NK_ClassNode) return 0;
   const char *cn = class_def_bare_name(nt, a);
-  return cn && !sp_streq(cn, "Module") && !sp_streq(cn, "Class");
+  return cn && !is_class_or_module_const(cn);
 }
 /* sce_program_defines for the class_eval family on a class constant, which
    also leaves out a plain class's instance method of the name */
@@ -5671,7 +5671,7 @@ static int undef_rescued_taken_above(Compiler *c, LowerCtx *lc, int k, int x) {
   NT_FOREACH_KIND(nt, NK_CallNode, e) {
     if (e == x) continue;
     const char *en = nt_str(nt, e, "name");
-    if (!en || (!sp_streq(en, "undef_method") && !sp_streq(en, "remove_method"))) continue;
+    if (!is_method_removal_name(en)) continue;
     int ok = 1, en_ac = 0; const int *eav = nt_call_args(nt, e, &en_ac);
     for (int j = 0; j < en_ac; j++) {
       const char *a = vis_arg_name(nt, eav[j]);
@@ -5822,7 +5822,7 @@ static int const_local_mixin_value(const NodeTable *nt, const int *bb, int at, i
 static int const_local_mixin_site(Compiler *c, LowerCtx *lc, int call, const int **bb, int *at, int *scope) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
-  if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) return 0;
+  if (!is_mixin_call(nm)) return 0;
   int ac = 0;
   const int *av = nt_call_args(nt, call, &ac);
   const int *par = lower_parents(c, lc);
@@ -5993,7 +5993,7 @@ static const char *sce_sent_name(const NodeTable *nt, int i, int *at) {
   int an = 0;
   const int *av = nt_call_args(nt, i, &an);
   *at = 0;
-  if (cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) && an > 0 &&
+  if (is_send_family(cn) && an > 0 &&
       (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode))
     *at = 1, cn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
   return cn;
@@ -6033,7 +6033,7 @@ static void sce_idx_build(const NodeTable *nt) {
       if (w) sce_tab_add(&g_sce_idx.consts, w, i, av[at + 1]);
       else g_sce_idx.unread = 1;
     }
-    else if (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))
+    else if (is_mixin_call(cn))
       for (int a = at; a < an; a++) {
         NodeKind ak = nt_kind(nt, av[a]);
         if (ak == NK_ConstantReadNode || ak == NK_ConstantPathNode) sce_tab_add(&g_sce_idx.mixes, nt_str(nt, av[a], "name"), i, -1);
@@ -6092,7 +6092,7 @@ static const char *sce_meta_name(const NodeTable *nt, int cp) {
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NilNode;
   if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0)) return NULL;
   const char *n = nt_str(nt, cp, "name");
-  return n && (sp_streq(n, "Module") || sp_streq(n, "Class") || sp_streq(n, CLASS_REOPEN_NAME)) ? n : NULL;
+  return n && (is_class_or_module_const(n) || sp_streq(n, CLASS_REOPEN_NAME)) ? n : NULL;
 }
 static int sce_body_acts_on_string(const NodeTable *nt, int d, const int *par);
 /* Is module `name` mixed into String, an ancestor, Module or Class, or into a module that is? */
@@ -6230,7 +6230,7 @@ static int sce_program_defs_name(const NodeTable *nt, const char *nm, const int 
       if (nt_ref(nt, i, "receiver") >= 0 || !dn) continue;
       /* (json gives Object a to_json that no body written here shows) */
       if (sp_streq(dn, nm) && sp_streq(nm, "to_json")) return 1;
-      if ((sp_streq(dn, nm) || sp_streq(dn, "respond_to_missing?") || sp_streq(dn, "method_missing")) &&
+      if ((sp_streq(dn, nm) || is_method_missing_name(dn)) &&
           sce_self_may_be_string(nt, i, par))
         return 1;
     }
@@ -6273,7 +6273,7 @@ static int sce_inert_eval_text(const NodeTable *nt, int str) {
       const char *cn = nt_str(in, i, "name");
       int an = 0;
       (void)nt_call_args(in, i, &an);
-      ok = cn && nt_ref(in, i, "receiver") < 0 && an == 0 && (sp_streq(cn, "proc") || sp_streq(cn, "lambda"));
+      ok = cn && nt_ref(in, i, "receiver") < 0 && an == 0 && is_proc_constructor(cn);
     }
     else ok = k == NK_ProgramNode || k == NK_StatementsNode || k == NK_BlockNode || k == NK_BlockParametersNode ||
               k == NK_ParametersNode || k == NK_RequiredParameterNode || k == NK_GlobalVariableWriteNode ||
@@ -6349,7 +6349,7 @@ static int sce_string_untouched(const NodeTable *nt, const int *par) {
       int self_rcv = rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode;
       int on_string = !self_rcv && (sce_names_string_class(nt, rcv) || sce_meta_name(nt, rcv));
       int sent = 0;
-      if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+      if (is_send_family(cn)) {
         NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
         cn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
         if (!cn) {
@@ -6364,8 +6364,7 @@ static int sce_string_untouched(const NodeTable *nt, const int *par) {
       }
       if (sp_streq(cn, "eval") && !(sent == 0 && an == 1 && sce_inert_eval_text(nt, av[0]))) return 0;
       /* (nor is what these put into the class they are handed read) */
-      if (sp_streq(cn, "append_features") || sp_streq(cn, "prepend_features") ||
-          sp_streq(cn, "extend_object")) return 0;
+      if (is_hook_protocol_name(cn)) return 0;
       if (sp_streq(cn, "refine") && an > sent) {
         NodeKind ak = nt_kind(nt, av[sent]);
         if ((ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) || sce_names_string_class(nt, av[sent])) return 0;
@@ -9428,7 +9427,7 @@ static void lvw_words(Lvw *x, int body, int k, int open) {
     for (int a = 0; a < an && v != BVIS_MODULE_FUNCTION; a++) {
       const char *nm = sym_or_str_literal(nt, av[a]);
       x->vis[av[a]] = (unsigned char)(vis + 1);
-      if (!nm || !strncmp(nm, "initialize", 10) || sp_streq(nm, "respond_to_missing?") || sp_streq(nm, "method_missing")) continue;
+      if (!nm || !strncmp(nm, "initialize", 10) || is_method_missing_name(nm)) continue;
       SP_VEC_ENSURE(x->w, x->cw, x->nw + 1, 16);
       ani_add(&x->wby, nm, x->nw);
       x->w[x->nw++] = (LvwWord){ b[s], open, k, vis, nm };

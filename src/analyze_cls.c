@@ -2367,12 +2367,6 @@ static int cf_in_exec_block(CF *f, int v);
 static void cf_ivar_write_any(CF *f, const char *name, int v);
 static const char *cf_ivar_lit(CF *f, int call);
 
-/* The receiver whose object is self in v's block, when that block is the
-   literal block of `x.instance_eval`, `x.class_eval` or one of their _exec
-   forms (x not self), which runs it with x as its self; else -1 */
-static int cf_exec_runner(const char *pn) {
-  return pn && is_eval_exec_family(pn);
-}
 /* The body of the block a local read x holds, when its scope writes it
    once with a literal `proc { }`, `lambda { }` or `Proc.new { }` and reads
    it only as the `&x` of an instance_exec or instance_eval: 1 with it in
@@ -2391,7 +2385,7 @@ static int cf_local_proc_body(CF *f, int x, int *out) {
     if (k == NK_LocalVariableReadNode) {
       int ba = f->par ? f->par[id] : -1, call = ba >= 0 ? f->par[ba] : -1;
       if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode || call < 0 || nt_kind(nt, call) != NK_CallNode ||
-          nt_ref(nt, call, "block") != ba || !cf_exec_runner(nt_str(nt, call, "name"))) return -1;
+          nt_ref(nt, call, "block") != ba || !is_eval_exec_family(nt_str(nt, call, "name"))) return -1;
       continue;
     }
     if (k != NK_LocalVariableWriteNode || w >= 0) return -1;
@@ -2433,11 +2427,14 @@ static int cf_own_runner(CF *f, int call) {
   /* (3: a builtin class alone does) */
   return *slot == 2 || (*slot == 3 && !cplan_ie_plain(f->c, call));
 }
+/* The receiver whose object is self in v's block, when that block is the
+   literal block of `x.instance_eval`, `x.class_eval` or one of their _exec
+   forms (x not self), which runs it with x as its self; else -1 */
 static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
   const NodeTable *nt = f->nt;
   if (own) *own = 0;
   int q = cf_owner_block(f, v, 0), p = q >= 0 && f->par ? f->par[q] : -1;
-  if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "block") == q && cf_exec_runner(nt_str(nt, p, "name"))) {
+  if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "block") == q && is_eval_exec_family(nt_str(nt, p, "name"))) {
     int pr = nt_ref(nt, p, "receiver");
     const char *pn = nt_str(nt, p, "name");
     if (pr < 0 || nt_kind(nt, pr) == NK_SelfNode) return -1;
@@ -2467,7 +2464,7 @@ static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
     f->xself = sp_xmalloc(sizeof(int) * ((size_t)f->nnodes + 1));
     for (int i = 0; i < f->nnodes; i++) f->xself[i] = -1;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      if (id >= f->nnodes || !cf_exec_runner(nt_str(nt, id, "name"))) continue;
+      if (id >= f->nnodes || !is_eval_exec_family(nt_str(nt, id, "name"))) continue;
       int ba = nt_ref(nt, id, "block"), pr = nt_ref(nt, id, "receiver");
       if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode) continue;
       int traced[16], tn = cf_local_proc_body(f, nt_ref(nt, ba, "expression"), traced);

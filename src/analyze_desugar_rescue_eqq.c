@@ -245,9 +245,6 @@ static void rq_def_super(NodeTable *nt, int d) {
   const int *rq = params >= 0 ? nt_arr(nt, params, "requireds", &rn) : NULL;
   if (rn == 1) rq_module_super(nt, nt_ref(nt, d, "body"), nt_str(nt, rq[0], "name"), 0);
 }
-static int rq_mix_name(const char *m) {
-  return m && (sp_streq(m, "extend") || sp_streq(m, "include") || sp_streq(m, "prepend"));
-}
 /* How many headers and writes define the constant name? */
 static int rq_definitions(const NodeTable *nt, const char *name) {
   int n = 0;
@@ -310,7 +307,7 @@ static int rq_plain_mix(const NodeTable *nt, int call, int depth) {
 /* The mixing calls with no receiver anywhere under n */
 static int rq_plain_mixins(const NodeTable *nt, int n, int depth) {
   if (n < 0) return 1;
-  if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && rq_mix_name(nt_str(nt, n, "name")) &&
+  if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && is_mixin_call(nt_str(nt, n, "name")) &&
       !rq_plain_mix(nt, n, depth)) return 0;
   int ch;
   for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
@@ -322,10 +319,10 @@ static int rq_plain_mixins(const NodeTable *nt, int n, int depth) {
 static int rq_plain_program(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
-    if (nt_ref(nt, call, "receiver") >= 0 && rq_mix_name(cn) && !rq_plain_mix(nt, call, 0)) return 0;
-    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) {
+    if (nt_ref(nt, call, "receiver") >= 0 && is_mixin_call(cn) && !rq_plain_mix(nt, call, 0)) return 0;
+    if (is_send_family(cn)) {
       int ac = 0; const int *av = nt_call_args(nt, call, &ac);
-      if (ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode && rq_mix_name(nt_str(nt, av[0], "value"))) return 0;
+      if (ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode && is_mixin_call(nt_str(nt, av[0], "value"))) return 0;
     }
   }
   NT_FOREACH_KIND(nt, NK_BlockNode, b)
@@ -411,7 +408,7 @@ static int rq_holds_state(const NodeTable *nt, int n) {
       k == NK_InstanceVariableTargetNode) return 1;
   if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0) {
     const char *m = nt_str(nt, n, "name");
-    if (sp_streq(m, "attr_accessor") || sp_streq(m, "attr_reader") || sp_streq(m, "attr_writer") || sp_streq(m, "attr")) return 1;
+    if (is_attr_name(m)) return 1;
     if (sp_streq(m, "include") || sp_streq(m, "prepend")) {
       int ac = 0; const int *av = nt_call_args(nt, n, &ac);
       for (int a = 0; a < ac; a++) {
@@ -451,7 +448,7 @@ static int rq_state_exc(const NodeTable *nt, const char *name, int state, int de
     if (sup && !sp_streq(sup, name) && rq_state_exc(nt, sup, has, depth + 1)) return 1;
   }
   /* (past the program's classes: a builtin, an exception unless Object) */
-  return !header && depth > 0 && state && !sp_streq(name, "Object") && !sp_streq(name, "BasicObject");
+  return !header && depth > 0 && state && !is_object_base_name(name);
 }
 /* Where each node stands in the entry file, in source order; a node of
    another file, which a require loads ahead, stands before them all. */

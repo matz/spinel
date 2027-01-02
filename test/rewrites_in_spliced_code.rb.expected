@@ -12,6 +12,7 @@ false
 [nil, Array, false]
 "method"
 #<Encoding:UTF-8>
+[[2], [1, 3]]
 4
 :n
 :hi

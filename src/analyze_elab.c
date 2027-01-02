@@ -40503,11 +40503,13 @@ int host_prewalk_shape_at(NodeTable *nt, const int *ids, int n, int flags) {
    next: lowered now, as one span, with the steps run so far. The span's
    locals are the scope's that `scope` names: the splice's own (-1: its
    first statement names it, as a hook's body is a scope of its own), or
-   the body's, for a class_eval text, which runs in the body's frame. */
-void host_lower_now(Compiler *c, HostStep *h, int owner, int body, int at, int n, int scope) {
+   the body's, for a class_eval text, which runs in the body's frame.
+   Return the length after lowering: a row may insert a statement in
+   this span (the def in a call's arguments, for example). */
+int host_lower_now(Compiler *c, HostStep *h, int owner, int body, int at, int n, int scope) {
   int bn = 0;
   const int *st = nt_arr(c->nt, body, "body", &bn);
-  if (at + n > bn) return;
+  if (at + n > bn) return 0;
   if (h->lc->check && host_prewalk_shape_at((NodeTable *)c->nt, st + at, n, HPS_WALK | HPS_NO_ALIAS) >= 0)
     lower_say(h->lc, "host_splice", "a statement spliced in the walk carries a shape a step before the walk reads");
   int *sp = sp_xmalloc(sizeof(int) * (size_t)(2 * n + 1));
@@ -40515,13 +40517,16 @@ void host_lower_now(Compiler *c, HostStep *h, int owner, int body, int at, int n
   h->lc->span_now = 1;
   lower_span(c, h->lc, owner, body, sp, sp + n, n);
   free(sp);
+  int after = 0;
+  nt_arr(c->nt, body, "body", &after);
+  return n + (after - bn);
 }
 int host_splice(Compiler *c, HostStep *h, int owner, int body, int at, int n, const char *locals, const char *gone) {
   n = sce_span(c, h, owner, body, at, n, locals, gone);
   int bn = 0;
   const int *st = nt_arr(c->nt, body, "body", &bn);
   if (h->now && at + n <= bn) {
-    host_lower_now(c, h, owner, body, at, n, -1);
+    n = host_lower_now(c, h, owner, body, at, n, -1);
     enum_sites_after_graft(c, h, body, at, n);   /* (a builtin's Ruby implementation a spliced statement calls: its site's copy) */
     return n;
   }

@@ -62625,8 +62625,10 @@ int desugar_mixin_ternary_arg_left(Compiler *c, LowerCtx *lc, int id) {
 int desugar_mixin_ternary_arg_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int holder; const char *key;
-  int at = lower_stmt_at(nt, lc, id), t = at < 0 ? -1 : mixin_ternary_of(nt, id, &holder, &key);
+  int t = mixin_ternary_of(nt, id, &holder, &key);
   if (t < 0) return 0;
+  int at = lower_stmt_at(nt, lc, id);
+  if (at < 0) return 0;
   mixin_ternary_calls(nt, t, id);
   nt_node_set_arr(nt, holder, key, NULL, 0);   /* (the parent map keeps a node under its first holder) */
   nt_arr_replace(nt, lc->body, "body", at, t);

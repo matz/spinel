@@ -26,8 +26,9 @@ module FromText
           [before, $@.class, $@.empty?]
         end
       end
-      def sent = defined?(self.public_send(:noted))
+      def sent = defined?(self.public_send(:missing_for_defined_test))
       def internal = Encoding.default_internal
+      def halves = [1, 2, 3].partition { |x| x.even? }
     RUBY
   end
 end
@@ -58,6 +59,7 @@ p a.flagged, a.plain, a.respond_to?(:plain=)
 p A::COUNT, a.who, A.hi, a.noted
 p a.one_more(1), a.twice(4)
 p a.trace, a.sent, a.internal
+p a.halves
 
 b = B.new
 b.flagged = 4

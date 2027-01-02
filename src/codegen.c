@@ -18491,22 +18491,29 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
 static const char *pattern_cell_prefix(const char *name) { return sp_streq(name, "deconstruct") ? "sp_pvis_ary" : "sp_pvis_keys"; }
 /* See codegen_internal.h. */
 void emit_pattern_vis(Compiler *c, int cls, const char *name, Buf *b) {
-  int init, vis = SP_VIS_PUBLIC, open = 0;
+  int init, vis = SP_VIS_PUBLIC, open = 0, next;
   const char *cell = pattern_cell_prefix(name);
-  for (int d = cls; (d = cplan_pattern_cell(c, d, name, &init, &vis)) >= 0; d = c->classes[d].parent, open++)
+  for (int d = cls; d >= 0; d = next, open++) {
+    vis = SP_VIS_PUBLIC;
+    if ((d = cplan_pattern_cell(c, d, name, &init, &vis, &next)) < 0) break;
     buf_printf(b, "(%s_%d ? %s_%d - 1 : ", cell, d, cell, d);
+    vis = SP_VIS_PUBLIC;
+  }
   buf_printf(b, "%d", vis);
   while (open--) buf_puts(b, ")");
 }
 /* See codegen_internal.h. */
-int emit_pattern_cell_write(Compiler *c, int id, int n, Buf *b) {
+int emit_pattern_cell_write(Compiler *c, int id, int elem, int n, Buf *b) {
   const char *name;
-  int cls, vis, any = 0;
-  for (int k = 0; n >= 0 && cplan_pattern_cell_write(c, id, k, &cls, &name, &vis); k++, any = 1) {
+  int cls, vis, one, any = 0;
+  for (int k = 0; cplan_pattern_cell_write(c, id, elem, k, &cls, &name, &vis, &one); k++, any = 1) {
     /* (a word that repeats the visibility the class inherits makes no entry of its own) */
-    buf_printf(b, "%s%s_%d = ", n++ ? ", " : "", pattern_cell_prefix(name), cls);
+    if (n++) buf_puts(b, ", ");
+    if (!one) { emit_word_self_key(c, id, b); buf_printf(b, " == %d ? (void)(", cls); }
+    buf_printf(b, "%s_%d = ", pattern_cell_prefix(name), cls);
     emit_pattern_vis(c, cls, name, b);
     buf_printf(b, " != %d ? %d : %s_%d", vis, vis + 1, pattern_cell_prefix(name), cls);
+    if (!one) buf_puts(b, ") : (void)0");
   }
   return any;
 }
@@ -18517,8 +18524,8 @@ static void emit_pattern_cells(Compiler *c, Buf *b) {
     if (elab_method_versions(c, names[i]) < 1 && !elab_method_vis_varies(c, names[i])) continue;
     if (!cplan_pattern_calls(c, names[i])) continue;
     for (int d = 0; d < c->nclasses; d++) {
-      int init = 0, vis;
-      if (cplan_pattern_cell(c, d, names[i], &init, &vis) == d)
+      int init = 0;
+      if (cplan_pattern_own_cell(c, d, names[i], &init))
         buf_printf(b, "static SP_UNUSED int %s_%d = %d;\n", pattern_cell_prefix(names[i]), d, init);
     }
   }

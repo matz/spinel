@@ -4761,6 +4761,7 @@ typedef struct {
   Buf *stmt, *decl;
   int indent, replay;
   int array_subject, array_cache;  /* lazy #deconstruct result for this case subject */
+  int array_boxed;                 /* ...an arm's box of the subject, which shares it (0: none) */
   struct { PmCheck *v; int n, cap; } checks;
 } PmCx;
 #define PM_SUBJ_FRESH (-2)
@@ -6601,7 +6602,7 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
       emit_boxed_text(c, pt, arr, &boxed);
     }
     emit_pm_array_cond(c, px, pat, boxed.p ? boxed.p : arr, subj != PM_SUBJ_FRESH, pt == TY_POLY,
-                       pt == TY_POLY && t == px->array_subject ? px->array_cache : -1, b);
+                       pt == TY_POLY && (t == px->array_subject || t == px->array_boxed) ? px->array_cache : -1, b);
     free(boxed.p);
     return 1;
   }
@@ -6609,7 +6610,8 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
     char ho[24]; snprintf(ho, sizeof ho, "_t%d", t);
     Buf hb = {0};
     emit_boxed_text(c, pt, ho, &hb);
-    emit_pm_array_cond(c, px, pat, hb.p ? hb.p : "sp_box_nil()", subj != PM_SUBJ_FRESH, 1, -1, b);
+    emit_pm_array_cond(c, px, pat, hb.p ? hb.p : "sp_box_nil()", subj != PM_SUBJ_FRESH, 1,
+                       px && t == px->array_subject ? px->array_cache : -1, b);
     free(hb.p);
     return 1;
   }
@@ -8178,9 +8180,10 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
   if (pt != TY_POLY) {
     int ddef = -1;
     int dm = comp_deconstruct_method(c, first, ty_object_class(pt), &ddef);
-    if (!(dm < 0 && comp_deconstruct_missing(c, ty_object_class(pt))) && (dm < 0 || ddef < 0 || c->scopes[dm].ret == TY_UNKNOWN)) return -1;
-    if (pm_subject_may_hide(c, first, pt)) return -1;
-    rt = pm_array_type(c, dm);
+    /* (one that may hide the method is matched boxed, and so is its answer) */
+    int hide = pm_subject_may_hide(c, first, pt);
+    if (!hide && !(dm < 0 && comp_deconstruct_missing(c, ty_object_class(pt))) && (dm < 0 || ddef < 0 || c->scopes[dm].ret == TY_UNKNOWN)) return -1;
+    if (!hide) rt = pm_array_type(c, dm);
   }
   int t = ++g_tmp;
   emit_indent(b, indent); emit_ctype(c, rt, b);
@@ -8679,6 +8682,7 @@ static void emit_pm_arm(Compiler *c, PmCx *px, int id, int pred, int cond_node,
   emit_indent(b, indent); buf_puts(b, "{\n");
   PmArm arm = { .arm_t = t, .poly_class_guard = -1, .live_subject = -1, .arm_pt = pt };
   emit_pm_deconstruct_subject(c, px, pat, pk, t, pt, array_cache, indent, &arm, b);
+  px->array_boxed = pk == NK_ArrayPatternNode && arm.whole && array_cache >= 0 ? arm.arm_t : 0;
 
   Buf cond_buf = {0};
   int has_cond;
@@ -24299,10 +24303,11 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
             int absent = emit_vis_word_absent_on(c, ws[k], rci, &eb);
             if (absent) { emit_indent(b, indent); buf_printf(b, "%s;\n", eb.p); }
             free(eb.p);
-            if (absent) break;
-            /* (...and writes the cells a pattern reads) */
+            /* (...and writes the cells a pattern reads, which the word's operands did where it emitted any; a raise among
+               them leaves the rest unrun) */
+            if (absent) continue;
             Buf pb = {0};
-            emit_buf_stmt(b, indent, NULL, &pb, emit_pattern_cell_write(c, ws[k], 0, &pb));
+            emit_buf_stmt(b, indent, NULL, &pb, emit_pattern_cell_write(c, ws[k], -1, 0, &pb));
           }
         }
         return;

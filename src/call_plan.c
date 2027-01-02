@@ -14337,26 +14337,62 @@ int cplan_pattern_calls(Compiler *c, const char *name) {
   if (sp_streq(name, "deconstruct")) nt_nodes_of_kind(c->nt, NK_FindPatternNode, &m);
   return n + m > 0;
 }
-/* Does class cls's own history of a pattern's `name` keep a cell: a visibility word may run after an object of the class
-   is made, or not run? Not where a def, an undef or a remove follows a word, which no cell tells: the tables' answer
-   then. *init: the cell's value ahead of those words (cplan_pattern_cell), the visibility of the class's own def among
-   them. */
+/* Does visibility word node, which class cls's history holds, run on cls? A word in a class method runs on the classes the
+   method is called on, each of which has an entry of its own in the run, and the record keeps the class's that wrote it. */
+static int pattern_word_on(Compiler *c, int node, int cls) {
+  int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2)), on = 0;
+  int n = elab_body_word_targets(c, node, tgts, c->nclasses + 1, NULL);
+  for (int i = 0; i < n && !on; i++) on = tgts[i] == cls;
+  free(tgts);
+  return n <= 0 ? -1 : on;
+}
+/* ...and does a word of a class method of one above cls run on cls? */
+static int pattern_inherited_word(Compiler *c, int cls, const char *name) {
+  const LrDef *v;
+  int made, n = 0;
+  for (int k = c->classes[cls].parent; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++)
+    for (int j = 0; (v = elab_own_entry(c, k, name, j, &made)) != NULL; j++)
+      if (v->kind == LR_VIS && v->unplaced && pattern_word_on(c, v->node, cls) > 0) return 1;
+  return 0;
+}
+/* Is def entry v, with entry w behind it, the copy of an inherited method or a module's that visibility word w gives the
+   class (made by a pass, so later in the tree than the word)? */
+static int pattern_word_copy(const LrDef *v, const LrDef *w) { return w && w->kind == LR_VIS && v->node > w->node; }
+/* Does class or module cls's own history of a pattern's `name` keep a cell: a visibility word may run after an object
+   of the class is made, or not run? 1 where it does, 0 where every entry is settled ahead of the objects, -1 where a
+   later def, undef or remove changes what no cell tells. *init: the cell's value ahead of those words
+   (cplan_pattern_cell), the visibility of the class's own def among them. */
 static int pattern_own_cell(Compiler *c, int cls, const char *name, int *init) {
   const LrDef *v;
-  int made, late = 0, word = 0;
+  int made, late = 0, gone = 0;
   /* (a word that repeats the inherited visibility makes no entry: what stands above it tells) */
   *init = 0;
   for (int k = 0; (v = elab_own_entry(c, cls, name, k, &made)) != NULL; k++) {
-    if (v->kind == LR_UNDEF || v->kind == LR_REMOVE || (v->kind != LR_VIS && word)) return 0;
-    /* (a def that may run later is the word's own, which gives the class a copy of an inherited method: what stands above
-       it tells until the word runs) */
-    if (v->kind != LR_VIS) { if (made) *init = v->vis + 1; continue; }
-    word = 1;
-    if (!made) late = 1;
-    else if (!late && v->inherited != ELAB_YES) *init = v->vis + 1;
+    if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) {
+      if (!made || late) return -1;
+      *init = 0;
+      gone = v->kind == LR_UNDEF;
+    }
+    else if (v->kind != LR_VIS) {
+      int nm;
+      /* (what stands above a word's copy tells until the word runs) */
+      if (pattern_word_copy(v, elab_own_entry(c, cls, name, k + 1, &nm))) continue;
+      if (!made && (late || gone || (*init && *init != v->vis + 1))) return -1;
+      *init = v->vis + 1;
+      gone = 0;
+    }
+    else if (!pattern_word_on(c, v->node, cls)) continue;
+    else if (!made || late) {
+      if (gone) return -1;
+      late = 1;
+    }
+    else if (v->inherited != ELAB_YES) *init = v->vis + 1;
   }
+  if (!late && pattern_inherited_word(c, cls, name)) late = gone ? -1 : 1;
   return late;
 }
+/* See call_plan.h. */
+int cplan_pattern_own_cell(Compiler *c, int cls, const char *name, int *init) { return pattern_own_cell(c, cls, name, init) > 0; }
 /* Is a visibility word that repeats the inherited visibility all that class cls's own history of name holds? */
 static int pattern_words_repeat(Compiler *c, int cls, const char *name) {
   const LrDef *v;
@@ -14365,11 +14401,46 @@ static int pattern_words_repeat(Compiler *c, int cls, const char *name) {
     if (v->kind != LR_VIS || v->inherited != ELAB_YES) return 0;
   return 1;
 }
+/* The module of class k's whose `name` stands behind k's own, or with *ahead, ahead of it (a prepend's); -1 for none. *late:
+   may a word of such a module's run late? -2 where several modules have the name and one of them has such a word, or where
+   the module's own history tells nothing. */
+static int pattern_module(Compiler *c, int k, const char *name, int *ahead, int *late) {
+  const ClassInfo *ci = &c->classes[k];
+  int init, made, n = 0, m = -1;
+  *ahead = *late = 0;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == k || !comp_class_is_module(c, &c->classes[d]) || !elab_own_entry(c, d, name, 0, &made)) continue;
+    int pre = 0;
+    for (int i = 0; i < ci->nprepended_mods && !pre; i++) pre = ci->prepended_mods[i] == d;
+    if (!pre && !comp_includes_module(c, k, d)) continue;
+    int own = pattern_own_cell(c, d, name, &init);
+    if (own) *late = own;
+    *ahead |= pre;
+    m = d;
+    n++;
+  }
+  return *late < 0 || (*late && n > 1) ? -2 : n == 1 ? m : -1;
+}
 /* See call_plan.h. */
-int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *vis) {
+int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *vis, int *next) {
   int n = 0;
+  *next = -1;
   for (int k = cls; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++) {
-    if (pattern_own_cell(c, k, name, init)) return k;
+    int own = pattern_own_cell(c, k, name, init), ahead, late;
+    if (own < 0) return -2;
+    if (comp_class_is_module(c, &c->classes[k])) {
+      *vis = *init ? *init - 1 : SP_VIS_PUBLIC;
+      return own ? k : -1;
+    }
+    int m = pattern_module(c, k, name, &ahead, &late);
+    if (m == -2) return -2;
+    if (m >= 0 && ahead) return cplan_pattern_cell(c, m, name, init, vis, next);
+    if (own) {
+      *next = m >= 0 ? m : c->classes[k].parent;
+      return k;
+    }
+    /* (a def or a word of the class's own, settled ahead of its objects, has the say over the module's) */
+    if (m >= 0 && late && pattern_words_repeat(c, k, name)) return cplan_pattern_cell(c, m, name, init, vis, next);
     /* (its own method, a mixin's copy or a word of its body: what the tables hold) */
     if (pattern_words_repeat(c, k, name) && call_target(c, -1, k, name, CT_OWN | CT_SHARED, NULL) < 0) continue;
     *vis = cplan_method_vis(c, -1, k, name, 0, NULL);
@@ -14382,8 +14453,14 @@ int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *v
 int cplan_pattern_hides(Compiler *c, int cls, const char *name) {
   if (cls < 0 || cls >= c->nclasses || c->classes[cls].is_native_class || comp_class_is_module(c, &c->classes[cls]) ||
       cplan_conv_asked(c, cls, "respond_to?", NULL) >= 0 || cplan_conv_asked(c, cls, RESPOND_TO_MISSING_NAME, NULL) >= 0) return CPH_NO;
-  int init, vis;
-  if (cplan_pattern_cell(c, cls, name, &init, &vis) >= 0) return CPH_RUN;
+  int init, vis, next, run = 0;
+  for (int d = cls; d >= 0; d = next) {
+    int cell = cplan_pattern_cell(c, d, name, &init, &vis, &next);
+    if (cell == -2) return CPH_NO;
+    if (cell < 0) break;
+    run = 1;
+  }
+  if (run) return CPH_RUN;
   CplanPresence pr;
   cplan_table_presence(c, cls, 0, name, &pr);
   if (!pr.undef) return pr.vis != SP_VIS_PUBLIC ? CPH_YES : CPH_NO;
@@ -14405,24 +14482,34 @@ int cplan_pattern_may_hide(Compiler *c, int cls, const char *name) {
   return 0;
 }
 /* See call_plan.h. */
-int cplan_pattern_cell_write(Compiler *c, int node, int k, int *cls, const char **name, int *vis) {
+int cplan_pattern_cell_write(Compiler *c, int node, int elem, int k, int *cls, const char **name, int *vis, int *one) {
   static const char *const names[] = { "deconstruct", "deconstruct_keys" };
   for (int i = 0; i < 2; i++) {
     int named = 0, def, made, init;
     for (int e = elab_word_elems(c->nt, node) - 1; e >= 0 && !named; e--) {
+      if (elem >= 0 && e != elem) continue;
       const char *nm = elab_word_elem(c->nt, node, e, &def);
       named = nm && sp_streq(nm, names[i]);
     }
     if (!named || !cplan_pattern_calls(c, names[i])) continue;
+    int w = visibility_of_name(vis_word_call(c->nt, node, NULL)), nd = 0, hit = 0;
     for (int d = 0; d < c->nclasses; d++) {
       const LrDef *v;
-      if (!elab_own_entry(c, d, names[i], 0, &made) || !pattern_own_cell(c, d, names[i], &init)) continue;
-      for (int j = 0; (v = elab_own_entry(c, d, names[i], j, &made)) != NULL; j++) {
-        if (v->kind != LR_VIS || v->node != node || k--) continue;
-        *cls = d; *name = names[i]; *vis = v->vis;
-        return 1;
+      int of = 0, held = 0, gives = w == BVIS_PRIVATE ? SP_VIS_PRIVATE : w == BVIS_PROTECTED ? SP_VIS_PROTECTED : SP_VIS_PUBLIC;
+      for (int j = 0, late = 0; (v = elab_own_entry(c, d, names[i], j, &made)) != NULL && !of; j++) {
+        held |= v->node == node;
+        /* (the words settled ahead of the objects are in the cell's first value) */
+        late |= !made && v->kind == LR_VIS;
+        of = late && v->kind == LR_VIS && v->node == node;
       }
+      int on = pattern_word_on(c, node, d);
+      if (on >= 0) of = on && (of || !held);
+      nd += of;
+      if (!of || hit || !cplan_pattern_own_cell(c, d, names[i], &init) || k--) continue;
+      *cls = d; *name = names[i]; *vis = gives;
+      hit = 1;
     }
+    if (hit) { *one = nd == 1; return 1; }
   }
   return 0;
 }

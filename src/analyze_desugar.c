@@ -40205,7 +40205,7 @@ static int cdef_modifier_branch(const NodeTable *nt, int st) {
   return 0;
 }
 /* Does every alias of the program make its copy where its original is found: no method is taken away (`undef`,
-   undef_method, remove_method), nothing may be frozen, and no alias_method is the program's own? Where one may, an
+   undef_method, remove_method), no class may be frozen, and no alias_method is the program's own? Where one may, an
    alias in a rescued begin may raise in its place, which the record answers for (prog_alias_quiet), not a copy. Read
    once per table. */
 static int cdef_aliases_plain(const NodeTable *nt) {
@@ -40213,11 +40213,11 @@ static int cdef_aliases_plain(const NodeTable *nt) {
   if (seen == nt && seen_count == nt->count) return plain;
   seen = nt; seen_count = nt->count; plain = 1;
   NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; plain = 0; return plain; }
-  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_alias_method_name(nt_str(nt, d, "name"))) { plain = 0; return plain; }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (is_undef_method_name(nm) || is_remove_method_name(nm) || (nm && sp_streq(nm, "freeze"))) { plain = 0; return plain; }
+    if (is_undef_method_name(nm) || is_remove_method_name(nm)) { plain = 0; return plain; }
   }
+  if (prog_alias_unsure(nt)) plain = 0;
   return plain;
 }
 static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefOpens *opens, int mark_reopen, CdefQ *q) {
@@ -43211,6 +43211,21 @@ static int cdef_alias_chain_source(Compiler *c, const NodeTable *nt, const CondD
   return -2;
 }
 static int cdef_alias_keep_snapshots(CdefAliasVis *scan, const CondDef *v, int n, int i, const char *dest, const char *src);
+/* Do def v[d] and alias v[a] behind it stand in one list, a begin's with rescue clauses? The def ran wherever the alias
+   runs, though a raise ahead of it may skip both. Not where another alias gives the class the name nn too: one that is
+   not copied would leave its calls to this copy. */
+static int cdef_same_begin(Compiler *c, const CondDef *v, int n, int d, int a, const char *nn) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = v[d].st >= 0 && v[d].st == v[a].st ? par[v[d].st] : -1;
+  if (p < 0 || nt_kind(nt, p) != NK_BeginNode || nt_ref(nt, p, "rescue_clause") < 0) return 0;
+  for (int k = 0; k < n; k++) {
+    int nw = -1;
+    if (k == a || v[k].al < 0 || v[k].cm != v[a].cm || strcmp(v[k].path, v[a].path) || cdef_alias(nt, v[k].al, &nw) < 0) continue;
+    if (nw < 0 || !cdef_lit(nt, nw) || sp_streq(cdef_lit(nt, nw), nn)) return 0;
+  }
+  return 1;
+}
 static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n, int grouped) {
   CdefAliasVis scan = { .c = c, .taken = -1 };
   int made = 0, own_am = -1, hooks = -1;
@@ -43237,7 +43252,7 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
       int ja = v[j].al;
       int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
       /* (a def of the name, or an alias that makes it, under a condition of its own: no plain def is the one) */
-      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd), dj = j;
+      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here && !cdef_same_begin(c, v, n, j, i, nn) ? -2 : (d == -2 ? -2 : jd), dj = j;
       else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) {
         /* A generated dispatcher would change the class expression's value.
            A builtin reopening may refuse the corresponding conditional def. */

@@ -673,7 +673,6 @@ int ivd_node(int rec);
 int ivd_next(int rec);
 int ivw_shared_node(int rec);
 int ivw_shared_next(int rec);
-int ivar_never_set_in(Compiler *c, const char *name, int cls);   /* every read of the ivar in cls's methods is nil */
 /* A read of an ivar no object of its class can have set (ivar_never_set_in)
    is a written nil: it always answers nil and reads nothing that runs, so
    every rule a literal nil takes applies to it. Run once the class tables,

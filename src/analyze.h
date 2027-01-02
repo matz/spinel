@@ -2059,6 +2059,7 @@ int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, const char *
 int elab_name_stays(Compiler *c, const char *name);   /* is the one method of the name a def at the top of the load, and the name spelled in no Symbol or String? */
 int nil_fact_node(const Compiler *c, int node);
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn);
+int nil_fact_ivar_own(const Compiler *c, int cid, const char *ivn);   /* ...from a nil of the program's own */
 /* where a nil comes from: a node's (nil_fact_why), a slot's flag itself.
    A value with several sources is reported with the first in this order:
    the nils the program writes, then the ones the analysis cannot bound. */

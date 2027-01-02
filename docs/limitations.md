@@ -1512,6 +1512,50 @@ first << "x"
 p r.begin       # "aax", as in CRuby
 ```
 
+#### A script's value in a typed variable of compiled code
+
+A variable of compiled code has one type, which the compiler finds from the
+program. A script that Fluxpinel runs beside the compiled code may give it a
+value of any type: an argument of a compiled method, an attr writer, an
+assignment of `@x` in a class the script reopens or in a method the
+interpreter runs, or `instance_variable_set`. CRuby takes every value. Here:
+
+- A value of the variable's type is stored.
+- An Integer for a Float variable is converted, as `Integer#to_f` does, and
+  stored: after `obj.ratio = 1` the variable is `1.0`, where CRuby keeps `1`.
+  This is a deliberate difference. Only an Integer is converted: a Rational
+  for a Float variable raises TypeError, and so does a Float for an Integer
+  variable, since the conversion would lose the value.
+- Any other value raises TypeError (`no implicit conversion of String into
+  Symbol`), and the variable keeps the value it had. So does a value other
+  than true or false for a parameter that RBS declares `bool`, nil too.
+- nil is stored where the compiled program may have nil there itself.
+  Elsewhere it is a TypeError that names the variable (`nil for @list of K,
+  which the compiled code holds as Array and never as nil`), since compiled
+  calls on the variable do not look for nil. This is so for an attr writer and
+  a Struct member too, also in a script that only stores nil and reads it
+  back. The way round is to give the variable nil somewhere in the compiled
+  program: `@list = nil` in `initialize` before its value, or in a method.
+- A variable that holds an object of the program (or a Regexp, an IO or a
+  Method) and is first set outside `initialize` has nil until then. An attr
+  writer stores nil in it; `@x = nil` in the script and
+  `instance_variable_set` with nil raise NotImplementedError. A compiled call
+  on that nil, before the variable is first set too, crashes in a binary of
+  `xpin`, where a binary of `spinel` raises NoMethodError.
+- An Array or a Hash that the compiled code keeps in another representation
+  is copied into the variable: `a << 1` in the script after `obj.list = a` is
+  not seen in `obj.list`, and `[1]` in an Array of Floats is `[1.0]`. An
+  element of another type is a TypeError.
+- An instance variable that the compiled code reads and never sets is always
+  nil there, so a script's assignment of it raises NotImplementedError. One
+  that the compiled code does not name is the script's own, and is stored.
+- An instance variable of a class or a module itself, and one of main, is
+  another variable in the script: what the script stores in it does not reach
+  the compiled code.
+
+Compiled code is the same and as fast whether a script may write the variable
+or not: no variable is given a wider type for it.
+
 #### An undefined method raises NoMethodError where it runs
 
 A call of a name that neither the receiver's class nor CRuby's own surface for

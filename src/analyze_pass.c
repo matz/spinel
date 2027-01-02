@@ -1753,6 +1753,27 @@ int ivar_never_set_in(Compiler *c, const char *name, int cls) {
   return !ivn_set_by(c, &ivn_w, name, cls) && !ivn_set_by(c, &ivn_a, wn, cls);
 }
 
+/* --ext-class: the program's methods read ivar nm of class cls, which the
+   program never sets, as nil with no look at the object, so a host's store
+   in it would reach none of them (ext_ivar_read_unset) */
+void ext_unset_ivar_note(Compiler *c, int cls, const char *nm) {
+  for (int i = 0; i < c->n_ext_unset_ivars; i++)
+    if (c->ext_unset_ivars[i].cls == cls && sp_streq(c->ext_unset_ivars[i].name, nm)) return;
+  SP_VEC_ENSURE(c->ext_unset_ivars, c->ext_unset_ivars_cap, c->n_ext_unset_ivars + 1, 16);
+  c->ext_unset_ivars[c->n_ext_unset_ivars].cls = cls;
+  c->ext_unset_ivars[c->n_ext_unset_ivars++].name = sp_xstrdup(nm);
+}
+/* Whether note i is of a method that an object of class ci may run: one of
+   the class, of an ancestor, of a module in one, or of an opened builtin */
+int ext_ivar_read_unset(Compiler *c, int ci, int i) {
+  int r = c->ext_unset_ivars[i].cls;
+  if (r == c->toplevel_class) return 0;
+  if (c->classes[r].is_builtin_const) return 1;
+  int mod = comp_class_is_module(c, &c->classes[r]);
+  for (int k = ci; k >= 0; k = c->classes[k].parent) if (mod ? class_mixes_in(c, k, r, 0) : k == r) return 1;
+  return 0;
+}
+
 /* See analyze_internal.h. Every read is decided before any is retyped: an
    edit between two asks would rebuild the index (ivn_build) and the load
    record's map behind it per ask. A read in a class body is the class's
@@ -1777,13 +1798,15 @@ void rewrite_never_set_ivar_reads(Compiler *c) {
       if (ak == NK_DefinedNode) under_defined = 1;
       else if (nt_is_scope_owner_kind(ak)) break;
     }
-    if (under_defined) continue;
+    if (under_defined && !g_ext_classes) continue;
     Scope *s = comp_scope_of(c, id);
     int cls = s && s->class_id >= 0 ? s->class_id :
               s && !s->is_cmethod && id < c->node_cap && c->node_cbody && c->node_cbody[id] >= 0 ? c->node_cbody[id] :
               c->toplevel_class;
     if (cls < 0 || cls >= c->nclasses || class_ivar_pinned(&c->classes[cls], nm)) continue;
-    if (ivar_never_set_in(c, nm, cls)) hit[nh++] = id;
+    if (!ivar_never_set_in(c, nm, cls)) continue;
+    if (g_ext_classes) ext_unset_ivar_note(c, cls, nm);
+    if (!under_defined) hit[nh++] = id;
   }
   for (int i = 0; i < nh; i++) nt_node_reset(nt, hit[i], "NilNode");
   free(hit);

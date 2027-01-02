@@ -4837,7 +4837,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       Scope *ds = comp_scope_of(c, v);
       int dcid = ds && !ds->is_cmethod && ds->class_id >= 0 && g_cg.self.ie_class_id < 0 ? ds->class_id : -1;
       HolderRef dh;
-      if (res && dcid >= 0 && holder_ivar_slot(c, dcid, inm, IVS_INST, &dh) &&
+      /* (a write that names no ivar, `instance_variable_set(n, v)`, may set it too) */
+      if (dcid >= 0 && (res || (inm && !ivar_never_set_in(c, inm, dcid))) && holder_ivar_slot(c, dcid, inm, IVS_INST, &dh) &&
           ((ivar_set_kind(c, dcid, inm) & 1) || poly_ivar_unset_marked(c, dcid, dh.idx))) {
         char ex[200], tb[300];
         snprintf(ex, sizeof ex, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(inm + 1));

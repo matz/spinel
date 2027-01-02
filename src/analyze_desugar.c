@@ -17958,6 +17958,8 @@ static void dsn_memo_free(Compiler *c) {
 void dsn_free(Compiler *c) {
   dsn_memo_free(c);
   anh_free(&c->dsn.lits); anh_free(&c->dsn.handed);
+  for (int i = 0; i < c->n_ext_unset_ivars; i++) free(c->ext_unset_ivars[i].name);
+  free(c->ext_unset_ivars);
   free(c->dsn.by_name); free(c->dsn.by_param);
 }
 /* The distinct names of the program's instance methods -- a named scope in

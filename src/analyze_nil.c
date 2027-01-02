@@ -2671,11 +2671,21 @@ void an_nil_facts(Compiler *c) {
     ci->ivar_elem_may_nil = sp_xcalloc((size_t)ci->nivars + 1, 1);
     ci->n_ivar_obj_may_nil = ci->nivars;
     for (int i = 0; i < ci->nivars; i++)
-      ci->ivar_obj_may_nil[i] = (unsigned char)(nf_tracked(c, ci->ivar_types[i]) && nf_ivar(&f, k, ci->ivars[i]) != NFW_NONE);
+      ci->ivar_obj_may_nil[i] = (unsigned char)(nf_tracked(c, ci->ivar_types[i]) ? nf_ivar(&f, k, ci->ivars[i]) : NFW_NONE);
     /* the element flag a read in k's methods takes */
     for (int i = 0; i < ci->nivars; i++)
       ci->ivar_elem_may_nil[i] = (unsigned char)(nf_elem_tracked(ci->ivar_types[i]) &&
                                                  nf_elem_ivar_op(&f, k, ci->ivars[i], 0));
+  }
+  /* (--ext-class asks where an ivar's nil comes from, nil_fact_ivar_own: a store that names no ivar, which makes them all
+     may-be-nil above, hides the program's own) */
+  if (f.all_ivars_nil && g_ext_classes) {
+    f.all_ivars_nil = 0; f.round++;
+    for (int k = 0; k < c->nclasses; k++)
+      for (int i = 0; i < c->classes[k].n_ivar_obj_may_nil; i++) {
+        int w = c->classes[k].ivar_obj_may_nil[i] ? nf_ivar(&f, k, c->classes[k].ivars[i]) : NFW_NONE;
+        if (w != NFW_NONE) c->classes[k].ivar_obj_may_nil[i] = (unsigned char)w;
+      }
   }
   for (int k = 0; k < c->nclasses; k++)
     if (none_was[k] != (unsigned char)c->classes[k].native_none) comp_touch_class(c->classes[k].idx);
@@ -2775,6 +2785,15 @@ int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {
   ClassInfo *ci = (ClassInfo *)&c->classes[cid];   /* (its index by name is a cache) */
   int i = comp_ivar_index(ci, ivn);
   return i < 0 || i >= ci->n_ivar_obj_may_nil || ci->ivar_obj_may_nil[i];
+}
+
+/* Has the program itself nil in that ivar: 1 for one it writes, 2 for one only there until a method other than initialize
+   sets it, 0 for none? Its calls on the ivar look for the first (cplan_nil), some for the second, which a fault handler
+   answers in the others, and none for a nil the analysis cannot bound. */
+int nil_fact_ivar_own(const Compiler *c, int cid, const char *ivn) {
+  int i = cid >= 0 && cid < c->nclasses && ivn ? comp_ivar_index((ClassInfo *)&c->classes[cid], ivn) : -1;
+  int w = i >= 0 && i < c->classes[cid].n_ivar_obj_may_nil ? c->classes[cid].ivar_obj_may_nil[i] : NFW_NONE;
+  return cplan_nil_written(w) ? 1 : w == NFW_IVAR ? 2 : 0;
 }
 
 int nil_elem_fact_node(const Compiler *c, int node) {

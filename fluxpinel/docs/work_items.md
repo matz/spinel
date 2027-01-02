@@ -105,11 +105,6 @@ candidate is complete. This list has no check boxes.
   that the compiled callers do not use. The call gives a TypeError.
 - The interpreter side reads the global variables of the compiled side.
   It also reads the constants that are not a class and not a module.
-- The interpreter side writes nil to a String or an object variable
-  that a compiled class names. The table of the fields does not tell
-  whether the compiled code tests the pointer (matz/spinel#22054). The
-  writes with no change of the compiler are in
-  [design.md](design.md), section 5.1.
 - The compiled code sees an instance variable that the interpreter side
   adds to a compiled object. The places are `dup`, `clone`, `inspect`,
   `instance_variables`, `instance_variable_get` and
@@ -223,8 +218,7 @@ needs it.
   - For a package in Ruby (`uri`), each form has limits. `URI.parse`
     works in a loaded file with no `require`. A `require "uri"` there
     makes the interpreter run the source of the package over the
-    compiled classes. The methods that write nil to a String variable
-    of a URI then raise `TypeError` (`URI.join`, `merge`, `+`).
+    compiled classes.
   - With no `require`, `URI.join` uses only its first argument
     (matz/spinel#22041), and the methods `URI(...)` and `URI.split`
     raise `NoMethodError`.

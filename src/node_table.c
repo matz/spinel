@@ -852,6 +852,7 @@ static inline int nt_is_lvw_kind(NodeKind k) {
 }
 static inline void nt_lvw_touch(NodeTable *nt, int id) {
   nt->lvw_ver++;
+  if (id < nt->lvw_edit_mark) nt->lvw_edit_ver++;
   if (id < nt->lvw_mark) nt->lvw_low_ver++;
 }
 
@@ -996,7 +997,7 @@ void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->feat_mark) nt->feat_touched = 1;
   nt->version++; nt->edits++;
   nt->kind_retype_ver++;
-  nt->lvw_ver++; nt->lvw_low_ver++;
+  nt->lvw_ver++; nt->lvw_low_ver++; nt->lvw_edit_ver++;
   nt->const_ver++;
   nt->lit_str_ver++;
   nt->par_ver++;
@@ -2589,6 +2590,7 @@ void nt_free(NodeTable *nt) {
   free(nt->edited);
   free(nt->low_ids);
   free(nt->elab_ids);
+  free(nt->swaps);
   free(nt->sof_lit);
   free(nt->sof_ren);
   free(nt->watched);
@@ -2738,7 +2740,7 @@ void nt_kind_iter_close(NtKindIter *it) {
 static void nki_drop(NodeTable *nt) {
   nt->kind_retype_ver++;
   nt->kind_drop_ver++;
-  nt->lvw_ver++;
+  nt->lvw_ver++; nt->lvw_edit_ver++;
   nt->const_ver++;
   nt->lit_str_ver++;
   nt->nkind_moved = 0;
@@ -2941,9 +2943,36 @@ static int load_cands_cmp(const void *x, const void *y) {
   int a = ((const LoadCands *)x)->node, b = ((const LoadCands *)y)->node;
   return (a > b) - (a < b);
 }
+void nt_swap_watch(NodeTable *nt) { nt->nswaps = nt->nswap_events = 0; nt->swaps_over = 0; }
+/* The (child, old parent, new parent) triples a swap of a and b makes, for
+   nt_swap_watch's holder: a child one of them held is the other's after. A
+   holder's map names one parent of a child; the one that moved follows. With
+   a and b among the children, or past the log's end, the log cannot say, and
+   the holder rebuilds. */
+static void swap_log(NodeTable *nt, int a, int b) {
+  if (nt->swaps_over) return;
+  nt->nswap_events++;
+  for (int s = 0; s < 2; s++) {
+    int from = s ? b : a, to = s ? a : b, ch;
+    for (NtChildIter it = nt_children(nt, from); nt_child_next(nt, &it, &ch); ) {
+      if (ch < 0 || ch >= nt->count) continue;
+      if (ch == a || ch == b) { nt->swaps_over = 2; return; }
+      if (nt->nswaps >= NT_SWAP_MAX) { nt->swaps_over = 3; return; }
+      if (!nt->swaps) nt->swaps = sp_xmalloc(sizeof(int) * 3 * NT_SWAP_MAX);
+      nt->swaps[3 * nt->nswaps] = ch;
+      nt->swaps[3 * nt->nswaps + 1] = from;
+      nt->swaps[3 * nt->nswaps + 2] = to;
+      nt->nswaps++;
+    }
+  }
+}
 void nt_swap_nodes(NodeTable *nt, int a, int b) {
   if (a < 0 || b < 0 || a >= nt->count || b >= nt->count || a == b) return;
-  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) { nt->lvw_low_ver++; nt->lvw_ver++; }
+  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) {
+    nt->lvw_low_ver++; nt->lvw_ver++;
+    if (a < nt->lvw_edit_mark || b < nt->lvw_edit_mark) nt->lvw_edit_ver++;
+  }
+  swap_log(nt, a, b);
   if (nt->par) par_trade(nt, a, b);
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];

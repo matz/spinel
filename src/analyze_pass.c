@@ -1753,6 +1753,27 @@ int ivar_never_set_in(Compiler *c, const char *name, int cls) {
   return !ivn_set_by(c, &ivn_w, name, cls) && !ivn_set_by(c, &ivn_a, wn, cls);
 }
 
+/* --ext-class: the program's methods read ivar nm of class cls, which the
+   program never sets, as nil with no look at the object, so a host's store
+   in it would reach none of them (ext_ivar_read_unset) */
+void ext_unset_ivar_note(Compiler *c, int cls, const char *nm) {
+  for (int i = 0; i < c->n_ext_unset_ivars; i++)
+    if (c->ext_unset_ivars[i].cls == cls && sp_streq(c->ext_unset_ivars[i].name, nm)) return;
+  SP_VEC_ENSURE(c->ext_unset_ivars, c->ext_unset_ivars_cap, c->n_ext_unset_ivars + 1, 16);
+  c->ext_unset_ivars[c->n_ext_unset_ivars].cls = cls;
+  c->ext_unset_ivars[c->n_ext_unset_ivars++].name = sp_xstrdup(nm);
+}
+/* Whether note i is of a method that an object of class ci may run: one of
+   the class, of an ancestor, of a module in one, or of an opened builtin */
+int ext_ivar_read_unset(Compiler *c, int ci, int i) {
+  int r = c->ext_unset_ivars[i].cls;
+  if (r == c->toplevel_class) return 0;
+  if (c->classes[r].is_builtin_const) return 1;
+  int mod = comp_class_is_module(c, &c->classes[r]);
+  for (int k = ci; k >= 0; k = c->classes[k].parent) if (mod ? class_mixes_in(c, k, r, 0) : k == r) return 1;
+  return 0;
+}
+
 /* See analyze_internal.h. Every read is decided before any is retyped: an
    edit between two asks would rebuild the index (ivn_build) and the load
    record's map behind it per ask. A read in a class body is the class's
@@ -1777,13 +1798,15 @@ void rewrite_never_set_ivar_reads(Compiler *c) {
       if (ak == NK_DefinedNode) under_defined = 1;
       else if (nt_is_scope_owner_kind(ak)) break;
     }
-    if (under_defined) continue;
+    if (under_defined && !g_ext_classes) continue;
     Scope *s = comp_scope_of(c, id);
     int cls = s && s->class_id >= 0 ? s->class_id :
               s && !s->is_cmethod && id < c->node_cap && c->node_cbody && c->node_cbody[id] >= 0 ? c->node_cbody[id] :
               c->toplevel_class;
     if (cls < 0 || cls >= c->nclasses || class_ivar_pinned(&c->classes[cls], nm)) continue;
-    if (ivar_never_set_in(c, nm, cls)) hit[nh++] = id;
+    if (!ivar_never_set_in(c, nm, cls)) continue;
+    if (g_ext_classes) ext_unset_ivar_note(c, cls, nm);
+    if (!under_defined) hit[nh++] = id;
   }
   for (int i = 0; i < nh; i++) nt_node_reset(nt, hit[i], "NilNode");
   free(hit);
@@ -31249,6 +31272,11 @@ static void bind_object_receiver(Compiler *c, int id, int cls, const char *name,
      equality method. Its != then delegates to that ==. */
   if (target == name && sp_streq(name, "!=") && call_target(c, id, cls, "==", 0, NULL) < 0)
     bind_param_overrides(c, id, cls, "==", 0, 1, changed);
+  /* (nil, where the receiver may be it, hands the operand to NilClass's, Object's, Kernel's, BasicObject's or main's ==) */
+  if (is_eq_op(name) && cplan_nil_eq_reopened(c)) {
+    CplanNilLookup nl = cplan_nil_lookup(c, id, "==");
+    if (nl.mi >= 0) *changed |= bind_delegated_params(c, id, nl.mi);
+  }
 }
 
 /* A bare super in self.new forwards the contents of *args and **kw.
@@ -31309,7 +31337,8 @@ static void bind_super_site(Compiler *c, int id, Scope *s, NodeKind kind, int *c
     return;
   }
   if (s->is_proc_form) return;
-  int mi = cplan_user(c, id).mi;
+  const CallPlan plan = cplan_user(c, id);
+  int mi = plan.mi >= 0 ? plan.mi : plan.nil_mi;
   if (mi < 0) return;
   *changed |= forward ? bind_zsuper_params(c, id, s, &c->scopes[mi]) : bind_call_params(c, id, mi);
 }
@@ -32049,7 +32078,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (tmi >= 0 && fmi >= 0) continue;
       }
       int bc = core_of_type(rt);
-      int bci = bc >= 0 && (bc == CORE_RANDOM || bc == CORE_STRING || builtin_class_of_type(rt) || ty_range_reopened(rt))
+      int bci = bc >= 0 && (bc == CORE_RANDOM || bc == CORE_ENUMERATOR || bc == CORE_STRING || builtin_class_of_type(rt) || ty_range_reopened(rt))
                 ? comp_core_class(c, bc) : -1;
       int bmi = bci >= 0 ? call_target(c, id, bci, name, 0, NULL) : -1;
       if (bmi < 0 && bc == CORE_MATCHDATA && bci >= 0 && (sp_streq(name, "!=") || sp_streq(name, "==="))) {
@@ -35104,6 +35133,62 @@ int widen_default_cmp_eq_params(Compiler *c) {
        operand as it arrives, and a parameter no call site typed (boxed as
        it stood) is not narrowed to this site's class */
     if (infer_type(c, av[0]) == TY_UNKNOWN) continue;
+    if (lv_widen(p, TY_POLY)) changed = 1;
+  }
+  return changed;
+}
+/* Is node, the pattern of an ===, a nil, true or false, or one that may hold it? */
+static int nil_bool_pattern(Compiler *c, int node) {
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) return 1;
+  if (k == NK_SplatNode) return 1;
+  TyKind t = infer_type(c, node);
+  return t == TY_NIL || t == TY_BOOL || t == TY_POLY;
+}
+/* Does the program ask an === of a value nil_bool_pattern tells: in a `when`, an `in`, a call of ===, or a builtin that takes a pattern? */
+static int prog_asks_nil_bool_eqq(Compiler *c) {
+  static const char *const takers[] = { "any?", "all?", "none?", "one?", "grep", "grep_v", "slice_before", "slice_after", NULL };
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_WhenNode, id) {
+    int n = 0; const int *v = nt_arr(nt, id, "conditions", &n);
+    for (int i = 0; i < n; i++) if (nil_bool_pattern(c, v[i])) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_InNode, id) {
+    int pat = nt_ref(nt, id, "pattern");
+    if (pat >= 0 && (nt_subtree_has_kind(nt, pat, NK_NilNode) || nt_subtree_has_kind(nt, pat, NK_TrueNode) ||
+                     nt_subtree_has_kind(nt, pat, NK_FalseNode) || nt_subtree_has_kind(nt, pat, NK_PinnedVariableNode) ||
+                     nt_subtree_has_kind(nt, pat, NK_PinnedExpressionNode))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int an = 0;
+    if (!nm || nt_ref(nt, id, "receiver") < 0) continue;
+    if (is_case_eq(nm)) return 1;
+    int t = 0;
+    while (takers[t] && !sp_streq(nm, takers[t])) t++;
+    if (!takers[t]) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an == 1 && nil_bool_pattern(c, av[0])) return 1;
+  }
+  return 0;
+}
+/* The == and === the program gives NilClass, TrueClass or FalseClass take what their value is matched with as a pattern
+   (sp_poly_case_eq), boxed and of any class: typed from the direct calls alone, the operator table's arm refused the
+   rest. */
+int widen_pattern_eq_params(Compiler *c) {
+  static const int cores[] = { CORE_NILCLASS, CORE_TRUECLASS, CORE_FALSECLASS };
+  int changed = 0, asks = -1;
+  for (size_t i = 0; i < 2 * (sizeof cores / sizeof *cores); i++) {
+    int k = comp_core_class(c, cores[i / 2]);
+    MethodLookup ml = { .def_class = -1 };
+    int mi = k >= 0 ? call_target(c, -1, k, i % 2 ? "===" : "==", CT_METHODS, &ml) : -1;
+    if (mi < 0 || ml.def_class != k) continue;
+    Scope *m = &c->scopes[mi];
+    int api = m->nparams > 0 ? arm_arg_param(c, m) : -1;
+    LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+    if (!p || p->rbs_seeded || p->type == TY_POLY || p->type == TY_UNKNOWN) continue;
+    if (asks < 0) asks = prog_asks_nil_bool_eqq(c);
+    if (!asks) return changed;
     if (lv_widen(p, TY_POLY)) changed = 1;
   }
   return changed;

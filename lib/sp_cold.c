@@ -8389,13 +8389,37 @@ static int sp_sig_nclaimed;
 /* The signals sp_sig_claims_drop left and that have not run yet: a thread that
    finds one running on another leaves the higher ones to it (sp_sig_run_pending) */
 static unsigned char sp_sig_dropped[SP_SIG_MAX];
+/* Does a trap proc run now (or is one claimed, to run next)? Every other signal waits for it, as CRuby masks its trap
+   interrupt while a trap's block runs: sp_sig_proc_left asks for the safe point that runs what was left. The store
+   there and the loads here are sequentially consistent: a scan that saw the claim has its signal seen by the leaving. */
+static int sp_sig_proc_runs(void) {
+  for (int no = 1; no < SP_SIG_MAX; no++) if (SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_SEQ_CST)) return 1;
+  return 0;
+}
 void sp_sig_proc_left(int no) {
-  int dropped = sp_sig_dropped[no];
-  if (dropped) sp_sig_dropped[no] = 0;
-  SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
-  if (!dropped && !SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) return;
+  int left = sp_sig_dropped[no];
+  if (left) sp_sig_dropped[no] = 0;
+  SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_SEQ_CST);
+  for (int k = 1; k < SP_SIG_MAX && !left; k++) left = SP_ATOMIC_LOAD(&sp_sig_pending[k], __ATOMIC_SEQ_CST) != 0;
+  if (!left) return;
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 #ifdef SP_THREADS
+  int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
+  if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
+#endif
+}
+/* Main is in sp_sig_hold_end_run, running one proc after another: a signal one of them sent is main's to run next, so
+   the trap thread, which its delivery woke, leaves it (sp_sig_run_pending). sp_sig_main_left ends it, at the end or
+   where a raise or a Fiber switch leaves, and asks for the safe point that runs what is still recorded. */
+static volatile int sp_sig_main_runs;
+void sp_sig_main_left(void) {
+#ifdef SP_THREADS
+  if (!SP_ATOMIC_LOAD(&sp_sig_main_runs, __ATOMIC_SEQ_CST) || sp_Thread_current() != sp_Thread_main()) return;
+  SP_ATOMIC_STORE(&sp_sig_main_runs, 0, __ATOMIC_SEQ_CST);
+  int left = 0;
+  for (int no = 1; no < SP_SIG_MAX && !left; no++) left = SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_SEQ_CST) != 0;
+  if (!left) return;
+  SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
 #endif
@@ -8542,6 +8566,7 @@ void sp_sig_fiber_switch(sp_Fiber *from, sp_Fiber *to) {
     if (o->fiber != fu) continue;
     if (o->held) {
       o->held = 0;
+      sp_sig_main_left();
       sp_sig_proc_left(o->no);
       sp_sig_unblock(o->no, 0);
     }
@@ -8593,6 +8618,10 @@ void sp_sig_run_pending(void) {
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     /* (its proc is open on this fiber: the delivery waits for it, sp_sig_proc_done) */
     if (sp_sig_open_here(no)) continue;
+    if (sp_sig_proc_runs()) return;
+#ifdef SP_THREADS
+    if (SP_ATOMIC_LOAD(&sp_sig_main_runs, __ATOMIC_SEQ_CST) && sp_Thread_current() == sp_sig_trap_thread) return;
+#endif
     /* the proc of this signal runs now: sp_sig_proc_left raises the flag again.
        The depth check sp_trap_call makes first is made here, before the
        claim: its raise would leave the claim held for good. */
@@ -8675,6 +8704,13 @@ void sp_sig_default_exception(const char **cls, const char **msg, void **obj) {
 void sp_sig_after_wait(void) {
   if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
 }
+/* The signals that waited for a proc which leaves by a raise, ahead of the rescue, as CRuby runs them. (While main runs
+   one proc after another the trap thread may have taken the flag down and left the signal: sp_sig_main_runs.) */
+void sp_sig_proc_jumped(void) {
+  if (SP_ATOMIC_LOAD(&sp_sig_main_runs, __ATOMIC_SEQ_CST) || SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE))
+    sp_sig_run_pending();
+  sp_sig_main_left();
+}
 void sp_sig_hold_begin(void) {
   SP_ATOMIC_FETCH_ADD(&sp_sig_hold, 1, __ATOMIC_SEQ_CST);
   while (SP_ATOMIC_LOAD(&sp_sig_taking, __ATOMIC_SEQ_CST)) SP_CPU_RELAX();
@@ -8704,7 +8740,8 @@ void sp_sig_hold_end_run(void) {
   }
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
   int dno = sp_sig_default_raiser ? sp_sig_default_take() : 0;
-  for (int no = 1; !dno && no < SP_SIG_MAX; no++) {
+  int busy = sp_sig_proc_runs();   /* (that proc's end runs them) */
+  for (int no = 1; !dno && !busy && no < SP_SIG_MAX; no++) {
     int idle = 0;
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     if (sp_sig_open_here(no)) continue;
@@ -8716,13 +8753,14 @@ void sp_sig_hold_end_run(void) {
   sp_sig_hold_end();
   sp_gc_poll_run();
   if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
+  if (sp_sig_nclaimed && !busy) SP_ATOMIC_STORE(&sp_sig_main_runs, 1, __ATOMIC_SEQ_CST);
   for (int no = 1; sp_sig_nclaimed && no < SP_SIG_MAX; no++) {
     if (!sp_sig_claimed[no]) continue;
     /* (its proc is open on this fiber, reached by a nested call: the claim
        stays for the call that made it) */
     if (sp_sig_open_here(no)) continue;
-    if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_trap_check_depth(); return; }
-    if (sp_stack_lacks(4096)) { sp_sig_claims_drop(); sp_stack_too_deep(); }
+    if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_sig_main_left(); sp_trap_check_depth(); return; }
+    if (sp_stack_lacks(4096)) { sp_sig_claims_drop(); sp_sig_main_left(); sp_stack_too_deep(); }
     sp_sig_claimed[no] = 0;
     sp_sig_nclaimed--;
     /* (read after the collection above, which could free a proc that another
@@ -8731,7 +8769,8 @@ void sp_sig_hold_end_run(void) {
     sp_Proc *p = n ? (sp_Proc *)sp_trap_proc[no] : NULL;
     if (p) sp_sig_run_one(no, p); else sp_sig_proc_left(no);
   }
-  sp_sig_run_pending();
+  if (sp_trap_has_room() && !sp_stack_lacks(4096)) sp_sig_run_pending();
+  if (!busy) sp_sig_main_left();
 }
 /* The child of a fork made while another thread was in sp_process_spawn:
    that spawn is the parent's, and nothing in the child would end its hold. */
@@ -9053,6 +9092,18 @@ sp_RbVal sp_signal_trap_block(sp_RbVal sig, sp_Proc *blk) {
 }
 sp_int sp_process_kill1(sp_RbVal sig, sp_int pid) {SP_GC_ROOT_RBVAL(sig);
   int no = sp_signal_resolve(sig);
+#if defined(SP_THREADS) && !defined(SP_NO_SIGNALS)
+  /* A trapped signal main sends this process: with a trap thread waiting, that thread ran the proc some time after the
+     kill had returned. It is sent to main's own thread, which has it before the call returns, and held from the trap
+     thread, so its proc runs here. */
+  if (pid == (sp_int)getpid() && no > 0 && no < SP_SIG_MAX && sp_trap_proc[no] &&
+      (sp_Thread_current() == NULL || sp_Thread_current() == sp_Thread_main())) {
+    sp_sig_hold_begin();
+    int e = pthread_kill(pthread_self(), no);
+    sp_sig_hold_end_run();
+    if (e == 0) return 1;
+  }
+#endif
   if (kill((pid_t)pid, no) != 0) {
     if (errno == ESRCH) sp_raise_cls("Errno::ESRCH", sp_sprintf("No such process - %lld", (long long)pid));
     if (errno == EPERM) sp_raise_cls("Errno::EPERM", sp_sprintf("Operation not permitted - %lld", (long long)pid));

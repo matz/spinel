@@ -1,0 +1,55 @@
+[:own, []]
+[:own, [1]]
+[:own, [3]]
+[:own, [4]]
+[:own, []]
+[:top, []]
+[:top, [1]]
+[:top, [3]]
+[:top, [4]]
+[:top, []]
+[:top, []]
+[:top, [1]]
+[:top, [3]]
+[:top, [4]]
+[:top, []]
+[:top, []]
+[:top, [1]]
+[:top, [3]]
+[:top, [4]]
+[:top, []]
+undefined method 'probe' for an instance of Blank
+undefined method 'probe' for an instance of Blank
+undefined method 'probe' for an instance of Blank
+undefined method 'probe' for an instance of Blank
+undefined method 'probe' for an instance of Blank
+undefined method 'probe' for an instance of Below
+undefined method 'probe' for an instance of Below
+undefined method 'probe' for an instance of Below
+undefined method 'probe' for an instance of Below
+undefined method 'probe' for an instance of Below
+[:has, []]
+[:has, [1]]
+[:has, [3]]
+[:has, [4]]
+[:has, []]
+[:missing, :probe, []]
+[:missing, :probe, [1]]
+[:missing, :probe, [3]]
+[:missing, :probe, [4]]
+[:missing, :probe, []]
+[:own, [1]]
+[:own, [1]]
+[:top, [1]]
+[:top, [1]]
+undefined method 'send' for an instance of Blank
+undefined method 'send' for an instance of Blank
+undefined method 'send' for an instance of Below
+undefined method 'send' for an instance of Below
+undefined method 'probe' for an instance of Blank
+undefined method 'probe' for an instance of Blank
+undefined method 'send' for an instance of Blank
+[:top, []]
+[:top, [11]]
+undefined method 'probe' for an instance of Blank
+22

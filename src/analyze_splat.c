@@ -1332,13 +1332,14 @@ static int kwb_clone_split(Compiler *c, int call, Scope *sc) {
     nt_node_set_ref(nt, as, "value", lit);
     if (bind) nt_node_set_ref(nt, arms[i], "receiver", kwb_lv(nt, sc, rn, -1));
   }
-  int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
+  int v1 = kwb_lv(nt, sc, vn, -1), v2 = kwb_lv(nt, sc, vn, -1);
   int cn = sd_call(nt, "to_s", sd_call(nt, "class", kwb_lv(nt, sc, vn, -1), NULL, 0), NULL, 0);
   int ra[2] = { kwb_const(nt, "ArgumentError"), sd_call(nt, "+", nt_new_frozen_str_like(nt, -1, "unexpected value for freeze: "), &cn, 1) };
   int rz = sd_call(nt, "raise", -1, ra, 2);
+  /* (the option is true or false itself: no value's own == is asked) */
   int ch = sd_if(nt, sd_call(nt, "nil?", kwb_lv(nt, sc, vn, -1), NULL, 0), bare,
-                 sd_if(nt, sd_call(nt, "==", kwb_lv(nt, sc, vn, -1), &tn, 1), arms[0],
-                       sd_if(nt, sd_call(nt, "==", kwb_lv(nt, sc, vn, -1), &fn, 1), arms[1], rz)));
+                 sd_if(nt, sd_bcall(nt, "equal?", nt_new_node(nt, "TrueNode"), &v1, 1), arms[0],
+                       sd_if(nt, sd_bcall(nt, "equal?", nt_new_node(nt, "FalseNode"), &v2, 1), arms[1], rz)));
   if (sn) {
     int g[2] = { vs, ch };
     ch = sd_if(nt, sd_call(nt, "nil?", kwb_lv(nt, sc, rn, -1), NULL, 0), nt_new_node(nt, "NilNode"), kwb_seq(nt, g, 2));

@@ -669,7 +669,7 @@ Limited today, but additively fixable; listed roughly easiest-first.
 | A visibility word that takes a def as an argument past a name a method's body or a block may or may not have made (`private :zz, def tail ... end`, `zz` defined under an `if`) | the def is made private where CRuby's NameError at `zz` leaves it public: the word's visibility is applied to it whether or not the word reached it (the NameError itself is raised) | the def's visibility is the word's by construction, with no cell of its own to test |
 | A module's method a method body defines later (`def self.setup = (def j = ...)`), in a class that mixes the module in with `prepend`, `include` or `extend` | a call before that body runs finds the method behind the module's copy (the class's own def, the superclass's) or none (`method_missing`, NoMethodError), as does a `super` from a method in front of it, and a Method's `super_method` finds the method behind it or is `nil` (it never calls `method_missing` or raises), for a later prepend's copy and a prepend in the class body in front of its own def, and for an include's copy behind a later mixin's; not covered: an include or an extend in a class body in front of no method of the class's own; a class's own def that is itself a method body's version behind such a prepend; a conditional prepend behind another prepend (the table takes it for a copy that is always there); a `super` that finds no method, which raises NoMethodError where CRuby calls the class's `method_missing`; and a program that defines `respond_to_missing?`, where the body's version is not late (the row above) | the call plan holds one entry for each late position of the class's chain and answers each from its versions' cells (docs/internals/load-model.md, "Late layers of a class's chain"); each gap is a position kind or a `super` target the entries do not read yet |
 | A method the syntax calls by itself, redefined while the program runs: a pattern's `deconstruct` or `deconstruct_keys`, an interpolation's `to_s`, a `when` clause's or a pattern's `===` (an object's, or a class's `self.===`), where the call may run both before the name's first definition and after it (a def that follows the call in a loop), where a method body or a `class_eval` block in one makes a definition, where a `when` names a class held as a value (`when k`), or, for `to_s`, where the definitions take optional parameters | the call runs the last definition; elsewhere it runs the definition live where it runs, as a written call does | the state with no definition yet needs an answer of its own per call (no match for a pattern, Kernel#to_s, Object#===); a definition a method body makes, one the class value's run-time dispatch can tell; an optional-parameter `to_s` an entry that takes none |
-| `Exception#backtrace` / `Kernel#caller` | a release build's `Exception#backtrace` is the raise point's frame alone, `file:line:in 'label'` as CRuby's first line reads (and so is the first line of `full_message` and of the report of an uncaught exception, with no `from` lines). The raise point is a `raise` / `fail` with arguments, `Hash#fetch`'s KeyError, and the ZeroDivisionError of an Integer `/`, `%`, `div`, `modulo` or `divmod` on an Integer the compiler holds unboxed (`/=` and `%=` too); an exception any other builtin method raises (`nil.foo`'s NoMethodError, `Array#fetch`'s IndexError, a boxed Integer's division, which is every Integer's under `--int-overflow=promote`) has `[]`, as a raise in a `builtins/` method's own code has. A file a program requires is named by its full path, as CRuby's. `Kernel#caller` returns `[]` in a release build, and `--exceptions=abort` reports `Class: message` alone. A `--debug` build, or `-g` with `-O0` / `-O1`, names each frame `file:line:in 'Class#method'` with the file the method was written in and the line of the call. A frame on a line of a block that runs in its method (a block given to a yielder or an iterator the compiler expands in place) reads `block in Class#method`, or `block (2 levels) in ...`, as CRuby's does; the yielder's or iterator's own frame between them is not shown, and a line holding both a one-line block and other code of the method counts as the block's. The line comes from the build's own debug info, through `addr2line` on Linux (which must be installed) and `atos` on macOS (reading the `.dSYM` the build leaves beside the program); without them a frame has no line. `-g` at the default `-O2` drops the frames the C compiler inlined (a method called from one place usually is), so use `--debug` for a backtrace | a release build keeps no frame stack: its raise point stores its one frame as static data, and every frame would need a pc→line table in every binary (#7658) |
+| `Exception#backtrace` / `Kernel#caller` | a release build's `Exception#backtrace` is the raise point's frame alone, `file:line:in 'label'` as CRuby's first line reads (and so is the first line of `full_message` and of the report of an uncaught exception, with no `from` lines). The raise point is a `raise` / `fail` with arguments, `Hash#fetch`'s KeyError, and the ZeroDivisionError of an Integer `/`, `%`, `div`, `modulo` or `divmod` on an Integer the compiler holds unboxed (`/=` and `%=` too); an exception any other builtin method raises (`nil.foo`'s NoMethodError, `Array#fetch`'s IndexError, a boxed Integer's division, which is every Integer's under `--int-overflow=promote`) has `[]`, as a raise in a `builtins/` method's own code has. A file a program requires is named by its full path, as CRuby's. `Kernel#caller` returns `[]` in a release build, and `--exceptions=abort` reports `Class: message` alone. Two exceptions that one raise point raised have the same backtrace whoever called its method, so `Exception#==` cannot tell their callers apart: an exception class's inherited `==` reads two such (of one class and message) as equal, and the `super` in an `==` of its own as unequal unless one is a copy of the other. A `--debug` build, or `-g` with `-O0` / `-O1`, names each frame `file:line:in 'Class#method'` with the file the method was written in and the line of the call. A frame on a line of a block that runs in its method (a block given to a yielder or an iterator the compiler expands in place) reads `block in Class#method`, or `block (2 levels) in ...`, as CRuby's does; the yielder's or iterator's own frame between them is not shown, and a line holding both a one-line block and other code of the method counts as the block's. The line comes from the build's own debug info, through `addr2line` on Linux (which must be installed) and `atos` on macOS (reading the `.dSYM` the build leaves beside the program); without them a frame has no line. `-g` at the default `-O2` drops the frames the C compiler inlined (a method called from one place usually is), so use `--debug` for a backtrace | a release build keeps no frame stack: its raise point stores its one frame as static data, and every frame would need a pc→line table in every binary (#7658) |
 | `Exception#backtrace_locations` | Thread::Backtrace::Location objects of the frames `Exception#backtrace` answers, so a release build's is the raise point's alone (and `[]` where `backtrace` is `[]`); a `--debug` build's are its frames. `absolute_path` is the path expanded against the directory the program runs in | the Locations are made of the frames' Strings when they are read, so a program that never asks keeps none |
 | `rescue P::Name` where `P` holds no constant `Name`, in a program that defines `const_missing` or names a constant through `const_set` or `autoload` with a computed name, or where `P` is a native class | the clause matches by the last name: it catches a class `Name` of the top level or of another module, and otherwise passes to the next clause, where CRuby raises NameError from the clause (or calls `const_missing`). Elsewhere the clause looks the path up as CRuby does: a name `P` does not hold raises NameError (under a class or module the program writes, a builtin one, `Errno`, `IO`, `Encoding`, `Socket`, `JSON`, `Zlib` and the like), a constant that holds no class (`Float::INFINITY`, `IO::SEEK_SET`) raises TypeError, and a module that includes `Errno`, `Math` or a package's module reaches their exception classes (`MyErrno::ENOENT`) | resolve the clause's class through the path, not by its last name |
 | `Process.daemon` | works as CRuby's (fork, new session, `chdir("/")` and stdio on `/dev/null` unless `nochdir` / `noclose`) in a program that has not started a thread yet, which is where servers call it; after the first `Thread.new` it raises `NotImplementedError`, since the worker pool and the collector's helpers are OS threads a fork leaves behind. It raises `NotImplementedError` on wasm32-wasi and Windows, where there is no fork, as CRuby does | rebuild the scheduler's workers and helpers in the child, keeping only the calling thread, as CRuby does after a fork |
@@ -1511,6 +1511,50 @@ r = (first.."zz")
 first << "x"
 p r.begin       # "aax", as in CRuby
 ```
+
+#### A script's value in a typed variable of compiled code
+
+A variable of compiled code has one type, which the compiler finds from the
+program. A script that Fluxpinel runs beside the compiled code may give it a
+value of any type: an argument of a compiled method, an attr writer, an
+assignment of `@x` in a class the script reopens or in a method the
+interpreter runs, or `instance_variable_set`. CRuby takes every value. Here:
+
+- A value of the variable's type is stored.
+- An Integer for a Float variable is converted, as `Integer#to_f` does, and
+  stored: after `obj.ratio = 1` the variable is `1.0`, where CRuby keeps `1`.
+  This is a deliberate difference. Only an Integer is converted: a Rational
+  for a Float variable raises TypeError, and so does a Float for an Integer
+  variable, since the conversion would lose the value.
+- Any other value raises TypeError (`no implicit conversion of String into
+  Symbol`), and the variable keeps the value it had. So does a value other
+  than true or false for a parameter that RBS declares `bool`, nil too.
+- nil is stored where the compiled program may have nil there itself.
+  Elsewhere it is a TypeError that names the variable (`nil for @list of K,
+  which the compiled code holds as Array and never as nil`), since compiled
+  calls on the variable do not look for nil. This is so for an attr writer and
+  a Struct member too, also in a script that only stores nil and reads it
+  back. The way round is to give the variable nil somewhere in the compiled
+  program: `@list = nil` in `initialize` before its value, or in a method.
+- A variable that holds an object of the program (or a Regexp, an IO or a
+  Method) and is first set outside `initialize` has nil until then. An attr
+  writer stores nil in it; `@x = nil` in the script and
+  `instance_variable_set` with nil raise NotImplementedError. A compiled call
+  on that nil, before the variable is first set too, crashes in a binary of
+  `xpin`, where a binary of `spinel` raises NoMethodError.
+- An Array or a Hash that the compiled code keeps in another representation
+  is copied into the variable: `a << 1` in the script after `obj.list = a` is
+  not seen in `obj.list`, and `[1]` in an Array of Floats is `[1.0]`. An
+  element of another type is a TypeError.
+- An instance variable that the compiled code reads and never sets is always
+  nil there, so a script's assignment of it raises NotImplementedError. One
+  that the compiled code does not name is the script's own, and is stored.
+- An instance variable of a class or a module itself, and one of main, is
+  another variable in the script: what the script stores in it does not reach
+  the compiled code.
+
+Compiled code is the same and as fast whether a script may write the variable
+or not: no variable is given a wider type for it.
 
 #### An undefined method raises NoMethodError where it runs
 

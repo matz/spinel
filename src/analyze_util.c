@@ -9039,7 +9039,7 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   MethodLookup ml = { .def_class = -1 };
   if (ty_is_object(srt)) {
     int k = ty_object_class(srt);
-    if (call_answers(c, call, k, name, 0, &ml)) return 1;
+    if (call_answers(c, call, k, name, 0, &ml) || class_is_blank_slate(c, k)) return 1;   /* (a blank slate has no method of Object's) */
     /* (a descendant's own method of the name answers an instance of it, `class Ints < Base; def flags`: the call
        dispatches on the receiver's class, the top-level def its default, where the plan makes that switch:
        cplan_recv_root_override, which takes no private override, a singleton class's. Not a Kernel function's

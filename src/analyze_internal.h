@@ -673,7 +673,6 @@ int ivd_node(int rec);
 int ivd_next(int rec);
 int ivw_shared_node(int rec);
 int ivw_shared_next(int rec);
-int ivar_never_set_in(Compiler *c, const char *name, int cls);   /* every read of the ivar in cls's methods is nil */
 /* A read of an ivar no object of its class can have set (ivar_never_set_in)
    is a written nil: it always answers nil and reads nothing that runs, so
    every rule a literal nil takes applies to it. Run once the class tables,
@@ -1793,6 +1792,7 @@ int desugar_masgn_class_setters(Compiler *c);
 int widen_shared_cmp_params(Compiler *c);
 int widen_dig_walk_params(Compiler *c);
 int widen_default_cmp_eq_params(Compiler *c);
+int widen_pattern_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int ie_call_unknown(Compiler *c, int n);
@@ -2015,6 +2015,7 @@ int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash);
 const char *an_builtin_one_keyword(const char *name, const char **default_kind);
 int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els);
 int disp_cell_and(NodeTable *nt, int pred, const char *sel, int val);
+int disp_is_nil(NodeTable *nt, int operand);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_super_call(NodeTable *nt, int ar, int blk);
 /* Why a call runs method_missing, the reason BasicObject#method_missing tells its error by (sp_exc_mm_why,

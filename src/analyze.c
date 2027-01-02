@@ -38676,14 +38676,21 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   int backstop_ran = 0, bam_open_ran = 0;
   int fp_opt = cmr_opt_begin(c);
+  /* The passes settle once each has run with nothing changed since: a round in which nothing changed yet ends at the
+     pass that made the round before's last change (upto), for the ones past it ran after that change and made none.
+     A round after anything but a round (a turned mode, a step where the loop ends, a body taken back in) runs whole. */
+  const int npass = (int)(sizeof(an_fp_passes) / sizeof(an_fp_passes[0]));
+  int upto = npass - 1, woken = 0;
   for (int iter = 0; iter < rc.cap; iter++) {
-    cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     an_reach_live_update(c, g_fixpoint_total_rounds == 1);   /* (the methods this round infers: an_reach_skips) */
-    int ch = 0, mmch = 0;
-    for (size_t pi = 0; pi < sizeof(an_fp_passes) / sizeof(an_fp_passes[0]); pi++) {
+    if (an_reach_woken() != woken) upto = npass - 1;
+    woken = an_reach_woken();
+    if (upto == npass - 1) cmr_opt_iter(fp_opt);
+    int ch = 0, mmch = 0, last = npass - 1;
+    for (int pi = 0; pi < npass && (ch || pi <= upto); pi++) {
       const AnFixpointPass *p = &an_fp_passes[pi];
       int skip = (infer_only && (p->flags & ANPF_MUTATES_AST)) ||
                  ((p->flags & ANPF_SKIP_IF_GWP) && c->an.infer_getter_write_pending) ||
@@ -38692,7 +38699,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         if (p->flags & ANPF_VOID) {
           AN_PASS_V(p->name, p->vfn(c));
         } else {
-          int tree_slot = (p->flags & ANPF_TREE_ONLY) ? (int)pi : -1;
+          int tree_slot = (p->flags & ANPF_TREE_ONLY) ? pi : -1;
           AnPassFrame pf;
           int pe = an_pass_enter(c, p->name, tree_slot, &pf);
           int r = pe ? AN_STEP(p->name, p->fn(c)) : 0;
@@ -38708,6 +38715,11 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
                widest hash the way any yielding method's does */
             AN_PASS_V("mark_empty_literal_args", mark_empty_literal_args(c));
           }
+          if (r || an_reach_woken() != woken) {
+            last = pi;
+            woken = an_reach_woken();
+            cmr_opt_iter(fp_opt);   /* (what the loop's end checks was read since) */
+          }
         }
       }
       if (p->flags & ANPF_FLUSH_MM) {
@@ -38721,6 +38733,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       ch = 1;
       if (iter + 1 == rc.cap) rc.cap++;
     }
+    upto = ch ? last : npass - 1;
     if (!ch) {
       /* Converged with the ambiguous guesses held at bottom. Clear the flag
          and keep going: a slot whose evidence never arrived is genuinely
@@ -38752,6 +38765,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         ch = desugar_builtin_method_obj(c);
         c->an.bam_open_recv_boxed = 0;
       }
+      int settled = !ch;
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may
          need further rounds. Only programs that deferred a getter write
@@ -38762,7 +38776,9 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       }
       /* (a join whose value a settled type shows where the class facts do not) */
       if (!ch) ch |= AN_PASS("cls_fact_join_verify", cls_fact_join_verify(c));
-      if (!ch && (infer_only || !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c)))) {
+      /* (beside a change of the two above as well: the rounds it asks for are the ones theirs do) */
+      if (settled && !infer_only) ch |= AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c));
+      if (!ch) {
         if (cmr_opt_exit(c, &fp_opt)) break;
         if (iter + 1 == rc.cap) rc.cap++;
         continue;

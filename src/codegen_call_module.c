@@ -2727,6 +2727,13 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
   return 0;
 }
 
+/* May a value of type t be spawn's options or its environment: a Hash, an object of a class below Hash, which boxes as
+   its Hash, or a value of a type known only as it runs? */
+static int spawn_hash_type(Compiler *c, TyKind t) {
+  if (ty_is_hash(t) || ty_is_untyped(t)) return 1;
+  int k = ty_is_object(t) ? ty_object_class(t) : -1;
+  return k >= 0 && k < c->nclasses && c->classes[k].ary_hash;
+}
 /* A trailing splat can be empty. Look back to the last fixed argument,
    leaving the command itself out of the options check. */
 static int spawn_splat_options(Compiler *c, const int *argv, int argc) {
@@ -2734,7 +2741,7 @@ static int spawn_splat_options(Compiler *c, const int *argv, int argc) {
     if (nt_kind(c->nt, argv[i]) != NK_SplatNode) {
       if (!i) return 0;
       TyKind t = repr_as_ty(c, argv[i]);
-      return ty_is_hash(t) || ty_is_untyped(t);
+      return spawn_hash_type(c, t);
     }
     int se = nt_ref(c->nt, argv[i], "expression");
     TyKind t = se >= 0 ? repr_as_ty(c, se) : TY_NIL;
@@ -2752,7 +2759,7 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
   int last_is_opts = 0;
   if (extra >= 1 && nt_kind(nt, argv[argc - 1]) != NK_SplatNode) {
     TyKind ltk = repr_as_ty(c, argv[argc - 1]);
-    if (ty_is_hash(ltk) || ty_is_untyped(ltk)) last_is_opts = 1;
+    if (spawn_hash_type(c, ltk)) last_is_opts = 1;
   }
   int n_args = extra - (last_is_opts ? 1 : 0);
   int has_splat = nt_argv_has_splat(nt, argv, n_args + 1);
@@ -2805,7 +2812,7 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
   }
   int tenv = 0;
   TyKind tfirst = nt_kind(nt, argv[0]) == NK_SplatNode ? TY_POLY : repr_as_ty(c, argv[0]);
-  if (ty_is_hash(tfirst) || ty_is_untyped(tfirst)) {
+  if (spawn_hash_type(c, tfirst)) {
     tenv = ++g_tmp;
     buf_puts(b, " "); emit_root_rbval(b, tenv, NULL, "");
     buf_printf(b, " if (sp_json_kind(_t%d) == 2) { if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1+)\");"

@@ -133,6 +133,32 @@ already answers, or should:
 - a list of names, or a walk over class bodies, collected for a fact the
   load record holds (`elab_names_method`, `elab_defines`, `elab_entries`).
 
+## Checking dependencies between compiler objects
+
+`make tu-dependencies-check` reads the normal compiler's objects with
+`nm -P -g`. Each source has one role in `tools/tu_owners.tsv`. Each row of
+`tools/tu_roles.tsv` lists the roles whose symbols the importer may use.
+A dependency includes a reference to a global variable as well as a call.
+The check includes the CLI and diagnostic objects. Symbols defined outside
+this set, such as libc functions, have no compiler role.
+
+The current `solve` and `plan` groups depend on one another during inference.
+The legacy emitter still has access to both. The roles `facts`, `lower`,
+`lir` and `cprint`, and the standalone utilities in `base`, may never reach
+that legacy code, even through helpers. The checker prints a path when they do.
+The link graph cannot see an indirect call through a callback, an inline
+field read or another call to a function an object already uses.
+
+An existing exception names the importer, symbol and provider. Delete its
+row from `tools/frontend_link.allow` or `tools/tu_dependencies.allow` when
+the dependency goes away. Do not copy rows between the lists. In PR CI
+the merge commit's first parent also limits permissions, including header
+exceptions and existing TU roles. To reproduce that check locally, pass
+`BOUNDARY_BASE=origin/master` on a branch based on that revision. Without a
+base the local target checks the current build, including in a source archive.
+A deliberate change of ownership or widening of permissions needs a separate
+policy review. Regenerating a list cannot authorize an additional dependency.
+
 ## Measuring remaining emission work
 
 `make arch-kpi-check` runs in `gate-props` and enforces the 17 bypass and

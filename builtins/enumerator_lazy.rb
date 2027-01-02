@@ -16,6 +16,24 @@ class Enumerator
   class Lazy
     include Enumerable
 
+    # What the block of Lazy.new is given
+    class SpinelYielder
+      def initialize(sink) = @sink = sink
+
+      def <<(x)
+        @sink.call(x, false)
+        self
+      end
+
+      def yield(*a) = a.size > 1 ? @sink.call(a, true) : @sink.call(a[0], a.empty? ? nil : false)
+      def to_proc = proc { |*a| self.yield(*a) }
+    end
+
+    def initialize(src, size = nil, &fn)
+      raise ArgumentError, "tried to call lazy new without a block" unless fn
+      __sp_init(src, nil, "new", fn, size)
+    end
+
     def self.__sp_of(src)
       return src if Lazy === src
       unless Enumerable === src
@@ -55,12 +73,27 @@ class Enumerator
       when ""
         src = @__sp_src
         # (a boxed Range up to Float::INFINITY has no walk of its own)
-        src = (src.begin..) if src.is_a?(Range) && src.end == Float::INFINITY && src.begin.is_a?(Integer)
+        src = (src.begin..) if src.instance_of?(Range) && src.end == Float::INFINITY && src.begin.is_a?(Integer)
         # (a subclass may have an each of its own)
         if src.instance_of?(Array) || src.instance_of?(Range) || src.instance_of?(Hash)
           src.each { |x| sink.call(x, false) }
         else
           src.each { |*a| a.size > 1 ? sink.call(a, true) : sink.call(a[0], a.empty? ? nil : false) }
+        end
+      when "new"
+        y = SpinelYielder.new(sink)
+        src = @__sp_src
+        if Enumerable === src
+          # (the source's yield answers nil, whatever the block does)
+          Lazy.__sp_of(src).__sp_run(proc { |x, m|
+            m == true ? fn.call(y, *x) : m.nil? ? fn.call(y) : fn.call(y, x)
+            nil
+          })
+        else
+          src.each { |*a|
+            fn.call(y, *a)
+            nil
+          }
         end
       when "map", "collect"
         up.__sp_run(proc { |x, m| sink.call(m ? fn.call(*x) : fn.call(x), false) })
@@ -427,14 +460,16 @@ class Enumerator
     def each_with_index(&b)
       return __sp_stage("each_with_index", nil, 0) unless b
       i = -1
-      return @__sp_src.each { |*a| b.call(a.size > 1 ? a : a[0], i += 1) } unless @__sp_up
+      return @__sp_src.each { |*a| b.call(a.size > 1 ? a : a[0], i += 1) } unless @__sp_up || @__sp_name == "new"
       __sp_run(proc { |x, m| b.call(x, i += 1) })
       __sp_walked
     end
 
     def each(&b)
       return self unless b
-      return @__sp_src.each(&b) unless @__sp_up
+      src = @__sp_src
+      # (an endless Range among other values has no walk for a block handed on)
+      return src.each(&b) unless @__sp_up || @__sp_name == "new" || (src.instance_of?(Range) && (src.end.nil? || src.end == Float::INFINITY))
       __sp_run(proc { |x, m| m == true ? b.call(*x) : m.nil? ? b.call : b.call(x) })
       __sp_walked
     end
@@ -446,7 +481,7 @@ class Enumerator
 
     def to_a
       r = []
-      __sp_run(proc { |x, m| r << x })
+      __sp_run(proc { |x, m| r << x; nil })   # (nil: what Lazy.new's block gets from y.yield)
       r
     end
 
@@ -461,6 +496,7 @@ class Enumerator
     def size
       up = @__sp_up
       unless up
+        return @__sp_n.is_a?(Proc) ? @__sp_n.call : @__sp_n if @__sp_name == "new"
         src = @__sp_src
         return src.is_a?(Array) || src.is_a?(Hash) || src.is_a?(Range) || src.is_a?(Enumerator) ? src.size : nil
       end
@@ -500,7 +536,7 @@ class Enumerator
     def kind_of?(k) = is_a?(k)
 
     def inspect
-      return "#<Enumerator::Lazy: #{@__sp_src.inspect}>" unless @__sp_up
+      return "#<Enumerator::Lazy: #{@__sp_src.inspect}#{":each" if @__sp_name == "new"}>" unless @__sp_up
       return "#<Enumerator::Lazy: #<Enumerator::Chain: [#{@__sp_up.inspect}, #{@__sp_n.inspect}]>>" if @__sp_name == "+"
       args =
         case @__sp_name

@@ -99927,6 +99927,94 @@ static int lzv_def_supers(const NodeTable *nt, int *out, int cap) {
   }
   return got;
 }
+/* `Enumerator` or `::Enumerator`, as the program writes it */
+static int lzv_enumerator(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  return (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, id, "parent") < 0)) &&
+         nt_str_is(nt, id, "name", "Enumerator") && !nt_int(nt, id, "node_bi", 0);
+}
+/* The class or module around node id, -1 at the top level */
+static int lzv_around(const NodeTable *nt, int id) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int up = par[id];
+  while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode) up = par[up];
+  return up;
+}
+/* The path of constant cp, written in class or module `in`, from the top level: "A::Shared" */
+static void lzv_path(const NodeTable *nt, int cp, int in, char *out, size_t n) {
+  NodeKind k = nt_kind(nt, cp);
+  int p = k == NK_ConstantPathNode ? nt_ref(nt, cp, "parent") : -1;
+  const char *nm = nt_str(nt, cp, "name");
+  out[0] = 0;
+  if (p >= 0) lzv_path(nt, p, in, out, n);
+  else if (k != NK_ConstantPathNode && in >= 0) lzv_path(nt, nt_ref(nt, in, "constant_path"), lzv_around(nt, in), out, n);
+  size_t l = strlen(out);
+  snprintf(out + l, n - l, "%s%s", l ? "::" : "", nm ? nm : "?");
+}
+/* Is class or module `in` one of those around node at, or another opening of one? */
+static int lzv_scope_around(const NodeTable *nt, int in, int at) {
+  char a[512], b[512];
+  if (in < 0) return 0;
+  lzv_path(nt, nt_ref(nt, in, "constant_path"), lzv_around(nt, in), a, sizeof a);
+  for (int up = lzv_around(nt, at); up >= 0; up = lzv_around(nt, up)) {
+    lzv_path(nt, nt_ref(nt, up, "constant_path"), lzv_around(nt, up), b, sizeof b);
+    if (sp_streq(a, b)) return 1;
+  }
+  return 0;
+}
+/* Does a class or module around node at have an `Enumerator` of its own, which the name alone finds there? */
+static int lzv_own_enumerator(const NodeTable *nt, int at) {
+  if (lzv_around(nt, at) < 0) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (nt_str_is(nt, w, "name", "Enumerator") && lzv_scope_around(nt, lzv_around(nt, w), at)) return 1;
+  for (int q = 0; q < 2; q++) NT_FOREACH_KIND(nt, q ? NK_ModuleNode : NK_ClassNode, k) {
+    int cp = nt_ref(nt, k, "constant_path");
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && nt_str_is(nt, cp, "name", "Enumerator") &&
+        lzv_scope_around(nt, lzv_around(nt, k), at)) return 1;
+  }
+  return 0;
+}
+/* The `class Enumerator::Lazy` whose body node id stands in, in no other class or module of it; -1 for none */
+static int lzv_reopening_of(const NodeTable *nt, int id) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int at = id, up = par[id];
+  while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode) at = up, up = par[up];
+  int cp = up >= 0 && nt_ref(nt, up, "body") == at ? nt_ref(nt, up, "constant_path") : -1;
+  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_str_is(nt, cp, "name", "Lazy") &&
+         lzv_enumerator(nt, nt_ref(nt, cp, "parent")) &&
+         (nt_kind(nt, nt_ref(nt, cp, "parent")) == NK_ConstantPathNode || !lzv_own_enumerator(nt, up)) ? up : -1;
+}
+/* Does node w, which makes a constant `Lazy`, make it in the class reopened at node `at`, or in a class or module
+   around that, where a `Lazy` in the body finds it first? */
+static int lzv_constant_seen(const NodeTable *nt, int w, int at) {
+  if (lzv_reopening_of(nt, w) >= 0) return 1;
+  return lzv_scope_around(nt, lzv_around(nt, w), at);
+}
+static int lzv_own_constant(const NodeTable *nt, int at) {
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (nt_str_is(nt, w, "name", "Lazy") && lzv_constant_seen(nt, w, at)) return 1;
+  for (int q = 0; q < 2; q++) NT_FOREACH_KIND(nt, q ? NK_ModuleNode : NK_ClassNode, k) {
+    int cp = nt_ref(nt, k, "constant_path");
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && nt_str_is(nt, cp, "name", "Lazy") && lzv_constant_seen(nt, k, at)) return 1;
+  }
+  return 0;
+}
+/* Is id a `Lazy` written alone that means Enumerator::Lazy? */
+static int lzv_bare_name(const NodeTable *nt, int id) {
+  if (nt_kind(nt, id) != NK_ConstantReadNode || !nt_str_is(nt, id, "name", "Lazy") || nt_int(nt, id, "node_bi", 0)) return 0;
+  int at = lzv_reopening_of(nt, id);
+  return at >= 0 && !lzv_own_constant(nt, at);
+}
+/* Does the program make a Lazy itself: `Enumerator::Lazy.new(src) { |y, v| ... }`? */
+int lazy_program_makes(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_str_is(nt, id, "name", "new") && !nt_int(nt, id, "node_bi", 0) ? nt_ref(nt, id, "receiver") : -1;
+    if (r >= 0 && nt_kind(nt, r) == NK_ConstantPathNode && nt_str_is(nt, r, "name", "Lazy") &&
+        nt_ref(nt, r, "parent") >= 0 && nt_str_is(nt, nt_ref(nt, r, "parent"), "name", "Enumerator")) return 1;
+    if (r >= 0 && lzv_bare_name(nt, r)) return 1;
+  }
+  return 0;
+}
 int lazy_program_calls(const NodeTable *nt) {
   int own = lzv_own(nt), one;
   if (own == 2) return 0;
@@ -100020,8 +100108,20 @@ static int lzv_class(NodeTable *nt, int id) {
   nt_node_set_ref(nt, path, "parent", en);
   return path;
 }
-static int lzv_enumerator(const NodeTable *nt, int id) {
-  return nt_kind(nt, id) == NK_ConstantReadNode && nt_str_is(nt, id, "name", "Enumerator") && !nt_int(nt, id, "node_bi", 0);
+/* `Lazy` written alone in `class Enumerator::Lazy`, which CRuby finds by the superclass, Enumerator: the class here
+   stands under none -> `Enumerator::Lazy` */
+static int lzv_bare_names(NodeTable *nt, int base) {
+  int made = 0;
+  for (int id = 0; id < base; id++) {
+    if (!lzv_bare_name(nt, id)) continue;
+    int en = fwd_new_node_like(nt, id, "ConstantPathNode");   /* (`::Enumerator`, past one of an enclosing module's) */
+    nt_node_set_str(nt, en, "name", "Enumerator");
+    nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
+    nt_node_set_str(nt, id, "name", "Lazy");
+    nt_node_set_ref(nt, id, "parent", en);
+    made = 1;
+  }
+  return made;
 }
 /* Does the method (or top level) around call id read what a match left: `$~`, `$1`, `Regexp.last_match`? */
 static NtWalkAction lzv_reads_match_cb(const NodeTable *nt, int id, int depth, void *ud) {
@@ -100082,6 +100182,7 @@ int desugar_lazy_values(Compiler *c) {
   }
   free(hold);
   lazy_retry_placed(NULL, 0);
+  changed |= lzv_bare_names(nt, base);
   /* a held Lazy's grep does not set the caller's $~, which its block or a later stage's may read: one that answers a Lazy
      raises there. (The answer is asked, not the receiver: any other grep stays as written) */
   int *grep = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), ng = 0;

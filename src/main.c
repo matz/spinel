@@ -1439,7 +1439,7 @@ static void cleanup_eval_temp(void) {
 static int lazy_retry_child(void) { return 0; }
 void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (void)file; (void)line; }
 int lazy_retry_placed(const char *file, int line) { (void)file; (void)line; return 0; }
-static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) { (void)nt; (void)o; return 0; }
+static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) { return !o->dump_ast && lazy_program_makes(nt) && (g_lazy_values = 1); }
 static void lazy_retry_compiled(int ok) { (void)ok; }
 static void lazy_retry_parsed(void) { }
 #else
@@ -1584,7 +1584,10 @@ static pid_t lazy_retry_fork(int which, int *words, int *told, int *status) {
 /* Whether this process, a child, is to splice the Lazy boot class and recompile */
 static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) {
   int words, own, met = 0, made = 0, st = 0, st2 = 0;
-  if (o->dump_ast || !lazy_program_calls(nt)) return 0;
+  if (o->dump_ast) return 0;
+  /* (one that makes a Lazy itself has no compile without the class) */
+  if (lazy_program_makes(nt)) { g_lazy_values = 1; return 1; }
+  if (!lazy_program_calls(nt)) return 0;
   pid_t pid = lazy_retry_fork(1, &words, &met, &st);
   if (pid <= 0) return 0;
   if (!met) {

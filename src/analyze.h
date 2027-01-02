@@ -2937,6 +2937,7 @@ const char *cext_numeric_to_int_route(Compiler *c, const char *cn, int bit);
    takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile
    writes the one there as a Lazy (NULL: they are all told) */
 int lazy_program_calls(const NodeTable *nt);
+int lazy_program_makes(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
 

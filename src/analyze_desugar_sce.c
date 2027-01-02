@@ -6631,7 +6631,7 @@ static int sce_walk_frame_run(Compiler *c, HostStep *h, int frame) {
     int n = sce_body(c, h, frame, body, i, 1, ls ? ls : "", NULL, &ch);
     if (ch) {
       changed = 1;
-      host_lower_now(c, h, frame, body, i, n, frame);   /* (the text runs in the body's frame: its locals are the body's) */
+      n = host_lower_now(c, h, frame, body, i, n, frame);   /* (the text runs in the body's frame: its locals are the body's) */
       enum_sites_after_graft(c, h, body, i, n);   /* (a builtin's Ruby implementation the text calls: its site's copy) */
     }
     i += n - 1;

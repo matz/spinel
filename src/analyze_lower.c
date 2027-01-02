@@ -75,6 +75,12 @@ typedef struct {
    one row. Where a row must come before another, the order is in the
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
+  [LW_ATTR_FLAG] = { "desugar_attr_flag", 0, { NK_CallNode },
+    desugar_attr_flag_at, desugar_attr_flag_left, "`attr :name, true` or `attr :name, false` in a class body" },
+  [LW_ERRPOS_GVAR] = { "desugar_errpos_gvar", 0, { NK_GlobalVariableReadNode },
+    desugar_errpos_gvar_at, desugar_errpos_gvar_left, "a read of `$@`" },
+  [LW_MIXIN_TERNARY_ARG] = { "desugar_mixin_ternary_arg", LF_STMT, { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
+    desugar_mixin_ternary_arg_at, desugar_mixin_ternary_arg_left, "`include(c ? M : N)` in a body" },
   [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode, NK_SuperNode },
     desugar_define_method_zsuper_at, desugar_define_method_zsuper_left, "a `super` in a `define_method` block" },
   [LW_SEQ_OPERAND] = { "desugar_seq_operand", 0, { NK_ParenthesesNode, NK_BeginNode },
@@ -102,6 +108,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_undef_rescued_at, desugar_undef_rescued_left, "`undef_method :method_missing rescue nil`", desugar_undef_rescued_gate },
   [LW_CONST_LOCAL_MIXIN] = { "desugar_const_local_mixin", 0, { NK_CallNode },
     desugar_const_local_mixin_at, desugar_const_local_mixin_left, "`m = M; include m`" },
+  [LW_DEFINED_SENDS] = { "desugar_defined_sends", 0, { NK_DefinedNode },
+    desugar_defined_sends_at, NULL, "`defined?(x.send(:m))`, `defined?(Class.new)`" },
   [LW_CONST_SET_WRITE] = { "desugar_const_set_write", 0, { NK_CallNode },
     desugar_const_set_write_at, desugar_const_set_write_left, "`M.const_set(:N, v)` with a literal name",
     desugar_const_set_write_gate },
@@ -181,8 +189,12 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_body_local_scopes_at, NULL, "a local of a class body" },
   [LW_ERRNO_ALIASES] = { "desugar_errno_aliases", 0, { NK_ConstantPathNode },
     desugar_errno_aliases_at, desugar_errno_aliases_left, "`Errno::EWOULDBLOCK`, an alias of another errno's class" },
+  [LW_SELF_EXTEND_STMTS] = { "desugar_self_extend_stmts", LF_STMT, { NK_ClassNode, NK_ModuleNode },
+    desugar_self_extend_stmts_at, desugar_self_extend_stmts_left, "`self.extend M` in a class or module body" },
   [LW_PAREN_DEF_BODY] = { "desugar_paren_def_body", 0, { NK_DefNode },
     desugar_paren_def_body_at, desugar_paren_def_body_left, "`def m = (a; b)`" },
+  [LW_DEF_CALL_ARGS] = { "desugar_def_call_args", LF_STMT | LF_FRAMES, { NK_NONE },
+    desugar_def_call_args_at, desugar_def_call_args_left, "`memo def m .. end` in a body" },
   [LW_MARK_MATCH_RANGES] = { "mark_match_ranges", LF_MARKS, { NK_WhenNode, NK_CallNode },
     mark_match_ranges_at, NULL, NULL },
   /* after mark_match_ranges: it skips a range an index call has marked */
@@ -224,6 +236,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_const_attr_op_assign_at, desugar_const_attr_op_assign_left, "`Klass.a op= v`, `self.a op= v` with self a class" },
   [LW_STORED_ENUM_EACH] = { "desugar_stored_enum_each", 0, { NK_CallNode },
     desugar_stored_enum_each_at, NULL, "`e.each { }` on a stored enumerator" },
+  [LW_CONST_OP_WRITE_VALUE] = { "desugar_const_op_write_value", 0, { NK_ConstantOperatorWriteNode },
+    desugar_const_op_write_value_at, NULL, "`p(X += 1)`: a constant's operator write read as a value" },
   [LW_SINGLETON_CLASS_DEFINE_METHOD] = { "desugar_singleton_class_define_method", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_singleton_class_define_method_at, desugar_singleton_class_define_method_left, "`singleton_class.define_method` in a body" },
   [LW_EMPTY_HASH_COMPARE_BY_IDENTITY] = { "desugar_empty_hash_compare_by_identity", 0, { NK_CallNode },
@@ -233,6 +247,11 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_define_method_proc_arg_at, NULL, "`define_method(:m, proc)` in a body" },
   [LW_DEFINE_METHOD_PROC_ARG_EVAL] = { "desugar_define_method_proc_arg_eval", 0, { NK_CallNode },
     desugar_define_method_proc_arg_eval_at, NULL, "`define_method(:m, proc)` in a `K.class_eval` block" },
+  /* A span visits each row once. Expand numbered parameters after both
+     rows that turn a Proc argument into a block. */
+  [LW_DEFINE_METHOD_NUMBERED_PARAMS] = { "desugar_define_method_numbered_params", 0, { NK_CallNode },
+    desugar_define_method_numbered_params_at, desugar_define_method_numbered_params_left,
+    "a `define_method` or `define_singleton_method` block with numbered parameters or `it`" },
   [LW_DEFINE_METHOD_CAPTURES] = { "desugar_define_method_captures", LF_FRAMES, { NK_ProgramNode, NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_define_method_captures_at, NULL, "a body local a define_method block captures" },
   [LW_DEFINE_METHOD_KEYWORDS] = { "desugar_define_method_keywords", LF_STMT | LF_FRAMES, { NK_SingletonClassNode, NK_ProgramNode },
@@ -378,6 +397,8 @@ int lower_stmt_at(const NodeTable *nt, const LowerCtx *lc, int stmt) {
 static void lower_scratch_reset(LowerCtx *lc) {
   lc->parent_live = 0;
   lc->serial = 0;
+  /* A splice can define the class's own attr before the next span. */
+  lc->attr_flag_taken = -1;
   /* a span's row keeps what the step's first span made it ask of the whole
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
@@ -404,6 +425,7 @@ static int lower_stmts(Compiler *c, LowerCtx *lc, const Lowering *w, int owner, 
   for (int i = 0; i < sn; i++) {
     lc->owner = owner;
     lc->body = body;
+    lc->stmt_index = i;
     int r = ask ? w->left(c, lc, st[i]) : w->visit(c, lc, st[i]);
     if (r && first && *first < 0) *first = st[i];
     n += ask ? r != 0 : r;
@@ -416,6 +438,7 @@ static int lower_stmts(Compiler *c, LowerCtx *lc, const Lowering *w, int owner, 
    the statements sv[0..sn), which `scope` names */
 static int lower_scope(Compiler *c, LowerCtx *lc, const Lowering *w, int owner, int scope, const int *sv, int sn,
                        int ask, int *first) {
+  if (scope != owner) sp_bits_set(&lc->splice_scopes, scope);
   lc->scope = scope;
   lc->scope_stmts = sv;
   lc->scope_n = sn;
@@ -957,6 +980,7 @@ static void lower_release(LowerCtx *lc) {
   lc->span = NULL;
   lower_scratch_reset(lc);
   free(lc->parent);
+  sp_bits_free(&lc->splice_scopes);
   free(lc->later);
 }
 
@@ -964,13 +988,23 @@ static void lower_release(LowerCtx *lc) {
 
 typedef struct LowerSpan {
   int owner, body;      /* the frame: the body the statements stand in, and its owner */
-  const int *stmts;     /* the spliced statements */
+  int *stmts;           /* the current roots of the spliced statements */
   const int *scopes;    /* per statement, the node that names its scope: one per splice */
   int nstmts;
   int *nodes;           /* their nodes, ascending */
   int nnodes;
   int count0;           /* the count when the span was handed over: the rows' own nodes are past it */
 } LowerSpan;
+
+/* Later rows enter a splice through its statement roots. Keep the scope
+   identity, but follow a replacement in the body being spliced. The live
+   position may differ from the span index after other statements grew. */
+void lower_replace_stmt(NodeTable *nt, LowerCtx *lc, int at, int replacement) {
+  nt_arr_replace(nt, lc->body, "body", at, replacement);
+  LowerSpan *s = lc->span;
+  if (s && s->body == lc->body && s->owner == lc->owner)
+    s->stmts[lc->stmt_index] = replacement;
+}
 
 /* The nodes of the subtrees at stmts, ascending: a walk of the span alone */
 static void lower_span_collect(NodeTable *nt, LowerSpan *s) {
@@ -1035,13 +1069,14 @@ static void lower_span_kinds_build(const NodeTable *nt, const LowerSpan *s, Kind
    by every row that has run, in the order of the table; scopes[i] names the
    scope of stmts[i], the same node for the statements of one splice. A
    whole-program row is left to lower_settle. The nodes the rows rewrote. */
-int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, const int *stmts, const int *scopes, int n) {
+int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, int *stmts, const int *scopes, int n) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
   for (int row = 0; row < LW__COUNT && !any; row++) any = lc->ran[row];
   if (!any || n <= 0) return 0;
   if (!lc->span_step) {   /* the step's first span: its rows ask the program afresh */
     lower_scratch_reset(lc);
+    for (int row = 0; row < LW__COUNT; row++) memcpy(lc->span_memo[row], lc->prog_memo, sizeof lc->prog_memo);
     lc->span_step = 1;
   }
   LowerSpan s = { owner, body, stmts, scopes, n, NULL, 0, nt->count };
@@ -1058,20 +1093,19 @@ int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, const int *stmts,
     if (w->flags & LF_PROGRAM) { lc->settle[row] = 1; continue; }
     int hits = kind_set_intersects(&span_kinds, &lower_kset[row]) ||
                ((w->flags & LF_FRAMES) && kind_set_intersects(&span_kinds, &lower_frame_kset));
-    if (!hits) {
-      /* Even when the span holds none of the row's kinds, a splice may flip a
-         gate that previously returned 0 (scheduling lower_settle). */
-      if (w->gate && lc->gate_no[row]) {
-        const char *was = nt_set_pass(nt, w->name);
-        lc->n0 = nt->count;
-        lower_scratch_reset(lc);
-        (void)lower_span_gate(c, lc, w);
-        nt_set_pass(nt, was);
-      }
-      continue;
-    }
+    /* Even without sites, a splice can turn a closed gate into a request
+       to run the row over the whole program at lower_settle. */
+    if (!hits && !(w->gate && lc->gate_no[row])) continue;
     const char *was = nt_set_pass(nt, w->name);
-    int r = lower_pass(c, lc, w);
+    memcpy(lc->prog_memo, lc->span_memo[row], sizeof lc->prog_memo);
+    int r = 0;
+    if (hits) r = lower_pass(c, lc, w);
+    else {
+      lc->n0 = nt->count;
+      lower_scratch_reset(lc);
+      (void)lower_span_gate(c, lc, w);
+    }
+    memcpy(lc->span_memo[row], lc->prog_memo, sizeof lc->prog_memo);
     lc->rewrote[row] += r;
     rewrote += r;
     nt_set_pass(nt, was);

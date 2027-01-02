@@ -227,7 +227,6 @@ int desugar_exc_reopen_bare_calls(Compiler *c);
 const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap);
 int desugar_time_singleton_bare_ctor(Compiler *c);
 int desugar_instance_method_mixins(Compiler *c);
-int desugar_self_extend_stmts(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
 /* class_ruby_name, class_builtin_superclass_name are declared in compiler.h. */
 int builtin_object_method_known(const char *m);
@@ -996,7 +995,6 @@ int capture_cells_shape(const NodeTable *nt, int id);
    methods', on self too where self is one class a class body or a class_eval block runs on, or a class method of a
    class (list_cmethod_class); 0 for any other */
 int list_cells_shape(Compiler *c, int id);
-void desugar_attr_flag(Compiler *c);
 /* The class whose own instance methods list id names (shape 2 of list_cells_shape): the class its receiver names, or
    for a receiverless list the class self is in a class body or a class_eval block; -1 for none (and for one in a
    class method, list_cmethod_class) */
@@ -1460,8 +1458,6 @@ int desugar_table_loop_const_sets(Compiler *c);
 int args_seen_copies(Compiler *c, int args, int **out);
 int desugar_builtin_class_alias_reads(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
-int desugar_define_method_numbered_params(Compiler *c);
-int desugar_errpos_gvar(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int attr_splat_may_name(Compiler *c, int call, int splat, const char *name);
 int desugar_alias_runtime_names(Compiler *c);
@@ -1505,16 +1501,17 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* not
 
 /* the rows, in the order the stage runs them */
 enum {
-  LW_DEFINE_METHOD_ZSUPER, LW_SEQ_OPERAND, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_INTERP_UNDEF_ALIAS_NAMES, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_CONST_SET_WRITE, LW_TOP_CONST_PATH_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_KERNEL_GEM, LW_RANDOM_DRAWS, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
+  LW_ATTR_FLAG, LW_ERRPOS_GVAR, LW_MIXIN_TERNARY_ARG,
+  LW_DEFINE_METHOD_ZSUPER, LW_SEQ_OPERAND, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_INTERP_UNDEF_ALIAS_NAMES, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_DEFINED_SENDS, LW_CONST_SET_WRITE, LW_TOP_CONST_PATH_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_KERNEL_GEM, LW_RANDOM_DRAWS, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
   LW_USER_BACKTICK, LW_LITERAL_UNDEF_METHOD, LW_EXPLICIT_INITIALIZE_CALLS, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS,
   LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_DEF_SEND_DECL, LW_BODY_MIXIN_EACH, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_RESCUE_NONLOCAL_REF, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
   LW_REFUSE_SUPERCLASS_EXPRS, LW_RESCUE_BLOCK_BODIES, LW_BIND_MEMBER_HELPERS,
-  LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_PAREN_DEF_BODY, LW_MARK_MATCH_RANGES,
+  LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_SELF_EXTEND_STMTS, LW_PAREN_DEF_BODY, LW_DEF_CALL_ARGS, LW_MARK_MATCH_RANGES,
   LW_MARK_RANGE_LOCALS, LW_DUPLICATE_UNDERSCORE_PARAMS, LW_ENCODING_QUERIES, LW_ALIAS_METHOD_STRING_NAMES, LW_ALIAS_METHOD_SELF,
   LW_ALIAS_METHOD_VALUES, LW_BODY_INHERITED_ALIAS, LW_REASSIGNED_BLOCK_PARAMS, LW_BODY_SINGLETON_CLASS_META, LW_CLASS_BODY_VALUES,
   LW_BODY_SELF_IVAR_ACCESS, LW_CONST_IVAR_CALL, LW_BLK_PARAM_WRITES, LW_REST_PARAM_WRITES, LW_YIELD_IN_CLOSURE,
-  LW_SAFE_NAV_ATTR_WRITE, LW_CONST_ATTR_OP_ASSIGN, LW_STORED_ENUM_EACH,
-  LW_SINGLETON_CLASS_DEFINE_METHOD, LW_EMPTY_HASH_COMPARE_BY_IDENTITY, LW_DEFINE_METHOD_PROC_ARG, LW_DEFINE_METHOD_PROC_ARG_EVAL,
+  LW_SAFE_NAV_ATTR_WRITE, LW_CONST_ATTR_OP_ASSIGN, LW_STORED_ENUM_EACH, LW_CONST_OP_WRITE_VALUE,
+  LW_SINGLETON_CLASS_DEFINE_METHOD, LW_EMPTY_HASH_COMPARE_BY_IDENTITY, LW_DEFINE_METHOD_PROC_ARG, LW_DEFINE_METHOD_PROC_ARG_EVAL, LW_DEFINE_METHOD_NUMBERED_PARAMS,
   LW_DEFINE_METHOD_CAPTURES, LW_DEFINE_METHOD_KEYWORDS, LW_NAME_ANON_BLOCK_KWREST,
   LW_SYM_TO_PROC_CALL, LW_SYM_TO_PROC_LAMBDA, LW_ENUM_CHAIN_SHAPES, LW_BUILTIN_KWSPLAT, LW_RIGHTWARD_PATTERN, LW_MATCH_PREDICATE,
   LW_SORT_BY_WITH_INDEX, LW_FORWARDING_TO_REST_CALLEE, LW_ANON_BLOCK_PARAM, LW_BLOCK_IMPLICIT_REST,
@@ -1523,15 +1520,21 @@ enum {
   LW__COUNT
 };
 
+/* Compact growable per-node bitset for single-pass transient marks (avoids
+   allocating SpNode.i entries and bumping NodeTable.edits). */
+typedef struct { uint64_t *w; int nwords; } SpBitset;
+
 typedef struct LowerCtx {
   int check;                /* SPINEL_LOWER_CHECK=1: the rows are checked and the compile stops */
   int findings;             /* what the check reported */
   int rewrote[LW__COUNT];   /* per row, the nodes it rewrote (the check's report) */
   int n0;                   /* the node count at the running row's entry */
+  int stmt_index;           /* LF_STMT: index in the statements handed to the row, before any insertions */
   int owner, body;          /* LF_STMT: the body owner being visited and its StatementsNode */
   int scope;                /* LF_SCOPE: the node whose tag names the scope being visited (the owner, or a splice's first statement) */
   const int *scope_stmts;   /* ... and the scope's statements: the owner's body, or the splice's statements */
   int scope_n;
+  SpBitset splice_scopes;   /* LF_SCOPE: declarations bound by a splice rather than its enclosing body */
   /* scratch of the running row, zero at each run */
   int serial;               /* the fresh-name counter of a run */
   int *ids;                 /* node ids a row's gate collected for its visits */
@@ -1544,6 +1547,7 @@ typedef struct LowerCtx {
   unsigned parent_version;
   unsigned long parent_edits;
   int prog_memo[6];         /* answers of the whole program a row asks for as needed: -1 until asked */
+  int attr_flag_taken;      /* a class body may call the program's own attr, attr_reader or attr_accessor */
   int send_defined[2];      /* does the program define send, public_send, among its first send_scanned nodes */
   int send_scanned[2];
   /* spans (lower_span): code a step splices in after rows have run */
@@ -1553,6 +1557,7 @@ typedef struct LowerCtx {
   unsigned char span_gate[LW__COUNT];   /* its gate in this step's spans: 0 not asked yet, 1 no, 2 yes */
   int *span_ids[LW__COUNT];         /* the ids that ask collected (ids), for the step */
   int span_nids[LW__COUNT];
+  int span_memo[LW__COUNT][6];      /* its prog_memo in this step's spans: each row's questions are its own */
   struct LowerSpan *span;   /* the span being lowered, or NULL: the program */
   int span_step;            /* spans were lowered since the last lower_settle */
   int span_now;             /* ... and they are the walk's, lowered one splice at a time as it makes them */
@@ -1566,6 +1571,7 @@ typedef int LowerFn(Compiler *c, LowerCtx *lc, int id);
 typedef int LowerGate(Compiler *c, LowerCtx *lc);
 
 int lower_stmt_at(const NodeTable *nt, const LowerCtx *lc, int stmt);   /* the place of stmt in lc->body (LF_STMT rows) */
+void lower_replace_stmt(NodeTable *nt, LowerCtx *lc, int at, int replacement);   /* replace the current LF_STMT site */
 const int *lower_parents(Compiler *c, LowerCtx *lc);   /* every node's parent, made at a row's first ask in a run */
 void lower_begin(Compiler *c, LowerCtx *lc);
 void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int root);   /* SPINEL_LOWER_CHECK: no root reaches the subtree at root */
@@ -1587,7 +1593,7 @@ int desugar_fwd_super_to_rest_left(Compiler *c, LowerCtx *lc, int id);
 int desugar_forwardable_delegators_gate(Compiler *c, LowerCtx *lc);
 int desugar_forwardable_delegators_at(Compiler *c, LowerCtx *lc, int id);
 int desugar_forwardable_delegators_left(Compiler *c, LowerCtx *lc, int id);
-int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, const int *stmts, const int *scopes, int n);   /* the rows that ran, on spliced statements */
+int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, int *stmts, const int *scopes, int n);   /* stmts is scratch, updated as rows replace statements */
 void lower_settle(Compiler *c, LowerCtx *lc);   /* the rows spans left to the program, once per step */
 
 /* ---- the host (analyze_elab.c, #9898) ----
@@ -1637,7 +1643,7 @@ void sce_text_names_drop(void);
 int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name), void *ud);
 void sce_pending_clear(void);   /* the texts' defs the folds ahead of the walk read are the walk's now */
 int enum_sites_after_graft(Compiler *c, HostStep *h, int body, int at, int n);   /* a grafted text's sites of a builtin's Ruby implementation take their copies */
-void host_lower_now(Compiler *c, HostStep *h, int owner, int body, int at, int n, int scope);
+int host_lower_now(Compiler *c, HostStep *h, int owner, int body, int at, int n, int scope);
 void elab_rerecord_write(Compiler *c, int stmt);   /* a recorded statement a row made a global's write */
 void elab_note_eval_ids(Compiler *c, NodeTable *text, int first);
 int declare_class_eval_texts(Compiler *c, HostStep *h);   /* analyze_desugar.c: the defs of every class_eval text written in a class or module body, read for the folds ahead of the walk; the walk grafts the texts (sce_walk_frame) */
@@ -1703,6 +1709,13 @@ int program_makes_method(const NodeTable *nt, int n0, const char *name);   /* an
 int own_enum_rewrite(NodeTable *nt, int id, const char *mname, int walked, int size);   /* recv.to_enum(:m) -> Enumerator.new; analyze_desugar.c */
 int own_enum_block_exits(const NodeTable *nt, int id);   /* a return or a break under id; analyze_desugar.c */
 LowerFn desugar_literal_undef_method_at, desugar_literal_undef_method_left;
+LowerFn desugar_attr_flag_at, desugar_attr_flag_left;   /* analyze_desugar.c */
+LowerFn desugar_errpos_gvar_at, desugar_errpos_gvar_left;
+LowerFn desugar_define_method_numbered_params_at, desugar_define_method_numbered_params_left;
+LowerFn desugar_mixin_ternary_arg_at, desugar_mixin_ternary_arg_left, desugar_defined_sends_at;
+LowerFn desugar_self_extend_stmts_at, desugar_self_extend_stmts_left;
+LowerFn desugar_def_call_args_at, desugar_def_call_args_left;
+LowerFn desugar_const_op_write_value_at;   /* analyze_desugar_op_write.c */
 /* May undef_method call st be answered by a method of the program's own, which the class-body macro's run and the load walk
    follow as a call? */
 int undef_method_own(const NodeTable *nt, int st);
@@ -1918,7 +1931,6 @@ void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
-int desugar_def_call_args(Compiler *c);
 int desugar_root_instance_method(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
 int desugar_singleton_behinds(Compiler *c);
@@ -2054,7 +2066,6 @@ int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instan
 int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
-int desugar_mixin_ternary_arg(Compiler *c);
 int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an anonymous superclass */
 int desugar_toplevel_cond_include(Compiler *c);
 int desugar_toplevel_cond_extend(Compiler *c);
@@ -2077,7 +2088,6 @@ int an_step_answers_aseq(Compiler *c, int id);
 int desugar_arith_seq_step(Compiler *c);
 int desugar_nil_count_arg(Compiler *c);
 int desugar_defined_method_call(Compiler *c);
-int desugar_defined_sends(Compiler *c);
 int desugar_respond_to_flag(Compiler *c);
 int desugar_respond_to_missing(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);
@@ -2096,7 +2106,6 @@ int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
-int desugar_const_op_write_value(Compiler *c);
 int desugar_rescue_eqq(Compiler *c);
 int desugar_array_at(Compiler *c);
 void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
@@ -2557,9 +2566,6 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
-/* Compact growable per-node bitset for single-pass transient marks (avoids
-   allocating SpNode.i entries and bumping NodeTable.edits). */
-typedef struct { uint64_t *w; int nwords; } SpBitset;
 static inline int sp_bits_test(const SpBitset *b, int id) {
   if (id < 0) return 0;
   int wi = (int)((unsigned)id >> 6);

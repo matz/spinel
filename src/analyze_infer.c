@@ -7983,6 +7983,9 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
      (ruby-vips' Image#> builds an image) makes the boxed call's answer
      that value, not the builtin comparison's bool */
   if (is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) { *out = TY_POLY; return 1; }
+  /* so does a number in the box, compared with an operand whose #coerce names an object that has such an operator */
+  if (rt == TY_POLY && argc == 1 && is_cmp_op(name) && cplan_boxed_cmp_coerces(c, id, name))
+    { *out = TY_POLY; return 1; }
   /* a program's == answering anything but a bool (a Symbol, nil) answers
      it through the boxed call too, where the boxed-operator dispatch can
      call it (one positional, no rest): sp_poly_eq_value hands it back.
@@ -13850,6 +13853,12 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
       }
     }
   }
+  /* (the same split where the call has a block the def leaves unread) */
+  if (blk >= 0 && recv >= 0 && nt_send_marks(nt, id, NT_CF_SEND_BLIND) && infer_type(c, recv) == TY_POLY &&
+      send_blind_recv_owns(c, id, recv, TY_POLY, name)) {
+    int smi = cplan_send_block_fallback(c, id, name);
+    if (smi >= 0) { an_user_call_record(c, id, smi, UC_POLY, -1); *out = TY_POLY; return 1; }
+  }
 
   return 0;
 }
@@ -16511,8 +16520,11 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
                           : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
         if (ci2 < 0) continue;
         /* (a class nested under NM in the chain reads as that class) */
-        TyKind at = is_cls ? TY_CLASS : c->consts[ci2].type;
-        nval += !is_cls;
+        /* (a builtin's own comes ahead of its modules': Float::DIG) */
+        TyKind own = const_class_builtin_type(c, k, nm);
+        TyKind at = own != TY_UNKNOWN ? own : is_cls ? TY_CLASS : c->consts[ci2].type;
+        if (own == TY_STRING) uniform = 0;
+        nval += own != TY_UNKNOWN || !is_cls;
         if (nc == 0) { ct = at; dyn_cls1 = k; }
         else if (at != ct) uniform = 0;
         if (!ty_boxable(at)) boxable = 0;
@@ -17850,9 +17862,9 @@ static TyKind ctr_site_join(TyKind nat, TyKind want) {
    (CallPlan.bsuper), the one the super emission renders */
 static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *uname) {
   g_cplan_inferring = 1;
-  BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
+  const CallPlan plan = cplan_user_fresh(c, id);
   g_cplan_inferring = 0;
-  switch (arm) {
+  switch ((BsuperArm)plan.bsuper) {
   case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_JSON_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
@@ -17866,7 +17878,14 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: case BSUP_INSTANCE_METHODS: case BSUP_INCLUDED_MODULES: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return is_len_alias(uname) ? TY_INT : sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
-  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL: return TY_BOOL;
+  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL:
+    {
+      /* (or what Object's method answers, where self is nil) */
+      if (plan.nil_mi < 0) return TY_BOOL;
+      IMEMO_DEP_SCOPE(plan.nil_mi);
+      TyKind t = super_target_ret(c, s, plan.nil_mi, id);
+      return t == TY_VOID ? TY_BOOL : ty_unify(TY_BOOL, t);
+    }
   case BSUP_SUPERCLASS: return TY_CLASS;
   case BSUP_CLASS_TEXT: return TY_STRING;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,

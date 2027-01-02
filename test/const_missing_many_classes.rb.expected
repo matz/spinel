@@ -1,0 +1,46 @@
+[Base, :Gone]
+[Base, :Late]
+[C0, :Gone]
+[C0, :Later]
+[C1, :Gone]
+1
+[C2, :Gone]
+[C2, :Late]
+[C3, :Gone]
+[C3, :Later]
+[C4, :Gone]
+1
+[C5, :Gone]
+[C5, :Late]
+[C6, :Gone]
+[C6, :Later]
+[C7, :Gone]
+1
+[C8, :Gone]
+[C8, :Late]
+[C9, :Gone]
+[C9, :Later]
+[C10, :Gone]
+1
+[C11, :Gone]
+[C11, :Late]
+[:twelve, [C12, :Gone]]
+[:twelve, [C12, :Later]]
+[:twelve, [C13, :Gone]]
+1
+[:twelve, [C14, :Gone]]
+[:twelve, [C14, :Late]]
+[:twelve, [C15, :Gone]]
+[:twelve, [C15, :Later]]
+[:twelve, [C16, :Gone]]
+1
+[:twelve, [C17, :Gone]]
+[:twelve, [C17, :Late]]
+NameError: no Gone in C18
+NameError: no Later in C18
+"GoneGone"
+"HEREHERE"
+NameError: uninitialized constant Plain::Gone
+NameError: uninitialized constant Plain::Late
+[C2, :Other]
+1

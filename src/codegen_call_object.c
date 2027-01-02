@@ -3399,6 +3399,8 @@ static int emit_obj_proc_case_eq(Compiler *c, int id, int pr, const char *pn,
   /* Root the boxed receiver across argument evaluation and the dispatch call. */
   emit_root_rbval(&pb3, tp3, rb3.p ? rb3.p : "sp_box_nil()", " ");
   free(rb3.p);
+  /* (`q&.===(x)` on a nil q asks no == the program gives NilClass) */
+  if (nt_safe_nav(c->nt, id) && prim_reopened_eq(c, TY_NIL, -1)) buf_printf(&pb3, "_t%d.tag == SP_TAG_NIL ? sp_box_nil() : ", tp3);
   buf_printf(&pb3, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC ? ", tp3, tp3);
   Buf ab3 = {0};
   emit_boxed(c, pv[0], &ab3);
@@ -3668,8 +3670,31 @@ static int emit_obj_immediate_arms(Compiler *c, int id, int rv0, const char *nm0
   return 0;
 }
 
+/* `nil === x`, and `x === y` where x may be nil, beside a NilClass#== of the program: nil's === is that == (true's and
+   false's are TrueClass's and FalseClass's) */
+static int emit_reopened_nil_case_eq(Compiler *c, int id, Buf *b) {
+  int recv = nt_ref(c->nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  if (recv < 0 || argc != 1 || !is_case_eq(view_call_name(c, id)) || nt_safe_nav(c->nt, id) || cplan_builtin_call(c, id) || (repr_of(c, recv).as_ty == TY_NIL && cplan_user(c, id).mi >= 0) ||
+      nt_ref(c->nt, id, "block") >= 0 || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  Repr rr = repr_of(c, recv);
+  TyKind rt = rr.as_ty;
+  if (rr.kind == RK_BOXED) return 0;
+  if (!const_eqq_reopened(c, recv)) {
+    int family = ty_is_int_or_float(rt) || rt == TY_STRING || rt == TY_SYMBOL || ty_is_array(rt) || ty_is_hash(rt) ||
+                 (ty_is_object(rt) && cplan_method_target(c, id, ty_object_class(rt), "===", 0, NULL) < 0);
+    if (!family || view_nil_tested(c, recv) || !(rr.may_nil || repr_has_opt(c, recv)) || !prim_reopened_eq(c, TY_NIL, -1)) return 0;
+  }
+  int ta = ++g_tmp, tb = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, ta, " ", b);
+  buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; %s(_t%d, _t%d); })", repr_of(c, id).kind == RK_BOXED ? "sp_poly_case_eq_val" : "sp_poly_case_eq", ta, tb);
+  return 1;
+}
+
 /* the Object protocol ahead of the builtin arms: Proc#===, initialize_copy, a class's own ! and !=, Float#equal?, each_slice / each_cons over a user Enumerable, Kernel#===, define_singleton_method on a local, the documented limits, a BasicObject instance, itself, and the immediate receivers' CRuby-exact arms */
 int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable *nt) {
+  if (emit_reopened_nil_case_eq(c, id, b)) return 1;
   int recv = nt_ref(nt, id, "receiver");
   const char *cnm = nt_str(nt, id, "name");
   Repr rr = repr_of(c, recv);

@@ -1,0 +1,13 @@
+[:none, true, false]
+[:none, true, false]
+[:none, true, false]
+[:none, true, false]
+[:none, 7, false]
+[:none, 7, false]
+[:none, 7, false]
+[:none, 7, false]
+[:none, 7, false]
+[:none, 7, false]
+[:none, 7, false]
+[:none, 7, false]
+private method '==' called for an instance of Text

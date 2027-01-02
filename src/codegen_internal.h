@@ -1416,6 +1416,7 @@ int nested_enumerator_class_super(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
+int const_eqq_reopened(Compiler *c, int node);
 int next_value_emitted_boxed(Compiler *c, int id);
 /* The C value txt as what the slot var is assigned: where txt always raises, whose own C type may be another than the
    slot's (an untyped call's sp_RbVal), a zero of the slot's type after it. boxed: the slot is an sp_RbVal */
@@ -3705,6 +3706,7 @@ void emit_member_get_by_name(Compiler *c, int k, const char *objp, const char *s
 int  emit_object_ivar_get_computed(Compiler *c, int id, const char *objp, int recv, int cid, int arg, Buf *b);
 void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
+void emit_ivar_field_store(Compiler *c, int k, int iv, const char *obj, const char *val, Buf *b);
 void emit_member_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);

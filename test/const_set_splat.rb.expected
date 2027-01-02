@@ -1,0 +1,21 @@
+A
+:hi
+3
+"text"
+1
+2
+3
+{a: 1, b: 2}
+2
+4
+5
+6
+[1]
+[:IN, :IN2, :Inner]
+1
+A::Klass
+wrong number of arguments (given 1, expected 2)
+wrong number of arguments (given 3, expected 2)
+wrong number of arguments (given 0, expected 2)
+wrong constant name low
+8

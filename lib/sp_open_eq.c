@@ -6,7 +6,8 @@
    first; each is the function of the like name there with that compare. The
    generated C calls them only in such a program (lib/sp_open_eq.h), so in
    an object of their own they change nothing for another one, which does
-   not link them. */
+   not link them; but for sp_open_own_eq, which any program runs for the
+   Array#== or Hash#== of a subclass with an == of its own. */
 /* the header as a host, as lib/sp_poly_cold.c includes it: the symbol and
    class-name tables are the program's, reached through its hooks */
 #define SPINEL_EXT_HOST 1
@@ -120,10 +121,12 @@ static int sp_open_container_eq_by(sp_RbVal a, sp_RbVal b, sp_bool *eq, int own)
   return 1;
 }
 int sp_open_container_eq(sp_RbVal a, sp_RbVal b, sp_bool *eq) { return sp_open_container_eq_by(a, b, eq, 0); }
-/* Array#== and Hash#== of a: an object that converts to one is asked `b == a`, as sp_poly_eq_slow does */
+/* Array#== and Hash#== of a: an object that converts to one is asked `b == a`, as sp_poly_eq_slow does. (A nil a, that of
+   a variable of such a class, is compared as nil where the program reopens no == above.) */
 sp_bool sp_open_own_eq(sp_RbVal a, sp_RbVal b) {
   sp_bool r;
   sp_RbVal u;
+  if (a.tag == SP_TAG_NIL && !(sp_prim_eq_open & SP_OPEN_EQ_NIL)) return sp_poly_eq(a, b);
   if (sp_open_container_eq_by(a, b, &r, 1)) return r;
   if (a.tag != SP_TAG_OBJ || !sp_poly_is_user_obj(b) || !b.v.p) return FALSE;
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);

@@ -221,9 +221,9 @@ block of the app does.
 - Call a method of a helper in the app only. The compiled part does not
   see the module.
 - The app writes `@status` and `@body` of the framework
-  (`@status = 404`). A write of `@headers` raises
-  `NotImplementedError`: change the Hash itself. A variable of the app
-  alone works too, such as the memo of a helper:
+  (`@status = 404`). A write of `@headers` stores a copy of the Hash,
+  so change `@headers` itself after it. A variable of the app alone
+  works too, such as the memo of a helper:
   `def user = @user ||= find_user`.
 - Give a String as the value of a header: `headers["x-posts"] = "3"`.
   The Hash of the headers is one of the compiled part, with String keys

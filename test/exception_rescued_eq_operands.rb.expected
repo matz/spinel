@@ -1,0 +1,42 @@
+raised == Err new, itself: false
+false
+made raised
+raised == Err raised, itself: false
+true
+new == Err raised, itself: false
+false
+raised == Err raised, itself: false
+other == Err raised, itself: false
+true
+false
+raised == Err listed, itself: false
+false
+raised == Err raised, itself: true
+true
+raised == Err raised, itself: false
+raised == Err new, itself: false
+false
+true
+raised == Err second, itself: false
+false
+"second"
+one == Err two, itself: false
+false
+second == Err safe, itself: false
+second == Err second, itself: false
+false
+nil
+made in
+made safe
+["second", "arg", []]
+["second", "arg", [1, "rr"]]
+["second", "safe", [1]]
+second == Err second, itself: false
+second == Err second, itself: false
+second == Err second, itself: false
+second == Err third, itself: false
+true
+true
+[true, false]
+nil
+true

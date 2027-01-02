@@ -1,0 +1,5 @@
+[:two_in, :two_out, :one, :two_in, :two_out, :one, :two_in, :two_out, :one]
+[:one_in, :one_out, :hup, :two]
+[:two_out, :one, "left"]
+[:in, :two]
+[:in, :two, :back, :fiber_end, :two]

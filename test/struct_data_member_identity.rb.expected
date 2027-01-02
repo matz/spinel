@@ -1,0 +1,35 @@
+S same: true false true, asked 0
+S like: true false true, asked 3
+S other: false true false, asked 3
+D same: true false true, asked 0
+D like: true false true, asked 3
+D other: false true false, asked 3
+Wide same: true false, asked 0
+Wide like: true false, asked 1
+Keyed: true false, asked 1
+dup: true true, asked 0
+Below: true true true, asked 2
+Forward: true true true, asked 2
+[S] same: true 0, asked 0
+[S] like: true false, asked 2
+[D] same: true 0, asked 0
+[D] like: true false, asked 2
+{S}: true true false, asked 2
+{D}: true true false, asked 2
+S of D: true true, asked 1
+S of []: true false, asked 1
+when: one, asked 1
+false
+true
+true
+true
+true
+false
+false
+false
+true
+eql?: true false true false, asked 0
+true
+false
+true
+false

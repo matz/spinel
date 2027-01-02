@@ -215,6 +215,7 @@ typedef struct CallPlan {
   const char *delegate;     /* the protocol method name, before alias resolution */
   unsigned char delegate_cut;   /* with delegate_undef: what the builtin answers before it calls the undefined delegate (BCUT_*, the delegate row's): the same object answers true (`==`, `===`) or false (`!=`), clamp's nil bounds and min above max answer as CRuby's */
   unsigned char delegate_undef; /* mi is -1 and delegate (`<=>` behind a Comparable operator, `==` behind `!=` and `===`, or the operator's own name where the record proves it undefined itself) is a method the record proves undefined where the call runs (cplan_implied_target's MLW_RECORD): the call raises CRuby's NoMethodError naming it */
+  int nil_mi;               /* a super that Struct's or Data's own == or eql? answers (BSUP_STRUCT_EQ, BSUP_STRUCT_EQL): Object's method of the name, which stands behind that one but answers a self that is nil, as a variable of the class may hold; else -1 */
   int vis_cell;             /* the history cell + 1 whose visibility cell guards the call (a top-level def's visibility only the run tells, cplan_root_top_def), 0 for none */
 } CallPlan;
 
@@ -257,6 +258,9 @@ int cplan_class_reaches_object(Compiler *c, int id, const char *name);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
+/* The top-level def a send with a block runs for a boxed receiver whose class has none of the name (send_fallback),
+   a def that leaves the block unread; -1 for none. */
+int cplan_send_block_fallback(Compiler *c, int id, const char *name);
 /* Does a zero-argument boxed call's default arm split between the root method (cplan_root_default) and the builtin
    default: a builtin answers the name ahead of Object? (freeze has a guard of its own: emit_poly_obj_default_own_guard) */
 int cplan_root_split0(Compiler *c, int id, TyKind ret);
@@ -410,11 +414,18 @@ int cplan_bam_reopen_target(Compiler *c, int mi);
    bound builtin's wrapper body call runs the def its maker's site met, not
    the version a later reopen gives the name (the pin an entry's arm has) */
 void cplan_ver_pin(Compiler *c, int node, int scope);
+/* Is call node an entry's arm pinned to a version the program defines in a reopened builtin class (`class Array;
+   def sum` under a condition)? Its dispatch then runs that def for the builtin receiver, not the builtin */
+int cplan_ver_pinned_core_reopen(Compiler *c, int node);
 /* A Proc form keeps the same bound calls as the yielding body. */
 int cplan_clone_proc_body(Compiler *c, int body);
 /* Drop node's pin (cplan_ver_unpin): a rewrite that turned the call into a
    dispatch placeholder must not keep resolving it to the pinned def. */
 void cplan_ver_unpin(Compiler *c, int node);
+/* Move node from's pin to node to, and give node also (>= 0) the same pin: a
+   desugar that moved the call to a new node (fwd_branch_on_callable) and
+   made a copy of it, where both still run the version the pin names */
+void cplan_ver_pin_move(Compiler *c, int from, int to, int also);
 /* A guarded String chain a builtin Method wrapper selects at capture. */
 int cplan_bam_string_guard(Compiler *c, int cap, int scope);
 /* The program's def of sym that the Method maker node site meets on the
@@ -659,8 +670,9 @@ typedef enum { ML_METHOD, ML_ENTRY, ML_NONE, ML_OBJECT, ML_TABLE, ML_SINGLETON, 
    class at run time, whose method they need not hold */
 typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE, MLW_NEVER, MLW_UNASKED, MLW_ACCESSOR, MLW_RECORD, MLW_VIS, MLW_UNDEF, MLW_HELD } MlWhy;
 /* unsure: the answer is one for a body the fixpoint has not reached yet,
-   which asked no entry; the plan keeps no memo of it (ct_version) */
-typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
+   which asked no entry; the plan keeps no memo of it (ct_version). behind:
+   a super's, the scope + 1 of the method CallPlan.nil_mi names */
+typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from, behind; const char *bowner; } MethodLookup;
 #if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_CALL_TARGET)
 /* ml (NULL for a caller that wants the scope only) */
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
@@ -1166,6 +1178,11 @@ int obj_no_to_str(Compiler *c, TyKind t);
    renders the class by the builtin's own table, not by a class method the
    program defines: that method is the one the entry has not reached */
 int cplan_pinned_builtin(const Compiler *c, int id);
+/* Is call id the builtin's own method of its name, whatever def or undef the program gives the name: one bound to it
+   (cplan_builtin_call: a lowered super, or the == by which a version entry reads its cell), or the call that entry
+   makes while no version is in force (cplan_pinned_builtin)? What asks the class again, by the name or by a box of
+   the receiver, would come back to the same method or entry. */
+int cplan_builtins_own(const Compiler *c, int id);
 /* Is call id an entry's arm (or else arm) call, pinned to the method it
    runs or to the builtin (ver_entry_targets lists the methods)? */
 int cplan_pinned(const Compiler *c, int id);
@@ -1502,6 +1519,12 @@ int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *
    sp_user_aset_dispatch): its arms tell there which version has run, as a
    call's do; -1 where none was made, and the hook keeps the table's method. */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
+/* Does the program reopen or mix in == on BasicObject, Kernel, Object or NilClass (including top-level def ==)? */
+int cplan_nil_eq_reopened(Compiler *c);
+/* The scope of nil's own == when it is surely live at every run of call id, else -1. */
+int cplan_nil_eq_live(Compiler *c, int id);
+/* Does a core superclass of class cls (String, Array, Hash, Struct, Data, Exception) have its own == ahead of Object's? */
+int cplan_core_eq_runs(Compiler *c, int cls);
 /* Arity of a runtime operator/protocol hook for `name` (0 for hash, 1 for
    binary operators/eql?/coerce, 2 for []=), or -1 when `name` is not one. */
 int cplan_hook_op_arity(const char *name);
@@ -1830,6 +1853,9 @@ int cplan_target_binds(Compiler *c, int id, int mi);
 /* Does a program's comparison operator `name` answer a box or an object, in whichever class? The builtin comparison of
    a boxed receiver then answers boxed too. */
 int cplan_cmp_answers_box(Compiler *c, int id, const char *name);
+/* May ordered comparison id of a boxed receiver, read for more than its truth, answer what a coerced pair's operator
+   does, where that is no bool: its operand may have a #coerce, and an operator of the program's answers another type? */
+int cplan_boxed_cmp_coerces(Compiler *c, int id, const char *name);
 /* Can method mi run with argc plain positional arguments (no keyword hash)?
    A def the program writes says (cplan_target_binds' judgement); anything
    else -- a define_method block, an accessor, a wrapper the compiler made --

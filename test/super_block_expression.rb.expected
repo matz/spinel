@@ -18,3 +18,12 @@ LocalJumpError
 "super"
 nil
 [Named, "new1"]
+to_a
+pick
+[[:q, 1], [:q, 1]]
+to_hash
+pick
+[[:q, 2], [:q, 2]]
+["super", "super", "super"]
+[nil, nil]
+"super"

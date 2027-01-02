@@ -3060,8 +3060,7 @@ static int emit_sn_concrete_guard(Compiler *c, int id, const NodeTable *nt,
     else buf_puts(&vbs, vb.p ? vb.p : "");
     free(vb.p);
   }
-  else if (ret2_h) emit_strbuf_handle_of(c, recv, &vbs);
-  else emit_expr(c, recv, &vbs);  /* override table full: degrade to unguarded */
+  else unsupported_feature(c, id, "`&.` calls nested this deep");   /* override table full: no slot for the receiver */
   g_pre = sv_pre;
 
   /* Compute nilv after emit_expr so default_value_from_compiler's rotating

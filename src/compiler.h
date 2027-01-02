@@ -1615,6 +1615,10 @@ typedef struct { TyKind type; int active; } NodeTypeView;
    `using` statements and `refine` blocks, the latest first. */
 typedef struct RfEnv { int n; int *act; } RfEnv;
 
+/* What a program's calls make of every class at once (cv_build): every class a value (reflection), the
+   relatives of each (ancestors, subclasses), or every class whose objects ask their class (`.class`). */
+typedef struct { int all, rel, cls_call, owner, methods; } CvFlags;
+
 typedef struct {
   const NodeTable *nt;
   int io_builtin_node;  /* only this call sees the builtin instead of its IO reopening, -1 outside */
@@ -1844,6 +1848,11 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
+                   /* the methods a class with a method_missing defines, or may undefine from a class above, each with
+                      whether an object may lack it where a call runs (late: -1 not asked yet), for the
+                      histories, scopes and classes they were read from (dsend_mm_late) */
+                   struct DsnLate { const char *nm; int cls, hook, late; } *mml; int nmml, mml_built;
+                   unsigned long mml_hgen; unsigned mml_edit, mml_name, mml_shape; int mml_nhist, mml_recorded;
                    ANameHash lits;
                    /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
                       hands on, the calls that take a name which is no literal, and whether C or a script calls */
@@ -2299,6 +2308,9 @@ typedef struct {
      (comp_class_may_be_value), built for the node and class counts kept */
   unsigned char *cls_value;
   int cls_value_n, cls_value_nodes;
+  unsigned char *cls_nonval;       /* [cls_value_nodes + 1] the positions that are no value, kept for cv_extend */
+  unsigned cls_value_retype_ver;   /* nt->kind_retype_ver the table was built for */
+  CvFlags cls_value_flags;         /* what the program's calls make of every class (cv_apply_flags) */
   /* per-Compiler class-fact caches (analyze_cls.c; freed in analyze_cls_caches_free) */
   struct AnClsCaches *an_cls;
   /* the names the program's global writes assign, as of the node table it
@@ -3539,6 +3551,7 @@ int        const_set_owner_to_check(Compiler *c, int call, const char *n, const 
 int        const_get_recv_below_object(Compiler *c, int rk);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
+int const_root_class(Compiler *c);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);

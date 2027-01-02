@@ -4181,7 +4181,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
     if (sv < 0) continue;
     const char *rest = nt_kind(nt, sv) == NK_LocalVariableReadNode ? nt_str(nt, sv, "name") : NULL;
     Scope *ms = comp_scope_of(c, id);
-    if (kwn && (!ms || ms->kwrest_idx < 0 || ms->kwrest_idx >= ms->nparams || !ms->pnames ||
+    /* (the Hash a split of a `...` holds, in the branch where it is not empty: split_forwarded_kwsplat_calls) */
+    int kw_full = kwn && nt_int(nt, id, "fwd_forwarded", 0) && nt_int(nt, av[an - 1], "kwsplit_full", 0);
+    if (kwn && !kw_full && (!ms || ms->kwrest_idx < 0 || ms->kwrest_idx >= ms->nparams || !ms->pnames ||
                 !ms->pnames[ms->kwrest_idx] || !sp_streq(ms->pnames[ms->kwrest_idx], kwn))) continue;
     /* Time.new takes the fields one by one: a splatted Array local
        (`Time.new(*fields)`) was read whole as the year. (Time's other
@@ -4239,7 +4241,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int boxed = !cls && !tnew && blk >= 0 && rt == TY_POLY && !g_infer_optimistic && !nt_int(nt, id, "spl_boxed_kept", 0);
     if (boxed && nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
     boxed = boxed && spl_boxed_counts(c, id, recv, nm, held, nheld, &lo, &hi, bcls, &nbcls);
-    int mm_kw = kwn && nt_int(nt, id, "fwd_mm_builtin", 0);
+    int mm_kw = kwn && (kw_full || nt_int(nt, id, "fwd_mm_builtin", 0));
     if (!mm_kw && ((!cls && !tnew && !boxed) || (kwn && !boxed))) {
       /* (a dynamic send's arm of a name no method of which takes keywords:
          the list its send held, spread as any splat call's) */

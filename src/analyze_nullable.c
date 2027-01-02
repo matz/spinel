@@ -434,6 +434,7 @@ int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const ch
   int nd = 0, over = 0, takes = mi >= 0 && c->scopes[mi].yields;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd && !(over && takes); i++) {
+    if (cplan_kernel_def_unreached(c, ds[i], name)) continue;
     int kmi = call_target(c, call, ds[i], name, 0, NULL);
     if (kmi < 0 || kmi == mi) continue;
     over = 1;
@@ -491,6 +492,7 @@ static int dispatch_answers_nil(Compiler *c, int call, int cid, const char *name
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
+    if (cplan_kernel_def_unreached(c, ds[i], name)) continue;
     int kmi = call_target(c, call, ds[i], name, cmeth ? CT_CMETHOD : 0, NULL);
     if (kmi >= 0 && kmi != mi && method_answers_nil(&c->scopes[kmi])) return 1;
   }

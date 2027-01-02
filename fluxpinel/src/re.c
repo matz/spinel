@@ -1049,6 +1049,24 @@ static int fx_re_md_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     *out = a ? sp_box_poly_array(a) : sp_box_nil();
     return 1;
   }
+  /* (clone is this copy too, with what fx_builtin_call_k adds) */
+  if (argc == 0 && FX_IS("dup")) {
+    const size_t size = sizeof *m + (size_t)m->ncap * 2 * sizeof m->caps[0];
+    sp_MatchData *d = sp_gc_alloc(size, NULL, sp_MatchData_scan);
+    memcpy(d, m, size);
+    *out = fx_re_md(d);
+    return 1;
+  }
+  if (argc == 1 && FX_IS("initialize_copy")) {
+    if (argv[0].v.p != r.v.p && sp_poly_frozen(r)) fx_raise_frozen(r);
+    if (!fx_is_md(argv[0])) sp_raise_cls("TypeError", "initialize_copy should take same class object");
+    const sp_MatchData *from = (const sp_MatchData *)argv[0].v.p;
+    if (from->ncap > m->ncap) fx_gap("initialize_copy of a MatchData with more groups");
+    sp_gc_wb(m);
+    memmove(m, from, sizeof *m + (size_t)from->ncap * 2 * sizeof m->caps[0]);
+    *out = r;
+    return 1;
+  }
   /* the subject, frozen as CRuby answers it (the row answers a new String) */
   if (FX_IS("string") && argc == 0) { *out = fx_box_str_frozen(sp_MatchData_string(m)); return 1; }
   /* values_at with no argument is a row of the table */

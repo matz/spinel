@@ -1858,11 +1858,11 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (SP_UNLIKELY(fx_is_stat(recv)) && !fx_rs_instance("File::Stat", name)) return 0;
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
   if (argc != ckw || (blk && !fx_block_ignored(recv, name)) || (strcmp(name, "dup") && strcmp(name, "clone")) ||
-      !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv) || fx_is_plain_time(recv)))
+      !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv) || fx_is_md(recv) || fx_is_plain_time(recv)))
     return fx_builtin_call_h(recv, name, argc, argv, blk, out);
-  /* the copy of an Array, a Hash, a String or a Time runs the initialize_dup or initialize_clone of the program, else its
-     initialize_copy, as dup and clone of an object of the program do; clone keeps the singleton methods and the
-     frozen flag, which freeze: sets or clears */
+  /* the copy of an Array, a Hash, a String, a MatchData or a Time runs the initialize_dup or initialize_clone of the
+     program, else its initialize_copy, as dup and clone of an object of the program do; clone keeps the singleton
+     methods and the frozen flag, which freeze: sets or clears */
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
@@ -1877,14 +1877,14 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (name[0] == 'c') fx_singleton_copy(recv, *out);
   FxClass *lk = fx_lookup_class(*out);
   const char *hook = name[0] == 'd' ? "initialize_dup" : "initialize_clone";
-  /* (an undefined hook of a Time is sent too: NoMethodError, as for an instance of a subclass) */
-  const int ptime = fx_is_plain_time(recv);
+  /* (an undefined hook of a MatchData or a Time is sent too: NoMethodError, as for an instance of a subclass) */
+  const int ptime = fx_is_plain_time(recv), undefs = ptime || fx_is_md(recv);
   if (ptime) fx_time_fresh_add(*out);
-  if (fx_find_method(lk, sp_sym_intern(hook)) || (ptime && fx_undef_in(lk, sp_sym_intern(hook), 0))) {
+  if (fx_find_method(lk, sp_sym_intern(hook)) || (undefs && fx_undef_in(lk, sp_sym_intern(hook), 0))) {
     sp_RbVal av[2] = { recv, ckw ? argv[0] : sp_box_nil() };
     if (fz.tag != SP_TAG_NIL) L.kwhash = argv[0].v.p;
     fx_send(*out, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
-  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy")) || (ptime && fx_undef_in(lk, sp_sym_intern("initialize_copy"), 0))) {
+  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy")) || (undefs && fx_undef_in(lk, sp_sym_intern("initialize_copy"), 0))) {
     fx_send(*out, "initialize_copy", 1, &recv);
   }
   if (refreeze) fx_builtin_call_0(*out, "freeze", 0, NULL, NULL, &tmp);

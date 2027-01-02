@@ -35716,39 +35716,49 @@ static int body_self_is_module(const NodeTable *nt, const int *par, int id) {
     int call = par[p], r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
     const char *nm = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
     if (!nm) return 0;
-    if (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec"))
+    if (is_class_eval_family(nm))
       return !an_def_named(nt, nm) && !name_made_by_call(nt, nt->count, nm, 0);   /* (one of the program's own may run the block on any self) */
     return sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
            (nt_str_is(nt, r, "name", "Class") || nt_str_is(nt, r, "name", "Module"));
   }
   return 0;
 }
-/* `attr :x, true`, attr's old form with a flag: attr_accessor :x, and with false attr_reader :x, which make the same
-   methods and answer the same names. Not where the program gives a class one of the three itself. */
-static int attr_flag_shape(const NodeTable *nt, int id) {
-  if (!nt_str_is(nt, id, "name", "attr") || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
-  int an = 0; const int *av = nt_call_args(nt, id, &an);
-  NodeKind k = an == 2 ? nt_kind(nt, av[1]) : NK_NONE;
-  return (k == NK_TrueNode || k == NK_FalseNode) && nt_kind(nt, av[0]) != NK_SplatNode;
-}
-static int attr_flag_own(NodeTable *nt) {
+/* Ask about overrides only when a call has the old boolean flag. */
+static int attr_flag_overridden(const NodeTable *nt, const int *par) {
   static const char *const own[] = { "attr", "attr_accessor", "attr_reader", NULL };
   for (int q = 0; own[q]; q++) if (name_made_by_call(nt, nt->count, own[q], 1)) return 1;
   if (eval_text_defines(nt, own)) return 1;
-  const int *par = nt_parents(nt);
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (str_in(nt_str(nt, d, "name"), own) && def_may_answer_class_body(nt, par, d)) return 1;
   return 0;
 }
+
+/* The declaration equivalent to `attr :x, true` or `attr :x, false`. */
+static const char *attr_flag_target(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  if (!nt_str_is(nt, id, "name", "attr") || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return NULL;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (an != 2 || nt_kind(nt, av[0]) == NK_SplatNode) return NULL;
+  NodeKind k = nt_kind(nt, av[1]);
+  if (k != NK_TrueNode && k != NK_FalseNode) return NULL;
+  /* The match is read-only. Borrow the maintained map so a loop of
+     class_eval strings need not copy the whole program's parents per splice. */
+  const int *par = nt_parents_pin(nt);
+  if (lc->attr_flag_taken < 0) lc->attr_flag_taken = attr_flag_overridden(nt, par);
+  int builtin = !lc->attr_flag_taken && body_self_is_module(nt, par, id);
+  nt_parents_unpin(nt);
+  if (!builtin) return NULL;
+  return k == NK_TrueNode ? "attr_accessor" : "attr_reader";
+}
+int desugar_attr_flag_left(Compiler *c, LowerCtx *lc, int id) {
+  return attr_flag_target(c, lc, id) != NULL;
+}
 int desugar_attr_flag_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!attr_flag_shape(nt, id)) return 0;
-  if (lc->attr_flag_taken < 0) lc->attr_flag_taken = attr_flag_own(nt);
-  if (lc->attr_flag_taken || !body_self_is_module(nt, nt_parents(nt), id)) return 0;
-  int an = 0; const int *av = nt_call_args(nt, id, &an);
-  int name = av[0], writer = nt_kind(nt, av[1]) == NK_TrueNode;
-  nt_node_set_str(nt, id, "name", writer ? "attr_accessor" : "attr_reader");
-  nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &name, 1);
+  const char *target = attr_flag_target(c, lc, id);
+  if (!target) return 0;
+  nt_node_set_str(nt, id, "name", target);
+  nt_arr_splice(nt, nt_ref(nt, id, "arguments"), "arguments", 1, 1, NULL, 0);
   return 1;
 }
 
@@ -39339,52 +39349,52 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written) {
   }
   return how;
 }
-/* `$@` is the backtrace of `$!`, nil while no exception is being handled:
-   its read becomes `$!&.backtrace`, which every later pass knows. (A write
-   of `$@`, which sets that backtrace, is left as it is.) */
+/* `$@` is the backtrace of `$!`, nil while no exception is being handled.
+   Only reads become `$!&.backtrace`. */
 int desugar_errpos_gvar_left(Compiler *c, LowerCtx *lc, int id) {
   (void)lc;
   return nt_str_is(c->nt, id, "name", "$@");
 }
 int desugar_errpos_gvar_at(Compiler *c, LowerCtx *lc, int id) {
-  NodeTable *nt = (NodeTable *)c->nt;
   if (!desugar_errpos_gvar_left(c, lc, id)) return 0;
-  int base = nt->count, r = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+  NodeTable *nt = (NodeTable *)c->nt;
+  int r = ast_gvar_read(nt, "$!");
   if (r < 0) return 0;
-  nt_node_set_str(nt, r, "name", "$!");
-  nt_node_reset_keep_loc(nt, id, "CallNode");
+  nt_copy_loc(nt, r, id);
+  nt_node_reset_kind_keep_loc(nt, id, NK_CallNode);
   nt_node_set_ref(nt, id, "receiver", r);
   nt_node_set_str(nt, id, "name", "backtrace");
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", -1);
   nt_set_safe_nav(nt, id, 1);
-  comp_stamp_scope_from(c, base, id);
+  comp_stamp_scope_from(c, r, id);
   return 1;
 }
 
-/* A define_method or define_singleton_method block that takes `_1` .. `_9` or `it` is the method's body, and
-   its numbered parameters are the method's: write them out as required parameters, which every pass that
-   makes a method of the block reads. `it`'s parameter has no name to Method#parameters. */
+/* Make the block's numbered parameters explicit before a definer turns
+   the block into a method. Method#parameters reports `it` without a name. */
 int desugar_define_method_numbered_params_left(Compiler *c, LowerCtx *lc, int id) {
   (void)lc;
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
-  int np = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
-  if (np < 0 || nt_kind(nt, np) != NK_NumberedParametersNode) return 0;
-  const char *name = nt_str(nt, id, "name");
-  int an = 0;
-  const int *av = nt_call_args(nt, id, &an);
-  if (name && an > 0 && is_send_family(name)) name = sym_or_str_literal(nt, av[0]);
-  if (!is_define_method_name(name) && !is_define_singleton_method_name(name)) return 0;
+  if (nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int np = nt_ref(nt, blk, "parameters");
+  if (nt_kind(nt, np) != NK_NumberedParametersNode) return 0;
   int n = (int)nt_int(nt, np, "maximum", 0);
-  return n >= 1 && n <= 9;
+  if (n < 1 || n > 9) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (is_send_family(name)) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    name = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+  }
+  return is_define_method_name(name) || is_define_singleton_method_name(name);
 }
 int desugar_define_method_numbered_params_at(Compiler *c, LowerCtx *lc, int id) {
-  NodeTable *nt = (NodeTable *)c->nt;
   if (!desugar_define_method_numbered_params_left(c, lc, id)) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
   int blk = nt_ref(nt, id, "block"), np = nt_ref(nt, blk, "parameters");
-  nt_node_set_ref(nt, blk, "parameters", numbered_block_params(c, np, blk, (int)nt_int(nt, np, "maximum", 0),
-                                                               (int)nt_int(nt, np, "implicit_it", 0)));
+  int n = (int)nt_int(nt, np, "maximum", 0), it = (int)nt_int(nt, np, "implicit_it", 0);
+  nt_node_set_ref(nt, blk, "parameters", numbered_block_params(c, np, blk, n, it));
   return 1;
 }
 

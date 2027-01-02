@@ -1703,7 +1703,8 @@ int program_makes_method(const NodeTable *nt, int n0, const char *name);   /* an
 int own_enum_rewrite(NodeTable *nt, int id, const char *mname, int walked, int size);   /* recv.to_enum(:m) -> Enumerator.new; analyze_desugar.c */
 int own_enum_block_exits(const NodeTable *nt, int id);   /* a return or a break under id; analyze_desugar.c */
 LowerFn desugar_literal_undef_method_at, desugar_literal_undef_method_left;
-LowerFn desugar_attr_flag_at, desugar_errpos_gvar_at, desugar_errpos_gvar_left;   /* analyze_desugar.c, and the next four lines */
+LowerFn desugar_attr_flag_at, desugar_attr_flag_left;   /* analyze_desugar.c */
+LowerFn desugar_errpos_gvar_at, desugar_errpos_gvar_left;
 LowerFn desugar_define_method_numbered_params_at, desugar_define_method_numbered_params_left;
 LowerFn desugar_mixin_ternary_arg_at, desugar_mixin_ternary_arg_left, desugar_defined_sends_at;
 LowerFn desugar_self_extend_stmts_at, desugar_self_extend_stmts_left;

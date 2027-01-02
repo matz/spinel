@@ -76,9 +76,9 @@ typedef struct {
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
   [LW_ATTR_FLAG] = { "desugar_attr_flag", 0, { NK_CallNode },
-    desugar_attr_flag_at, NULL, "`attr :x, true`" },
+    desugar_attr_flag_at, desugar_attr_flag_left, "`attr :name, true` or `attr :name, false` in a class body" },
   [LW_ERRPOS_GVAR] = { "desugar_errpos_gvar", 0, { NK_GlobalVariableReadNode },
-    desugar_errpos_gvar_at, desugar_errpos_gvar_left, "`$@`" },
+    desugar_errpos_gvar_at, desugar_errpos_gvar_left, "a read of `$@`" },
   [LW_MIXIN_TERNARY_ARG] = { "desugar_mixin_ternary_arg", LF_STMT, { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_mixin_ternary_arg_at, desugar_mixin_ternary_arg_left, "`include(c ? M : N)` in a body" },
   [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode, NK_SuperNode },
@@ -247,8 +247,11 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_define_method_proc_arg_at, NULL, "`define_method(:m, proc)` in a body" },
   [LW_DEFINE_METHOD_PROC_ARG_EVAL] = { "desugar_define_method_proc_arg_eval", 0, { NK_CallNode },
     desugar_define_method_proc_arg_eval_at, NULL, "`define_method(:m, proc)` in a `K.class_eval` block" },
+  /* A span visits each row once. Expand numbered parameters after both
+     rows that turn a Proc argument into a block. */
   [LW_DEFINE_METHOD_NUMBERED_PARAMS] = { "desugar_define_method_numbered_params", 0, { NK_CallNode },
-    desugar_define_method_numbered_params_at, desugar_define_method_numbered_params_left, "`define_method(:m) { it }`" },
+    desugar_define_method_numbered_params_at, desugar_define_method_numbered_params_left,
+    "a `define_method` or `define_singleton_method` block with numbered parameters or `it`" },
   [LW_DEFINE_METHOD_CAPTURES] = { "desugar_define_method_captures", LF_FRAMES, { NK_ProgramNode, NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_define_method_captures_at, NULL, "a body local a define_method block captures" },
   [LW_DEFINE_METHOD_KEYWORDS] = { "desugar_define_method_keywords", LF_STMT | LF_FRAMES, { NK_SingletonClassNode, NK_ProgramNode },
@@ -1077,23 +1080,18 @@ int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, const int *stmts,
     if (w->flags & LF_PROGRAM) { lc->settle[row] = 1; continue; }
     int hits = kind_set_intersects(&span_kinds, &lower_kset[row]) ||
                ((w->flags & LF_FRAMES) && kind_set_intersects(&span_kinds, &lower_frame_kset));
-    if (!hits) {
-      /* Even when the span holds none of the row's kinds, a splice may flip a
-         gate that previously returned 0 (scheduling lower_settle). */
-      if (w->gate && lc->gate_no[row]) {
-        const char *was = nt_set_pass(nt, w->name);
-        lc->n0 = nt->count;
-        lower_scratch_reset(lc);
-        memcpy(lc->prog_memo, lc->span_memo[row], sizeof lc->prog_memo);
-        (void)lower_span_gate(c, lc, w);
-        memcpy(lc->span_memo[row], lc->prog_memo, sizeof lc->prog_memo);
-        nt_set_pass(nt, was);
-      }
-      continue;
-    }
+    /* Even without sites, a splice can turn a closed gate into a request
+       to run the row over the whole program at lower_settle. */
+    if (!hits && !(w->gate && lc->gate_no[row])) continue;
     const char *was = nt_set_pass(nt, w->name);
     memcpy(lc->prog_memo, lc->span_memo[row], sizeof lc->prog_memo);
-    int r = lower_pass(c, lc, w);
+    int r = 0;
+    if (hits) r = lower_pass(c, lc, w);
+    else {
+      lc->n0 = nt->count;
+      lower_scratch_reset(lc);
+      (void)lower_span_gate(c, lc, w);
+    }
     memcpy(lc->span_memo[row], lc->prog_memo, sizeof lc->prog_memo);
     lc->rewrote[row] += r;
     rewrote += r;

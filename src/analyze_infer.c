@@ -15796,6 +15796,24 @@ static int yu_itself_over(const NodeTable *nt, int w, int r) {
   return nt_kind(nt, w) == NK_CallNode && nt_ref(nt, w, "receiver") == r && nt_kind(nt, r) != NK_YieldNode &&
          nt_name_is(nt, w, SYM_ITSELF) && nt_ref(nt, w, "arguments") < 0 && nt_ref(nt, w, "block") < 0;
 }
+/* The yield that node r is, or that ends the parentheses r is (`(t = yield(2, 3); yield(1, t)).then { }`); else -1 */
+static int yu_paren_yield(const NodeTable *nt, int r) {
+  while (r >= 0 && r < nt->count && (nt_kind(nt, r) == NK_ParenthesesNode || nt_kind(nt, r) == NK_StatementsNode)) {
+    int n = 0;
+    const int *b = nt_kind(nt, r) == NK_StatementsNode ? nt_arr(nt, r, "body", &n) : NULL;
+    r = b ? (n > 0 ? b[n - 1] : -1) : nt_kind(nt, r) == NK_ParenthesesNode ? nt_ref(nt, r, "body") : -1;
+  }
+  return r >= 0 && r < nt->count && nt_kind(nt, r) == NK_YieldNode ? r : -1;
+}
+/* The value that method mi falls off its end with, no lone yield, where its body is a copy of a module's method's:
+   no DefNode holds such a body. Else -1. */
+static int yu_copy_tail(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  if (!m->yields || m->body < 0 || m->body >= nt->count || (m->def_node >= 0 && nt_ref(nt, m->def_node, "body") == m->body)) return -1;
+  int last = scope_body_last(c, mi);
+  return last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0 ? -1 : last;
+}
 static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
   for (int wk = 0; wk < (int)(sizeof yu_write_kinds / sizeof yu_write_kinds[0]); wk++)
     NT_FOREACH_KIND(nt, yu_write_kinds[wk], w) yu_collect(ic, nt, nt_ref(nt, w, "value"), w, YU_WRITE);
@@ -15805,8 +15823,9 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     int r = nt_ref(nt, w, "receiver");
-    if (r >= 0 && r < nt->count && nt_kind(nt, r) == NK_YieldNode) yu_add(ic, r, w, YU_RECEIVER);
-    else if (r >= 0 && r < nt->count && yu_itself_over(nt, w, r)) yu_collect(ic, nt, r, w, YU_RETURN);
+    int py = yu_paren_yield(nt, r);
+    if (py >= 0) yu_add(ic, py, w, YU_RECEIVER);
+    if (r >= 0 && r < nt->count && yu_itself_over(nt, w, r)) yu_collect(ic, nt, r, w, YU_RETURN);
     int bk = nt_ref(nt, w, "block");
     if (bk >= 0 && bk < nt->count && nt_kind(nt, bk) == NK_BlockNode)
       yu_collect(ic, nt, nt_ref(nt, bk, "body"), w, YU_BLOCK);
@@ -15842,6 +15861,10 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
       continue;
     yu_collect(ic, nt, last, w, YU_RETURN);
   }
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    int last = yu_copy_tail(c, mi);
+    if (last >= 0) yu_collect(ic, nt, last, c->scopes[mi].body, YU_RETURN);
+  }
   NT_FOREACH_KIND(nt, NK_BeginNode, w) {
     int st = nt_ref(nt, w, "statements");
     if (st < 0) continue;
@@ -15876,6 +15899,12 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
         }
       }
     }
+    /* (and the receiver that parentheses around it are) */
+    for (int q = y, p = p0; p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode); ) {
+      if (p >= nt->par_cap || nt->par_nref[p] > 1) return 0;
+      q = p; p = par[p];
+      if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == q && yu_paren_yield(nt, q) == y) yu_add(ic, y, p, YU_RECEIVER);
+    }
     /* Climb YU_ARMS value edges to find enclosing writes, array elements,
        call args/blocks, rescue-modifier frames, returns, and def tails. */
     int cur = y;
@@ -15884,7 +15913,11 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
       if (--budget < 0) return 0;
       if (cur < 0 || cur >= nt->count || cur >= nt->par_cap || nt->par_nref[cur] > 1) return 0;
       int p = par[cur];
-      if (p < 0) break;
+      if (p < 0) {
+        const Scope *m = comp_scope_of(c, y);
+        if (m->body == cur && yu_copy_tail(c, (int)(m - c->scopes)) >= 0) yu_add(ic, y, cur, YU_RETURN);
+        break;
+      }
       NodeKind pk = nt_kind(nt, p);
       if (nt_is_var_write_kind(pk)) {
         if (nt_ref(nt, p, "value") == cur) yu_add(ic, y, p, YU_WRITE);
@@ -16949,7 +16982,8 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            it emits is boxed into it. Only the operators that helper types:
            for another method on the yield, codegen still emits one site's
            concrete result into the slot unboxed. */
-        if (nt_ref(nt, w, "receiver") != id) break;
+        int direct = nt_ref(nt, w, "receiver") == id;
+        if (!direct && yu_paren_yield(nt, nt_ref(nt, w, "receiver")) != id) break;
         /* tap / then with a block hands the yield's value to the block and
            answers it (tap) or the block's (then): a slot typed from the
            first site's block took the other site's value converted, `yield.tap
@@ -16960,6 +16994,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
               yvd_once(c, ymi, &dv)) { poly = 1; break; }
           if (!yield_chain_block_unused(c, w)) break;
         }
+        if (!direct) break;   /* (codegen types the calls below from the yield itself) */
         const char *op = nt_str(nt, w, "name");
         int an = nt_ref(nt, w, "arguments"), ac = 0;
         if (an >= 0) nt_arr(nt, an, "arguments", &ac);

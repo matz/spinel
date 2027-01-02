@@ -3664,6 +3664,16 @@ static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *
   JumpValues jv = { out, n, cap };
   return vp_each_jump(nt, body, kind, jump_values_add, &jv) ? -1 : jv.n;
 }
+/* The values a literal block answers: its body's (value_leaves_ex), and what
+   each `next v` leaves it with. Answers the count, or -1. */
+static int block_value_leaves(Compiler *c, int blk, int *out, int cap) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, blk, "body"), nx[16];
+  int n = value_leaves_ex(c, body, out, 0, cap, VL_NIL);
+  int nn = body >= 0 ? block_jump_values(nt, body, VJ_NEXT, nx, 0, 16) : 0;
+  for (int i = 0; i < nn; i++) n = value_leaves_ex(c, nx[i], out, n, cap, VL_NIL);
+  return n;
+}
 static void alias_block_jumps(Compiler *c, int body, unsigned kind, const AliasFrame *fr, AliasSlots *as) {
   int jv[16];
   int n = block_jump_values(c->nt, body, kind, jv, 0, 16);
@@ -16589,7 +16599,7 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
   int blk = nt_ref(nt, r, "block");
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
     int lv[16];
-    int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+    int nl = block_value_leaves(c, blk, lv, 16);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
       if (out->calls && array_new_fill_call(c, l, out)) add_container_literal(out, l, nt->count);
@@ -24120,7 +24130,7 @@ static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
     }
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int lv[16];
-    int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+    int nl = block_value_leaves(c, blk, lv, 16);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
       NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE;

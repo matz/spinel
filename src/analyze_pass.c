@@ -5297,9 +5297,27 @@ static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth)
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth);
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
 
-/* Widens the parameters class `cls` assigns `inm` (`@c = a`, `@c ||= a`) to the
-   general Array, as a push through the parameter itself would, with its
-   callers' arrays. */
+static int array_answers_receiver(Compiler *c, int v);
+static int value_node_or_self(const NodeTable *nt, int n);
+static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
+/* The read of a parameter of method scope ws whose Array the value v is, itself or through calls that answer their
+   receiver (`a.to_a`, `a.freeze`, `Array(a)`); -1 for another value. */
+static int array_param_read_of(Compiler *c, Scope *ws, int v) {
+  const NodeTable *nt = c->nt;
+  for (v = value_node_or_self(nt, v); v >= 0 && nt_kind(nt, v) == NK_CallNode; v = value_node_or_self(nt, v)) {
+    int an = 0, rv = nt_ref(nt, v, "receiver");
+    const int *av = nt_call_args(nt, v, &an);
+    if (rv < 0 && an == 1 && nt_str_is(nt, v, "name", "Array") && backprop_call_target(c, v) < 0) v = av[0];
+    else if (rv >= 0 && array_answers_receiver(c, v)) v = rv;
+    else return -1;
+  }
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode || comp_scope_of(c, v) != ws) return -1;
+  LocalVar *lv = scope_local(ws, nt_str(nt, v, "name"));
+  return lv && lv->is_param && !lv->is_block_param ? v : -1;
+}
+/* Widens the parameters class `cls` assigns `inm` (`@c = a`, `@c ||= a`,
+   `@c = a || []`) to the general Array, as a push through the parameter
+   itself would, with its callers' arrays. */
 static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
   int changed = 0, na = 0;
@@ -5313,7 +5331,11 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
     Scope *ws = comp_scope_of(c, wi);
     if (!ws || ws->class_id != cls) continue;
     int wv = nt_ref(nt, wi, "value");
-    if (unassigned_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
+    int wl[16], nl = value_leaves(c, wv, wl, 0, 16);
+    for (int i = 0; i < nl; i++) {
+      int pr = array_param_read_of(c, ws, wl[i]);
+      if (pr >= 0) changed |= widen_arg_array(c, pr);
+    }
   }
   return changed;
 }
@@ -5363,6 +5385,23 @@ static int widen_general_ivar_params(Compiler *c) {
     if (iv < 0 || c->classes[cls].ivar_types[iv] != TY_POLY_ARRAY || !ty_is_array(t) || t == TY_POLY_ARRAY ||
         ty_is_ptr_array(t) || param_from_rbs_caller(c, ws, nt_str(nt, wv, "name"), 0)) continue;
     changed |= widen_arg_array(c, wv);
+  }
+  /* (`o.instance_variable_set(:@c, a)`: a is the Array the ivar holds) */
+  for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0, r = nt_ref(nt, id, "receiver"), cls = -1, side = IVS_INST;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *ivn = an == 2 ? an_literal_name(nt, av[0]) : NULL;
+    if (!ivn || ivn[0] != '@' || nt_kind(nt, av[1]) == NK_SplatNode) continue;
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) side = holder_ivar_side(c, id, &cls);
+    else if (ty_is_object(infer_type(c, r))) cls = ty_object_class(infer_type(c, r));
+    if (cls < 0 || side != IVS_INST || cplan_user(c, id).mi >= 0) continue;
+    int iv = -1;
+    for (int k = cls; k >= 0 && iv < 0; k = c->classes[k].parent) { cls = k; iv = comp_ivar_index(&c->classes[k], ivn); }
+    TyKind t = infer_type(c, av[1]);
+    Scope *ws = comp_scope_of(c, av[1]);
+    if (iv < 0 || !ws || c->classes[cls].ivar_types[iv] != TY_POLY_ARRAY || !ty_is_array(t) || t == TY_POLY_ARRAY || ty_is_ptr_array(t) ||
+        (nt_kind(nt, av[1]) == NK_LocalVariableReadNode && param_from_rbs_caller(c, ws, nt_str(nt, av[1], "name"), 0))) continue;
+    changed |= widen_arg_array(c, av[1]);
   }
   return changed;
 }
@@ -24597,6 +24636,7 @@ static int spliced_rest_join(Compiler *c, int call_id, int mi, const int *argv, 
     NodeKind ak = nt_kind(nt, argv[s]);
     if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ForwardingArgumentsNode) { j = TY_POLY; break; }
     TyKind t = infer_type(c, argv[s]);
+    if (t == TY_UNKNOWN && node_is_empty_container(c, argv[s])) t = TY_POLY;
     if (t == TY_UNKNOWN) continue;
     if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING) || value_may_be_range(c, argv[s])) { j = TY_POLY; break; }
     j = j == TY_UNKNOWN || j == t ? t : TY_POLY;
@@ -39369,6 +39409,17 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     Scope *ds = comp_scope_of(c, block);
     LocalVar *dv = ds ? scope_local(ds, p0) : NULL;
     if (dv && dv->type == TY_UNKNOWN && bp_widen(ds, p0, TY_POLY)) changed = 1;
+  }
+  /* (so for `h.each_with_index.map { |x, i| yield x, i }` over a Hash: left untyped, its pair reached the caller's
+     block as the kind another yield passes) */
+  else if (rt == TY_ENUMERATOR && p0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
+           nt_str_is(nt, recv, "name", "each_with_index") && ty_is_hash(infer_type(c, nt_ref(nt, recv, "receiver")))) {
+    Scope *hs = comp_scope_of(c, block);
+    for (int pj = 0; pj < 2; pj++) {
+      const char *pn = block_param_name(c, block, pj);
+      LocalVar *pv = pn ? scope_local(hs, pn) : NULL;
+      if (pv && pv->type == TY_UNKNOWN && bp_widen(hs, pn, TY_POLY)) changed = 1;
+    }
   }
   return changed;
 }

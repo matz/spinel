@@ -1384,6 +1384,9 @@ typedef struct {
                           (compute_instantiated): the class has no objects of
                           its own, but the methods that descendant inherits
                           run on it */
+  int never_made;      /* nothing in the program, reached or not, can make an
+                          object of this exact class, whose own initialize is
+                          no constructor then (mark_classes_never_made) */
   int live_sides;      /* the sides an earlier compute_reachable opened: 1 its
                           singleton methods, 2 its instances; kept open */
   /* Prepend shadow chain: when `prepend M` is called on this class,
@@ -1518,9 +1521,11 @@ typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inl
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
 typedef struct { char *name, *init; int slots, constants; int host_closed, host_errinfo; char **host_paths; int nhost_paths;
-                 int host_known; char **slot_names, **constant_names; } CextExtension;
+                 int host_known; char **slot_names, **constant_names;
+                 int *supers, nsupers; } CextExtension;   /* supers: per slot, the slot and arity of the method of its name an ancestor
+                                                    the extension defined has (rb_call_super), -1 when none; NULL when no slot has one */
 typedef struct { char *key; int kind, argc, node; } CextStub;
-typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
+typedef struct { char *path; int module, extension, allocator, site; char *alias, *parent; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by; parent: a class's declared superclass */
 
 /* One `native_func` declaration (typed static binding to carried C). Unlike
    FfiFunc, arg/ret specs are the spinel type language ("any"/"string"/"int"/
@@ -1609,6 +1614,10 @@ typedef struct { TyKind type; int active; } NodeTypeView;
 /* The refinements in force at a place (refine.c): its activators, the
    `using` statements and `refine` blocks, the latest first. */
 typedef struct RfEnv { int n; int *act; } RfEnv;
+
+/* What a program's calls make of every class at once (cv_build): every class a value (reflection), the
+   relatives of each (ancestors, subclasses), or every class whose objects ask their class (`.class`). */
+typedef struct { int all, rel, cls_call, owner, methods; } CvFlags;
 
 typedef struct {
   const NodeTable *nt;
@@ -1839,6 +1848,11 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
+                   /* the methods a class with a method_missing defines, or may undefine from a class above, each with
+                      whether an object may lack it where a call runs (late: -1 not asked yet), for the
+                      histories, scopes and classes they were read from (dsend_mm_late) */
+                   struct DsnLate { const char *nm; int cls, hook, late; } *mml; int nmml, mml_built;
+                   unsigned long mml_hgen; unsigned mml_edit, mml_name, mml_shape; int mml_nhist, mml_recorded;
                    ANameHash lits;
                    /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
                       hands on, the calls that take a name which is no literal, and whether C or a script calls */
@@ -2294,6 +2308,9 @@ typedef struct {
      (comp_class_may_be_value), built for the node and class counts kept */
   unsigned char *cls_value;
   int cls_value_n, cls_value_nodes;
+  unsigned char *cls_nonval;       /* [cls_value_nodes + 1] the positions that are no value, kept for cv_extend */
+  unsigned cls_value_retype_ver;   /* nt->kind_retype_ver the table was built for */
+  CvFlags cls_value_flags;         /* what the program's calls make of every class (cv_apply_flags) */
   /* per-Compiler class-fact caches (analyze_cls.c; freed in analyze_cls_caches_free) */
   struct AnClsCaches *an_cls;
   /* the names the program's global writes assign, as of the node table it
@@ -3534,6 +3551,7 @@ int        const_set_owner_to_check(Compiler *c, int call, const char *n, const 
 int        const_get_recv_below_object(Compiler *c, int rk);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
+int const_root_class(Compiler *c);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);
@@ -3608,6 +3626,7 @@ int        comp_cvar_index(ClassInfo *ci, const char *name);  /* class var; -1 i
 #endif
 int        comp_cvar_intern(ClassInfo *ci, const char *name); /* find or add; returns index */
 int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the class whose slot holds @@name */
+int        comp_includes_module(const Compiler *c, int cid, int m); /* does cid include module m, or a module that includes it? */
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
 int        const_initial_ok(const char *n);   /* an ASCII capital or a non-ASCII capital letter first, as a constant's name begins */
 int        ivar_name_ok(const char *n);   /* `@` and an identifier: a reflection call's literal name that is not one raises NameError */
@@ -3960,6 +3979,13 @@ int cls_fact_unbounded(Compiler *c, int node);
    chain's attr form with other parameters; an undef, a mixin), or the
    program reaches objects by reflection */
 int cls_fact_join(Compiler *c, int a, int b);
+/* ...of the objects put into one Array, whose reads the facts do not follow:
+   no node's fact need hold both classes. Each node typed as the join is
+   checked once inference has settled (cls_fact_join_verify), as a joined
+   value's is, and a use the join does not hold leaves the Array boxed. */
+int cls_fact_join_elems(Compiler *c, int a, int b);
+/* The parent classes a and b were joined at so, still standing; -1 for none. */
+int cls_fact_joined_elems(const Compiler *c, int a, int b);
 /* The nearest class at or above every class of cls[0..n): two or more
    classes of the program, each a plain object class on a plain chain (no
    module, Struct, Data, native or value class, reopened builtin or

@@ -34044,9 +34044,7 @@ int desugar_class_eval_value(Compiler *c) {
     subtree_self_to_recv(c, body, recv, cname, rci, 0);
     int base = nt->count;
     /* `param = arg` writes prepended to the body, then the body statements */
-    int items[8 + 64 + 2]; int ni = 0;
-    /* (`pick::Inner.class_eval { }`: the receiver's read, which runs pick, stays ahead of the arguments and body) */
-    if (const_path_root(nt, recv) >= 0) items[ni++] = recv;
+    int items[8 + 64 + 1]; int ni = 0;
     { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
     for (int k = 0; k < np; k++) {
       if (exec_param_reads_arg(c, body, pnames[k], pvals[k])) {
@@ -34079,6 +34077,15 @@ int desugar_class_eval_value(Compiler *c) {
     nt_pass_flag_set(nt, beg, NT_PF_SELF_REBOUND);
     /* (and which class self is there, for a visibility word's names, emit_vis_word_absent) */
     if (rci >= 0) nt_node_set_int(nt, beg, "self_rebound_cls", rci + 1);
+    /* (`pick::Inner.class_eval { }`: the receiver's read, which runs pick, stays ahead, on the self around the call) */
+    if (const_path_root(nt, recv) >= 0) {
+      int both[2] = { recv, beg };
+      int out = nt_new_node(nt, "ParenthesesNode"), seq = nt_new_node(nt, "StatementsNode");
+      if (out < 0 || seq < 0) continue;
+      nt_node_set_arr(nt, seq, "body", both, 2);
+      nt_node_set_ref(nt, out, "body", seq);
+      beg = out;
+    }
     /* the call becomes a transparent alias of the begin's value */
     nt_set_itself_call(nt, id);
     nt_node_set_ref(nt, id, "receiver", beg);

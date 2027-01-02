@@ -634,18 +634,17 @@ int desugar_const_attr_op_assign_left(Compiler *c, LowerCtx *lc, int id) {
   if (!rn || !rn[0] || nt_ref(nt, id, "value") < 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
   return nt_kind(nt, id) != NK_CallOperatorWriteNode || nt_str(nt, id, "binary_operator") != NULL;
 }
-/* `pick::Inner.a op= v` reads the path twice: what runs at its root goes ahead, into a local,
-     (__pr_N = pick; __pr_N::Inner.a op= v)
-   and the operator write in it is lowered as one on a constant. */
-static int op_assign_hold_root(Compiler *c, int id, int root) {
+/* `pick::Inner.a op= v` would read the path twice, and run what is at its root for each: the class goes into a local,
+     (__pr_N = pick::Inner; __pr_N.a op= v)
+   as the receiver of `&.` does (desugar_safe_nav_attr_write). */
+static int op_assign_hold_recv(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int path = nt_ref(nt, id, "receiver");
-  while (nt_path_parent(nt, path) != root) path = nt_path_parent(nt, path);
   char tname[48]; snprintf(tname, sizeof tname, "__pr_%s", comp_node_tag(c, id));
-  int w = ast_lvar_write(nt, tname, root), r = ast_lvar_read(nt, tname), op = nt_clone_node(nt, id);
+  int w = ast_lvar_write(nt, tname, nt_ref(nt, id, "receiver"));
+  int r = ast_lvar_read(nt, tname), op = nt_clone_node(nt, id);
   if (w < 0 || r < 0 || op < 0) return 0;
   nt_node_set_int(nt, w, "depth", 0); nt_node_set_int(nt, r, "depth", 0);
-  nt_node_set_ref(nt, path, "parent", r);
+  nt_node_set_ref(nt, op, "receiver", r);
   int both[2] = { w, op }, body = ast_stmts(nt, both, 2);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
@@ -654,8 +653,7 @@ static int op_assign_hold_root(Compiler *c, int id, int root) {
 int desugar_const_attr_op_assign_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!desugar_const_attr_op_assign_left(c, lc, id)) return 0;
-  int root = const_path_root(nt, nt_ref(nt, id, "receiver"));
-  if (root >= 0) return op_assign_hold_root(c, id, root);
+  if (const_path_root(nt, nt_ref(nt, id, "receiver")) >= 0) return op_assign_hold_recv(c, id);
   NodeKind k = nt_kind(nt, id);
   int is_op = k == NK_CallOperatorWriteNode, is_or = k == NK_CallOrWriteNode;
   int recv = nt_ref(nt, id, "receiver"), v = nt_ref(nt, id, "value");

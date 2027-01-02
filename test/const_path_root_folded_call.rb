@@ -138,3 +138,27 @@ end
 # ... and where the value picks another class
 class Empty; end
 p defined?((ARGV.empty? ? Empty : Outer)::Inner::Deep)
+
+# the root runs on the self around the call, not on the class the block runs on
+class Outer
+  class Named
+    def self.pick = puts("not this one")
+    def self.go(n) = n + 2
+  end
+end
+p(pick::Named.class_eval { go(1) })
+p(pick::Named.class_exec(arg(1)) { |x| go(x) })
+
+# an operator write through a root that is no class
+def boxed(i) = [Outer, nil, 3][i]
+p boxed(0)::Inner.acc ||= 9
+[1, 2].each do |i|
+  p boxed(i)::Inner.acc ||= 9
+rescue TypeError => e
+  puts e.message
+end
+begin
+  p pick::Never.acc += 1
+rescue NameError => e
+  puts e.message
+end

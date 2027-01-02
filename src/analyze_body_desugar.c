@@ -2497,11 +2497,11 @@ static int ml_other_class(const NodeTable *nt, int cls) {
   const char *cn = class_def_name(nt, cls);
   return cn && !sp_streq(cn, "Array") && !is_object_root(cn) && !ml_const_assigned(nt, cn);
 }
-/* The class, module, block or def node `n` is written in (-1: the top level) */
+/* The class (including a singleton class), module, block or def containing n, or -1 at the top level. */
 static int ml_definee(const NodeTable *nt, const int *par, int n) {
   for (int p = par[n], d = 0; p >= 0 && d < 200; p = par[p], d++) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode || k == NK_LambdaNode || nt_is_block_kind(k)) return p;
+    if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode || nt_is_block_kind(k)) return p;
   }
   return -1;
 }
@@ -2628,11 +2628,12 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     int r = nt_ref(nt, k, "receiver");
     if (is_code_eval_name(nm) || is_class_exec_name(nm)) {
       if (an <= first) continue;
-      /* An eval string can name any class. The arguments of class_exec
-         and module_exec are block values: check where the block defines
-         methods, keeping an implicit or unknown receiver conservative. */
-      if (is_code_eval_name(nm) || r < 0 || nt_kind(nt, r) == NK_SelfNode ||
-          ml_def_takes(nt, par, k, r, op)) return 1;
+      /* An eval string can name any class. Exec arguments are block
+         values. In a class or module body self names the body owner,
+         so the usual definition check applies to implicit calls too. */
+      if (is_code_eval_name(nm)) return 1;
+      if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && ml_definee(nt, par, k) < 0) return 1;
+      if (ml_def_takes(nt, par, k, r, op)) return 1;
       continue;
     }
     int definer = sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") || sp_streq(nm, "alias_method") ||

@@ -2516,9 +2516,21 @@ static const char *ml_call_name(const NodeTable *nt, int call, int *first) {
   }
   return nm;
 }
-/* May module `mod`, which defines a list method, be prepended to what the compiler cannot name? It may where the
-   program mixes in a module an expression names, or uses the module's own name other than as a mixin of another
-   class or module (and then of that one, the same way) */
+/* An exec block can use a value passed to it as the mixin target, even
+   when its own receiver is unrelated to Array. A computed send or an
+   opaque block cannot rule that out. */
+static int ml_exec_mixes(const NodeTable *nt, int node, int depth) {
+  if (node < 0 || depth > 200) return 1;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    int first;
+    const char *nm = ml_call_name(nt, node, &first);
+    if (!nm || is_send_family(nm) || is_mixin_call(nm) || is_hook_protocol_name(nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ml_exec_mixes(nt, ch, depth + 1)) return 1;
+  return 0;
+}
 /* Does mixin call `call`, of a module an expression names, reach something that is surely not Array: a class of the
    program written as its target, or the top level */
 static int ml_mixes_elsewhere(const NodeTable *nt, const int *par, int call) {
@@ -2535,6 +2547,9 @@ static int ml_mixes_elsewhere(const NodeTable *nt, const int *par, int call) {
   }
   return 1;
 }
+/* May module `mod`, which defines a list method, be prepended to what the compiler cannot name? It may where the
+   program mixes in a module an expression names, or uses the module's own name other than as a mixin of another
+   class or module (and then of that one, the same way) */
 static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int depth) {
   const char *mn = class_def_name(nt, mod);
   if (!mn || depth > 8 || is_builtin_module_name(mn) || ml_const_assigned(nt, mn)) return 1;
@@ -2581,6 +2596,18 @@ static int ml_module_escapes(const NodeTable *nt, const int *par, int mod, int d
 }
 /* May a definition written at `node` stand for Array's method `op` (`each` or `+`)? */
 static int ml_def_takes(const NodeTable *nt, const int *par, int node, int recv, const char *op) {
+  int in = -1;
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    in = ml_definee(nt, par, node);
+    if (in < 0) return 0;
+    /* In class << self, look up self where the singleton class opens.
+       For class << expr, check the expression like an explicit receiver. */
+    if (nt_kind(nt, in) == NK_SingletonClassNode) {
+      recv = nt_ref(nt, in, "expression");
+      if (recv < 0) return 1;
+      if (nt_kind(nt, recv) == NK_SelfNode) in = ml_definee(nt, par, in);
+    }
+  }
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
     if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 1;
     const char *rn = nt_str(nt, recv, "name");
@@ -2589,8 +2616,7 @@ static int ml_def_takes(const NodeTable *nt, const int *par, int node, int recv,
       return sp_streq(op, "+") || ml_module_escapes(nt, par, k, 0);
     return 1;
   }
-  int in = ml_definee(nt, par, node);
-  if (in < 0) return 0;
+  if (in < 0) return 1;
   if (nt_kind(nt, in) == NK_ClassNode) return !ml_other_class(nt, in);
   if (nt_kind(nt, in) == NK_ModuleNode) return sp_streq(op, "+") || ml_module_escapes(nt, par, in, 0);
   return 1;
@@ -2632,6 +2658,8 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
          values. In a class or module body self names the body owner,
          so the usual definition check applies to implicit calls too. */
       if (is_code_eval_name(nm)) return 1;
+      int block = nt_ref(nt, k, "block");
+      if (block < 0 || nt_kind(nt, block) != NK_BlockNode || ml_exec_mixes(nt, block, 0)) return 1;
       if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && ml_definee(nt, par, k) < 0) return 1;
       if (ml_def_takes(nt, par, k, r, op)) return 1;
       continue;

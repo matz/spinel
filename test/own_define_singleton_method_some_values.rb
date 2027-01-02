@@ -30,3 +30,11 @@ o.define_singleton_method(:zip) { 1 }
 q = Base.new
 q = Own.new if ARGV.empty?
 p o.respond_to?(:zip), q.class
+# ...and where a variable is written more than once, by values that all have one or not
+r = Own.new
+r = Own.new if ARGV.empty?
+r.define_singleton_method(:zip) { 1 }
+s = Base.new
+s = Own.new if ARGV.empty?
+s.define_singleton_method(:zip) { 1 }
+p r.respond_to?(:zip), s.class

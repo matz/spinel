@@ -660,7 +660,7 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
   if (argc == 0 && sp_streq(name, "nan?"))      { buf_printf(b, "sp_poly_nan_p(%s)", tvref); return 1; }
   if (argc == 0 && sp_streq(name, "real?"))     { buf_printf(b, "sp_poly_real_p(%s)", tvref); return 1; }
   if (argc == 0 && sp_streq(name, "integer?"))  { buf_printf(b, "sp_poly_integer_p(%s)", tvref); return 1; }
-  if (argc == 1 && sp_streq(name, "eql?"))    { buf_printf(b, "sp_poly_eql(%s, %s)", tvref, argref); return 1; }
+  if (argc == 1 && sp_streq(name, "eql?"))    { buf_printf(b, "sp_poly_own_eql(%s, %s)", tvref, argref); return 1; }
   if (argc == 1 && is_equal_name(name))  { buf_printf(b, "sp_poly_equal(%s, %s)", tvref, argref); return 1; }
   int is_isa = argc == 1 && (sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"));
   int is_iof = argc == 1 && is_instance_of_query(name);
@@ -1141,7 +1141,7 @@ static int emit_poly_strbuf_mutator(Compiler *c, const char *name, int recv, int
       buf_puts(b, "; ");
     }
   } else {
-    buf_printf(b, "sp_String_set_bin(_m%d, ", tv);
+    buf_printf(b, "sp_String_set_bin%s(_m%d, ", prepend_enc(c), tv);
     for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
     emit_str_expr(c, argv[0], b);
     for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }

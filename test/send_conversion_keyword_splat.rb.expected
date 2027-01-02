@@ -1,0 +1,34 @@
+12
+nil
+3
+ArgumentError: invalid value for Integer(): "z"
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: unknown keyword: :foo
+ArgumentError: expected true or false as exception: 3
+nil
+35
+7
+1.5
+nil
+ArgumentError: invalid value for Float(): "q"
+(1/3)
+nil
+nil
+(1+2i)
+nil
+(1+2i)
+(3+0i)
+NoMethodError: private method 'Integer' called for main
+nil
+5
+nil
+2.5
+5
+nil
+NoMethodError: private method 'Integer' called for main
+NoMethodError: private method 'Integer' called for main
+NoMethodError: private method 'Float' called for main
+nil
+12
+:err

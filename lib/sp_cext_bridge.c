@@ -33,6 +33,7 @@
 #include <math.h>
 #include "sp_setjmp.h"
 #include "sp_exc_ctx.h"
+#include "sp_fiber.h"
 _Static_assert(RB_WAITFD_IN == POLLIN && RB_WAITFD_PRI == POLLPRI && RB_WAITFD_OUT == POLLOUT,
                "ruby/io.h's events are poll's");
 void sp_exc_arm(jmp_buf);
@@ -80,12 +81,21 @@ static volatile InitRoots *init_roots;
 extern sp_RbVal sp_poly_str_mod(sp_RbVal, sp_RbVal);
 enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2, CEXT_STR_FORMAT = -3 };
 
+/* Raise SystemStackError ahead of taking or suspending the extension lock: a
+ * full handler stack, or a C stack with no room left, raises here while the
+ * frames below still hold the lock as they expect to. */
+static void cext_check_room(void) {
+    sp_exc_check_room();
+    if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();
+}
+
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
                                  int argc, const sp_RbVal *args, sp_Proc *block,
                                  sp_int *raw) {
 #ifdef SP_THREADS
+    cext_check_room();
     unsigned depth = sp_cext_lock_suspend();
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -190,6 +200,7 @@ static int wait_one(int fd,int events,const struct timeval *timeout,int32_t *set
 int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
     if(fd<0) { errno=EBADF;return -1; }
     if(timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000)) { errno=EINVAL;return -1; }
+    cext_check_room();
     int32_t *sets=NULL;
 #ifdef __APPLE__
     if(events&POLLPRI && !(sets=malloc(3*select_words(fd)*sizeof(*sets)))) { errno=ENOMEM;return -1; }
@@ -1082,6 +1093,7 @@ extern sp_RbVal sp_poly_copy_as(sp_RbVal,int,int,int);
 /* The program's copy hooks run with the extension lock released, as its other methods do. */
 static VALUE copy_unlocked(VALUE v,int clone) {
     sp_RbVal from=sp_cext_rbval(v);
+    cext_check_room();
     unsigned depth=sp_cext_lock_suspend();
     const int roots=sp_gc_nroots;
     jmp_buf frame;
@@ -1214,6 +1226,7 @@ VALUE rb_str_plus(VALUE a,VALUE b) { return sp_cext_value(sp_cext_str_plus(sp_ce
 int rb_str_cmp(VALUE a,VALUE b) { return sp_str_cmp_bytes(RSTRING_PTR(a),RSTRING_PTR(b)); }
 extern sp_bool sp_poly_str_eq_other(sp_RbVal,sp_RbVal);
 static sp_bool str_equal_other_unlocked(sp_RbVal a,sp_RbVal b) {
+    cext_check_room();
     unsigned depth=sp_cext_lock_suspend();
     const int roots=sp_gc_nroots;
     jmp_buf frame;
@@ -1288,14 +1301,15 @@ static VALUE checked_call(VALUE data) {
     struct checked_send *c=(struct checked_send *)data;
     return rb_funcallv(c->value,c->method,c->argc,c->args);
 }
+static int conversion_there(VALUE value,ID method);
 static VALUE checked_missing(VALUE data,VALUE error) {
     struct checked_send *c=(struct checked_send *)data;
     if(!strcmp(rb_obj_classname(error),"NoMethodError") &&
        rb_funcall(error,rb_intern("name"),0)==ID2SYM(c->method) &&
        rb_funcall(error,rb_intern("receiver"),0)==c->value) {
-        /* a `super` with no parent method was raised inside a method that is
-         * there, the class's or the object's own */
-        if(!sp_cext_super_error(error))return Qundef;
+        /* out of a method that is there, the class's or the object's own, the
+         * error was raised inside it, by a `super` with no parent method too */
+        if(!sp_cext_super_error(error) && (c->argc || !conversion_there(c->value,c->method)))return Qundef;
     }
     rb_exc_raise(error);
 }
@@ -1320,6 +1334,21 @@ static VALUE hook_none(VALUE data,VALUE error) { (void)data; (void)error; return
 static VALUE own_hook(VALUE value,const char *name) {
     struct checked_send c={value,0,0,{ID2SYM(rb_intern(name)),Qnil}};
     return rb_rescue2(hook_lookup,(VALUE)&c,hook_none,(VALUE)&c,rb_eStandardError,(VALUE)0);
+}
+/* the methods of the object's own, from a singleton_methods that is Kernel's */
+static VALUE own_methods(VALUE value) { return rb_funcall(value,rb_intern("singleton_methods"),0); }
+/* Has the class a method of the name, private too, or the object itself? (A
+ * builtin value or class takes none of its own.) */
+static int conversion_there(VALUE value,ID method) {
+    VALUE klass=rb_obj_class(value), sym=ID2SYM(method);
+    if(RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,sym)) ||
+       RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,sym)))return 1;
+    sp_RbVal v=sp_cext_rbval(value);
+    if((v.tag!=SP_TAG_OBJ && v.tag!=SP_TAG_CLASS) || v.cls_id<0 || rb_obj_is_kind_of(value,rb_cObject)!=Qtrue ||
+       !NIL_P(own_hook(value,"singleton_methods")))return 0;
+    VALUE own=rb_rescue2(own_methods,value,hook_none,value,rb_eStandardError,rb_eNotImpError,(VALUE)0);
+    for(long i=0;!NIL_P(own) && i<RARRAY_LEN(own);i++)if(rb_ary_entry(own,i)==sym)return 1;
+    return 0;
 }
 /* A to_str or to_s as CRuby converts with it: a respond_to? of the class's own
  * that answers false stops it, and so does such a respond_to_missing? where
@@ -1353,12 +1382,8 @@ static VALUE checked_conversion(VALUE value,ID method) {
         if(NIL_P(hook)) {
             if(!RTEST(rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue)) &&
              !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
-        } else {
-            VALUE klass=rb_obj_class(value);
-            if(!RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,sym)) &&
-               !RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,sym)) &&
-               !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
-        }
+        } else if(!conversion_there(value,method) &&
+                  !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
     }
     struct checked_send convert={value,method,0,{Qnil,Qnil}};
     return checked_send(&convert);
@@ -1737,25 +1762,15 @@ static rb_encoding *encoding_of(VALUE value) {
     }
     rb_raise(rb_eArgError,"unknown encoding name");
 }
-/* A copy in the encoding: the bytes are kept, as CRuby keeps them between
- * UTF-8 and ASCII-8BIT for ASCII text; a non-ASCII byte raises as CRuby's
- * transcoder does. */
+/* A copy in the encoding, as String#encode makes it. */
+extern const char *sp_str_encode(const char *,int,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal);
 static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
     if(to!=&ascii8bit && to!=&utf8)rb_raise(rb_eNotImpError,"converting a String to %s is not supported",to->name);
-    rb_encoding *from=rb_enc_get(value);
-    const char *bytes=RSTRING_PTR(value);long len=RSTRING_LEN(value);
-    if(from!=to) {
-        for(long i=0;i<len;i++)if((unsigned char)bytes[i]>=0x80) {
-            char what[32];snprintf(what,sizeof what,"\\x%02X",(unsigned char)bytes[i]);
-            unsigned char lead=(unsigned char)bytes[i];
-            long w=1;
-            if(from==&utf8)w=lead>=0xF0?4:lead>=0xE0?3:lead>=0xC0?2:1;
-            if(i+w>len)w=len-i;
-            sp_enc_stage_info(from->name,to->name,bytes+i,(size_t)w,from==&ascii8bit,NULL,0);
-            sp_raise_cls("Encoding::UndefinedConversionError",sp_sprintf("\"%s\" from %s to %s",what,from->name,to->name));
-        }
-    }
-    return cext_str_new(bytes,len,to==&ascii8bit);
+    const char *bytes=RSTRING_PTR(value);
+    sp_RbVal none=sp_box_nil(),name={SP_TAG_ENCODING,0,{.s=to->name}};
+    if(rb_enc_get(value)!=to)bytes=sp_str_encode(bytes,1,name,none,none,none,none);
+    SP_GC_ROOT_STR(bytes);
+    return cext_str_new(bytes,(long)sp_str_byte_len(bytes),to==&ascii8bit);
 }
 rb_encoding *rb_to_encoding(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
@@ -2018,10 +2033,12 @@ VALUE rb_str_cat(VALUE v,const char *s,long len) {
 }
 VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
     if(!encoding)return rb_str_cat(value,bytes,len);
-    sp_String *dest=string(value);
     VALUE suffix=rb_enc_str_new(bytes,len,encoding);
-    sp_String_append_bin(dest,RSTRING_PTR(suffix));
-    return value;
+    rb_encoding *own=rb_enc_get(value);
+    /* (ASCII text fits each encoding: a long String is not read for it) */
+    rb_encoding *result=sp_str_ascii_only(RSTRING_PTR(suffix)) ? own : rb_enc_check(value,suffix);
+    rb_str_cat(value,RSTRING_PTR(suffix),RSTRING_LEN(suffix));
+    return result==own ? value : rb_enc_associate(value,result);
 }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 extern sp_RbVal sp_poly_str_shl_builtin(sp_RbVal,sp_RbVal);
@@ -2766,6 +2783,9 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     }
     return dispatch(2, name, receiver, 1, &value, NULL);
 }
+VALUE rb_obj_instance_variables(VALUE receiver) {
+    return dispatch(10, "instance_variables", receiver, 0, NULL, NULL);
+}
 VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, required_id_name(id)); }
 VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, required_id_name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {
@@ -2856,6 +2876,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     const int entry_roots = sp_gc_nroots;
     CextCallback *cap = p;
     SP_GC_ROOT(cap);
+    cext_check_room();
     sp_cext_lock();
     sp_cext_arena_mark mark = sp_cext_arena_enter();
     sp_cext_frame saved = sp_cext_current_frame;
@@ -3026,6 +3047,7 @@ ID sp_cext_scanned_sym2id(VALUE v) {
 
 #ifdef SP_CEXT
 void sp_cext_init(sp_cext_extension *extension) {
+    cext_check_room();
     sp_cext_lock();
     if (SP_LIKELY(extension->initialized)) { sp_cext_unlock(); return; }
     const int roots = sp_gc_nroots;
@@ -3044,6 +3066,7 @@ void sp_cext_init(sp_cext_extension *extension) {
 
 #ifdef SP_CEXT
 void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
+    cext_check_room();
     sp_cext_lock();
     const int roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
@@ -3072,6 +3095,7 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
     const int entry_roots = sp_gc_nroots;
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
+    cext_check_room();
     sp_cext_lock();
     /* no exception is in flight where Ruby calls a C method: rb_errinfo()
        answers nil, as CRuby's does once a rescue is done, rather than the

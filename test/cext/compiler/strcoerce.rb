@@ -211,3 +211,106 @@ end
 lone = NoneMissing.new
 def lone.to_str = "lone"
 p StrCoerce.implicit(lone)
+
+# a NoMethodError that the conversion raises for its own name and receiver goes on
+class Inner
+  def to_s = raise(NoMethodError.new("internal", :to_s, [], receiver: self))
+end
+class InnerStr
+  def to_str = raise(NoMethodError.new("undefined method 'to_str' in it", :to_str, [], receiver: self))
+end
+[[:convert, Inner.new], [:convert, InnerStr.new], [:implicit, InnerStr.new]].each do |name, value|
+  p name == :convert ? StrCoerce.convert(value) : StrCoerce.implicit(value)
+rescue NoMethodError => e
+  p e.message
+end
+
+# the hooks run as often as in CRuby, whether the class or the object has the method
+class Logged
+  def log = @log ||= []
+  def respond_to_missing?(name, all)
+    log << [:missing, name, all]
+    false
+  end
+end
+class Both < Logged
+  def respond_to?(name, all = false)
+    log << [:respond, name, all]
+    true
+  end
+end
+class Turns < Logged
+  def respond_to_missing?(name, all) = super || (@turn = !@turn)
+  def method_missing(name, *) = name == :to_str ? "turned" : super
+end
+own = Both.new
+def own.to_str = "own"
+[Logged.new, Both.new, Turns.new, own].each do |value|
+  begin
+    p StrCoerce.implicit(value)
+  rescue TypeError => e
+    p e.message
+  end
+  p value.log
+end
+
+# an object's own respond_to_missing?, and a class with a singleton_methods of its own
+class Takes
+  def to_s = "takes"
+  def method_missing(name, *) = name.to_s
+end
+closed = Takes.new
+def closed.respond_to_missing?(*) = false
+class Listed
+  def singleton_methods(*) = [:to_str]
+  def to_s = "listed"
+end
+p StrCoerce.convert(closed), StrCoerce.convert(Takes.new), StrCoerce.convert(Listed.new)
+class Dropped
+  def to_str = "dropped"
+  remove_method :to_str
+  def to_s = "kept"
+end
+p StrCoerce.convert(Dropped.new), StrCoerce.convert(self)
+
+# private hooks of the object's own, and those of a module that extends it
+class Plain
+  def to_str = "plain"
+  def to_s = "plain s"
+end
+shut = Plain.new
+class << shut
+  private def respond_to?(name, all = false) = false
+end
+open = Plain.new
+class << open
+  private def respond_to?(name, all = false) = true
+end
+module Denying
+  def method_missing(name, *) = name.to_s
+  def respond_to_missing?(name, all) = false
+end
+module Allowing
+  def method_missing(name, *) = name.to_s
+  def respond_to_missing?(name, all) = true
+end
+class Empty
+  def to_s = "empty"
+end
+denying = Empty.new
+denying.extend(Denying)
+allowing = Empty.new
+allowing.extend(Allowing)
+class Closed
+  class << self
+    private def respond_to?(name, all = false) = false
+  end
+  def self.to_str = "closed"
+end
+[shut, open, denying, allowing, Closed, Process, Class].each do |value|
+  %i[convert implicit].each do |name|
+    p StrCoerce.public_send(name, value)
+  rescue TypeError => e
+    p e.class
+  end
+end

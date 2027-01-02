@@ -1,0 +1,12 @@
+S same true, other false
+S object true, other false
+Own same true, other false
+Own object true, other false
+Rec same true, other false
+Rec object true, other false
+true
+true
+true
+true
+false
+false

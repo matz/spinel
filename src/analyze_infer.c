@@ -6921,6 +6921,46 @@ static int ibx_never_nil(Compiler *c, int e) {
   };
   return vo_walk_run(c, &cfg, e, c);
 }
+/* (the walk above leaves the nil of an index query or a `<=>` to its callers, whose operator raises for it; here
+   the value itself is asked) */
+static VoAction ibx_body_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
+  Compiler *c = ud;
+  if (nt_kind(c->nt, e) == NK_CallNode && nullable_int_value(c, e)) return VO_STOP_0;
+  return ibx_never_nil_node(w, e, depth, ud);
+}
+static int ibx_body_never_nil(Compiler *c, int e) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 8,
+    .is_pred = 1,
+    .on_node = ibx_body_never_nil_node,
+    .on_vp_special = ibx_vp_special
+  };
+  return vo_walk_run(c, &cfg, e, c);
+}
+/* Does node e of a proc's body hold a `return`, `next` or `break` whose value may be nil? */
+static int ibx_exit_may_nil(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, e);
+  if (k == NK_NONE || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_LambdaNode) return 0;
+  if (k == NK_ReturnNode || k == NK_NextNode || k == NK_BreakNode) {
+    int n = 0;
+    const int *a = nt_call_args(nt, e, &n);
+    if (n < 1 || (n == 1 && !ibx_body_never_nil(c, a[0]))) return 1;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, e); i < nr; i++) if (ibx_exit_may_nil(c, nt_ref_at(nt, e, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, e); i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, e, i, &n);
+    for (int q = 0; q < n; q++) if (ibx_exit_may_nil(c, ids[q])) return 1;
+  }
+  return 0;
+}
+int int_body_never_nil(Compiler *c, int body) {
+  int n = 0;
+  const int *b = nt_arr(c->nt, body, "body", &n);
+  return n > 0 && (nt_kind(c->nt, b[n - 1]) == NK_ReturnNode || ibx_body_never_nil(c, b[n - 1])) && !ibx_exit_may_nil(c, body);
+}
 
 static VoAction ibx_opw_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
   Compiler *c = ud;
@@ -7943,6 +7983,9 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
      (ruby-vips' Image#> builds an image) makes the boxed call's answer
      that value, not the builtin comparison's bool */
   if (is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) { *out = TY_POLY; return 1; }
+  /* so does a number in the box, compared with an operand whose #coerce names an object that has such an operator */
+  if (rt == TY_POLY && argc == 1 && is_cmp_op(name) && cplan_boxed_cmp_coerces(c, id, name))
+    { *out = TY_POLY; return 1; }
   /* a program's == answering anything but a bool (a Symbol, nil) answers
      it through the boxed call too, where the boxed-operator dispatch can
      call it (one positional, no rest): sp_poly_eq_value hands it back.
@@ -9836,6 +9879,11 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
     /* ...and so is #to_r past sp_int a big Rational (sp_str_to_r_v) */
     if (g_promote_mode && sp_streq(name, "to_r") && argc == 0) { *out = TY_POLY; return 1; }
+    /* setbyte answers the value it is given, which may be a Bignum or no Integer */
+    if (argc == 2 && sp_streq(name, "setbyte") && nt_ref(nt, id, "block") < 0) {
+      TyKind v = infer_type(c, argv[1]);
+      if (v != TY_INT && v != TY_UNKNOWN) { *out = TY_POLY; return 1; }
+    }
     /* builtin-op rows (builtin_ops.c): the calls typed by name, arity, block
        form and, for the rows that guard it, the argument's kind (casecmp's
        and lines' separator) */
@@ -13805,6 +13853,12 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
       }
     }
   }
+  /* (the same split where the call has a block the def leaves unread) */
+  if (blk >= 0 && recv >= 0 && nt_send_marks(nt, id, NT_CF_SEND_BLIND) && infer_type(c, recv) == TY_POLY &&
+      send_blind_recv_owns(c, id, recv, TY_POLY, name)) {
+    int smi = cplan_send_block_fallback(c, id, name);
+    if (smi >= 0) { an_user_call_record(c, id, smi, UC_POLY, -1); *out = TY_POLY; return 1; }
+  }
 
   return 0;
 }
@@ -14060,7 +14114,7 @@ static TyKind infer_call_prelude(Compiler *c, int id) {
     }
     const char *cn = nt_str(c->nt, id, "name");
     int synthetic = nt_int(c->nt, id, "cext_synthetic", 0);
-    if (synthetic && cn && (sp_streq(cn, "__cext_invoke") || sp_streq(cn, "__cext_constant_value") || sp_streq(cn, "__cext_box") || sp_streq(cn, "__cext_class_key"))) return TY_POLY;
+    if (synthetic && cn && (sp_streq(cn, "__cext_invoke") || sp_streq(cn, "__cext_constant_value") || sp_streq(cn, "__cext_box") || sp_streq(cn, "__cext_ivars") || sp_streq(cn, "__cext_class_key"))) return TY_POLY;
     if (synthetic && cn && (sp_streq(cn, "__cext_respond_arity") || sp_streq(cn, "__cext_respond_hooks"))) return TY_INT;
     if (synthetic && cn && sp_streq(cn, "__cext_init")) return TY_NIL;
     if (synthetic && cn && sp_streq(cn, "__cext_share_new_array")) return TY_POLY_ARRAY;
@@ -15663,7 +15717,7 @@ static int value_arm_is(const NodeTable *nt, int v, int node) {
 
 /* The places a yield's value can settle a type from the first call site
    alone (see the YieldNode arm of infer_uncached): a variable write, an
-   array literal's element, an argument, an operator's receiver, a return's
+   array literal's element, an argument of a call or of a yield, an operator's receiver, a return's
    value and the last statement of a rescue or ensure frame. Each diverging yield walked
    the whole table for each of them, every round, and #6185's argument walk
    asked call_may_reach_user_method of every call on the way, so the
@@ -15671,7 +15725,7 @@ static int value_arm_is(const NodeTable *nt, int v, int node) {
    comp_parent_map (falling back to a full scan on DAG-shared nodes) and
    stamped purely on NodeTable syntax state (separating transient probe states),
    each node on a yield's list is still checked as the walk did. */
-enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN, YU_KEYWORD, YU_PAIR };
+enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN, YU_KEYWORD, YU_PAIR, YU_YIELDED };
 static const NodeKind yu_write_kinds[] = {
   NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode,
   NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
@@ -15741,6 +15795,10 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
       yu_collect(ic, nt, av[e], w, YU_ARGUMENT);
       if (av[e] >= 0 && av[e] < nt->count && nt_kind(nt, av[e]) == NK_KeywordHashNode) yu_collect_pairs(ic, nt, av[e], w, YU_KEYWORD);
     }
+  }
+  NT_FOREACH_KIND(nt, NK_YieldNode, w) {
+    int ac; const int *av = nt_call_args(nt, w, &ac);
+    for (int e = 0; e < ac; e++) yu_collect(ic, nt, av[e], w, YU_YIELDED);
   }
   NT_FOREACH_KIND(nt, NK_HashNode, w) yu_collect_pairs(ic, nt, w, w, YU_PAIR);
   NT_FOREACH_KIND(nt, NK_RescueModifierNode, w)
@@ -15843,9 +15901,9 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
         int gp = par[p];
         if (gp >= 0) {
           NodeKind gpk = nt_kind(nt, gp);
-          if (gpk == NK_CallNode && nt_ref(nt, gp, "arguments") == p) {
+          if ((gpk == NK_CallNode || gpk == NK_YieldNode) && nt_ref(nt, gp, "arguments") == p) {
             int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
-            for (int e = 0; e < ac; e++) if (av[e] == cur) { yu_add(ic, y, gp, YU_ARGUMENT); break; }
+            for (int e = 0; e < ac; e++) if (av[e] == cur) { yu_add(ic, y, gp, gpk == NK_CallNode ? YU_ARGUMENT : YU_YIELDED); break; }
           } else if ((gpk == NK_ReturnNode || gpk == NK_BreakNode || gpk == NK_NextNode) && nt_ref(nt, gp, "arguments") == p) {
             int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
             if (ac == 1 && av[0] == cur) yu_add(ic, y, gp, YU_RETURN);
@@ -16462,8 +16520,11 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
                           : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
         if (ci2 < 0) continue;
         /* (a class nested under NM in the chain reads as that class) */
-        TyKind at = is_cls ? TY_CLASS : c->consts[ci2].type;
-        nval += !is_cls;
+        /* (a builtin's own comes ahead of its modules': Float::DIG) */
+        TyKind own = const_class_builtin_type(c, k, nm);
+        TyKind at = own != TY_UNKNOWN ? own : is_cls ? TY_CLASS : c->consts[ci2].type;
+        if (own == TY_STRING) uniform = 0;
+        nval += own != TY_UNKNOWN || !is_cls;
         if (nc == 0) { ct = at; dyn_cls1 = k; }
         else if (at != ct) uniform = 0;
         if (!ty_boxable(at)) boxable = 0;
@@ -16833,6 +16894,11 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
           if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
+      case YU_YIELDED:
+        /* `yield(yield(x))`: each block's parameter took its type from the first site's block, and the other
+           site's value was stored in it */
+        if (yvd_once(c, ymi, &dv)) poly = 1;
+        break;
       case YU_BLOCK: {
         /* The value of a block handed to a method the program defines
            likewise: that method's own yield takes it into a slot typed
@@ -17796,9 +17862,9 @@ static TyKind ctr_site_join(TyKind nat, TyKind want) {
    (CallPlan.bsuper), the one the super emission renders */
 static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *uname) {
   g_cplan_inferring = 1;
-  BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
+  const CallPlan plan = cplan_user_fresh(c, id);
   g_cplan_inferring = 0;
-  switch (arm) {
+  switch ((BsuperArm)plan.bsuper) {
   case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_JSON_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
@@ -17812,7 +17878,14 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: case BSUP_INSTANCE_METHODS: case BSUP_INCLUDED_MODULES: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return is_len_alias(uname) ? TY_INT : sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
-  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL: return TY_BOOL;
+  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL:
+    {
+      /* (or what Object's method answers, where self is nil) */
+      if (plan.nil_mi < 0) return TY_BOOL;
+      IMEMO_DEP_SCOPE(plan.nil_mi);
+      TyKind t = super_target_ret(c, s, plan.nil_mi, id);
+      return t == TY_VOID ? TY_BOOL : ty_unify(TY_BOOL, t);
+    }
   case BSUP_SUPERCLASS: return TY_CLASS;
   case BSUP_CLASS_TEXT: return TY_STRING;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,

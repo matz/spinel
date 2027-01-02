@@ -1354,6 +1354,28 @@ def section_select(checks, root, _prefix, _sources)
   out, err, st = run(File.join(dir, "memo"), "memo_field", dir: dir)
   checks << ["select: a write of a variable that the compiled class names goes to the field, with the output of CRuby",
              st.success? && out == "200\n404\n/b\n" && err.empty?, out + err]
+  # bin/nils.rb: nil for a variable of a compiled object, by each form of
+  # a store. Where the program never has nil in it, that is a TypeError and
+  # the variable stays; elsewhere the output is the one of CRuby.
+  want_nils, = Open3.capture2("ruby", "bin/nils.rb", chdir: dir)
+  holds = { "list" => %w[Array 3], "text" => %w[String 3], "table" => %w[Hash 1], "time" => %w[Time 1970],
+            "regexp" => %w[Regexp true], "other" => %w[Other 5] }
+  want_nils = want_nils.lines.map do |line|
+    late = "Started other instance_variable_set: "
+    next "#{late}NotImplementedError: the interpreter does not write @other of a native Started; 5\n" if line.start_with?(late)
+    next "Member: TypeError: nil for list of Member, which the compiled code holds as Array and never as nil; 3\n" if line.start_with?("Member: ")
+    kind, value = holds[line[/\APlain (\w+)/, 1]]
+    next line unless kind
+    name = line[/\APlain (\w+)/, 1]
+    "#{line[/\A[^:]*/]}: TypeError: nil for @#{name} of Plain, which the compiled code holds as #{kind} and never as nil; #{value}\n"
+  end.join
+  _, err, st = run(XPIN, "compile", "--select", "bin/nils.rb", "-o", "nils", dir: dir)
+  checks << ["select: a program whose loaded file gives nil to variables of a compiled object", st.success?, err]
+  [{}, { "SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1" }].each do |env|
+    out, err, st = Open3.capture3(ENV_OF_RUN.merge(env), File.join(dir, "nils"), chdir: dir)
+    checks << ["select: nil is stored only where the compiled program may have it #{env}",
+               st.success? && out == want_nils && err.empty?, out + err]
+  end
   # bin/names.rb: the file that the interpreter runs reads constants of
   # the program and calls methods of its top level
   want_names, = Open3.capture2("ruby", "bin/names.rb", chdir: dir)

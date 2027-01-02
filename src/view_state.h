@@ -254,5 +254,10 @@ int view_const_read_done(Compiler *c, int id);
 int view_const_slot(Compiler *c, int id);
 int view_push_const_slot(Compiler *c, int id, int temp);
 int view_push_const_read(Compiler *c, int id);
+/* The open views, the constant read view i is of (-1 for another kind), and a mark under which that read has not run:
+   a method spliced into its own block has the same nodes (view_bind_park). */
+int view_open_count(void);
+int view_const_read_at(int i);
+void view_hide_const_read(int id);
 
 #endif /* SPINEL_VIEW_STATE_H */

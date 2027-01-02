@@ -1416,7 +1416,11 @@ int nested_enumerator_class_super(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
+int const_eqq_reopened(Compiler *c, int node);
 int next_value_emitted_boxed(Compiler *c, int id);
+/* The C value txt as what the slot var is assigned: where txt always raises, whose own C type may be another than the
+   slot's (an untyped call's sp_RbVal), a zero of the slot's type after it. boxed: the slot is an sp_RbVal */
+void emit_slot_value_text(const char *txt, const char *var, int boxed, Buf *b);
 int poly_binop_answers_boxed(const char *op);
 int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b);
 void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);
@@ -1631,6 +1635,7 @@ int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, const char *val_dst);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
+void emit_isa_class_arg(Compiler *c, int arg, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
@@ -1985,6 +1990,9 @@ int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
 int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
+/* The suffix of the sp_String_set_bin that writes String#prepend's text: its encoding too, but not where a file's
+   literals are in another encoding than UTF-8, which the text does not tell */
+static inline const char *prepend_enc(Compiler *c) { return c->nt->other_encoding ? "" : "_enc"; }
 int scope_is_quantifier_body(Compiler *c, const Scope *m);
 const char *pattern_eqq_fn(void);
 int scope_match_is_callers(const Compiler *c, const Scope *m);   /* a Method's wrapper of a builtin, whose matches are its caller's `$~` */
@@ -3696,6 +3704,7 @@ void emit_member_get_by_name(Compiler *c, int k, const char *objp, const char *s
 int  emit_object_ivar_get_computed(Compiler *c, int id, const char *objp, int recv, int cid, int arg, Buf *b);
 void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
+void emit_ivar_field_store(Compiler *c, int k, int iv, const char *obj, const char *val, Buf *b);
 void emit_member_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);

@@ -2721,10 +2721,10 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     } else {
       TyKind kt = repr_as_ty(c, argv[0]);
       if (kt == TY_CLASS || kt == TY_POLY) {
-        buf_printf(b, "%s(%s, sp_class_to_s(sp_isa_class_arg(", fn, r);
-        if (kt == TY_CLASS) buf_puts(b, "sp_box_class(");
-        emit_expr(c, argv[0], b);
-        buf_puts(b, kt == TY_CLASS ? "))))" : ")))");
+        buf_printf(b, "%s(%s, sp_class_to_s(", fn, r);
+        if (kt == TY_CLASS) { buf_puts(b, "sp_isa_class_arg(sp_box_class("); emit_expr(c, argv[0], b); buf_puts(b, "))"); }
+        else emit_isa_class_arg(c, argv[0], b);
+        buf_puts(b, "))");
         ok = 1;
       }
     }

@@ -1706,7 +1706,8 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
        once and rooted by libspinel_rt's sp_io_console(), or nil when the
        process has none. IO.console(name, *args) sends name to it. */
     if (fx_console_loaded && FX_IS("console")) {
-      sp_File *f = sp_io_console();
+      sp_File *f = NULL;
+      FX_UNLOCKED_ROOT(f = sp_io_console(), SP_GC_ROOT(f));
       if (!f) { *out = sp_box_nil(); return 1; }
       sp_RbVal con = sp_box_obj(f, SP_BUILTIN_IO);
       SP_GC_ROOT_RBVAL(con);

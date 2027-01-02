@@ -1877,7 +1877,7 @@ static int emit_kind_query_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (builtin_rt) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", t);
     /* a class read out of a boxed slot is checked: CRuby's TypeError */
     buf_printf(b, "sp_Class _t%d = ", k);
-    if (a0r.kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    if (a0r.kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     int inst_of = is_instance_of_query(name);
@@ -2060,6 +2060,51 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     return emit_rel_cmp_arms(c, id, b, nt, name, recv, argv, rt);
   if (recv >= 0 && argc == 1 && is_kind_query(name) &&
       emit_kind_query_arms(c, id, b, nt, name, recv, argv, rt)) return 1;
+  /* Object#=== checks identity first (`nil.equal?(arg)`), then delegates to ==. When the program gives nil an ==
+     (without overriding ===), `nil === x` returns true for nil without calling ==, and otherwise tests truthiness of
+     nil's ==. */
+  if (recv >= 0 && rt == TY_NIL && argc == 1 && is_case_eq(name) && !cplan_builtin_call(c, id) &&
+      nt_kind(nt, argv[0]) != NK_SplatNode && cplan_nil_eq_reopened(c)) {
+    CplanNilLookup nl = cplan_nil_lookup(c, id, "==");
+    if (nl.mi >= 0 && nl.owner != CNL_BASIC_OBJECT) {   /* (whose self is no box) */
+      Scope *ns = &c->scopes[nl.mi];
+      int ci = ns->class_id >= 0 ? ns->class_id : comp_core_class(c, CORE_OBJECT);
+      TyKind mr = (TyKind)ns->ret;
+      int ta = ++g_tmp;
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); ");
+      emit_root_boxed_node(c, argv[0], ta, " ", b);
+      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)1 : ", ta);
+      int vw = view_push(c, argv[0], TY_POLY);
+      view_bind_temp(argv[0], ta);
+      int vr = view_push(c, recv, TY_NIL);
+      view_bind(recv, "((void)0)");
+      int vt = !ty_is_unknown_or_void(mr) && mr != TY_NIL ? view_push(c, id, mr) : -1;
+      Buf cp = {0}, cb = {0};
+      CgPre sv_pre = cg_pre_enter(&cp, 0);
+      emit_root_reopen_call(c, id, &cb, nt, recv, ci, nl.mi);
+      cg_pre_leave(sv_pre);
+      if (vt >= 0) view_pop(c, vt);
+      view_unbind(g_argov.n - 1);
+      if (vr >= 0) view_pop(c, vr);
+      view_unbind(g_argov.n - 1);
+      if (vw >= 0) view_pop(c, vw);
+      if (cp.p && *cp.p) buf_printf(b, "({ %s", cp.p);
+      if (method_is_void(ns) || mr == TY_NIL)
+        buf_printf(b, "((void)(%s), (sp_bool)0)", cb.p ? cb.p : "0");
+      else if (mr == TY_BOOL && !method_ret_is_oint(ns))
+        buf_puts(b, cb.p ? cb.p : "0");
+      else {
+        buf_puts(b, "sp_poly_truthy(");
+        emit_boxed_ret_call(c, ns, cb.p ? cb.p : "0", b);
+        buf_puts(b, ")");
+      }
+      if (cp.p && *cp.p) buf_puts(b, "; })");
+      buf_puts(b, "; })");
+      free(cp.p); free(cb.p);
+      return 1;
+    }
+  }
   /* nil receiver: nil.inspect -> "nil", nil.to_s -> "", nil.nil? -> true. */
   if (recv >= 0 && rt == TY_NIL && emit_nil_recv_arms(c, nt, name, recv, argc, argv, b))
     return 1;
@@ -2515,7 +2560,7 @@ static int emit_poly_relop_arms(Compiler *c, int id, const char *name, int recv,
     int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
     char other[160];
     if (!rel_bx) snprintf(other, sizeof other, "%s(_t%d, _t%d)", cfn, tv, ta);
-    else if (user_defines_or_reads(c, name)) snprintf(other, sizeof other, "sp_poly_relop_v(\"%s\", _t%d, _t%d)", name, tv, ta);
+    else if (user_defines_or_reads(c, name) || an_user_defines_method(c, "coerce")) snprintf(other, sizeof other, "sp_poly_relop_v(\"%s\", _t%d, _t%d)", name, tv, ta);
     else snprintf(other, sizeof other, "sp_box_bool(%s(_t%d, _t%d))", cfn, tv, ta);
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, recv, tv, " ", b);
@@ -2543,7 +2588,8 @@ static int emit_poly_relop_arms(Compiler *c, int id, const char *name, int recv,
     buf_printf(b, "_t%d; })", tr);
     return 1;
   }
-  if (rel_bx && user_defines_or_reads(c, name)) {
+  /* (the builtin's arm beside the program's classes too: a number there may answer what a coerced pair does) */
+  if (rel_bx && (user_defines_or_reads(c, name) || an_user_defines_method(c, "coerce"))) {
     emit_poly_relop_v_ordered(c, name, recv, arg0, b);
     return 1;
   }

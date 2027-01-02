@@ -11,6 +11,7 @@ def run(*args, env: {})
 end
 WAITING = "42\n4\n10\n4\nTypeError\n1\n"
 PARKED = "[500, 500, 500, 500]\n10\n20\n"
+DEEP = "SystemStackError\n" * 12 + "3\n1\n"
 Dir.mktmpdir('spinel-cxl-') do |tmp|
   CextRecord.record(name: 'cxl_sample', init: 'Init_cxl_sample',
     libs: [],
@@ -58,6 +59,17 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
   [1, 2, 4].each do |workers|
     actual = run(closed_exe, env: {'SPINEL_WORKERS' => workers.to_s})
     raise "unexpected closed output: #{actual}" unless actual == "close true\nclose_fd true\n"
+  end
+  source = File.join(tmp, 'deep.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/deep.rb'), source)
+  deep_exe = File.join(tmp, 'deep')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', deep_exe)
+  # No CRuby run: CRuby crashes where its machine stack runs out before its VM stack.
+  [1, 2, 4].each do |workers|
+    [{}, {'SPINEL_GC_STRESS' => '1'}].each do |stress|
+      actual = run(deep_exe, env: {'SPINEL_WORKERS' => workers.to_s}.merge(stress))
+      raise "unexpected deep output: #{actual}" unless actual == DEEP
+    end
   end
   source = File.join(tmp, 'schednames.rb')
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/schednames.rb'), source)

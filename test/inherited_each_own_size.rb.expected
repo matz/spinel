@@ -1,0 +1,46 @@
+2
+2
+2
+99
+4
+3
+2
+nil
+[[1, 2], [3]]
+[[1, 2], [2, 3]]
+[1, 2]
+[Numerous, nil, nil, nil]
+[WithSize, 2, 2, 3]
+[Below, 2, 2, 3]
+[Other, 50, 99, 100]
+[Reader, 4, 6, 7]
+[Mixed, 3, 4, 5]
+[Hidden, 2, 2, 3]
+[2, 2]
+[nil, nil]
+[[[1, 2], 0], [[3, 4], 1], [[5], 2]]
+[3, 7, 5]
+5
+[Infinity, Infinity]
+[nil, nil]
+2
+2
+nil
+[[5, 0], [10, 1]]
+[5, 10]
+[nil, nil]
+[[1, 2], [3]]
+nil
+[5, 10]
+4
+7
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+[4, 6]
+2
+nil
+nil
+[[1, 2], [3]]
+nil
+[[4]]

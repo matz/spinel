@@ -1,0 +1,16 @@
+[false, false, 2, 2, []]
+false
+[true, true, 1, 1, [:none]]
+false
+[false, false, 2, 2, []]
+true
+nil
+true
+0
+nil
+0
+true
+[true, true, 1, 1, [:none]]
+[false, false, 2, 2, []]
+[false, false, 2, 2, []]
+false

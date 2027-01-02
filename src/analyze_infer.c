@@ -14369,7 +14369,8 @@ static int cpx_to_c_plain_only(Compiler *c) {
   /* (the calls that give a class a method by a name, or call one by a name, with a name other than a plain Symbol
      literal: one the run builds, `:"to_#{x}"` or `"to_" "c"`, may be to_c) */
   static const char *const namers[] = { "alias_method", "define_method", "define_singleton_method", "instance_method",
-    "method", "public_method", "singleton_method", "send", "__send__", "public_send", "instance_variable_get", NULL };
+    "method", "public_method", "singleton_method", "send", "__send__", "public_send", "attr_reader", "attr_accessor",
+    "attr", "attr_writer", "define_attribute_methods", NULL };
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_CallNode) {
@@ -14379,7 +14380,9 @@ static int cpx_to_c_plain_only(Compiler *c) {
       if (named) {
         int an = 0;
         const int *av = nt_call_args(nt, id, &an);
-        for (int i = 0; i < an && i < 2; i++)
+        /* (the names: both of alias_method's, each of an attr word's, the first of the others') */
+        int nn = sp_streq(cn, "alias_method") ? 2 : strncmp(cn, "attr", 4) == 0 || sp_streq(cn, "define_attribute_methods") ? an : 1;
+        for (int i = 0; i < an && i < nn; i++)
           if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
       }
     }
@@ -14388,9 +14391,14 @@ static int cpx_to_c_plain_only(Compiler *c) {
       if (nn < 0 || nt_kind(nt, nn) != NK_SymbolNode) return 0;
     }
     /* (a class whose constant a write sets, `A = [].class`, may be a builtin: `class A` reopens it) */
-    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
-      const char *wn = k == NK_ConstantWriteNode ? nt_str(nt, id, "name") : NULL;
-      int tg = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
+    /* (every form of a constant write: `A ||= Array`, `A += x`, `M::A = ...`, a target of `A, B = ...` or `for A in`) */
+    int plain_w = k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+                  k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode;
+    int path_w = k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+                 k == NK_ConstantPathOperatorWriteNode || k == NK_ConstantPathTargetNode;
+    if (plain_w || path_w) {
+      const char *wn = plain_w || k == NK_ConstantPathTargetNode ? nt_str(nt, id, "name") : NULL;
+      int tg = path_w && k != NK_ConstantPathTargetNode ? nt_ref(nt, id, "target") : -1;
       if (!wn && tg >= 0) wn = nt_str(nt, tg, "name");
       for (int q = 0; wn && q < c->nclasses; q++)
         if (c->classes[q].name && sp_streq(c->classes[q].name, wn) && cpx_class_has_to_c(c, q)) return 0;

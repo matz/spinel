@@ -76,6 +76,14 @@ jobs:
           bin/spinel smoke.rb -o smoke.exe
           test "$(./smoke.exe)" = "$(printf '12\nok-42\n{a: 1, b: 2}')"
 
+      # MinGW's gcc refuses -rdynamic, which a debug build passes elsewhere.
+      - name: Compile and run a program with debug information
+        run: |
+          for flag in -g --debug; do
+            bin/spinel smoke.rb $flag -o smoke_debug.exe
+            test "$(./smoke_debug.exe)" = "$(printf '12\nok-42\n{a: 1, b: 2}')"
+          done
+
       # The roots of Windows paths (a drive's, a share's, "C:x"), as CRuby
       # answers them: the answers name the working directory, so the
       # program's output is compared with CRuby's of the same run.

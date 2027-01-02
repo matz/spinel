@@ -56226,12 +56226,18 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       argc--;
     }
     TyKind rt = infer_type(c, recv);
-    /* an Array subclass's own walk of a combination or permutation is the
-       Array's, where no class of the program's answers the name */
-    if (comp_ty_arysub_array(c, rt) && (sp_streq(nm, "combination") || sp_streq(nm, "permutation") ||
-                                        sp_streq(nm, "repeated_combination") || sp_streq(nm, "repeated_permutation")) &&
-        arysub_walk_is_arrays(c, id, ty_object_class(rt), nm))
+    /* an instance of a subclass of Array, Hash or String runs the builtin's own walk where no class of the program's
+       answers the name. (tap and then yield the instance itself, whatever its class. Plain requireds are the emitters',
+       but for a combination's or permutation's) */
+    int sub_ary = 0;
+    if (comp_ty_ary_root(c, rt) >= 0 && !is_tap_alias(nm) &&
+        (s.O || s.Q || s.rest >= 0 || has_kw ||
+         (comp_ty_arysub_array(c, rt) && (sp_streq(nm, "combination") || sp_streq(nm, "permutation") ||
+                                          sp_streq(nm, "repeated_combination") || sp_streq(nm, "repeated_permutation")))) &&
+        arysub_walk_is_arrays(c, id, ty_object_class(rt), nm)) {
+      sub_ary = comp_ty_arysub_array(c, rt);
       rt = comp_ary_kind(c, ty_object_class(rt));
+    }
     /* (an arm of a send by a run-time name whose arguments are not its walk's, `bsearch(2)` for a name each_slice, or
        are not counted, `each_slice(*a)`: a lone rest takes the values the walk yields, whatever they are) */
     int arm_rest = s.rest >= 0 && s.P + s.O + s.Q == 0 && !has_kw && nt_int(nt, id, "dyn_arm", 0) &&
@@ -56279,6 +56285,10 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       m = 1;
       elem = TY_POLY;
     }
+    /* (what the class's other instances hold may widen the element in a later round) */
+    if (sub_ary && m == 1 && !hash_pair && !ty_is_array(elem)) elem = TY_POLY;
+    /* (an instance of an Array subclass is an Array: it is spread as one) */
+    if (m == 1 && comp_ty_arysub_array(c, elem)) elem = TY_POLY;
     /* A method's parameter may hold, at this round, the type of one caller's
        argument the narrowing of an `is_a?` arm has not yet taken out (json's
        `__hash(h)`, typed an Integer Array from `generate([5])` though only a

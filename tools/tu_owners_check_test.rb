@@ -70,13 +70,33 @@ rejects(/support object/) do
   TuInventory.check(units, groups.merge("link" => groups["link"] + extra, "support" => support + extra))
 end
 
-# Exercise the real link recipe without compiling or touching a developer's binary.
+# Exercise Make's actual recipes without building or relying on existing objects.
+def dry_run(*args)
+  env = { "MAKEFLAGS" => nil, "MFLAGS" => nil, "MAKELEVEL" => nil }
+  out, status = Open3.capture2e(env, ENV.fetch("MAKE", "make"), "-n", "-B", "SP_SKIP_PROBES=1",
+                              "CC=cc", "NO_CCACHE=1", "CFLAGS=", *args)
+  abort "make dry run failed: #{out}" unless status.success?
+  out.lines.map(&:split).select { |words| words.first == "cc" }
+end
+
 # Repeating a prerequisite also catches replacing the ordered list with $^.
 inputs = "Makefile mk/gates.mk Makefile"
-env = { "MAKEFLAGS" => nil, "MFLAGS" => nil, "MAKELEVEL" => nil }
-out, status = Open3.capture2e(env, ENV.fetch("MAKE", "make"), "-n", "-B", "bin/spinel",
-                            "SP_SKIP_PROBES=1", "SPINEL_LINK_INPUTS=#{inputs}", "SPINEL=bin/spinel",
-                            "CC=cc", "NO_CCACHE=1", "CFLAGS=", "PLATFORM_LIBS=", "LDFLAGS=", "SPINEL_LDFLAGS=")
-abort "compiler link does not use SPINEL_LINK_INPUTS: #{out}" unless status.success? &&
-  out.lines.any? { |line| line.split == "cc #{inputs} -lm -o bin/spinel".split }
+commands = dry_run("bin/spinel", "SPINEL_LINK_INPUTS=#{inputs}", "SPINEL=bin/spinel",
+                   "PLATFORM_LIBS=", "LDFLAGS=", "SPINEL_LDFLAGS=")
+abort "compiler link does not use SPINEL_LINK_INPUTS" unless commands.include?("cc #{inputs} -lm -o bin/spinel".split)
+
+# The target-specific flags must reach each compile recipe, including the
+# instrumented variants. Derive the expected objects independently of Make.
+units = TuOwners.read
+emitters = units.select { |_, unit| unit.role == "emit" }
+dirs = %w[build/csrc build/csrc-work build/csrc-trace build/csrc-san]
+objects = dirs.flat_map { |dir| TuOwners.objects(units, "core", dir) }
+expected = dirs.flat_map { |dir| TuOwners.objects(emitters, "core", dir) }
+compiles = dry_run(*objects).select { |args| args.include?("-c") }
+def outputs(commands)
+  commands.map { |args| args.fetch(args.index("-o") + 1) }
+end
+TuInventory.compare("compiler recipes", outputs(compiles), objects)
+flagged = compiles.select { |args| args.include?("-DSP_CODEGEN_TU") }
+TuInventory.compare("SP_CODEGEN_TU", outputs(flagged), expected)
 puts "tu-ownership-check-test: pass"

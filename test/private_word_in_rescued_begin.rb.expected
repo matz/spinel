@@ -1,0 +1,51 @@
+1
+3
+true
+false
+true
+false
+true
+false
+true
+false
+true
+false
+true
+private method 'hid' called for an instance of K
+protected method 'prot' called for an instance of K
+private method 'one' called for an instance of K
+private method 'two' called for an instance of K
+private method 'r' called for an instance of K
+[:hid, :one, :r, :two]
+[:prot]
+[:open, :pub, :same?]
+1
+3
+private method 'hid' called for an instance of Hides
+4
+private method 'hid' called for an instance of Hooked
+private method 'hid' called for an instance of Later
+2
+3
+undefined method 'none' for class 'Args'
+4
+true
+true
+true
+true
+false
+true
+private method 'hidden' called for an instance of NoMember
+true
+true
+true
+private method 'm=' called for an instance of DataWriter
+true
+false
+true
+5
+false
+99
+private method 'hid' called for class HidesOwn
+4
+false

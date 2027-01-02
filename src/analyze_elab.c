@@ -38696,14 +38696,78 @@ static int lr_applied(Compiler *c, const LrHist *h, const LrDef *v) {
    give no entry but the visibility, where no applied entry gives one: the
    last one's, as the bodies leave it once they ran (a method they define
    has it wherever it is defined, as a word under a condition of a class
-   body is taken as run) */
+   body is taken as run). So do the defs of a begin with rescue clauses that
+   a raise ahead of them may skip, where all have the one visibility: the
+   method is not there or has it (`private; def m = 1` there). Not one that is a word's argument: the word may raise
+   after it (`private :none, def m = 1`) */
+static int lr_def_is_word_arg(Compiler *c, int node) {
+  const int *par = nt_parents((NodeTable *)c->nt);
+  return node >= 0 && nt_kind(c->nt, node) == NK_DefNode && par[node] >= 0 && nt_kind(c->nt, par[node]) != NK_StatementsNode;
+}
+/* May something above history h's class give its name publicly, with no def of the program's: an attr_*, a Struct or Data
+   member, Struct's or Data's own method, or one of a builtin module included there, reopened or not; on the class side
+   Class's own method, or one of a builtin module that is extended? Where a raise
+   skips the def, a call reaches that one, with the visibility it has. */
+static int lr_name_from_above(Compiler *c, const LrHist *h) {
+  LoadRecord *r = c->lrec;
+  if (h->a < 0) return 0;
+  if (h->b && core_method_vis(comp_class_is_module(c, &c->classes[h->a]) ? "Module" : "Class", h->name, 1, NULL) == 1) return 1;
+  int depth = 0, owners[64];
+  const char *wr = setter_base(h->name);
+  for (int k = h->b ? -1 : h->a; k >= 0; k = lr_super(c, k)) {
+    const ClassInfo *ci = &c->classes[k];
+    if (++depth > lr_chain_bound(c)) return 1;
+    const char *root = ci->is_data ? "Data" : ci->is_struct ? "Struct" : lr_record_root(c, k);
+    if (!root) continue;
+    if (core_method_vis(root, h->name, 1, NULL) == 1) return 1;
+    if (!ci->is_struct && !ci->is_data) {   /* (asked ahead of the pass that sets them: the members as written) */
+      int sup = ci->def_node >= 0 && nt_kind(c->nt, ci->def_node) == NK_ClassNode ? nt_ref(c->nt, ci->def_node, "superclass") : -1, an = 0;
+      if (sup < 0 || nt_kind(c->nt, sup) != NK_CallNode) return 1;
+      const int *av = nt_call_args(c->nt, sup, &an);
+      for (int j = 0; j < an; j++) {
+        if (nt_kind(c->nt, av[j]) == NK_KeywordHashNode) continue;
+        const char *mn = nt_kind(c->nt, av[j]) == NK_SymbolNode ? nt_str(c->nt, av[j], "value") : NULL;
+        if (!mn || (sp_streq(mn, wr ? wr : h->name) && !(wr && root[0] == 'D'))) return 1;
+      }
+      continue;
+    }
+    for (int j = 0; j < ci->nmembers && !(ci->is_data && wr); j++)
+      if (ci->ivars[j] && sp_streq(ci->ivars[j] + 1, wr ? wr : h->name)) return 1;
+  }
+  int no = lr_ancestry_owners(c, h->a, owners, 64, 0);
+  if (no < 0) return 1;
+  for (int k = 0; k < no; k++) {
+    const LrClass *kc = lr_class(r, owners[k]);
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      int m = elab_mix_on_singleton(kc->mix[j].kind) == h->b ? lr_mixin_class(c, &kc->mix[j]) : LR_MAIN;
+      if (m == LR_MAIN) continue;
+      const char *bn = m < LR_MAIN ? lr_builtin_mixin_name(m) : m >= 0 ? c->classes[m].name : NULL;
+      if (m >= LR_MAIN && !(bn && is_builtin_module_name(bn))) continue;
+      int vis = bn ? core_method_vis(bn, h->name, 1, NULL) : -1;
+      if (vis == 1 || vis < 0) return 1;
+    }
+  }
+  const LrVers *x = lr_vers(r, h->name);
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *o = &r->hist[i];
+    int acc = 0;
+    for (int j = 0; j < o->n && !acc; j++) acc = o->v[j].kind == LR_READER || o->v[j].kind == LR_WRITER;
+    if (!acc || o->b != h->b || o->a == h->a) continue;
+    for (int k = 0; k < no; k++) if (owners[k] == o->a) return 1;
+  }
+  return 0;
+}
 int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
   *s = (ElabSurface){ h->name, NULL, -1, -1, -1, 0, 0, 0, 0 };
-  int body = -1, bvis = -1;
+  int body = -1, bvis = -1, part = -1, pvis = -1;
   for (int j = 0; j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if ((v->body || v->kept_source) && v->kind <= LR_VIS && v->kind != LR_UNDEF && v->kind != LR_REMOVE) bvis = v->vis, body = body < 0 ? v->node : body;
     int ap = v->kind > LR_VIS ? 0 : lr_applied(c, h, v);
+    if (!ap && !v->body && !v->absent && !v->unplaced && v->kind < LR_VIS && !lr_def_is_word_arg(c, v->node) && v->kind != LR_UNDEF && v->kind != LR_REMOVE) {
+      pvis = part < 0 || pvis == v->vis ? v->vis : SP_VIS_PUBLIC;
+      if (part < 0) part = v->node;
+    }
     if (!ap) continue;
     s->node = v->node;
     if (v->kind != LR_UNDEF && v->kind != LR_REMOVE) {
@@ -38718,6 +38782,10 @@ int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
   if (s->vis < 0 && body >= 0) {
     s->vis = (signed char)bvis, s->first = body;
     if (s->node < 0) s->node = body;
+  }
+  if (s->vis < 0 && part >= 0 && pvis > SP_VIS_PUBLIC && !lr_name_from_above(c, h)) {
+    s->vis = (signed char)pvis, s->first = part;
+    if (s->node < 0) s->node = part;
   }
   return s->node >= 0;
 }

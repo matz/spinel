@@ -105,3 +105,18 @@ def leave(a)
   b
 end
 p leave([[1], [2, 3]])
+# a next of a splat beside the others
+def splat(a, x)
+  b = a.map do |i|
+    next *x if i == 2
+    next "ab".bytes if i == 1
+    [3]
+  end
+  b[0] << "s"
+  b[2] << nil
+  b
+end
+p splat([1, 2, 3], [7, 8])
+b = Array.new(3) { |i| next "ab".bytes if i == 0; next *[1, 2] if i == 1; [3] }
+b[0] << :s
+p b

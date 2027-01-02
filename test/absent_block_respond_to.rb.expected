@@ -1,0 +1,30 @@
+:done
+1
+:done
+false
+true
+true
+false
+[false, false, true, false, true, true]
+[true, true, true, false, true, false]
+1
+4
+3
+12
+:none
+7
+[false, true, true, nil]
+[false, false, true, nil]
+[true, true, true, true]
+[true, false, true, true]
+:none
+6
+8
+:nil
+:proc
+true
+false
+false
+true
+0
+3

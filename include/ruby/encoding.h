@@ -69,6 +69,9 @@ VALUE rb_enc_sprintf(rb_encoding *, const char *, ...);
 void rb_enc_raise(rb_encoding *, VALUE, const char *, ...) SP_CEXT_NORETURN;
 VALUE rb_external_str_new_with_enc(const char *, long, rb_encoding *);
 VALUE rb_enc_str_new(const char *, long, rb_encoding *);
+VALUE rb_enc_str_new_cstr(const char *, rb_encoding *);
+/* the encoding of an Encoding, or of the name a String holds */
+rb_encoding *rb_to_encoding(VALUE);
 VALUE rb_enc_str_buf_cat(VALUE, const char *, long, rb_encoding *);
 const char *rb_enc_name(rb_encoding *);
 int rb_enc_mbminlen(rb_encoding *);
@@ -77,5 +80,9 @@ int rb_enc_mbminlen(rb_encoding *);
 int rb_enc_mbmaxlen(rb_encoding *);
 /* the character at p before e and its byte length, raising ArgumentError on an
  * empty or invalid sequence as CRuby does */
+typedef unsigned int OnigCodePoint;
+#define ONIGERR_TOO_BIG_WIDE_CHAR_VALUE (-401)
+int rb_enc_mbcput(unsigned int, void *, rb_encoding *);
+long rb_enc_strlen(const char *, const char *, rb_encoding *);
 unsigned int rb_enc_codepoint_len(const char *, const char *, int *, rb_encoding *);
 #endif

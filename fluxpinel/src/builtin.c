@@ -816,7 +816,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     /* str << other on a mutable String: the handle grows in place */
     if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF && fx_is_string(a) &&
         (!strcmp(name, "<<") || !strcmp(name, "concat"))) {
-      sp_String_append((sp_String *)r.v.p, sp_poly_recv_s(a, name));
+      sp_String_append_bin((sp_String *)r.v.p, sp_poly_recv_s(a, name));
       *out = r;
       return 1;
     }

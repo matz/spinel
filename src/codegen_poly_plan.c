@@ -428,6 +428,7 @@ static CgPolyPlanCaches *cg_poly_plan_caches(Compiler *c) {
     CgPolyPlanCaches *p = sp_xcalloc(1, sizeof *p);
     p->slp_nclasses = -1;
     c->cg_poly_plan = p;
+    comp_register_cleanup(codegen_poly_plan_caches_free);
   }
   return c->cg_poly_plan;
 }
@@ -1866,7 +1867,7 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
         int k = pc[ki].cls;
         /* a reopened builtin (Hash, Array, String...) is never `.new`ed, and its arm runs too */
         if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-        int mi = zero_arg ? pc[ki].mi : cplan_method_target(c, id, k, name, 0, NULL);
+        int mi = cplan_method_target(c, id, k, name, 0, NULL);
         if (mi < 0) continue;
         Scope *cm = &c->scopes[mi];
         /* a yielding candidate is reachable through its proc form; a reopened builtin's arm calls the proc form
@@ -3453,10 +3454,11 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
           buf_printf(b, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"negative length %%lld given\", (long long)_t%d)); ", tn, tn);
         emit_root_ptr(b, "sp_String", th, hr.p, " ");
         buf_printf(b, "if (_t%d) { if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data); sp_str_check_mutable(_t%d->data); } "
-                      "const char *_t%d = _t%d ? sp_File_readpartial_into((sp_File *)_t%d.v.p, _t%d, _t%d)"
-                      " : sp_File_readpartial_or_nil((sp_File *)_t%d.v.p, _t%d); "
+                      "const char *_t%d = _t%d ? %s((sp_File *)_t%d.v.p, _t%d, _t%d)"
+                      " : %s((sp_File *)_t%d.v.p, _t%d); "
                       "if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); ",
-                   th, th, th, th, trp, th, T->tv, tn, th, T->tv, tn, trp);
+                   th, th, th, th, trp, th, io_readpartial_buf_entry(name, 1), T->tv, tn, th,
+                   io_readpartial_buf_entry(name, 0), T->tv, tn, trp);
       }
       else if (T->atmp_ty[1] == TY_POLY) {
         int th = ++g_tmp;
@@ -3468,7 +3470,7 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
       }
       else {
         buf_printf(b, " case SP_BUILTIN_IO: { const char *_t%d = %s((sp_File *)_t%d.v.p, ", trp,
-                   !flag ? "sp_File_readpartial_checked" : "sp_File_readpartial", T->tv);
+                   io_readpartial_entry(name), T->tv);
         poly_emit_int_arg(T, 0, b);
         buf_puts(b, "); ");
         if (nt_kind(nt, T->argv[1]) == NK_LocalVariableReadNode)

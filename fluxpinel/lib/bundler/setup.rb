@@ -224,6 +224,8 @@ module Bundler
           @__fx_unlisted[name] = dir
           dirs[name] = []
         end
+        # (for Gem.loaded_specs: a path: or git: gem is in no gem directory)
+        dirs[name].each { |dir| (Gem.__fx_source_gems[File.expand_path(dir)] ||= []) << [name, found[1]] } if found && found[3][:type] != "GEM"
         next if found && dirs[name].any? { |dir| found[3][:type] == "GEM" || File.directory?(dir) }
         next if Gem.__fx_library?(name) || Gem.__fx_library?(name.tr("-", "/"))
         missing << "#{name}-#{usable[0][1]}"

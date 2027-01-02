@@ -300,6 +300,9 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
 int cplan_block_value_ignored(Compiler *c, int call);
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Is `name` a Kernel function's and class k, below the class a bare call of it stands in, one no reached code names?
+   It has no instance, and its def leaves the call Kernel's, as desugar_bare_kernel_split has it. */
+int cplan_kernel_def_unreached(Compiler *c, int k, const char *name);
 /* Descendants overriding an instance reader, including inherited overrides.
    The caller frees arm. The field read is the default. */
 CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);
@@ -1125,6 +1128,7 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
 int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v);
+void ver_cell_unless(Compiler *c, int list, int st, const char *unless_cell);
 int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
@@ -2021,9 +2025,14 @@ typedef struct {
   char *own[2];      /* the classes that have a method of the name: public, and those include_all alone counts */
   int from;          /* the first top-level statement whose queries find it so (exc_order_from) */
 } ExcRespond;
-/* ...for query id. *held is 0 where a body that touches the name may run after the query: NULL then, but for a name
-   builtins/ gives some exceptions. */
-const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held);
+typedef struct {
+  CplanExcArm *arms;   /* freed by the caller */
+  int n, held;
+  const ExcRespond *table;
+} CplanExcRespond;
+/* Does a literal respond_to? use the exception tables instead of version cells?
+   Pass NULL when only the choice of plan is needed. */
+int cplan_exc_respond_plan(Compiler *c, int id, const char *name, int argc, CplanExcRespond *out);
 void exc_order_note(Compiler *c);   /* reads the program as written, ahead of each pass */
 void exc_order_free(Compiler *c);
 void exc_responds_free(Compiler *c);
@@ -3761,6 +3770,7 @@ int cplan_alias_holder(Compiler *c, int id, int cls, const char *name, int sg, i
    builtin mixin's? may (certain 0) or must (certain 1) an answer exist: see the
    definition. Once the accessors are registered. */
 int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int certain);
+int cplan_other_answers_at(Compiler *c, int cls, const char *name, int at);   /* ...an instance, where statement at runs: no builtin module a later include brings */
 /* What node id, a Method's maker, meets as an instance of cls's accessor
    `name` (a writer's as `x=`), as its Method answers #owner and
    #source_location: node, the attr_* call it meets (-1: none); owner,
@@ -4587,9 +4597,12 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
    whether a program entry determined it, including visibility edits. */
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
+/* The name of the nearest builtin class on class ci's chain, ci itself first: a reopened one, or one a package
+   defines (Set). NULL for none. */
+const char *cplan_near_builtin(Compiler *c, int ci);
 int cplan_enum_subs_edited(Compiler *c);   /* does the program change Enumerator's, Enumerable's or its subclasses' methods */
 int cplan_enum_subs_hide(Compiler *c);     /* ...in a way that may take away or hide one of their methods */
-int cplan_respond_to_enum_split(Compiler *c, TyKind rt, const char *qm, int argc, int base, int ans[5]);   /* respond_to? read from an Enumerator's subclass flags */
+int cplan_respond_to_enum_split(Compiler *c, int id, TyKind rt, const char *qm, int argc, int base, int ans[5]);   /* respond_to? read from an Enumerator's subclass flags */
 int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt);
 
 /* Settled runtime protocol/hook dispatch target for a program class:
@@ -4848,4 +4861,19 @@ int exc_own_method_name(const char *name, int ar);
    and codegen_stmt. */
 enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
 int cplan_is_ver_cell_write(const NodeTable *nt, int st);
+
+/* Pure poly-dispatch, keyword-splat, and exception-reentry queries (call_plan.c). */
+/* A `**` operand of a kind that is no Hash but can still be nil at run time
+   -- a nilable Integer or Float slot's nil, a pointer-backed kind's
+   NULL -- or that is true or false, which CRuby's TypeError names by value:
+   its conversion is checked on the boxed value, as a boxed one is. */
+int kw_splat_checked_boxed(Compiler *c, int node);
+/* A `**` operand that raises its TypeError whatever it holds: true or
+   false, or a kind that is no Hash and cannot be nil. */
+int kw_splat_raises(Compiler *c, int node);
+int kw_splat_operand_nilable(Compiler *c, int node, TyKind t);
+LocalVar *poly_anon_kwrest(Compiler *c, int node);
+int poly_kw_empty_literal(const NodeTable *nt, int src);
+int poly_kw_brings_none(Compiler *c, int src);
+int exc_um_skip_swap(int id);
 #endif

@@ -1,6 +1,6 @@
 # Definite-length, universal decoding. libcrypto owns parsing, encoding and
-# OID interpretation; Ruby decodes four node types. OctetString
-# and explicit context-specific ASN1Data encode but are not decoded.
+# OID interpretation; Ruby decodes four node types. OctetString,
+# UTF8String and explicit context-specific ASN1Data encode but are not decoded.
 module OpenSSL
   module Native
     native_lib "openssl"
@@ -242,6 +242,16 @@ module OpenSSL
       end
     end
 
+    class UTF8String < Primitive
+      def initialize(value, *tagging)
+        raise NoMethodError, "ASN.1 tagging is unavailable" unless tagging.empty?
+        super(value, 12, :UNIVERSAL)
+      end
+      def to_der
+        Native.asn1_der(12, OpenSSL.send(:comparison_string, @value), 0)
+      end
+    end
+
     class Integer < Primitive
       def initialize(value, *tagging)
         raise NoMethodError, "ASN.1 tagging is unavailable" unless tagging.empty?
@@ -262,5 +272,6 @@ module OpenSSL
     def self.BitString(value, *tagging) = BitString.new(value, *tagging)
     def self.Integer(value, *tagging) = Integer.new(value, *tagging)
     def self.OctetString(value, *tagging) = OctetString.new(value, *tagging)
+    def self.UTF8String(value, *tagging) = UTF8String.new(value, *tagging)
   end
 end

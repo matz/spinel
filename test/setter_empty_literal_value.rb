@@ -1,5 +1,6 @@
 # spinel: share
-# The value of `obj.x = []` or `obj.x = {}` is the container the writer was handed, whatever a hand-written writer returns.
+# The value of `obj.x = []` or `obj.x = {}` is the container the writer was handed, whatever a hand-written writer
+# returns.
 class Box
   attr_reader :v
   def v=(v)
@@ -270,3 +271,50 @@ end
 x = (Accent.é = [])
 x << 1
 p x, (Accent.é = [2]), Accent.go
+
+# an object stored through the assigned value alone keeps its class
+class Pt
+  attr_reader :a
+
+  def initialize(a)
+    @a = a
+  end
+end
+
+class Holder
+  attr_reader :opts, :kids
+
+  def opts=(v)
+    @opts = v
+    nil
+  end
+
+  def kids=(v)
+    @kids = v
+    @dirty = true
+  end
+
+  def reset
+    self.kids = []
+  end
+end
+
+h = Holder.new
+(h.opts = {})["theme"] = Pt.new(1)
+p h.opts["theme"].a
+k = (h.kids = [])
+k << Pt.new(2)
+p h.kids[0].a
+h.reset << Pt.new(3)
+p h.kids[0].a
+
+class Filled
+  attr_reader :all
+
+  def all=(v)
+    @all = v
+    nil
+  end
+end
+k = (Filled.new.all = [Pt.new(4)])
+p k[0].a

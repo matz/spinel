@@ -3221,6 +3221,8 @@ static int emit_block_spliced_expr_tail(Compiler *c, int bbody, const int *bd, i
                (c->has_arysub && tk == NK_CallNode && nt_str(nt, tl, "name") &&
                 sp_streq(nt_str(nt, tl, "name"), "[]=")))) ||
              stmt_form_drops_value(c, tl) ||
+             /* (a call of the block, a real Proc: its value comes boxed beside the C result the statement leaves) */
+             (g_cg.yield.proc_ref && is_blockless_block_param_call(c, tl) && !ty_is_nil_void_or_unknown(repr_as_ty(c, tl))) ||
              (tk == NK_CallNode &&
               ((repr_of(c, tl).opt_producer && tail_iter_receiver(c, tl) < 0) ||
                sn_guard_pending(c, tl) ||

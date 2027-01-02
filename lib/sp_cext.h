@@ -9,6 +9,7 @@ sp_RbVal sp_cext_object_class(sp_RbVal);
 VALUE sp_cext_range_field(sp_RbVal, int);
 int sp_cext_frozen(sp_RbVal);
 int sp_cext_super_error(VALUE);
+VALUE sp_cext_no_method_error(void);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
@@ -20,6 +21,7 @@ sp_RbVal sp_cext_hash_delete(sp_RbVal, sp_RbVal);
 void sp_cext_hash_empty(sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
+void sp_cext_hash_check_write(sp_RbVal);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
 void sp_cext_hash_set_default(sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
@@ -73,6 +75,8 @@ typedef struct {
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
     const char *const *function_names, *const *constant_names;   /* as recorded; NULL for an allocator, or for the whole list where none was recorded */
+    ID *method_ids;
+    const int *supers;  /* per slot, the slot and arity rb_call_super reaches (-1: none); NULL when no method has one */
 } sp_cext_extension;
 void sp_cext_init(sp_cext_extension *);
 void sp_cext_lock(void);
@@ -84,7 +88,10 @@ void sp_cext_lock_forked(void);   /* in a fork child: a new lock, held as the ol
 int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
-extern SP_TLS void *sp_cext_current_block;
+/* the C method running now: its block, its name (rb_frame_this_func), and
+   its extension, slot and receiver (rb_call_super) */
+typedef struct { sp_Proc *block; ID method; sp_cext_extension *ext; int slot; VALUE self; } sp_cext_frame;
+extern SP_TLS sp_cext_frame sp_cext_current_frame;
 void sp_cext_yield_last(sp_Proc *, int);
 extern SP_TLS VALUE sp_cext_errinfo;
 /* The throw, break or return rb_protect stopped last, for rb_jump_tag; its value stays in the slot of its target. */
@@ -114,10 +121,12 @@ extern void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
 
 VALUE sp_cext_value(sp_RbVal value);
 sp_RbVal sp_cext_rbval(VALUE value);
+sp_RbVal sp_cext_held_value(VALUE value);
+VALUE sp_cext_small_bignum(sp_int n);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
 /* Restore depth but leave handles pinned for the enclosing C call. */
 #define SP_CEXT_KEEP_PINS ((size_t)-1)
-typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; sp_cext_jump jumped; } sp_cext_arena_context;
+typedef struct { void *entries; size_t length, capacity, depth; sp_cext_frame frame; VALUE errinfo; sp_cext_jump jumped; } sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
 void sp_cext_arena_context_load(const sp_cext_arena_context *);
 void sp_cext_arena_context_dispose(sp_cext_arena_context *);

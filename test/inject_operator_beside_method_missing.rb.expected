@@ -1,0 +1,22 @@
+[:inject, [10, :+], 12]
+[:other, 30]
+13
+16
+16
+12.5
+6
+11
+TypeError
+undefined method 'inject' for an instance of Integer
+12
+6
+8
+24
+1
+6
+[:inject, [:+]]
+6
+"xab"
+[:inject, ["x", "+"]]
+10
+6.0

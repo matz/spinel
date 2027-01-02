@@ -1,0 +1,37 @@
+7
+8
+1
+2
+3
+recv value 9
+recv value 9
+maybe nil
+maybe value 9
+nil
+false
+[1, 2]
+[1, 2]
+[1, 2]
+{k: 2}
+"3"
+1
+2
+3
+4
+5
+6
+4
+5
+5
+note :n
+6
+6
+6
+7
+8
+8
+8
+undefined method 'zz=' for an instance of Symbol
+4
+nil
+note 

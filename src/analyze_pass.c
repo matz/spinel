@@ -19668,6 +19668,7 @@ static int const_path_value_keys(Compiler *c, int v, const char **keys, int cap)
     if (k == obj_k) continue;
     int ci = through ? comp_class_owned_const(c, k, nm, cands, ncands) : const_path_value_const(c, k, nm, cands, ncands);
     if (ci < 0) continue;
+    if (const_class_builtin_type(c, k, nm) != TY_UNKNOWN) continue;   /* (the builtin's: no slot of the program's) */
     const char *key = c->consts[ci].name;
     int seen = 0;
     for (int i = 0; keys && i < n && !seen; i++) seen = sp_streq(keys[i], key);

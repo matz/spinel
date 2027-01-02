@@ -38,3 +38,21 @@ end
   p [v].dig(0, :a, :b)
   p({ x: v }.dig(:x, :a, :b))
 end
+
+# The receiver outlives its slot when respond_to? removes it before dig.
+class Removed
+  def initialize(parent)
+    @parent = parent
+    @value = "kept".dup
+  end
+  def respond_to?(name, *)
+    @parent.clear
+    true
+  end
+  def dig(key)
+    [@value, key]
+  end
+end
+parent = []
+parent << Removed.new(parent)
+p parent.dig(0, :x), parent

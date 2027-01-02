@@ -2494,6 +2494,7 @@ static sp_RbVal fx_kernel_String(sp_RbVal v) {
    Integer, a String) raises TypeError, as CRuby's rb_obj_dig does */
 static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
   if (argc == 0 || v.tag == SP_TAG_NIL) return v;
+  SP_GC_ROOT_RBVAL(v);   /* respond_to? can remove v from its container before the send */
   if (!fx_is_array(v) && !fx_is_hash(v)) {
     /* Even a primitive can have a program-defined dig. Ask
        respond_to?(:dig, true), including the program's own hook. */

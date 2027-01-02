@@ -108,7 +108,7 @@ typedef struct AnDesugarCaches {
   /* program_may_define_print */
   struct { AdNtStamp stamp; int ans; } ppd_print;
   /* desugar_value_callable_forwards (fwm / fwi / fwa) */
-  struct { ANameHash seen; char **key; int *val; int n, ck, cv, on; } fwm;
+  struct { ANameHash seen; char **key; int *val; int n, ck, cv, on, vs_ready; } fwm;
   struct {
     AdNtStamp stamp;
     FwdWrite *w; int nw, cw;
@@ -28791,9 +28791,19 @@ static int fwd_blk_param_read_elsewhere(Compiler *c, Scope *ms, const char *name
   /* the reads and writes of the name in ms, off the variable-site index:
      scanning every node of the program, for each `&blk` forward every
      round, was a fifth of a large program's second-pass fixpoint round */
+  /* The index is held for this question across the pass (vsite_hold): each rewrite of the pass edits the table, and
+     the next forward's question built the whole index again, 169 builds of 180 ms in one round of a large program.
+     The held index answers as a fresh one would: the pass adds no read or write of a method's block parameter (its
+     temps are `__` locals of its own; a forward made a yield takes a read out of the tree, which stays in the table
+     as the operand of its `&`, skipped below like any forward's), and retypes no node into one (a call becomes an
+     if or a parenthesis). The one read it adds, a value forward of the parameter itself (`blk.call` of a clone, or
+     a temp written from it), drops the ready mark where it is built, and the next question syncs. */
+  AnDesugarCaches *ad = ad_caches(c);
+  int hold = c->an.vsite_hold, ready = c->an.vsite_hold_ready, hit = 0;
+  if (ad->fwm.on) { c->an.vsite_hold = 1; c->an.vsite_hold_ready = ad->fwm.vs_ready; }
   int key = (int)(ms - c->scopes);
   static const VsKind kinds[2] = { VS_READ, VS_WRITE };
-  for (int k = 0; k < 2; k++)
+  for (int k = 0; k < 2 && !hit; k++)
     for (int e = comp_vsite_first(c, kinds[k], NK_LocalVariableReadNode, name, key); e >= 0; e = comp_vsite_next(c, e)) {
       int id = comp_vsite_node(c, e);
       if (id == only || comp_scope_of(c, id) != ms) continue;
@@ -28806,9 +28816,11 @@ static int fwd_blk_param_read_elsewhere(Compiler *c, Scope *ms, const char *name
          parameter is dropped with the last (fwd_drop_spent_anon_block_param);
          read as a value there, it was none where the method is inlined) */
       if (nk == NK_LocalVariableReadNode && fwd_is_block_arg_expr(c, id)) continue;
-      return 1;
+      hit = 1;
+      break;
     }
-  return 0;
+  if (ad->fwm.on) { ad->fwm.vs_ready = c->an.vsite_hold_ready; c->an.vsite_hold = hold; c->an.vsite_hold_ready = ready; }
+  return hit;
 }
 
 /* `recv.each(&callable)` whose callable is not a plain read (`h.map(&a[0])`,
@@ -32476,6 +32488,7 @@ int desugar_value_callable_forwards(Compiler *c) {
 
     FwdCallInfo fi;
     if (!fwd_classify_callable(c, nt, id, blk, ex, &fi, &changed)) continue;
+    int ex0 = ex;   /* (the operand as written, before a temp takes its place) */
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -32693,6 +32706,13 @@ int desugar_value_callable_forwards(Compiler *c) {
       ex = nt_new_node(nt, "LocalVariableReadNode");
       nt_node_set_str(nt, ex, "name", tn);
       nt_node_set_ref(nt, blk, "expression", ex);
+    }
+    /* (a value forward of the method's own block parameter reads it again, from the clone below or from the temp's
+       write: the next block-parameter question syncs the variable-site index, fwd_blk_param_read_elsewhere) */
+    if (!fi.anon && nt_kind(nt, ex0) == NK_LocalVariableReadNode) {
+      Scope *oms = comp_scope_of(c, id);
+      const char *oxn = nt_str(nt, ex0, "name");
+      if (oms && oms->blk_param && oxn && sp_streq(oxn, oms->blk_param)) ad->fwm.vs_ready = 0;
     }
     int proc_clone = fi.anon ? -1 : nt_clone_subtree(nt, ex);
     if (!fi.anon && proc_clone < 0) { free(ahead); continue; }

@@ -6375,7 +6375,7 @@ static int fresh_hash_merge_recv(const NodeTable *nt, int recv) {
   return rn && (sp_streq(rn, "merge") || is_hash_merge_bang(rn)) &&
          fresh_hash_merge_recv(nt, nt_ref(nt, recv, "receiver"));
 }
-static int lit_name_is(const NodeTable *nt, int n, const char *nm) {
+int lit_name_is(const NodeTable *nt, int n, const char *nm) {
   NodeKind k = nt_kind(nt, n);
   const char *s = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
   return s && sp_streq(s, nm);
@@ -6387,7 +6387,7 @@ static int lit_name_is(const NodeTable *nt, int n, const char *nm) {
    is a `prepend M` in a `class Hash` by now) */
 /* Call `call` is an alias_method or define_method that may bind `nm`: of
    that name, or of a name not written out. */
-static int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm) {
+int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm) {
   const char *cn = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
   if (!cn || (!sp_streq(cn, "alias_method") && !sp_streq(cn, "define_method"))) return 0;
   int an; const int *av = nt_call_args(nt, call, &an);
@@ -26785,21 +26785,91 @@ static int keep_yielder_args(Compiler *c, int id) {
   return 1;
 }
 
-/* Is call id, bare or on self in the body of an instance method and in no block there (whose self an instance_eval may
-   move), of a method its class has from the program (`def count(*a)`, `def many(*a) = count(*a)`)? The method takes
-   the splat as it is: read into a builtin's counts of the name, an empty list was handed on as one nil. */
+/* May a block around call id, inside its def or class body, run with another object as self: one an instance_eval or
+   Class.new runs, or, where the program hands some block on to such a call (`o.instance_exec(&b)`), a proc or lambda or
+   one given to a method of the program that takes a block by name? A method that only yields leaves self as it is. */
+static int splat_self_may_move(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int hands = 0;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, b) {
+    const char *to = par[b] >= 0 && nt_kind(nt, par[b]) == NK_CallNode ? nt_str(nt, par[b], "name") : NULL;
+    hands |= !to || is_self_rebinding_call(to) || is_new_name(to) || is_send_family(to) || sp_streq(to, "define_method");
+  }
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+    if (k != NK_BlockNode && k != NK_LambdaNode) continue;
+    int u = par[p];
+    const char *cn = k == NK_BlockNode && u >= 0 && nt_kind(nt, u) == NK_CallNode ? nt_str(nt, u, "name") : NULL;
+    if (k == NK_LambdaNode || (cn && (sp_streq(cn, "proc") || sp_streq(cn, "lambda")))) {
+      if (hands) return 1;
+      continue;
+    }
+    if (!cn || is_self_rebinding_call(cn) || is_new_name(cn) || sp_streq(cn, "define_method") || sp_streq(cn, "define")) return 1;
+    if (!hands) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      int ps = sp_streq(nt_str(nt, d, "name"), cn) ? nt_ref(nt, d, "parameters") : -1;
+      if (ps >= 0 && (nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, nt_ref(nt, ps, "keyword_rest")) == NK_ForwardingParameterNode)) return 1;
+    }
+  }
+  return 0;
+}
+/* Does self of class k, the class itself with cm, answer call id's name by a method of the program's? 2 for one that
+   takes a rest */
+static int splat_self_answers(Compiler *c, int id, int k, const char *name, int cm) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, k, name, cm ? CT_CMETHOD : 0, &ml);
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  /* (one that may not be there yet leaves a name to the builtin only under a builtin class) */
+  if (mi < 0 || (ml.unsure && (cm || (root && !is_object_root(root)))) || ml.def_class < 0 || c->classes[ml.def_class].core_slot >= 0) return 0;
+  return c->scopes[mi].rest_idx >= 0 ? 2 : 1;
+}
+/* Is call id, bare or on self, of a method its self has from the program (`def count(*a)`, `def many(*a) = count(*a)`):
+   an instance of the class around it, the class or module itself in a method or a body of its own, or, in a module's
+   instance method, one of every class that includes the module? Not in a block whose self may be another
+   (splat_self_may_move). The method takes the splat as it is: read into a builtin's counts of the name, a list passed on
+   only its first elements, and an empty one a nil. */
 static int splat_own_class_method(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || id >= c->node_cap) return 0;
   Scope *s = comp_scope_of(c, id);
-  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
-  const int *par = comp_parent_map(c);
-  for (int a = par[id]; a >= 0 && nt_kind(nt, a) != NK_DefNode; a = par[a]) if (nt_is_block_kind(nt_kind(nt, a))) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, s->class_id, name, 0, &ml);
-  return mi >= 0 && !ml.unsure && ml.def_class >= 0 && c->classes[ml.def_class].core_slot < 0 &&
-         c->scopes[mi].rest_idx >= 0;
+  int body = s && !s->name ? self_class_body(c, id) : -1;
+  int k = body >= 0 ? body : s && s->name ? s->class_id : -1, cm = body >= 0 || (k >= 0 && s->is_cmethod);
+  if (k < 0 || splat_self_may_move(c, id)) return 0;
+  int own = splat_self_answers(c, id, k, name, cm);
+  if (cm || !comp_class_is_module(c, &c->classes[k])) return own == 2;
+  int rest = own == 2;
+  for (int i = 0; i < c->nclasses; i++) {
+    if (i == k || comp_class_is_module(c, &c->classes[i]) || !class_includes_module(c, i, k)) continue;
+    int a = splat_self_answers(c, id, i, name, 0);
+    /* (the module's own method is ahead of what is above the class, but not of a builtin class's that is reopened) */
+    if (!a && (!own || c->classes[i].core_slot >= 0)) return 0;
+    rest |= a == 2;
+  }
+  return rest;
+}
+/* May the bare call id in method s be of a method of the program's that the class takes from above it, from a class below
+   or by a mixin, none of them on record yet, or one of whatever self a block runs with? A name splat_builtin_arity reads
+   to a count, which some class or module of the program defines and which is no function of Kernel's, in a program where no class under a
+   builtin could be self here. */
+static int splat_name_from_above(Compiler *c, const Scope *s, const char *name) {
+  if (splat_builtin_arity(name) < 0 || core_method_vis("Kernel", name, 0, NULL) == 4) return 0;
+  int some = 0;
+  for (int i = 0; i < c->nscopes && !some; i++) {
+    const Scope *d = &c->scopes[i];
+    some = d->name && d->class_id >= 0 && c->classes[d->class_id].core_slot < 0 && sp_streq(d->name, name);
+  }
+  if (!some) return 0;
+  if (s->is_cmethod) return 1;
+  int mod = comp_class_is_module(c, &c->classes[s->class_id]);
+  for (int i = 0; i < c->nclasses; i++) {
+    if (i != s->class_id && !mod) continue;
+    const char *root = comp_class_is_module(c, &c->classes[i]) ? NULL : comp_super_builtin_root(c, i, NULL);
+    if (root && !is_object_root(root)) return 0;
+  }
+  return 1;
 }
 /* A bare call with a splat in an instance method of a class under Array, Hash or String, of a name the builtin answers
    (`def go(*a, &b) = each_with_index(*a, &b)`): the self it is a call on, written out, so that it is spread into the
@@ -26809,8 +26879,8 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_ref(nt, id, "receiver") >= 0 || nt_int(nt, id, "kernel_recv", 0) || id >= c->node_cap) return;
   Scope *s = comp_scope_of(c, id);
-  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return;
-  if (!splat_class_leaves_builtin(c, id, s->class_id, name)) return;
+  if (!s || !s->name || s->class_id < 0 || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return;
+  if (!splat_name_from_above(c, s, name) && (s->is_cmethod || !splat_class_leaves_builtin(c, id, s->class_id, name))) return;
   int base = nt->count, self = nt_new_node(nt, "SelfNode");
   nt_node_set_ref(nt, id, "receiver", self);
   nt_node_set_int(nt, id, "self_call", 1);
@@ -26890,6 +26960,12 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     }
     if (splat_own_class_method(c, id, cnm)) continue;
     splat_bare_builtin_self(c, id, cnm);
+    /* (a name of one count, strftime, has no arm per length that waits for self's class: the method takes the list) */
+    if (splat_builtin_arity(cnm) >= 0 && !splat_builtin_range(cnm, NULL, NULL, NULL) && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode &&
+        id < c->node_cap) {
+      const Scope *in = comp_scope_of(c, id);
+      if (in && in->name && in->class_id >= 0 && !is_binary_operator(cnm) && splat_name_from_above(c, in, cnm)) continue;
+    }
     if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
     /* A yielder checks its own push count after spreading the arguments.
        The general boxed dispatch falls back to one argument on a miss. */
@@ -28303,8 +28379,13 @@ static int bo_convert(NodeTable *nt, int e) {
   return un;
 }
 
+/* Does a `defined?` ask about node id, in parentheses (`defined?((super(a, &f)))`) or as a receiver too? */
 static int bo_in_defined(const NodeTable *nt, int id) {
-  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) return 1;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d)
+    for (int v = nt_paren_single(nt, nt_ref(nt, d, "value")); v >= 0; v = nt_paren_single(nt, nt_ref(nt, v, "receiver"))) {
+      if (v == id) return 1;
+      if (nt_kind(nt, v) != NK_CallNode) break;
+    }
   return 0;
 }
 
@@ -36181,6 +36262,7 @@ static void an_phase_desugar_register(Compiler *c) {
   if (g_opt_warn_conditional_def) elab_note_conditional_defs(c);
   AN_STEP_V("desugar_feat_name_checks", desugar_feat_name_checks(c));   /* o.instance_variable_set(n, v) beside an expanded Concern hook -> n in a check */
   AN_STEP_V("expand_static_splat_args", expand_static_splat_args(c, 0, c->nt->count));
+  AN_STEP_V("desugar_object_extends", desugar_object_extends(c));   /* x = C.new.extend(M) -> x = C.new; x.extend(M); M.extended(x) */
   AN_STEP_V("register_singleton_defs", register_singleton_defs(c));   /* def CONST.m / def x.m -> synthesized subclass */
   register_structs(c);
   desugar_struct_index_ctor(c);
@@ -43047,6 +43129,22 @@ static int native_str_handle_read(Compiler *c, int a) {
   return 0;
 }
 
+/* could operand n set local ln: a write of it, a closure, binding or eval */
+static int native_str_operand_sets(const NodeTable *nt, int n, const char *ln, int depth) {
+  if (n < 0) return 0;
+  if (depth > 200) return 1;   /* (too deep to tell: it may) */
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 1;
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOperatorWriteNode ||
+       k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) && ln && sp_streq(nt_str(nt, n, "name"), ln)) return 1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && (sp_streq(cn, "binding") || sp_streq(cn, "eval") || sp_streq(cn, "local_variable_set"))) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (native_str_operand_sets(nt, ch, ln, depth + 1)) return 1;
+  return 0;
+}
 static void mark_native_str_operands(Compiler *c) {
   const NodeTable *nt = c->nt;
   int fibers;
@@ -43063,14 +43161,32 @@ static void mark_native_str_operands(Compiler *c) {
     if (fibers && fi >= 0 && c->ffi_funcs[fi].offload) continue;
     int argc; const int *argv = nt_call_args(nt, n, &argc);
     int plain = 1, any = 0;
-    for (int i = 0; i < argc && plain; i++) {
+    for (int i = 0; i < argc; i++) {
       int h = native_str_handle_read(c, argv[i]);
       any |= h;
-      plain = h || native_str_operand_plain(c, argv[i]) || native_str_bytesize(c, argv[i]);
+      if (!h && !native_str_operand_plain(c, argv[i]) && !native_str_bytesize(c, argv[i])) plain = 0;
     }
-    if (!plain || !any) continue;
-    for (int i = 0; i < argc; i++)
-      if (native_str_handle_read(c, argv[i])) c->ffi_str_raw[argv[i]] = 1;
+    if (!any) continue;
+    for (int i = 0; i < argc; i++) {
+      if (!native_str_handle_read(c, argv[i])) continue;
+      /* beside operands that run code: a local's String is borrowed after them (the C reads it last), where none of
+         them writes the local or makes a closure that could; an ivar's, which their code could set, only beside plain
+         ones */
+      int ok = plain;
+      if (!ok && nt_kind(nt, argv[i]) == NK_LocalVariableReadNode) {
+        const char *ln = nt_str(nt, argv[i], "name");
+        /* (a closure made anywhere in the method could write it, called by an operand) */
+        Scope *ls = comp_scope_of(c, argv[i]);
+        int params = ls && ls->def_node >= 0 ? nt_ref(nt, ls->def_node, "parameters") : -1;
+        ok = ln && ls && !an_guard_writes_local(nt, params, ln, 1) && !an_guard_writes_local(nt, ls->body, ln, 1);
+        /* (a read inside a block or lambda may be of a local captured from outside it: it keeps the copy) */
+        const int *par = ok ? comp_parent_map(c) : NULL;
+        for (int u = ok ? par[argv[i]] : -1, d = 0; u >= 0 && d < 4096 && nt_kind(nt, u) != NK_DefNode; u = par[u], d++)
+          if (nt_kind(nt, u) == NK_BlockNode || nt_kind(nt, u) == NK_LambdaNode) { ok = 0; break; }
+        for (int j = 0; j < argc && ok; j++) if (j != i && native_str_operand_sets(nt, argv[j], ln, 0)) ok = 0;
+      }
+      if (ok) c->ffi_str_raw[argv[i]] = 1;
+    }
   }
 }
 

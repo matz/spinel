@@ -11003,6 +11003,13 @@ static int lr_dm_loop_names(Compiler *c, int dm, int v, const char **out, int ca
   }
   return en;
 }
+/* Does a partial statement (a begin body with rescue clauses holds it) include Comparable or Enumerable for sure: no
+   statement ahead of it may raise and skip it, no condition holds it, and the blocks around it run it? */
+static int lr_core_include_runs(Compiler *c, LrMixKind kind, int ref, int mod, const LrStmt *s, int may) {
+  const char *bn = kind == LR_INCLUDE && mod < 0 ? lr_unreopened_builtin_mixin_ref(c, ref) : NULL;
+  return bn && !may && (sp_streq(bn, "Comparable") || sp_streq(bn, "Enumerable")) && s && s->region >= 0 && s->fpartial &&
+         !s->fmay && !s->may && !s->skip && !s->unsure;
+}
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -11278,7 +11285,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       /* (an unplaced body's mixin under a branch of its own: lr_body_stmt_forms) */
       int ucond = !stmt && x->unplaced && may == 1;
       k->mix[k->nmix++] = (LrMixin){ node, kind, mod, av[i], .cond = ucond || (stmt && (stmt->fmay || conditional_reopen)),
-                                     .applied = !ucond && !conditional_reopen && lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1, .open = fnode,
+                                     .applied = !ucond && !conditional_reopen && (lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1 || lr_core_include_runs(x->c, kind, av[i], mod, stmt, may)), .open = fnode,
                                      .unplaced = x->unplaced != 0, .may = may == LR_MAY_IN };
       if (kind == LR_EXTEND) k->has_extend = 1;
       lr_chain_invalidate(x->r, cls, elab_mix_on_singleton(kind));

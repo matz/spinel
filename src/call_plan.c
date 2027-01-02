@@ -20197,6 +20197,23 @@ static int cmethod_hookless(Compiler *c, int id, int ci) {
   return cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
          !(!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"));
 }
+/* The class `self.class` at recv is in a block an instance_eval or instance_exec runs on another object, where
+   nothing gives its class side the name of call id: -1 for any other. The block may be one that only might be handed
+   there, so the call is no gap in the program's own code, which a class of the program's is refused for. */
+static int ie_self_class_lacks(Compiler *c, int id, int recv, const char *name) {
+  int self = nt_ref(c->nt, recv, "receiver");
+  if (self < 0 || nt_kind(c->nt, self) != NK_SelfNode || ie_class_of(c, self) < 0) return -1;
+  int k = self_class_static_ci(c, recv);
+  if (k < 0 || cplan_builtin_call(c, id) || cplan_table_method(c, k, name, CT_CMETHOD) >= 0 ||
+      call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0 || cm_builtin_answers(c, k, name) ||
+      cls_side_program_answers(c, id, name, CT_METHODS, 0) || cplan_object_method_named(c, name) ||
+      !cmethod_hookless(c, id, k)) return -1;
+  /* (nor a `class << self; attr_accessor :m`, which no method of the tables stands for) */
+  const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
+  if (comp_is_sg_reader(&c->classes[k], rn ? rn : name) ||
+      (name_is_plain_setter(name) && comp_sg_writer_reached(c, k, name, NULL))) return -1;
+  return k;
+}
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -20211,6 +20228,11 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   if (sk >= 0 && !cplan_builtin_call(c, id) && cmethod_undef_stops(c, id, sk, name, 0) &&
       cmethod_hookless(c, id, sk)) {
     if (anon) *anon = cm_self_name(c, sk, self_text, cap) ? -1 : sk;
+    return CM_NOMETHOD;
+  }
+  int lk = rk == NK_CallNode ? ie_self_class_lacks(c, id, recv, name) : -1;
+  if (lk >= 0) {
+    if (anon) *anon = cm_self_name(c, lk, self_text, cap) ? -1 : lk;
     return CM_NOMETHOD;
   }
   if (!name || (recv >= 0 && !cr && rk != NK_SelfNode)) return CM_NONE;
@@ -26329,6 +26351,16 @@ int cplan_cmp_answers_box(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* See call_plan.h. */
+int cplan_boxed_cmp_coerces(Compiler *c, int id, const char *name) {
+  int argc; const int *argv = nt_call_args(c->nt, id, &argc);
+  if (argc != 1) return 0;
+  TyKind at = comp_ntype(c, argv[0]);
+  if (ty_is_object(at) ? !class_has_coerce_shape(c, id, argv[0], ty_object_class(at))
+                       : at != TY_POLY || !an_user_defines_method(c, "coerce")) return 0;
+  return an_user_ret_disagrees(c, id, name, TY_BOOL) && !comp_value_tested(c, id);
+}
+
 /* A poly protocol keeps each class's own operator arm ahead of the
    builtin delegation. Those arms may answer values other than Boolean. */
 TyKind cplan_poly_operator_ret(Compiler *c, int id) {
@@ -26351,7 +26383,7 @@ TyKind cplan_poly_operator_ret(Compiler *c, int id) {
      receivers, which answers any value (`->(x) { x * 128 } === 2` is 256) */
   if (found && sp_streq(name, "===")) return TY_POLY;
   /* and the builtin comparison beside them may run another class's operator, through its coerce */
-  if (found && is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) return TY_POLY;
+  if (found && is_cmp_op(name) && (cplan_cmp_answers_box(c, id, name) || cplan_boxed_cmp_coerces(c, id, name))) return TY_POLY;
   return found ? TY_BOOL : TY_UNKNOWN;
 }
 
@@ -33164,8 +33196,10 @@ static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const Poly
                                PolyPlan *p, int *cap) {
   int blk = nt_ref(c->nt, id, "block");
   int live_blk = !ps->own && blk >= 0 && (resolve_forwarded_block(c, blk) >= 0 || sp_be_yield_proc_ref());
-  if (live_blk && poly_enum_op_for(name)) cpoly_family(p, cap, PB_ENUM_PROC);
-  if (live_blk && (sp_streq(name, "each_index") || sp_streq(name, "times") || is_str_each_iter(name)) &&
+  /* (none for an entry's call of a reopened builtin's own def: emit_poly_prearms0_blk writes none there) */
+  int core_own = live_blk && cplan_ver_pinned_core_reopen(c, id);
+  if (live_blk && !core_own && poly_enum_op_for(name)) cpoly_family(p, cap, PB_ENUM_PROC);
+  if (live_blk && !core_own && (sp_streq(name, "each_index") || sp_streq(name, "times") || is_str_each_iter(name)) &&
       !cplan_iter_arm_reopened(c, id, name))
     cpoly_family(p, cap, PB_ENUM_PROC);
   /* an IO's (a File's) each walking its lines, where no arm of the dispatch is IO's own */
@@ -36320,6 +36354,25 @@ static void ver_pin(Compiler *c, int node, int scope, int vis) {
 }
 /* See call_plan.h. */
 void cplan_ver_pin(Compiler *c, int node, int scope) { ver_pin(c, node, scope, 0); }
+int cplan_ver_pinned_core_reopen(Compiler *c, int node) {
+  int sc = ct_pin_of(c, node);
+  int k = sc >= 0 && sc < c->nscopes ? c->scopes[sc].class_id : -1;
+  return k >= 0 && k < c->nclasses && c->classes[k].is_builtin_const;
+}
+void cplan_ver_pin_move(Compiler *c, int from, int to, int also) {
+  const struct VerPin *pin = c->nver_pins ? ct_pin_find(c, from) : NULL;
+  if (!pin) return;
+  int scope = pin->scope, vis = pin->vis;
+  /* (only a pin to a reopened builtin's one version of the name, the case ver_core_block_name serves: an entry of
+     more versions keeps its calls' dispatch, typed with the builtin's) */
+  int k = scope >= 0 && scope < c->nscopes ? c->scopes[scope].class_id : -1;
+  const char *nm = nt_str(c->nt, to, "name");
+  if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const || !nm || ver_chain_slot(c, k, 0, nm)->n != 1)
+    return;
+  cplan_ver_unpin(c, from);
+  ver_pin(c, to, scope, vis);
+  if (also >= 0) ver_pin(c, also, scope, vis);
+}
 int cplan_clone_proc_body(Compiler *c, int body) {
   NodeTable *nt = (NodeTable *)c->nt;
   int first = nt->count, clone = nt_clone_subtree(nt, body);
@@ -36487,6 +36540,41 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
   int en = !c->classes[cls].is_builtin_const && (sp_streq(root, "Array") || sp_streq(root, "Hash"));
   if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_call_arity(name, &a))) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
+}
+/* The name a reopened builtin class's entry calls, with the caller's block, in its else arm where no version has run
+   and a block was given (ver_named_else): one the builtin's block forms of the poly surface drive as a proc
+   (poly_blk_prearm_name), with no argument; Array's `index` as find_index, the rename bec_prepare_call gives a
+   written call (where the program's own index answers, the entry has a version arm for it and does not reach here). NULL for none: the entry then takes no block for the builtin, as before. */
+static const char *ver_core_block_name(Compiler *c, int cls, const char *name, int ar) {
+  if (cls < 0 || !name || ar != 0 || !c->classes[cls].is_builtin_const) return NULL;
+  /* (not a name the program removes or undefines somewhere, `remove_method :map`: the arms of the entry's calls
+     are then chosen by the time of that removal, which the call with the block does not follow) */
+  if (oa_name_may_be_removed(c, name)) return NULL;
+  /* (only the one version, the conditional def: a later def or define_method of the name gives the entry more
+     arms, whose values the call with the block does not share) */
+  if (ver_chain_slot(c, cls, 0, name)->n != 1) return NULL;
+  const char *root = cu_instance_root(c, cls);
+  const char *nm = root && sp_streq(root, "Array") && sp_streq(name, "index") ? "find_index" : name;
+  /* (not a Hash's form that changes the Hash in place, delete_if or transform_values!: the boxed call with a block
+     raises NoMethodError for some and answers nil for others, so the entry keeps the call without the block) */
+  if (root && sp_streq(root, "Hash")) {
+    const IterRow *ir = iter_row(BOP_ANY_HASH, nm, 0, 0);
+    int walk = ir && (ir->op == ITER_OP_EACH || ir->op == ITER_OP_EACH_PAIR || ir->op == ITER_OP_EACH_KEY || ir->op == ITER_OP_EACH_VALUE);
+    if (ir && (ir->answer == IA_BLOCKVALS_INPLACE || (ir->answer == IA_RECV && !walk))) return NULL;
+    /* (nor select, filter or reject, which yield the key and the value as two values: the boxed walk hands a
+       one-parameter block the pair, `{a: 1}.select { |x| }` reads [:a, 1] where Ruby gives it :a) */
+    if (sp_streq(nm, "select") || sp_streq(nm, "filter") || sp_streq(nm, "reject")) return NULL;
+  }
+  /* (the Enumerable forms serve only Array and Hash; a String is no Enumerable, and its own `sum` or `count`
+     ignores or refuses a block: only its walks, `each_char { }`, take the caller's block) */
+  /* (not sum: the boxed block walk adds as it goes, where Array#sum keeps a compensated Float total,
+     `[1e16, 1.0, -1e16].sum { _1 }` is 1.0) */
+  if (sp_streq(nm, "sum")) return NULL;
+  if (root && (sp_streq(root, "Array") || sp_streq(root, "Hash"))) return poly_blk_prearm_name(nm) ? nm : NULL;
+  if (root && sp_streq(root, "String") &&
+      (sp_streq(nm, "each_char") || sp_streq(nm, "each_byte") || sp_streq(nm, "each_line") || sp_streq(nm, "each_codepoint")))
+    return nm;
+  return NULL;
 }
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
    one of Object's own public methods every object answers (builtin_object_method_known), taking ar arguments by its
@@ -39354,9 +39442,18 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       nt_node_set_str(nt, given, "name", "__condb");
       return disp_choose(nt, given, arm[1], arm[0]);
     }
+    /* (on the reopened builtin class itself, given the entry's block: the builtin's call with that block, where one
+       was given, as a written call with a block binds it (ver_core_block_name); the call below, with none, where
+       none was) */
+    int core_blk = -1;
+    const char *core_nm = own && w->blk && !sg ? ver_core_block_name(c, cls, name, ar) : NULL;
+    if (core_nm) {
+      core_blk = disp_self_call(nt, core_nm, ar, 1);
+      nt_mark_builtin_call(nt, core_blk);
+    }
     int rec_aref = sg && is_aref_name(name) && elab_record_cmethod(c, w->cls, name);
     int call = rec_aref ? disp_forward_call(nt, "new", w->ar, w->blk)
-               : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
+               : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, core_blk >= 0 ? 0 : w->blk)
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
     if (core_new) {
@@ -39391,7 +39488,11 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       }
     }
     ver_pin(c, call, CT_PIN_BUILTIN, 0);
-    return bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
+    int res = bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
+    if (core_blk < 0) return res;
+    int given = nt_new_node(nt, "LocalVariableReadNode");
+    nt_node_set_str(nt, given, "name", "__condb");
+    return disp_choose(nt, given, core_blk, res);
   }
   case VK_IVAR: {
     const char *iv = NULL;
@@ -39816,6 +39917,8 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   /* (a class over Array, Hash or String: any of the builtin's that reads its block) */
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && !c->classes[cls].is_builtin_const && ver_builtin_instance_answers(c, cls, name, ar))
     return !builtin_name_ignores_block(name);
+  /* (...and the reopened builtin class itself, for a block form the builtin's call serves: ver_core_block_name) */
+  if (els == VK_BUILTIN && !sg && ver_core_block_name(c, cls, name, ar) && ver_builtin_instance_answers(c, cls, name, ar)) return 1;
   /* (a held method_missing's super is a call of its entry, which takes the block as a proc: ver_super_held) */
   if (els == VK_SUPER && (t = ver_super_held(c, sg, name, last)) >= 0) return c->scopes[t].blk_param || c->scopes[t].yields ? 1 : 0;
   if (els == VK_SUPER) t = ver_behind_target(c, -1, sg, name, last);

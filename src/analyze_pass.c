@@ -10398,7 +10398,8 @@ static void iwcu_getter_apply_ivar(Compiler *c, const NodeTable *nt, IvarWriteIn
   if (ci2->ivar_types[iv2] == TY_POLY && st->is_push && !st->concat_scalar && push_widens_arrays(nt, id, st->vt))
     *changed |= widen_boxed_ivar_array_sources(c, ivw_ix, tcls, tiv, st->vt);
   if (ci2->ivar_types[iv2] == TY_POLY && st->is_idx_write && !st->is_push && !st->is_splice && st->kt != TY_UNKNOWN && st->vt != TY_UNKNOWN)
-    *changed |= widen_boxed_ivar_hash_sources(c, ivw_ix, tcls, tiv, st->kt, st->vt);
+    *changed |= widen_boxed_ivar_hash_sources(c, ivw_ix, tcls, tiv, st->kt, st->vt) |
+                widen_boxed_store_hash_sources(c, nt_ref(nt, id, "receiver"), st->kt, st->vt, 0);
   /* (the writes no ivar write shows, which the walk of the read follows, widen_boxed_slot_ways: an attribute
      writer's calls, and what a Struct's constructors hand its member) */
   if (ci2->ivar_types[iv2] == TY_POLY && !st->concat_scalar &&
@@ -10714,13 +10715,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (!ty_ref_valid(slot)) continue;
       st.vt = ivt;
       if (ty_ref_get(slot) == TY_POLY && st.is_push && push_widens_arrays(nt, id, st.vt) && !st.concat_scalar)
-        changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, st.vt);
+        changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, st.vt) | widen_boxed_array_sources(c, recv, st.vt, 0);
       if (ty_ref_get(slot) == TY_POLY && !st.is_push && st.is_idx_write && st.is_splice && !st.concat_scalar &&
           push_widens_arrays(nt, id, splice_store_elem(1, st.vt)))
         changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, splice_store_elem(1, st.vt));
       if (ty_ref_get(slot) == TY_POLY && st.is_idx_write && !st.is_push && !st.is_splice &&
           st.kt != TY_UNKNOWN && st.vt != TY_UNKNOWN)
-        changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, st.kt, st.vt);
+        changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, st.kt, st.vt) | widen_boxed_store_hash_sources(c, recv, st.kt, st.vt, 0);
       watch_nm = inm;
       watch_cls = ivar_cls_id;
     } else if ((st.is_push || st.is_idx_write) &&
@@ -19667,6 +19668,7 @@ static int const_path_value_keys(Compiler *c, int v, const char **keys, int cap)
     if (k == obj_k) continue;
     int ci = through ? comp_class_owned_const(c, k, nm, cands, ncands) : const_path_value_const(c, k, nm, cands, ncands);
     if (ci < 0) continue;
+    if (const_class_builtin_type(c, k, nm) != TY_UNKNOWN) continue;   /* (the builtin's: no slot of the program's) */
     const char *key = c->consts[ci].name;
     int seen = 0;
     for (int i = 0; keys && i < n && !seen; i++) seen = sp_streq(keys[i], key);
@@ -21168,6 +21170,13 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
       NodeKind wk = nt_kind(nt, w);
       if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) continue;
       ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, w, "value"), hk, hv, depth + 1);
+    }
+    /* (a target of `a, h = [1], {b: 1}` takes its element) */
+    for (int t = comp_lvw_first_sc(c, si, nm); t >= 0; t = comp_lvw_next_sc(c, t)) {
+      int rhs, at, mw;
+      if (nt_kind(nt, t) != NK_LocalVariableTargetNode || comp_scope_of(c, t) != sc || !sp_streq(nt_str(nt, t, "name"), nm)) continue;
+      int tv = masgn_target_value(c, t, &rhs, &at, &mw);
+      if (tv >= 0) ch |= widen_boxed_store_hash_sources(c, tv, hk, hv, depth + 1);
     }
   }
   wb_active_pop(pushed);
@@ -22733,7 +22742,7 @@ static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, i
     }
     BoxedNamedWalk x = { *bk, depth, 0 };
     slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
-    if (!bk->is_hash) attr_writer_calls(c, icls, ivn, boxed_attr_write, &x);
+    attr_writer_calls(c, icls, ivn, boxed_attr_write, &x);
     /* (a Struct member its own initialize sets through super: the value it hands, `super(x.bytes)`) */
     if (struct_member_set_by_super(c, icls, ivi)) struct_super_member_each(c, icls, ivi, boxed_super_value, &x);
     ch |= x.ch;
@@ -28890,6 +28899,25 @@ int bind_marshal_hook_params(Compiler *c) {
   return changed;
 }
 
+/* A number's comparison `nm` with an object that has a #coerce runs the operator of the pair's first member, which may
+   be of any class, with the second as its argument: no call that names an operand of one type narrows that parameter. */
+static int bcop_widen_pair_cmp(Compiler *c, const char *nm) {
+  int changed = 0, nr;
+  const int *rp = comp_name_responders_nodep(c, nm, 0, &nr);
+  for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+    if (rp) k = rp[2 * i];
+    int mi = rp ? rp[2 * i + 1] : call_target(c, -1, k, nm, CT_METHODS, NULL);
+    if (mi < 0 || mi >= c->nscopes) continue;
+    Scope *m = &c->scopes[mi];
+    if (m->nparams < 1 || !m->pnames[0] || m->rest_idx == 0) continue;
+    LocalVar *p = scope_local(m, m->pnames[0]);
+    if (!p || p->rbs_seeded) continue;
+    p->poly_dispatch_widened = 1;
+    if (lv_widen(p, TY_POLY)) changed = 1;
+  }
+  return changed;
+}
+
 int bind_coerce_operator_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -29039,6 +29067,7 @@ int bind_coerce_operator_params(Compiler *c) {
     for (int oi = 0; oi < ncoerce; oi++) {
       const char *nm = coerce_ops[oi];
       if (have_ccls && nccls == 0) break;
+      int pair_cmp = 0;
       for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
         if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
         int recv = nt_ref(nt, id, "receiver");
@@ -29069,7 +29098,8 @@ int bind_coerce_operator_params(Compiler *c) {
         TyKind a0 = infer_type(c, argv[0]);
         if (!ty_is_object(a0)) continue;
         TyKind rt = infer_type(c, recv);
-        if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT) continue;
+        /* (a boxed receiver may hold a number: its comparison asks the same pair) */
+        if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT && !(rt == TY_POLY && is_cmp_op(nm))) continue;
         int acls = ty_object_class(a0);
         int coerce_mi = cplan_implied_target(c, id, recv, acls, "coerce", 0, NULL);
         if (coerce_mi < 0) continue;
@@ -29082,17 +29112,16 @@ int bind_coerce_operator_params(Compiler *c) {
             }
           }
         }
+        if (is_cmp_op(nm)) { pair_cmp = 1; continue; }
         int op_mi = call_target(c, id, acls, nm, 0, NULL);
         if (op_mi < 0) continue;
         Scope *m = &c->scopes[op_mi];
         if (m->nparams < 1 || !m->pnames[0]) continue;
         LocalVar *p = scope_local(m, m->pnames[0]);
         if (!p || p->rbs_seeded) continue;
-        /* The comparison receives the second member of the coerced pair.
-           A local at the call site cannot narrow that argument. */
-        if (is_cmp_op(nm)) p->poly_dispatch_widened = 1;
         if (lv_widen(p, TY_POLY)) changed = 1;
       }
+      if (pair_cmp) changed |= bcop_widen_pair_cmp(c, nm);
     }
     if (ccls != ccls_buf) free(ccls);
   }
@@ -37802,19 +37831,21 @@ static int cs_type_params_site(Compiler *c, int create, const int *argv, int arg
 static int a_proc_forwarded_with_amp(Compiler *c, int create) {
   const NodeTable *nt = c->nt;
   Scope *cs = comp_scope_of(c, create);
-  const char *lname = NULL;
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-    if (nt_ref(nt, w, "value") != create) continue;
-    lname = nt_str(nt, w, "name");
-    break;
-  }
+  /* the local the literal is written to, `pr = proc { }`: the write is the literal's parent (every
+     LocalVariableWriteNode of the program was scanned for it, for each literal, every round) */
+  const int *par = nt_parents((NodeTable *)nt);
+  int w = par[create];
+  if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_ref(nt, w, "value") != create) return 0;
+  const char *lname = nt_str(nt, w, "name");
   if (!lname) return 0;
-  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
-    int ex = nt_ref(nt, ba, "expression");
-    if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
+  /* ...and its reads in the same scope, off the variable-site index: one under a `&` is the forward */
+  for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, lname, (int)(cs - c->scopes)); e >= 0; e = comp_vsite_next(c, e)) {
+    int ex = comp_vsite_node(c, e);
+    if (nt_kind(nt, ex) != NK_LocalVariableReadNode || comp_scope_of(c, ex) != cs) continue;
     const char *en = nt_str(nt, ex, "name");
     if (!en || !sp_streq(en, lname)) continue;
-    if (comp_scope_of(c, ex) == cs) return 1;
+    int ba = par[ex];
+    if (ba >= 0 && nt_kind(nt, ba) == NK_BlockArgumentNode && nt_ref(nt, ba, "expression") == ex) return 1;
   }
   return 0;
 }

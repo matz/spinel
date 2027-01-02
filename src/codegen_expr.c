@@ -3969,14 +3969,18 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
     int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
                       : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
     if (ci2 < 0) continue;
-    const char *found = is_cls ? NULL : c->consts[ci2].name;
-    TyKind ft = is_cls ? TY_CLASS : c->consts[ci2].type;
+    /* (a builtin's own comes ahead of its modules': Float::DIG) */
+    TyKind own = const_class_builtin_type(c, k, nm);
+    if (own != TY_UNKNOWN) is_cls = 0;
+    const char *found = is_cls || own != TY_UNKNOWN ? NULL : c->consts[ci2].name;
+    TyKind ft = own != TY_UNKNOWN ? own : is_cls ? TY_CLASS : c->consts[ci2].type;
+    if (own == TY_STRING) uniform = 0, mixed = 1;
     nval += !is_cls;
     if (nc == 0) ct = ft;
     else if (ft != ct) uniform = 0, mixed = 1;
     if (!ty_boxable(ft)) boxable = 0;
-    cnest[nc] = is_cls ? ci2 : -1;
-    ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = is_cls ? NULL : &c->consts[ci2]; nc++;
+    cnest[nc] = own != TY_UNKNOWN ? -2 : is_cls ? ci2 : -1;
+    ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = is_cls || own != TY_UNKNOWN ? NULL : &c->consts[ci2]; nc++;
   }
   if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, mixed = 0, boxable = 1;
   free(cands);
@@ -3999,7 +4003,7 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
   if (bit != TY_UNKNOWN && (bit != ct || bit == TY_STRING)) uniform = 0, mixed = 1;
   if (aside.lv && nc > 0 && (ct == TY_NIL || ct == TY_VOID)) mixed = 1;   /* (nil in each: no C type of its own) */
   int boxed = mixed && boxable && !slot;
-  for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
+  for (int i = 0; i < nc && slot; i++) if (cnest[i] != -1) nc = 0;
   int strbuf = 0;
   for (int i = 0; i < nc && !boxed; i++) {
     int sb = clv[i] ? repr_of_slot(c, clv[i]).handle : 0;
@@ -4030,6 +4034,16 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
       }
       Buf rhs = {0};
       int chained = 0;
+      if (cnest[i] == -2) {
+        const char *bn = c->classes[ccls[i]].name;
+        if (!(sp_streq(bn, "Math") && emit_math_const(nm, &rhs))) emit_builtin_scoped_const(c, -1, bn, nm, &rhs);
+        buf_printf(b, " case %d: _t%d = ", ccls[i], tr);
+        if (boxed) emit_boxed_repr(c, repr_rendered(c, cty[i], 0), rhs.p ? rhs.p : "", b);
+        else buf_puts(b, rhs.p ? rhs.p : "0");
+        buf_puts(b, "; break;");
+        free(rhs.p);
+        continue;
+      }
       if (cnest[i] >= 0) {
         buf_printf(&rhs, boxed ? "sp_box_class(((sp_Class){%d}))" : "((sp_Class){%d})", cnest[i]);
         buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);

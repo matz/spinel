@@ -120,5 +120,15 @@ int main(void) {
   with(point, "x", s);
   with(point, "label", s);
   with(point, "label", sp_box_int(5));
+
+  /* an Integer for a Float: a big one as Integer#to_f has it */
+  sp_RbVal big = sp_box_bigint(sp_bigint_shl(sp_bigint_new_int(1), 70));
+  SP_GC_ROOT_RBVAL(big);
+  set(all, "float", -1, big);
+  sp_RbVal speed = make("speed");
+  SP_GC_ROOT_RBVAL(speed);
+  with(speed, "v", sp_box_int(2));
+  with(speed, "v", big);
+  with(speed, "v", s);
   return 0;
 }

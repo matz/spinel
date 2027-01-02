@@ -30,12 +30,16 @@ module ExtWriters
 
   Pair = Struct.new(:left, :right)
   Point = Data.define(:x, :label)
+  Speed = Data.define(:v)
 
   #: () -> untyped
   def self.all = All.new
 
   #: () -> untyped
   def self.point = Point.new(x: 3, label: "p")
+
+  #: () -> untyped
+  def self.speed = Speed.new(v: 1.5)
 
   #: () -> untyped
   def self.pair = Pair.new([1, 2], "r")

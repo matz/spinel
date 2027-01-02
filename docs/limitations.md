@@ -1512,6 +1512,34 @@ first << "x"
 p r.begin       # "aax", as in CRuby
 ```
 
+#### A script's value in a typed variable of compiled code
+
+A variable of compiled code has one type, which the compiler finds from the
+program. A script that Fluxpinel runs beside the compiled code may give it a
+value of any type: an argument of a compiled method, or an attr writer.
+CRuby takes every value. Here:
+
+- A value of the variable's type is stored.
+- An Integer for a Float variable is converted, as `Integer#to_f` does, and
+  stored: after `obj.ratio = 1` the variable is `1.0`, where CRuby keeps `1`.
+  This is a deliberate difference. Only an Integer is converted: a Rational
+  for a Float variable raises TypeError, and so does a Float for an Integer
+  variable, since the conversion would lose the value.
+- Any other value raises TypeError (`no implicit conversion of String into
+  Symbol`), and the variable keeps the value it had. So does a value other
+  than true or false for a parameter that RBS declares `bool`, nil too.
+- nil is stored where the variable can hold it. Compiled code that then calls
+  a method on it, where the program never stored nil, fails as a call through
+  an unset `@ivar` does in the library a host links: with a crash, not
+  NoMethodError.
+- An Array or a Hash that the compiled code keeps in another representation
+  is copied into the variable: `a << 1` in the script after `obj.list = a` is
+  not seen in `obj.list`, and `[1]` in an Array of Floats is `[1.0]`. An
+  element of another type is a TypeError.
+
+Compiled code is the same and as fast whether a script may write the variable
+or not: no variable is given a wider type for it.
+
 #### An undefined method raises NoMethodError where it runs
 
 A call of a name that neither the receiver's class nor CRuby's own surface for

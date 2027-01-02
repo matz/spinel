@@ -29324,15 +29324,27 @@ static void ext_emit_contract_decls(Buf *hb) {
                "int sp_ext_send_block(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal block, sp_RbVal *out);\n"
                "int sp_ext_send_kw(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal kw, sp_RbVal block, sp_RbVal *out);\n");
 }
-/* A host's argument for an Integer or a Float parameter, checked as a
-   builtin checks one: an Integer, or a number for a Float; anything else
-   is the TypeError of the conversion. */
+/* A host's argument for an Integer or a Float parameter: an Integer, or an
+   object with a to_int, for the one (RangeError for a big one the slot
+   cannot hold); a Float or an Integer, converted as Integer#to_f, for the
+   other. Anything else is a TypeError: no number is cut to fit (1.5 to 1, a
+   Rational to a Float). */
 static void ext_thunk_scalar(TyKind t, const char *ex, Buf *b) {
-  if (t == TY_INT) { buf_printf(b, "sp_poly_arg_int_chk(%s)", ex); return; }
-  buf_printf(b, "({ sp_RbVal _v = %s; if (_v.tag != SP_TAG_INT && _v.tag != SP_TAG_FLT && !sp_poly_is_rational(_v))"
-                " sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %%s into Float\", sp_poly_class_name(_v)));"
-                " sp_poly_to_f(_v); })", ex);
+  buf_printf(b, "%s(%s)", t == TY_INT ? "sp_ext_arg_int" : "sp_ext_arg_float", ex);
 }
+/* ...and the functions of it, ahead of the thunks, with the TypeError of a value of another kind */
+static void ext_emit_arg_checks(Buf *b) {
+  buf_puts(b, "static SP_COLD SP_NOINLINE SP_UNUSED void sp_ext_wrong_kind(sp_RbVal v, const char *want) {\n"
+              "  sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %s into %s\", sp_poly_class_name(v), want));\n}\n"
+              "static SP_UNUSED sp_int sp_ext_arg_int(sp_RbVal v) {\n"
+              "  if (v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && v.cls_id < 0)) sp_ext_wrong_kind(v, \"Integer\");\n"
+              "  return sp_poly_arg_int_chk(v);\n}\n"
+              "static SP_UNUSED sp_float sp_ext_arg_float(sp_RbVal v) {\n"
+              "  if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT && v.tag != SP_TAG_FLT)\n"
+              "    sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %s into Float\", sp_poly_class_name(v)));\n"
+              "  return sp_poly_to_f(v);\n}\n");
+}
+static void ext_emit_kind_guard(Compiler *c, LocalVar *lv, const char *ex, const char *guard, Buf *b);
 static void ext_thunk_arg(Compiler *c, LocalVar *lv, const char *ex, const char *nm, Buf *b) {
   buf_puts(b, "  ");
   /* a call in the program is typed, so the plain unbox checks nothing; a
@@ -29349,6 +29361,7 @@ static void ext_thunk_arg(Compiler *c, LocalVar *lv, const char *ex, const char 
   }
   Repr sr = repr_of_slot(c, lv);
   TyKind st = sr.as_ty;
+  if (st == TY_BOOL) { ext_emit_kind_guard(c, lv, ex, NULL, b); buf_puts(b, "  "); }
   emit_repr_ctype(c, sr, b);
   buf_printf(b, " %s = ", nm);
   if (ty_is_int_or_float(st)) ext_thunk_scalar(st, ex, b);
@@ -29417,7 +29430,7 @@ static int ext_kind_test(Compiler *c, LocalVar *lv, const char *ex, Buf *b) {
   else if (t == TY_CLASS) buf_printf(&test, "%s.tag == SP_TAG_CLASS", ex);
   else if (t == TY_BOOL) buf_printf(&test, "%s.tag == SP_TAG_BOOL", ex);
   else if (t == TY_INT) buf_printf(&test, "%s.tag == SP_TAG_INT", ex);
-  else if (t == TY_FLOAT) buf_printf(&test, "%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT", ex, ex);
+  else if (t == TY_FLOAT) buf_printf(&test, "%s.tag == SP_TAG_INT || %s.tag == SP_TAG_BIGINT || %s.tag == SP_TAG_FLT", ex, ex, ex);
   else if (t == TY_STRING) buf_printf(&test, "sp_rbval_is_string(%s)", ex);
   else if (ty_is_hash(t)) buf_printf(&test, "%s.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(%s.cls_id)", ex, ex);
   else if (ty_is_array(t) || ty_is_ptr_array(t)) buf_printf(&test, "%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", ex, ex);
@@ -29435,7 +29448,8 @@ static int ext_kind_test(Compiler *c, LocalVar *lv, const char *ex, Buf *b) {
   return 1;
 }
 static const char *ext_kind_name(Compiler *c, LocalVar *lv) {
-  const char *n = builtin_class_of_type(repr_of_slot(c, lv).as_ty);
+  TyKind t = repr_of_slot(c, lv).as_ty;
+  const char *n = t == TY_BOOL ? "true or false" : builtin_class_of_type(t);
   return n ? n : "the kind of the parameter";
 }
 /* ...and the TypeError for a value that is not (`guard` is a C condition under which the value is there, or NULL) */
@@ -29644,20 +29658,21 @@ static const char *ext_kind_box_id(TyKind t) {
     default: { const TyTraits *tr = ty_traits_of(t); return tr ? tr->box_id : NULL; }
   }
 }
-/* The check of a host's value v (C text) for the field ivar of class ci,
-   ahead of its store: the store converts as a typed program needs, which
-   reads a value of another kind as an empty or a zero one, or through a
-   pointer it is not. Such a value raises TypeError, and the field stays as
-   it was. nil goes on where the field can hold it. */
-static void ext_field_check(Compiler *c, int ci, const char *ivar, const char *v, Buf *b) {
-  ClassInfo *k = &c->classes[ci];
-  int iv = 0;
-  while (iv < k->nivars && !(k->ivars[iv] && sp_streq(k->ivars[iv], ivar) && comp_ivar_on(k, iv, IVS_INST))) iv++;
-  if (iv == k->nivars) return;
-  TyKind t = k->ivar_types[iv];
+/* The check of a host's value v (C text) for field iv of class ci, ahead of
+   its store: the store converts as a typed program needs, which reads a
+   value of another kind as an empty or a zero one, or through a pointer it
+   is not. Such a value raises TypeError, and the field stays as it was. nil
+   goes on where the field can hold it. An Integer is converted for a Float
+   field, a big one as Integer#to_f has it, where the field's own conversion
+   is the RangeError of the typed program: `big` is C that puts the boxed
+   Float _f in the place of v. */
+static void ext_field_check(Compiler *c, int ci, int iv, const char *v, const char *big, Buf *b) {
+  TyKind t = c->classes[ci].ivar_types[iv];
   /* (an object's conversion raises itself) */
   if (t == TY_POLY || ty_is_object(t)) return;
-  const char *what = t == TY_BOOL ? "true or false" : conv_wrong_cls_name(t), *id = ext_kind_box_id(t);
+  const char *what = t == TY_BOOL ? "true or false" : t == TY_CLASS ? "Class" :
+                     t == TY_RANGE ? "Range of Integers" : t == TY_FLOAT_RANGE ? "Range of Floats" : t == TY_STR_RANGE ? "Range of Strings" :
+                     t == TY_TIME_RANGE ? "Range of Times" : conv_wrong_cls_name(t), *id = ext_kind_box_id(t);
   Buf fits = {0};
   /* (a big Integer that is out of the range of the field is the RangeError of the conversion) */
   if (t == TY_INT || t == TY_BIGINT) buf_printf(&fits, "%s.tag == SP_TAG_INT || %s.tag == SP_TAG_BIGINT", v, v);
@@ -29675,10 +29690,23 @@ static void ext_field_check(Compiler *c, int ci, const char *ivar, const char *v
     const TyTraits *tr = ty_traits_of(t);
     if (ty_is_array(t) || ty_is_hash(t) || (tr && tr->nil_test_local) || (oint_kind(t) && ivar_has_nilbit(c, ci, iv))) buf_printf(b, "  if (%s.tag != SP_TAG_NIL && !(%s))\n", v, fits.p);
     else buf_printf(b, "  if (!(%s))\n", fits.p);
-    buf_printf(b, "    sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into %s\", sp_poly_class_name(%s)));\n",
-               what ? what : "the kind of the field", v);
+    buf_printf(b, "    sp_ext_wrong_kind(%s, \"%s\");\n", v, what ? what : "the kind of the field");
   }
   free(fits.p);
+  if (t == TY_FLOAT) buf_printf(b, "  if (%s.tag == SP_TAG_BIGINT) { sp_RbVal _f = sp_box_float(sp_poly_to_f(%s)); %s }\n", v, v, big);
+}
+/* The instance field of class ci named ivar, or -1 */
+static int ext_field_of(const ClassInfo *k, const char *ivar) {
+  for (int iv = 0; iv < k->nivars; iv++)
+    if (k->ivars[iv] && sp_streq(k->ivars[iv], ivar) && comp_ivar_on(k, iv, IVS_INST)) return iv;
+  return -1;
+}
+/* ...for a writer's thunk fn, whose value is argv[0] */
+static void ext_writer_check(Compiler *c, int ci, const char *ivar, const char *fn, Buf *b) {
+  int iv = ext_field_of(&c->classes[ci], ivar);
+  char big[120];
+  snprintf(big, sizeof big, "%s(self, argc, &_f); return argv[0];", fn);
+  if (iv >= 0) ext_field_check(c, ci, iv, "argv[0]", big, b);
 }
 /* The attr readers and writers of class ci and its ancestors, as rows of
    the table: a reader's thunk reads the ivar by its name as a computed
@@ -29712,13 +29740,15 @@ static void ext_emit_attr_rows(Compiler *c, int ci, const char ***names, int *nn
           if (!found) break;
           owner = a;
         }
-        buf_printf(thunks, "static sp_RbVal sp_extm_%c_%d_%d_%d(sp_RbVal self, int argc, const sp_RbVal *argv) {\n"
-                           "  (void)argc; (void)argv;\n", w ? 'w' : 'r', ci, k, i);
-        if (w) ext_field_check(c, ci, ivar, "argv[0]", thunks);
+        char fn[64];
+        snprintf(fn, sizeof fn, "sp_extm_%c_%d_%d_%d", w ? 'w' : 'r', ci, k, i);
+        buf_printf(thunks, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv) {\n"
+                           "  (void)argc; (void)argv;\n", fn);
+        if (w) ext_writer_check(c, ci, ivar, fn, thunks);
         emit_attr_ivar_thunk_body(c, ci, w, ivar, thunks);
         buf_puts(rows, "  { ");
         emit_str_literal(rows, mname);
-        buf_printf(rows, ", %d, %d, 0, sp_extm_%c_%d_%d_%d, 0, 0 },\n", w, owner, w ? 'w' : 'r', ci, k, i);
+        buf_printf(rows, ", %d, %d, 0, %s, 0, 0 },\n", w, owner, fn);
       }
     }
   }
@@ -29742,9 +29772,11 @@ static int ext_emit_record(Compiler *c, int ci, Buf *b) {
   Buf rows = {0};
   for (int i = 0; i < ki->nmembers; i++) {
     for (int w = 0; w < (ki->is_data ? 1 : 2); w++) {
-      buf_printf(b, "static sp_RbVal sp_extr_%c_%d_%d(sp_RbVal self, int argc, const sp_RbVal *argv) {\n"
-                    "  (void)argc; (void)argv;\n", w ? 'w' : 'r', ci, i);
-      if (w) ext_field_check(c, ci, ki->ivars[i], "argv[0]", b);
+      char fn[64];
+      snprintf(fn, sizeof fn, "sp_extr_%c_%d_%d", w ? 'w' : 'r', ci, i);
+      buf_printf(b, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv) {\n"
+                    "  (void)argc; (void)argv;\n", fn);
+      if (w) ext_writer_check(c, ci, ki->ivars[i], fn, b);
       emit_attr_ivar_thunk_body(c, ci, w, ki->ivars[i], b);
     }
     buf_puts(&rows, "  { ");
@@ -29765,7 +29797,11 @@ static int ext_emit_record(Compiler *c, int ci, Buf *b) {
     buf_puts(b, ";\n");
     for (int i = 0; i < ki->nmembers; i++) {
       Buf ck = {0};
-      ext_field_check(c, ci, ki->ivars[i], "_mv", &ck);
+      int iv = ext_field_of(&c->classes[ci], ki->ivars[i]);
+      char big[420];   /* (the store reads the Hash of the members, _ov) */
+      snprintf(big, sizeof big, "_ov = sp_box_obj(sp_PolyPolyHash_dup(sp_poly_as_poly_poly_hash(_ov)), SP_BUILTIN_POLY_POLY_HASH); "
+                                "sp_PolyPolyHash_set((sp_PolyPolyHash *)_ov.v.p, sp_box_sym(sp_sym_intern(\"%s\")), _f);", c_lit_text(ki->ivars[i] + 1));
+      if (iv >= 0) ext_field_check(c, ci, iv, "_mv", big, &ck);
       if (ck.p) {
         buf_puts(b, "  { sp_bool _f; sp_RbVal _mv = sp_poly_with_member(_ov, ");
         emit_str_literal(b, ki->ivars[i] + 1);
@@ -29905,6 +29941,7 @@ static void ext_emit_name_tables(Compiler *c, Buf *b) {
 static void ext_emit_method_tables(Compiler *c, Buf *b) {
   if (!g_ext_classes || !*g_ext_classes) return;
   ext_emit_method_typedef(b);
+  ext_emit_arg_checks(b);
   /* the block of the call that sp_ext_send_block makes, for the thunk of a
      block row */
   buf_puts(b, "static SP_TLS sp_RbVal sp_extm_block;\n");

@@ -37,3 +37,7 @@ with x: 9 = #<data ExtWriters::Point x=9, label="p">
 with x: "new" = TypeError
 with label: "new" = #<data ExtWriters::Point x=3, label="new">
 with label: 5 = TypeError
+float = 1180591620717411303424: 1.1805916207174113e+21
+with v: 2 = #<data ExtWriters::Speed v=2.0>
+with v: 1180591620717411303424 = #<data ExtWriters::Speed v=1.1805916207174113e+21>
+with v: "new" = TypeError

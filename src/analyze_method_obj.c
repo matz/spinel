@@ -3884,7 +3884,7 @@ static int bam_captures_root(Compiler *c, int cap, const char *sym, int ci) {
   return p.region >= 0 && !elab_in_kept_block(c, cap) && elab_method_at(c, k, sym, 0, p, &d) == ELAB_NO &&
          !(d && d->kind == LR_UNDEF) && !bam_object_mixin(c, cap, k, sym);
 }
-/* Is node a the keyword operand `**kw` of a call in id's method, kw the method's own keyword rest and all of it? */
+/* Is node a the keyword operand `**kw` of a call in id's method, kw the method's own keyword rest, which nothing there writes, and all of it? */
 static int bam_own_kwrest(Compiler *c, int id, int a) {
   const NodeTable *nt = c->nt;
   const Scope *s = comp_scope_of(c, id);
@@ -3892,7 +3892,8 @@ static int bam_own_kwrest(Compiler *c, int id, int a) {
   const int *el = nt_kind(nt, a) == NK_KeywordHashNode ? nt_arr(nt, a, "elements", &en) : NULL;
   int v = en == 1 && nt_kind(nt, el[0]) == NK_AssocSplatNode ? nt_ref(nt, el[0], "value") : -1;
   return v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && s && s->pnames && s->kwrest_idx >= 0 && s->kwrest_idx < s->nparams &&
-         s->pnames[s->kwrest_idx] && sp_streq(s->pnames[s->kwrest_idx], nt_str(nt, v, "name"));
+         s->pnames[s->kwrest_idx] && sp_streq(s->pnames[s->kwrest_idx], nt_str(nt, v, "name")) &&
+         !an_block_param_written(c, s, nt_str(nt, v, "name"));
 }
 /* `um.bind_call(self, x)` or `um.bind(self).call(x)`, um a method of Kernel, Object or BasicObject that the program
    leaves as it is (`Kernel.instance_method(:inspect)`, or one a class of the program's still has), self
@@ -3918,6 +3919,12 @@ static int bam_self_root_call(Compiler *c, int id) {
   int rest = sx >= 0 && nt_kind(nt, sx) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, sx, "name"));
   for (int i = direct; i < an - kw && !rest; i++)
     if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+  /* (whether kw is empty is asked ahead of the arguments: one that runs code may fill it) */
+  for (int i = direct; i < an - 1 && kw && !rest; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_SelfNode && k != NK_IntegerNode && k != NK_SymbolNode &&
+        k != NK_StringNode && k != NK_NilNode && k != NK_TrueNode && k != NK_FalseNode) return 0;
+  }
   /* (self takes the receiver's place: only one that is the capture, or reads a variable, runs nothing of its own) */
   um = nt_paren_single(nt, um);
   int cap = um >= 0 ? method_recv_node(c, um) : -1;

@@ -61,3 +61,16 @@ class Copied
   define_method(:clone) { |*args, **kw| old.bind_call(self, *args, **kw) }
 end
 p Copied.new.clone.class, Copied.new.freeze.clone(freeze: false).frozen?
+
+# beside an argument that fills the keywords
+class Fills
+  OLD = Object.instance_method(:equal?)
+  def run(**kw) = OLD.bind_call(self, (kw[:a] = 1; self), **kw)
+  def held(other, **kw)
+    @o = other
+    OLD.bind_call(self, @o, **kw)
+  end
+end
+w = Fills.new
+p w.held(w), w.held(1)
+message { w.run }

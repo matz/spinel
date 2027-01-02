@@ -120,3 +120,32 @@ p splat([1, 2, 3], [7, 8])
 b = Array.new(3) { |i| next "ab".bytes if i == 0; next *[1, 2] if i == 1; [3] }
 b[0] << :s
 p b
+# a return of several values in an arm beside rows
+def leave_arm(a)
+  b = a.map { |r| r.size < 2 ? r.sort : r.size < 3 ? [5] : (return 1, 2) }
+  b[0] << "s"
+  b
+end
+p leave_arm([[1], [3, 2]]), leave_arm([[1, 2, 3]])
+def leave_next(a)
+  b = a.map do |r|
+    next(r.size < 2 ? r.sort : r.size < 3 ? [5] : (return *r)) if r.size != 4
+    [0]
+  end
+  b[0] << "s"
+  b
+end
+p leave_next([[3], [1, 2]]), leave_next([[1, 2, 3]])
+# a next of several values beside a row of the parameter's
+def several(a)
+  b = a.map do |r|
+    next 8, 9 if r.size == 3
+    next *r if r.size == 2
+    next r.sort if r.size == 1
+    [0]
+  end
+  b[0] << "s"
+  b[2] << :t
+  b
+end
+p several([[1], [2, 3], [4, 5, 6]])

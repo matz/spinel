@@ -8693,9 +8693,9 @@ static int an_call_answers_no_bignum(Compiler *c, int node) {
   if (!name || !(sp_streq(name, "bytesize") || sp_streq(name, "length") || sp_streq(name, "bytes")) ||
       nt_ref(nt, node, "receiver") < 0 || nt_ref(nt, node, "arguments") >= 0 || nt_ref(nt, node, "block") >= 0 ||
       an_user_defines_or_reads(c, "method_missing")) return 0;
-  /* OpenStruct members have no method or reader in the candidate lists. */
+  /* Neither OpenStruct members nor singleton accessors appear in the candidate lists. */
   TyKind rt = infer_type(c, nt_ref(nt, node, "receiver"));
-  if (rt == TY_OPENSTRUCT || ostruct_member_read(c, node, rt)) return 0;
+  if (rt == TY_OPENSTRUCT || ostruct_member_read(c, node, rt) || cplan_boxed_sg_reaches(c, node, name, 0)) return 0;
   int n = 0, nc = 0;
   const PolyCand *pcs = comp_poly_candidates_at(c, node, name, &n);
   const PolyCand *ccs = comp_cmethod_candidates_at(c, node, name, &nc);

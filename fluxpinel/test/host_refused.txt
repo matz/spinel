@@ -31,6 +31,7 @@ each_byte_mutation
 enum_stream_aliased_helpers
 enum_stream_own_array_methods
 extend_no_receiver_undefined
+extreme_own_method
 fast_array_ends
 fast_calls
 fast_calls_reopen
@@ -45,6 +46,7 @@ kernel_drops_block
 kernel_function_replaced
 kernel_receiver_frame
 kernel_require_alias
+match_data_copy
 method_defined_visibility
 method_name
 missing_method_block

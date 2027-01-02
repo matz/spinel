@@ -2398,6 +2398,23 @@ static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const cha
   return !vf->method || (vf->parent && vf->method == vf->parent->method);
 }
 
+/* `[a, b].min` and `[a, b].max`: CRuby compares the elements of a literal
+   with no splat without a call of the method, unless the program has one
+   of its own. */
+static int fx_literal_extreme(const pm_call_node_t *c, sp_RbVal recv, const char *name, sp_RbVal *out) {
+  const pm_node_t *r = c->receiver;
+  while (r && PM_NODE_TYPE_P(r, PM_PARENTHESES_NODE)) {
+    const pm_node_t *b = ((const pm_parentheses_node_t *)r)->body;
+    if (!b || !PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) return 0;
+    const pm_node_list_t *l = &((const pm_statements_node_t *)b)->body;
+    r = l->size ? l->nodes[l->size - 1] : NULL;
+  }
+  if (!r || !PM_NODE_TYPE_P(r, PM_ARRAY_NODE) || PM_NODE_FLAG_P(r, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT) ||
+      PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) || name[0] != 'm') return 0;
+  sp_sym s = fx_sym(c->name);
+  if ((fx_reopened_builtins && fx_find_method(fx_lookup_class(recv), s)) || fx_undef_hides(recv, s)) return 0;
+  return fx_newest_extreme(recv, name, 0, NULL, out);
+}
 static sp_RbVal fx_dispatch_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym,
                                  sp_RbVal recv, int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk) {
   const char *name = sp_sym_to_s(sym);
@@ -2408,6 +2425,7 @@ static sp_RbVal fx_dispatch_call(FxFrame *f, const pm_call_node_t *c, FxCallCach
      the program defines its own */
   if (L.nusing && cc->no_using != L.nusing &&
       fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
+  } else if (c->receiver && !c->arguments && !c->block && fx_literal_extreme(c, recv, name, &v)) {
   } else if (c->receiver && !blk && !kw && !(cc->dyn && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_STRBUF) &&
              fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (!blk && !kw && fx_eval_string_call(f, c, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
@@ -3461,14 +3479,15 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   int tsub = fx_timesub_of(f->self) != NULL;
   /* (initialize_copy of a Time is Time's own, so not that of a plain one) */
   const int ptime = fx_is_plain_time(f->self) && strcmp(name, "initialize_copy");
-  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub || ptime) &&
+  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || fx_is_md(f->self) || tsub ||
+       ptime) &&
       (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
     /* one argument, and for initialize_clone the keywords of clone after it */
     int ckw = argc == 2 && !strcmp(name, "initialize_clone") && fx_is_hash(argv[1]) && argv[1].v.p == L.kwhash;
     if (argc != 1 && !ckw) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
     if (ckw) fx_clone_kwargs(argv[1]);
     /* initialize_dup and initialize_clone of Object call initialize_copy */
-    /* (the copy of an Array, a Hash or a String ends in its builtin initialize_copy, which replaces the contents) */
+    /* (the copy of an Array, a Hash, a String or a MatchData ends in its builtin initialize_copy, which replaces the contents) */
     if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub && !ptime) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
                             ((tsub || ptime) && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
       fx_send(f->self, "initialize_copy", 1, argv);

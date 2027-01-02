@@ -696,6 +696,8 @@ static inline FxSide *fx_side(const pm_node_t *n) {
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
 static sp_RbVal fx_send_b(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_newest_extreme(sp_RbVal a, const char *name, int argc, const FxBlock *blk, sp_RbVal *out);
+static sp_RbVal fx_send_items(sp_RbVal a, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
 static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             int check, const sp_RbVal *caller);
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -1125,6 +1127,7 @@ static int fx_kernel_drops_block(const char *name);
 static int fx_object_no_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
+static int fx_is_md(sp_RbVal v);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
 static int fx_time_eq_cmp(sp_RbVal r, sp_RbVal v, FxMethod *m);
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,

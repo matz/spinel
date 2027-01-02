@@ -1,0 +1,32 @@
+line
+asked first
+asked second
+one two words
+pair
+v
+splat
+exec
+"popen\n"
+"list\n"
+"capture\n"
+"three\n"
+"through"
+held
+TypeError: no implicit conversion of Object into String
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+ArgumentError: stop
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Symbol into String
+ArgumentError: string contains null byte
+ArgumentError: wrong first argument
+asked before
+can't convert Wrong to String (Wrong#to_str gives Integer)
+asked pair
+both
+asked pair
+"\n"
+asked pair
+"zero\n"
+asked one
+No such file or directory - echo a | tr a b

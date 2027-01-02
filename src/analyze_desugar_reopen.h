@@ -24,9 +24,6 @@ int mo_proc_aliases_builtin(const NodeTable *nt, int n0);
 int mo_program_owns(const Compiler *c, const NodeTable *nt, int n0, const char *cn);
 void mo_slot_var(const char *g, const char *mname, char *out, size_t cap);
 const char *sym_or_str_literal_read(const NodeTable *nt, int node);
-int vn_literal(const NodeTable *nt, int id);
-int vn_named_literal(const NodeTable *nt, const int *st, int k, int arg);
-int vn_taken(const NodeTable *nt, int n0);
 
 /* Defined in analyze_desugar_reopen.c */
 int bce_target(const NodeTable *nt, int recv, int *is_mod);

@@ -1,0 +1,15 @@
+class WkStrRows
+  @rows: Array[Array[String]]
+  def add: (Array[String] row) -> self
+  def rows: () -> Array[Array[String]]
+end
+class WkIntRows
+  @rows: Array[Array[Integer]]
+  def add: (Array[Integer] row) -> self
+  def rows: () -> Array[Array[Integer]]
+end
+class WkFltRows
+  @rows: Array[Array[Float]]
+  def add: (Array[Float] row) -> self
+  def rows: () -> Array[Array[Float]]
+end

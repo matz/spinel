@@ -8369,7 +8369,8 @@ static int sp_sig_procs_here(void) {
    that does not block it (the handler blocks it on the thread of the proc
    alone), is recorded, and would start the proc inside itself at a poll of
    the proc's own: it waits in the count until the proc leaves, by a return
-   or a jump (sp_trap_call), and runs then. */
+   or a jump (sp_trap_call), or its fiber switches away (sp_sig_fiber_switch),
+   and runs then. */
 static int sp_sig_active[SP_SIG_MAX];
 int sp_trap_has_room(void);       /* lib/sp_exc.c */
 void sp_trap_check_depth(void);   /* lib/sp_exc.c */
@@ -8415,16 +8416,142 @@ void sp_sig_claims_drop(void) {
   sp_sig_left_pending();
   sp_sig_hold_end();
 }
-static void sp_sig_run_one(int no, sp_Proc *p) {
+static void sp_sig_block(int no) {
   sigset_t m; sigemptyset(&m); sigaddset(&m, no);
 #ifdef SP_THREADS
   pthread_sigmask(SIG_BLOCK, &m, NULL);
 #elif !defined(SP_NO_SIGNALS)
   sigprocmask(SIG_BLOCK, &m, NULL);
+#else
+  (void)m;
 #endif
-  sp_trap_call(p, no);
+}
+/* The trap procs open on fibers, each by the key of the fiber it runs on
+   (sp_sig_fiber_key). A proc whose fiber switches away, by a Fiber.yield or
+   a transfer inside it, gives up its signal's claim and unblocks the
+   signal, so the next delivery runs the proc on the fiber running then, as
+   CRuby runs it; a fiber switched back to takes the claims of its own open
+   procs again (sp_sig_fiber_switch). Whether or not it gets a claim back, a
+   delivery of a signal whose proc is open on the running fiber waits for
+   that proc to leave (sp_sig_open_here), so the proc never starts inside
+   itself. The mask is left as the switch finds it: the swapcontext backend
+   saves a mask with each context, and the claims are what keep the procs
+   apart. `held`: the proc holds its claim. One that found the claim taken
+   when its fiber came back leaves it to its holder when it returns. The
+   table is the process's, as a thread's fiber may go on in another OS
+   thread. */
+typedef struct { unsigned long long fiber; int no; int held; } sp_sig_open_t;
+static sp_sig_open_t *sp_sig_open;
+static int sp_sig_open_cap;
+static volatile int sp_sig_open_lock;
+int sp_sig_nopen;   /* read by sp_fiber_re_switch (lib/sp_fiber.c) */
+static void sp_sig_open_take(void) {
+  while (SP_ATOMIC_EXCHANGE(&sp_sig_open_lock, 1, __ATOMIC_ACQUIRE)) SP_CPU_RELAX();
+}
+static void sp_sig_open_give(void) { SP_ATOMIC_STORE(&sp_sig_open_lock, 0, __ATOMIC_RELEASE); }
+/* A Fiber.new's uid, never reused, as an address may be. A thread's root
+   fiber has none (uid 0) and lives as long as its thread: its address,
+   tagged so it meets no uid. */
+static unsigned long long sp_sig_fiber_key(const sp_Fiber *f) {
+  return f && f->uid ? f->uid : (1ULL << 63) | (unsigned long long)(uintptr_t)f;
+}
+/* Is a proc of signal no open on the running fiber? */
+static int sp_sig_open_here(int no) {
+  if (!SP_ATOMIC_LOAD(&sp_sig_nopen, __ATOMIC_RELAXED)) return 0;
+  unsigned long long me = sp_sig_fiber_key(sp_fiber_current);
+  int found = 0;
+  sp_sig_open_take();
+  for (int i = 0; i < sp_sig_nopen && !found; i++)
+    found = sp_sig_open[i].fiber == me && sp_sig_open[i].no == no;
+  sp_sig_open_give();
+  return found;
+}
+static void sp_sig_open_push(int no) {
+  unsigned long long me = sp_sig_fiber_key(sp_fiber_current);
+  sp_sig_open_take();
+  if (sp_sig_nopen == sp_sig_open_cap) {
+    int cap = sp_sig_open_cap ? sp_sig_open_cap * 2 : 8;
+    sp_sig_open_t *n = (sp_sig_open_t *)realloc(sp_sig_open, (size_t)cap * sizeof *n);
+    /* (not recorded: the proc keeps its claim across a switch) */
+    if (!n) { sp_sig_open_give(); return; }
+    sp_sig_open = n;
+    sp_sig_open_cap = cap;
+  }
+  sp_sig_open[sp_sig_nopen].fiber = me;
+  sp_sig_open[sp_sig_nopen].no = no;
+  sp_sig_open[sp_sig_nopen].held = 1;
+  SP_ATOMIC_STORE(&sp_sig_nopen, sp_sig_nopen + 1, __ATOMIC_RELAXED);
+  sp_sig_open_give();
+}
+/* The proc of signal no left, by a return or by a jump (sp_trap_call): the
+   signal is unblocked, and the claim given up if the proc holds it. A
+   delivery that waited for it while another held the claim runs at the
+   next safe point. */
+void sp_sig_proc_done(int no) {
+  int held = 1;
+  unsigned long long me = sp_sig_fiber_key(sp_fiber_current);
+  if (SP_ATOMIC_LOAD(&sp_sig_nopen, __ATOMIC_RELAXED)) {
+    sp_sig_open_take();
+    for (int i = sp_sig_nopen - 1; i >= 0; i--)
+      if (sp_sig_open[i].fiber == me && sp_sig_open[i].no == no) {
+        held = sp_sig_open[i].held;
+        sp_sig_open[i] = sp_sig_open[sp_sig_nopen - 1];
+        SP_ATOMIC_STORE(&sp_sig_nopen, sp_sig_nopen - 1, __ATOMIC_RELAXED);
+        break;
+      }
+    sp_sig_open_give();
+  }
   sp_sig_unblock(no, 0);
-  sp_sig_proc_left(no);
+  if (held) sp_sig_proc_left(no);
+  else if (SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) sp_sig_left_pending();
+}
+/* A fiber collected while a trap proc was open on it (parked in the proc,
+   never resumed): its entries go. It is not running, so it holds no claim. */
+void sp_sig_fiber_gone(sp_Fiber *f) {
+  if (!SP_ATOMIC_LOAD(&sp_sig_nopen, __ATOMIC_RELAXED)) return;
+  unsigned long long k = sp_sig_fiber_key(f);
+  sp_sig_open_take();
+  for (int i = sp_sig_nopen - 1; i >= 0; i--)
+    if (sp_sig_open[i].fiber == k) {
+      int no = sp_sig_open[i].no, held = sp_sig_open[i].held;
+      sp_sig_open[i] = sp_sig_open[sp_sig_nopen - 1];
+      SP_ATOMIC_STORE(&sp_sig_nopen, sp_sig_nopen - 1, __ATOMIC_RELAXED);
+      if (held) sp_sig_proc_left(no);
+    }
+  sp_sig_open_give();
+}
+/* A switch from fiber `from` to fiber `to` while trap procs are open
+   (sp_fiber_re_switch): from's procs give up their claims, and to's take
+   theirs back. A delivery that waited for one of from's runs at the next
+   safe point, on to (sp_sig_proc_left). */
+void sp_sig_fiber_switch(sp_Fiber *from, sp_Fiber *to) {
+  unsigned long long fu = sp_sig_fiber_key(from), tu = sp_sig_fiber_key(to);
+  if (fu == tu) return;
+  sp_sig_open_take();
+  for (int i = 0; i < sp_sig_nopen; i++) {
+    sp_sig_open_t *o = &sp_sig_open[i];
+    if (o->fiber != fu) continue;
+    if (o->held) {
+      o->held = 0;
+      sp_sig_proc_left(o->no);
+      sp_sig_unblock(o->no, 0);
+    }
+    /* (a delivery left for this proc, which held no claim, runs on to) */
+    else if (SP_ATOMIC_LOAD(&sp_sig_pending[o->no], __ATOMIC_ACQUIRE)) sp_sig_left_pending();
+  }
+  for (int i = 0; i < sp_sig_nopen; i++) {
+    sp_sig_open_t *o = &sp_sig_open[i];
+    if (o->fiber != tu) continue;
+    int idle = 0;
+    o->held = SP_ATOMIC_CAS(&sp_sig_active[o->no], &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  }
+  sp_sig_open_give();
+}
+static void sp_sig_run_one(int no, sp_Proc *p) {
+  sp_sig_block(no);
+  sp_sig_open_push(no);
+  sp_trap_call(p, no);
+  sp_sig_proc_done(no);
 }
 /* Run the procs of the signals delivered since the last call. Deliveries of
    one signal that arrive before its proc runs are one run, as the kernel
@@ -8454,6 +8581,8 @@ void sp_sig_run_pending(void) {
   for (int no = 1; no < SP_SIG_MAX; no++) {
     if (sp_sig_dropped[no] && SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_ACQUIRE)) return;
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
+    /* (its proc is open on this fiber: the delivery waits for it, sp_sig_proc_done) */
+    if (sp_sig_open_here(no)) continue;
     /* the proc of this signal runs now: sp_sig_proc_left raises the flag again.
        The depth check sp_trap_call makes first is made here, before the
        claim: its raise would leave the claim held for good. */
@@ -8565,6 +8694,7 @@ void sp_sig_hold_end_run(void) {
   for (int no = 1; !dno && no < SP_SIG_MAX; no++) {
     int idle = 0;
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
+    if (sp_sig_open_here(no)) continue;
     if (!SP_ATOMIC_CAS(&sp_sig_active[no], &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
     sp_sig_claimed[no] = 1;
     sp_sig_nclaimed++;
@@ -8575,6 +8705,9 @@ void sp_sig_hold_end_run(void) {
   if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
   for (int no = 1; sp_sig_nclaimed && no < SP_SIG_MAX; no++) {
     if (!sp_sig_claimed[no]) continue;
+    /* (its proc is open on this fiber, reached by a nested call: the claim
+       stays for the call that made it) */
+    if (sp_sig_open_here(no)) continue;
     if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_trap_check_depth(); return; }
     if (sp_stack_lacks(4096)) { sp_sig_claims_drop(); sp_stack_too_deep(); }
     sp_sig_claimed[no] = 0;

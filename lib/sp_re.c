@@ -500,6 +500,9 @@ void sp_re_slot_free(void *p) {
   if (p) free(((sp_re_slot *)p)->f.caps_big);
   free(p);
 }
+/* Whether the registers hold anything a slot would keep: a fiber that never
+   matched leaves its slot NULL, which sp_re_slot_load reads as no match */
+int sp_re_slot_needed(void) { return sp_re_last_str != NULL || sp_re_sub_matched; }
 void sp_re_slot_save(void *p) {
   sp_re_slot *s = (sp_re_slot *)p;
   sp_re_save_into(&s->f);

@@ -183,6 +183,12 @@ if "$SPINEL" test/rbs-seed/boxed_row_then_conflict.rb --rbs test/rbs-seed/sig -o
 elif ! grep -q 'seed contradicted' "$tmp/brc.err"; then
   echo "rbs-seed-test: FAIL (the rows after a boxed row refused for another reason)"; sed -n 1,2p "$tmp/brc.err"; ok=0; fi;
 ;;
+boxed_param_then_conflict)
+if "$SPINEL" test/rbs-seed/boxed_param_then_conflict.rb --rbs test/rbs-seed/sig -o "$tmp/bpc" >"$tmp/bpc.err" 2>&1; then
+  echo "rbs-seed-test: FAIL (a Float row after a boxed parameter met an Array[Array[Integer]] seed and was not refused)"; ok=0;
+elif ! grep -q 'seed contradicted' "$tmp/bpc.err"; then
+  echo "rbs-seed-test: FAIL (the row after a boxed parameter refused for another reason)"; sed -n 1,2p "$tmp/bpc.err"; ok=0; fi;
+;;
 seeded_param_behind_version_entry)
 "$SPINEL" test/rbs-seed/seeded_param_behind_version_entry.rb --rbs test/rbs-seed/sig -o "$tmp/spve" >"$tmp/spve.err" 2>&1 &&
   "$tmp/spve" > "$tmp/spve.out" 2>/dev/null && cmp -s "$tmp/spve.out" test/rbs-seed/seeded_param_behind_version_entry.expected ||

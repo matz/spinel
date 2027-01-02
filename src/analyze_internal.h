@@ -667,6 +667,10 @@ void nn_inference_round(Compiler *c);
    local-write index, keyed by ivar name only. Callers confirm name (hash
    collisions), node kind, and defining class on each record. */
 int ivw_shared_first(Compiler *c, const char *name);
+int ivd_class(const Compiler *c, const Scope *s);
+int ivd_first(Compiler *c, const char *name, int cls);
+int ivd_node(int rec);
+int ivd_next(int rec);
 int ivw_shared_node(int rec);
 int ivw_shared_next(int rec);
 int ivar_never_set_in(Compiler *c, const char *name, int cls);   /* every read of the ivar in cls's methods is nil */

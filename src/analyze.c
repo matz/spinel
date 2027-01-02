@@ -12103,6 +12103,7 @@ static int desugar_std_stream_bare_input(Compiler *c) {
     nt_node_set_int(nt, ifn, "node_line", nt_int(nt, id, "node_line", 0));
     nt_node_set_int(nt, ifn, "node_file", nt_int(nt, id, "node_file", 0));
     an_replace_child(c, up, id, ifn);
+    dyn_arm_carry(nt, id, ifn);
     comp_stamp_scope_from(c, first, id);
     changed = 1;
   }

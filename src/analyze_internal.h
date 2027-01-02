@@ -2084,6 +2084,9 @@ int desugar_respond_to_missing(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);
 int desugar_call_op_write(Compiler *c, int settled);
 int desugar_program_name_op_write(Compiler *c);
+/* Make the node a rewrite puts in call id's place, top, the arm of a send by a run-time name that id is: the send finds
+   its arms by dyn_name, and one without it has no arm of the name (a NoMethodError, or an arm made again each round). */
+void dyn_arm_carry(NodeTable *nt, int id, int top);
 int desugar_gets_sets_lastline(Compiler *c);
 int desugar_lastline_frame_local(Compiler *c);
 int desugar_argv_global(Compiler *c);

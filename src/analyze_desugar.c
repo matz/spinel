@@ -10791,6 +10791,15 @@ int undo_env_enum(Compiler *c) {
   }
   return changed;
 }
+/* See analyze_internal.h. */
+void dyn_arm_carry(NodeTable *nt, int id, int top) {
+  const char *name = nt_str(nt, id, "dyn_name"), *below = nt_str(nt, id, "dyn_arm_below");
+  if (!name || top == id) return;
+  nt_node_set_int(nt, top, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
+  nt_node_set_str(nt, top, "dyn_name", name);
+  if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, top, "dyn_fwd", nt_int(nt, id, "dyn_fwd", 0));
+  if (below) nt_node_set_str(nt, top, "dyn_arm_below", below);
+}
 int desugar_env_enum(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -10886,6 +10895,7 @@ int desugar_env_enum(Compiler *c) {
         int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
         int body[2] = { qav[0], fwd_new_node_like(nt, id, "NilNode") };
         an_replace_child(c, nt_parents(nt)[id], id, par);
+        dyn_arm_carry(nt, id, par);
         nt_node_set_arr(nt, st, "body", body, 2);
         nt_node_set_ref(nt, par, "body", st);
         comp_grow_node_arrays(c);
@@ -25702,7 +25712,9 @@ static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int 
   nt_node_set_int(nt, id, "safe_nav", 0);
   int choice = disp_choose(nt, test, own_call, id);
   int two[2] = { w, choice };
-  nt_replace_child(nt, par, id, ast_paren(nt, ast_stmts(nt, two, 2)));
+  int split = ast_paren(nt, ast_stmts(nt, two, 2));
+  nt_replace_child(nt, par, id, split);
+  dyn_arm_carry(nt, id, split);
   return nt_ref(nt, nt_ref(nt, choice, "subsequent"), "statements");
 }
 int desugar_gets_sets_lastline(Compiler *c) {
@@ -25763,6 +25775,7 @@ int desugar_gets_sets_lastline(Compiler *c) {
       nt_node_set_ref(nt, top, "right", rc);
     }
     an_replace_child(c, up, id, top);
+    dyn_arm_carry(nt, id, top);
     nt_node_set_int(nt, id, "sets_lastline", 1);
     comp_stamp_scope_from(c, mark, id);
     changed = 1;
@@ -25994,6 +26007,7 @@ int desugar_lastline_frame_local(Compiler *c) {
       nt_node_set_int(nt, with, "ll_local", block_frame ? LL_BLOCK : LL_DEF);
     }
     an_replace_child(c, pg, g, with);
+    dyn_arm_carry(nt, g, with);
     comp_stamp_scope_from(c, mark, g);
     if (nt_kind(nt, g) != NK_CallNode) nt_node_reset_keep_loc(nt, g, "NilNode");
     changed = 1;
@@ -79897,15 +79911,7 @@ int desugar_class_value_iters(Compiler *c) {
     }
     an_replace_child(c, p, id, top);
     nt_node_set_int(nt, id, "cvi_split", 1);
-    /* (an arm of a send by a run-time name is found by its dyn_name: a split without it left the send no arm of the
-       name, and a method_missing handed the name had the send make the arm again each round, up to the cap) */
-    if (nt_str(nt, id, "dyn_name")) {
-      const char *below = nt_str(nt, id, "dyn_arm_below");
-      nt_node_set_int(nt, top, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
-      nt_node_set_str(nt, top, "dyn_name", nt_str(nt, id, "dyn_name"));
-      if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, top, "dyn_fwd", nt_int(nt, id, "dyn_fwd", 0));
-      if (below) nt_node_set_str(nt, top, "dyn_arm_below", below);
-    }
+    dyn_arm_carry(nt, id, top);
     /* (what is left is a builtin's: `t.first { }` is `t.first`, a block that is never called) */
     if (all && nt_kind(nt, blk) == NK_BlockNode && builtin_ignores_block_at(c, id, nm) && call_block_reaches_no_method_missing(c, id))
       nt_node_set_ref(nt, id, "block", -1);

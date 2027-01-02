@@ -52,6 +52,12 @@ static VALUE format_value(VALUE self, VALUE format, VALUE value) {
 static VALUE vcatf(VALUE self, VALUE dst, VALUE value) {
     return append_args(dst, "%" PRIsVALUE, value);
 }
+static VALUE wide_value(VALUE self, VALUE value) {
+    return rb_sprintf("%1000000d%" PRIsVALUE, 7, value);
+}
+static VALUE wide_bad(VALUE self) {
+    return rb_sprintf("%1000000d%", 7);
+}
 void Init_catf(void) {
     VALUE m = rb_define_module("Catf");
     rb_define_module_function(m, "render", render, 1);
@@ -66,4 +72,6 @@ void Init_catf(void) {
     rb_define_module_function(m, "format_text", format_text, 2);
     rb_define_module_function(m, "format_value", format_value, 2);
     rb_define_module_function(m, "vcatf", vcatf, 2);
+    rb_define_module_function(m, "wide_value", wide_value, 1);
+    rb_define_module_function(m, "wide_bad", wide_bad, 0);
 }

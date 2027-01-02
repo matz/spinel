@@ -237,6 +237,33 @@ static const char *ct_class_of(Mv v) {
   }
 }
 
+static int ct_named(const CtEnv *e, const CtVal *v, CtNamed *out);
+/* is v a constant the run knows by its read alone, one that reads the same where the call stands (CtEnv.self_const_stays) */
+static int ct_const_stays(const CtEnv *e, const CtVal *v) {
+  return v->k == CT_CONST && e->self_const_stays && e->self_const_stays(e->host, v->node);
+}
+/* May an Array, a Hash or a default hold v: a value the run knows, or a constant that stays, which it holds as an
+   MV_REF of its read? */
+static int ct_holdable(const CtEnv *e, CtVal *v) {
+  if (v->k == CT_VALUE && v->mv.k != MV_REF) return 1;
+  if (v->k == CT_VALUE && v->mv.i > 0) {
+    CtVal x; memset(&x, 0, sizeof x);
+    x.k = CT_CONST; x.node = (int)v->mv.i;
+    return ct_const_stays(e, &x);
+  }
+  if (!ct_const_stays(e, v)) return 0;
+  int read = v->node;
+  memset(v, 0, sizeof *v);
+  v->mv = mv_nil(); v->mv.k = MV_REF; v->mv.i = read;
+  return 1;
+}
+/* is v true or false where a condition tests it (*truth)? A class or a module is true. */
+static int ct_tested(const CtEnv *e, const CtVal *v, int *truth) {
+  if (v->k == CT_VALUE && v->mv.k != MV_REF) { *truth = mv_truthy(v->mv); return 1; }
+  *truth = 1;
+  return ct_named(e, v, &(CtNamed){0});
+}
+
 /* a plain value (not a constant or a class), one the run may look at:
    not an MV_REF, whose value is not known */
 static void ct_ivars_open(CtEnv *e);
@@ -1143,7 +1170,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
   if (argc == 2 && r.k == MV_HASH && !strcmp(name, "fetch")) {
     CtVal d;
     Mv key;
-    if (!ct_value(nt, e, av[0], &key) || mv_holds_ref(key) || !ct_eval(nt, e, av[1], &d) || d.k != CT_VALUE || d.mv.k == MV_REF) return 0;
+    if (!ct_value(nt, e, av[0], &key) || mv_holds_ref(key) || !ct_eval(nt, e, av[1], &d) || !ct_holdable(e, &d)) return 0;
     ct_env_ran(e, "Hash", name);
     if (!mv_hash_get(r, key, &out->mv)) { *out = d; return 1; }
     if ((rval.shared || rval.tmp) && (out->mv.k == MV_ARR || out->mv.k == MV_HASH || (out->mv.k == MV_STR && !out->mv.frozen))) out->shared = 1;
@@ -1178,7 +1205,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
 static int ct_test(const NodeTable *nt, CtEnv *e, int node, Mv *out) {
   CtVal v;
   if (!ct_eval(nt, e, node, &v)) return 0;
-  if (v.k == CT_VALUE) { *out = v.mv; return v.mv.k != MV_REF; }
+  if (v.k == CT_VALUE && v.mv.k != MV_REF) { *out = v.mv; return 1; }
   *out = mv_nil();
   out->k = MV_TRUE;
   return ct_named(e, &v, &(CtNamed){0});
@@ -1231,7 +1258,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
     out->mv.a = sp_xcalloc((size_t)en + 1, sizeof(Mv));
     for (int i = 0; i < en; i++) {
       CtVal ev;
-      if (nt_kind(nt, el[i]) == NK_SplatNode || !ct_eval(nt, e, el[i], &ev) || ev.k != CT_VALUE || ev.mv.k == MV_REF) return 0;
+      if (nt_kind(nt, el[i]) == NK_SplatNode || !ct_eval(nt, e, el[i], &ev) || !ct_holdable(e, &ev)) return 0;
       out->mv.a[i] = ev.mv;
       any_shared |= ev.shared || ev.tmp != 0;
     }
@@ -1248,7 +1275,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
     for (int i = 0; i < en; i++) {
       Mv k; CtVal vv;
       if (nt_kind(nt, el[i]) != NK_AssocNode || !ct_value(nt, e, nt_ref(nt, el[i], "key"), &k) ||
-          !ct_eval(nt, e, nt_ref(nt, el[i], "value"), &vv) || vv.k != CT_VALUE || vv.mv.k == MV_REF ||
+          !ct_eval(nt, e, nt_ref(nt, el[i], "value"), &vv) || !ct_holdable(e, &vv) ||
           k.k == MV_ARR || k.k == MV_HASH || k.k == MV_UNDEF || k.k == MV_FLT || (k.k == MV_STR && !(k.lit && k.frozen)))
         return 0;
       int at = out->mv.n;
@@ -1288,7 +1315,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
     CtVal lv;
     if (ct_decides_on_rstr(nt, e, nt_ref(nt, node, "left")) || !ct_eval(nt, e, nt_ref(nt, node, "left"), &lv) ||
         ((lv.k != CT_VALUE || lv.mv.k == MV_REF) && !ct_named(e, &lv, &(CtNamed){0}))) return 0;
-    if (lv.k != CT_VALUE) {   /* (a class is true) */
+    if (lv.k != CT_VALUE || lv.mv.k == MV_REF) {   /* (a class is true) */
       if (nt_kind(nt, node) == NK_AndNode) return ct_eval(nt, e, nt_ref(nt, node, "right"), out);
       *out = lv;
       return 1;
@@ -1434,10 +1461,6 @@ static int ct_step(CtEnv *e) {
    positional ones into pv (*np), a trailing keyword hash's into kn / kv
    (*nk), CT_ARGS of each at most. 0 for one not known, or of another kind
    (a splat, `**`, a block argument, a repeated key) */
-/* is v a constant the run knows by its read alone, one that reads the same where the call stands (CtEnv.self_const_stays) */
-static int ct_const_stays(const CtEnv *e, const CtVal *v) {
-  return v->k == CT_CONST && e->self_const_stays && e->self_const_stays(e->host, v->node);
-}
 /* argument node's value into *v. With CtEnv.more, one of the class body's
    call that the run does not know, or that is an object two class variables
    may share, is a hidden local's, written where the call stands */
@@ -2691,6 +2714,20 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
       f->val = v;
       ct_fx_snap(e, f);
       return ct_env_write(e, nm, v, n);
+    }
+    /* `type ||= String`, `limit ||= 3`: what it holds is a class, or nil or false, and the value a constant that stays or a plain one */
+    int truth;
+    if (l && !l->stale && ct_tested(e, l, &truth)) {
+      if (truth) return 1;
+      if (ct_eval(nt, e, nt_ref(nt, n, "value"), &v) &&
+          (ct_const_stays(e, &v) || (v.k == CT_VALUE && (v.mv.k == MV_NIL || v.mv.k == MV_TRUE || v.mv.k == MV_FALSE || v.mv.k == MV_INT || v.mv.k == MV_SYM ||
+                                                        (v.mv.k == MV_STR && v.mv.frozen && v.mv.lit))))) {
+        CtFx *f = ct_fx(e, CT_FX_LOCAL, n);
+        f->name = ct_strdup(nm);
+        f->val = v;
+        ct_fx_snap(e, f);
+        return ct_env_write(e, nm, v, n);
+      }
     }
     if (!e->more || !l || (l->k == CT_VALUE && l->stale) || (l->k != CT_VALUE && l->k != CT_PLACE)) return 0;
     if (l->k == CT_VALUE && l->mv.k == MV_REF) return 0;   /* (an object of a table, which may be nil or false) */

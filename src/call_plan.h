@@ -300,6 +300,9 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
 int cplan_block_value_ignored(Compiler *c, int call);
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Is `name` a Kernel function's and class k, below the class a bare call of it stands in, one no reached code names?
+   It has no instance, and its def leaves the call Kernel's, as desugar_bare_kernel_split has it. */
+int cplan_kernel_def_unreached(Compiler *c, int k, const char *name);
 /* Descendants overriding an instance reader, including inherited overrides.
    The caller frees arm. The field read is the default. */
 CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);
@@ -1125,6 +1128,7 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
 int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v);
+void ver_cell_unless(Compiler *c, int list, int st, const char *unless_cell);
 int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
@@ -2672,6 +2676,10 @@ int cplan_boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base)
    receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
    told), whose method_missing takes the refused call. */
 int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv);
+/* The version of class owner's protected method `name` that call id, made from a class above owner, may run ahead of,
+   where the method the call reaches until then is open to it: its number, with the cell that tells it in cell; 0 where
+   the protected one is there at the call, or no kept cell tells */
+int cplan_protected_from(Compiler *c, int id, int owner, const char *name, char cell[32]);
 /* The facts of the tree alone cplan_block_self_untold asks of its caller:
    takes, may the program define a method nm (or a method_missing);
    subclassed, may a class of the program's have the class whose class
@@ -3766,6 +3774,7 @@ int cplan_alias_holder(Compiler *c, int id, int cls, const char *name, int sg, i
    builtin mixin's? may (certain 0) or must (certain 1) an answer exist: see the
    definition. Once the accessors are registered. */
 int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int certain);
+int cplan_other_answers_at(Compiler *c, int cls, const char *name, int at);   /* ...an instance, where statement at runs: no builtin module a later include brings */
 /* What node id, a Method's maker, meets as an instance of cls's accessor
    `name` (a writer's as `x=`), as its Method answers #owner and
    #source_location: node, the attr_* call it meets (-1: none); owner,

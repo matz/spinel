@@ -1,0 +1,5 @@
+["self", "unsafe"]
+undefined method 'sources' for nil
+["a", "b", "c"]
+undefined method 'sources' for nil
+["a", "b"]

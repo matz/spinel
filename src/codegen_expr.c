@@ -1095,9 +1095,10 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
       emit_unbox_text(c, res, ab.p, b);   /* (an untyped if or chain is held boxed, untyped_cond_node) */
     /* a boxed arm in a typed result: a call spliced in place whose method's
        answer is held boxed (a send copy of a builtin in Ruby that two calls
-       share), beside a typed sibling or a raise, is unboxed to the result */
+       share), beside a typed sibling or a raise, is unboxed to the result; so is a begin with a rescue or an
+       ensure that only raises, which gives the result no type of its own */
     else if (ab.p && repr_of(c, un).kind == RK_BOXED && res != TY_POLY && !ty_is_untyped(res) &&
-             res != TY_VOID && (ty_is_array(res) || ty_is_hash(res)))
+             res != TY_VOID && (ty_is_array(res) || ty_is_hash(res) || nt_kind(nt, tail) == NK_BeginNode))
       emit_unbox_text(c, res, ab.p, b);
     /* ...and so is a call over a boxed receiver the inference left untyped, whose dispatch holds its
        answer boxed (untyped_boxed_call), beside a typed sibling */
@@ -2310,9 +2311,12 @@ static void emit_if_arm_value(Compiler *c, int last, TyKind res, int res_o, int 
    A tail with no value is run for its effect alone. */
 static void emit_if_arm_tail(Compiler *c, int last, TyKind res, int res_o, int tr) {
   TyKind lt = repr_as_ty(c, last);
-  if (lt == TY_UNKNOWN && node_is_empty_container(c, last)) {
+  /* (a begin with a rescue or an ensure that only raises is held boxed: emit_ternary_arm_o unboxes it) */
+  int begin = nt_kind(c->nt, nt_value_unwrap(c->nt, last)) == NK_BeginNode && repr_of(c, last).kind == RK_BOXED &&
+              res != TY_POLY && !ty_is_nil_void_or_unknown(res);
+  if (begin || (lt == TY_UNKNOWN && node_is_empty_container(c, last))) {
     Buf le; memset(&le, 0, sizeof le);
-    emit_ternary_arm(c, last, res, &le);
+    emit_ternary_arm_o(c, last, res, begin && res_o, &le);
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, "_t%d = %s;\n", tr, le.p ? le.p : default_value_from_compiler(c, res));
     free(le.p);

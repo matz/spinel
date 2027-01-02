@@ -164,9 +164,11 @@ int sp_system_start(const char *line, const char *prog, char *const *argv, char 
   extern void sp_process_give_blocking(int in_fd, int out_fd, int err_fd);
   sp_process_give_blocking(-1, out_fd, -1);
   extern void sp_fork_exec_lock(void), sp_fork_exec_unlock(void);
+  extern void sp_env_lock(void), sp_env_unlock(void);   /* lib/sp_cold.c */
   sp_fork_exec_lock();
+  sp_env_lock();   /* (the child execs with its copy of environ) */
   pid_t pid = fork();
-  if (pid != 0) sp_fork_exec_unlock();
+  if (pid != 0) { sp_env_unlock(); sp_fork_exec_unlock(); }
   if (pid < 0) {
     close(err_pipe[0]); close(err_pipe[1]);
     sp_last_status = -1;

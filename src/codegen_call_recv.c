@@ -66,9 +66,10 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
     return;
   }
   emit_block_lead(c, body, bn - 1, b, 0);
-  /* a block that ends in `return` leaves the method there: the return is
-     a statement, and the value after it is never read */
-  if (bn > 0 && nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode) {
+  /* a block that ends in `return` leaves the method there, and one that
+     only raises gives no value of the slot's type: the tail is a statement,
+     and the value after it is never read */
+  if (bn > 0 && (nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode || (vt != TY_POLY && miss_block_gives_no_value(c, blk)))) {
     emit_stmt(c, bb[bn - 1], b, 0);
     buf_printf(b, "%s; })", empty);
     return;
@@ -4139,9 +4140,12 @@ int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b) {
   const char *name = x->name;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   /* Enumerable's materialized members compare in the same order as a
-     literal, including the operands named when comparison fails. */
+     literal, including the operands named when comparison fails: a class's,
+     and a Hash's, a Range's or an Enumerator's behind a to_a the compiler
+     put in (one that spells a splat is the program's own Array). */
   int enum_members = nt_kind(nt, recv) == NK_CallNode &&
-      nt_name_is(nt, recv, SYM_U_ENUM_TO_A);
+      (nt_name_is(nt, recv, SYM_U_ENUM_TO_A) || nt_str(nt, recv, "enum_hop") ||
+       (nt_int(nt, recv, "made_to_a", 0) && !nt_int(nt, recv, "splat_to_a", 0)));
   if (cplan_array_lit_plain(c, recv) || enum_members) {
     buf_puts(b, "sp_PolyArray_minmax_lit("); emit_expr(c, recv, b);
     buf_printf(b, ", %d)", sp_streq(name, "max"));
@@ -6889,8 +6893,9 @@ static void emit_blk_value_as(Compiler *c, int blk, TyKind vt, int want_h, Buf *
   Buf *saved_pre = g_pre; g_pre = b;
   emit_block_lead(c, bbody, bn - 1, b, 0);
   /* a block that ends in `return` leaves the method there (the inlined
-     body's own return): a statement, after which no value is read */
-  if (bval >= 0 && nt_kind(nt, bval) == NK_ReturnNode) {
+     body's own return), and one that only raises gives no value of the
+     slot's type: a statement, after which no value is read */
+  if (bval >= 0 && (nt_kind(nt, bval) == NK_ReturnNode || (vt != TY_POLY && miss_block_gives_no_value(c, blk)))) {
     emit_stmt(c, bval, b, 0);
     g_pre = saved_pre;
     buf_printf(b, "%s; })", want_h ? "(sp_String *)NULL" : vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt));
@@ -6950,7 +6955,9 @@ static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", ++g_tmp);
   buf_printf(b, "({ %s %s = %s;\n", oint_ctype(vt), dest, oint_nil(vt));
   CgPre saved = cg_pre_enter(b, g_indent);
-  emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
+  /* (one that gives no value is run for its raise, its exit or its return: an arm's own type is no value's) */
+  if (miss_block_gives_no_value(c, blk)) emit_stmts(c, nt_ref(c->nt, blk, "body"), b, g_indent);
+  else emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
   cg_pre_leave(saved);
   buf_printf(b, " %s; })", dest);
 }
@@ -8066,7 +8073,7 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
      box both arms so the ternary produces a consistent sp_RbVal --
      and so for the caller's literal an inlined `&blk` stands for,
      which the call's type (boxed) was given without reading */
-  int mismatch = vt != TY_POLY && (bvt != vt || repr_of(c, id).kind == RK_BOXED);
+  int mismatch = vt != TY_POLY && ((bvt != vt && !miss_block_gives_no_value(c, blk)) || repr_of(c, id).kind == RK_BOXED);
   /* a hash whose values may be nil answers an oint (the node's form) */
   int fvo = !mismatch && oint_kind(vt) && repr_opt_producer(c, id);
   int fvo_tail = fvo && bval >= 0 && repr_of(c, bval).kind == RK_OPT && !iter_step_needs_frame(c, blk);
@@ -15589,6 +15596,14 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
     view_unwind(v);
     return ok;
   }
+  /* ...or its min and max, which ask the extreme so far of the next element
+     where Enumerable's ask the next one */
+  int argc; call_args(nt, id, &argc);
+  if (is_minmax_query(name) && argc == 0 && nt_ref(nt, id, "block") < 0) {
+    buf_printf(b, "sp_PolyArray_minmax_lit(_t%d, %d)", ta, sp_streq(name, "max"));
+    view_unwind(v);
+    return 1;
+  }
   if ((nt_name_is(nt, id, SYM_EACH_WITH_INDEX) || (sp_streq(name, "reverse_each") && ty_is_hash(repr_as_ty(c, id)))) &&
       nt_ref(nt, id, "block") >= 0) {
     Buf db = {0};
@@ -21634,7 +21649,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
   /* a boxed replacement (`value.to_s` where some class's to_s answers a
      non-String) is converted where it is passed, raising TypeError for
      a non-String as CRuby does; it fell to NoMethodError naming String */
-  if (rt == TY_POLY && nt_ref(nt, id, "block") < 0 && !user_defines_or_reads(c, name) && is_substitution(name) && argc == 2 && repr_of(c, argv[0]).as_ty == TY_STRING &&
+  if (rt == TY_POLY && !user_defines_or_reads(c, name) && is_substitution(name) && argc == 2 && !boxed_row_has_block(c, id, name) && repr_of(c, argv[0]).as_ty == TY_STRING &&
       (repr_of(c, argv[1]).as_ty == TY_STRING || repr_of(c, argv[1]).as_ty == TY_POLY)) {
     emit_poly_str_transform_answer(c, id, recv, argc, argv, name, name, b);
     return 1;

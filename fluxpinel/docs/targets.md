@@ -286,11 +286,12 @@ Limits that this step shows:
 - The compiled part does not see a method of `helpers`. A call there of
   a method that the app has too runs the method of the app, with no
   error.
-- A block or a helper of the loaded app does not write an instance
-  variable that the framework names, such as `@status`. The write
-  raises `NotImplementedError`. The change is a candidate in
-  [work_items.md](work_items.md), section 3. A variable of the app
-  alone works: a helper with a memo (`@user ||= ...`) is an example.
+- A block or a helper of the loaded app writes an instance variable
+  that the framework names, such as `@status` and `@body`, with a value
+  that fits the field ([app_guide.md](app_guide.md), section 3.14). A
+  write of `@headers` raises `NotImplementedError`: the field is a
+  Hash. A variable of the app alone works too: a helper with a memo
+  (`@user ||= ...`) is an example.
 - A file that the program loads has no app in the modular style. A
   class of that file under `Spinatra::Base` calls no method of
   `Spinatra::Base`: `new` and each word of the app raise
@@ -402,11 +403,10 @@ The first part is `set`. It has 2 sides:
 
 `lib/spinatra/webrick.rb` gives the requests of a WEBrick server to an
 app, and `bin/blog_server.rb` is the server of the app of section 6.1.
-WEBrick is the gem (1.9.2), with no change of its source. Spinel has no
-package for it. The adapter is a servlet with its own `service`, so
-each verb reaches the app.
+WEBrick is the gem (1.9.2). Spinel has no package for it. The adapter
+is a servlet with its own `service`, so each verb reaches the app.
 
-Results (2027-01-01, 95ba78505b):
+Results with the gem as it is (2027-01-01, 95ba78505b):
 
 - `spinel --defer-refusals -I WEBRICK_LIB` compiles the app, the
   framework and the gem. The build takes 41 s, and the binary has
@@ -417,27 +417,43 @@ Results (2027-01-01, 95ba78505b):
 - The answers to 9 kinds of requests are the same as with CRuby. The
   interpreter alone gives the same answers.
 
-Open problem: the `select` form with WEBrick (2027-01-01, 95ba78505b).
-`xpin compile --select` finds the gem, but the interpreter runs all of
-the program. The result is the same for the server of section 6.1 and
-for a server of the classic style. These places of the gem have no
-rule:
+The `select` form with a server of the classic style (2027-01-02,
+adfc8fe584). The main file loads the app of section 6.2 with
+`load ARGV[0]`, and starts a WEBrick server for `Spinatra::Application`.
+The repository does not have this main file. The gem is a copy with
+one change: the body of `evaluate` in
+`webrick/httpservlet/erbhandler.rb` is a `raise`. The directory of the
+gems has no bcrypt gem. WEBrick names bcrypt in a method, and `xpin`
+adds each installed gem that the program names.
 
-- the call of `Process::initgroups` (`webrick/utils.rb`, line 36)
-- the `Module.new.module_eval` of `erbhandler.rb`, line 80
-- the constant `AuthException = HTTPStatus::Unauthorized`
-  (`webrick/httpauth/authenticator.rb`, line 23): `spinel` does not
-  know the type of its value
+- `xpin compile --select` gives 8 places and the app to the
+  interpreter. `spinel` compiles the rest of the main file, of the
+  framework and of the gem. The places are:
+  - the `load` of the main file
+  - 3 places of the framework: the template of the ERB, a
+    `singleton_class` and an `include`
+  - 4 reads of constants that no compiled file defines
+    (`BCrypt::Password` and `Process::Sys`, 2 reads each)
+- The build takes 578 s. The binary has 90 MB, and 25 MB with no debug
+  information.
+- The answers to 9 requests are the same as with CRuby: 2 `GET`, 2
+  `GET` of a page with a template, a `PUT` and a `POST` with a body,
+  and 3 requests with no route (one is a `DELETE`).
+- The server holds 30 MB after 7 of those requests.
 
-Notes:
+Open problem: the `select` form with the gem as it is (2027-01-02,
+adfc8fe584). The interpreter runs all of the program, for the server
+of section 6.1 and for a server of the classic style. The method
+`evaluate` of `erbhandler.rb` has 2 places with no rule:
 
-- `xpin` with no `--ext-class` makes `spinel` compile each method
-  body. `spinel` alone does not compile a body that nothing calls, so
-  it does not refuse the first place.
-- The third place shows with a copy of the gem that has no first and
-  second place, on a machine with no bcrypt gem. WEBrick requires
-  bcrypt in a method, and `xpin` adds each installed gem that the
-  program names.
-- The places after the third one are not probed.
-- The `select` form has no way to move a refusal to the run, as
-  `--defer-refusals` of `spinel` does.
+- `Module.new.module_eval` with a block, line 80. `spinel` refuses the
+  form in a method (matz/spinel#22024).
+- `erb.result(binding)`, line 83. The rule for an ERB with a `binding`
+  takes `ERB.new(...).result(binding)` in one expression, and this ERB
+  is a parameter.
+
+`xpin` names the first place only. The second one shows with the
+module of line 80 in a local.
+
+Note: the `select` form has no way to move a refusal to the run, as
+`--defer-refusals` of `spinel` does.

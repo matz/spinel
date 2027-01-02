@@ -2974,7 +2974,8 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
     { "shuffle",  RKW_SHUFFLE,      1, 1, NULL, 0 },
     { "shuffle!", RKW_SHUFFLE_BANG, 1, 1, NULL, 0 },
   };
-  if (recv < 0 || !(ty_is_array(rt) || rt == TY_POLY) || nt_ref(nt, id, "block") >= 0) return 0;
+  if (recv < 0 || !(ty_is_array(rt) || rt == TY_POLY)) return 0;
+  if (!unused_block_held_ok(c, id)) return 0;
   const CallArmRow *arm = CALL_ARM_FIND(k_rkw_arms, name, argc);
   if (!arm) return 0;
   int kw = argv[argc - 1];
@@ -2991,15 +2992,28 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
   buf_puts(b, "({ "); ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", b);
   if (rt == TY_POLY) buf_printf(b, "sp_poly_ary_chk(_t%d, \"%s\", 0); ", ta, name);
   int tn = -1;
-  if (argc == 2) { tn = ++g_tmp; buf_printf(b, "sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b); buf_puts(b, "; "); }
+  /* (a block the run gives is converted before the count's to_int and before the generator is asked for its draws,
+     as CRuby converts it ahead of the method: both are held as they are until then) */
+  int held = nt_ref(nt, id, "block") >= 0, tnv = -1, tgv = -1;
+  if (argc == 2) {
+    tn = ++g_tmp;
+    if (held && nt_kind(nt, argv[0]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_IntegerNode) tnv = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    else { buf_printf(b, "sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b); buf_puts(b, "; "); }
+  }
   /* (a generator that is no Random: desugar_random_draws) */
   const char *gn = nt_kind(nt, g) == NK_CallNode ? nt_str(nt, g, "name") : NULL;
   const char *draws = gn && sp_streq(gn, "__sp_random_draws") ? "sp_poly_random_draws" : "sp_poly_random_recv";
-  if (gt != TY_RANDOM || gtr.kind == RK_BOXED) {
+  int boxed_g = gt != TY_RANDOM || gtr.kind == RK_BOXED;
+  if (!boxed_g) { buf_printf(b, "sp_Random *_t%d = ", tg); emit_expr(c, g, b); buf_puts(b, "; "); }
+  else if (held) tgv = hold_operand(c, g, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  emit_unused_block_held_check(c, id, b);
+  if (tnv >= 0) buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", tn, tnv);
+  if (boxed_g) {
     /* (nothing else is a generator: the NoMethodError, not a draw from the global one) */
-    buf_printf(b, "sp_Random *_t%d = %s(", tg, draws); emit_boxed(c, g, b); buf_puts(b, ", \"rand\"); ");
+    buf_printf(b, "sp_Random *_t%d = %s(", tg, draws);
+    if (tgv >= 0) buf_printf(b, "_t%d", tgv); else emit_boxed(c, g, b);
+    buf_puts(b, ", \"rand\"); ");
   }
-  else { buf_printf(b, "sp_Random *_t%d = ", tg); emit_expr(c, g, b); buf_puts(b, "; "); }
   char call[96];
   switch (arm->op) {
   case RKW_SHUFFLE_BANG:

@@ -1,0 +1,40 @@
+M::N
+M::N
+NameError: uninitialized constant M::User :User M
+NameError: uninitialized constant M::User :User M
+Shared
+Shared
+NameError: uninitialized constant Admin::N :N Admin
+NameError: uninitialized constant Admin::N :N Admin
+Admin::User
+Admin::User
+Shared
+Shared
+NameError: uninitialized constant String::N :N String
+NameError: uninitialized constant String::N :N String
+NameError: uninitialized constant String::User :User String
+NameError: uninitialized constant String::User :User String
+Shared
+Shared
+NameError: uninitialized constant Comparable::N :N Comparable
+NameError: uninitialized constant Comparable::N :N Comparable
+NameError: uninitialized constant Comparable::User :User Comparable
+NameError: uninitialized constant Comparable::User :User Comparable
+Shared
+Shared
+NameError: uninitialized constant N :N Object
+NameError: uninitialized constant N :N Object
+NameError: uninitialized constant User :User Object
+NameError: uninitialized constant User :User Object
+Shared
+Shared
+NameError: uninitialized constant Kernel::N :N Kernel
+NameError: uninitialized constant Kernel::N :N Kernel
+NameError: uninitialized constant Kernel::User :User Kernel
+NameError: uninitialized constant Kernel::User :User Kernel
+Shared
+Shared
+Base::Part
+Base::Part
+NameError: uninitialized constant Derived::N :N Derived
+NameError: uninitialized constant M::Part :Part M

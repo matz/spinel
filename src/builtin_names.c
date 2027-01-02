@@ -1629,6 +1629,7 @@ int is_method_presence_query(const char *n) {
 const char *const class_ivar_accessor_fmt[4] = {
   "__spinel_civget_%s", "__spinel_civset_%s", "__spinel_civdef_%s", "__spinel_civhas_%s" };
 int is_class_ivar_accessor_name(const char *n) {
+  if (n && strncmp(n, "__spinel_civ_named_", 19) == 0) return 1;   /* (those that take the name: civ_ensure_named) */
   for (int k = 0; n && k < 4; k++) {
     size_t l = (size_t)(strchr(class_ivar_accessor_fmt[k], '%') - class_ivar_accessor_fmt[k]);
     if (strncmp(n, class_ivar_accessor_fmt[k], l) == 0) return 1;
@@ -3967,6 +3968,8 @@ static const LowerRow lower_rows[] = {
     "__enumw_sort_by", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS | LR_NO_SPLAT, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 2, -1, LR_BLOCK_LITERAL | LR_BREAKS | LR_PLAIN_ARGS, 0, 0, 0,
+    "__enumw_zips", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
     "__enumw_zip0", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
@@ -3982,6 +3985,10 @@ static const LowerRow lower_rows[] = {
     "__enumw_zip0_safe", "builtins/enumerator" },
   { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS | LR_BREAKS, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS | LR_BREAKS, 0, 0, 0,
+    "__enumw_zips", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS | LR_BREAKS, 0, 0, 0,
+    "__enumw_zips_takes", "builtins/enumerator" },
   /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
      CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
   { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,

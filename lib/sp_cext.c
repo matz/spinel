@@ -36,6 +36,15 @@ static sp_cext_handle_chunk *handle_chunks;
 static size_t handle_chunk_used = HANDLE_CHUNK_SIZE;
 static sp_cext_handle *handle_freelist;
 
+/* Callback data may point to an extension's own storage. */
+int sp_cext_handle_p(VALUE value) {
+    for (sp_cext_handle_chunk *c = handle_chunks; c; c = c->next) {
+        uintptr_t offset = (uintptr_t)value - (uintptr_t)c->items;
+        if (offset < sizeof(c->items)) return offset % sizeof(sp_cext_handle) == 0;
+    }
+    return 0;
+}
+
 static sp_cext_handle *handle_alloc(void) {
     if (handle_freelist) {
         sp_cext_handle *h = handle_freelist;
@@ -100,6 +109,20 @@ static sp_cext_handle **table;
 static size_t capacity, count;
 static SP_TLS sp_cext_handle **arena;
 static SP_TLS size_t arena_n, arena_cap, arena_depth;
+/* One per call of C that a callback was made in: its handles, each once, in
+   an open-addressed set. The call and its callbacks each hold a reference. */
+struct sp_cext_kept {
+    size_t refs, level, n, cap;
+    int closed;
+    sp_cext_handle **set;
+    sp_cext_kept *next;   /* the calls around this one */
+};
+static SP_TLS sp_cext_kept *kept_calls;
+static SP_TLS size_t call_level;
+/* calls of C under way on any Fiber or Thread, and the handles held until
+   there is none (sp_cext_keep) */
+static size_t open_calls;
+static sp_cext_kept strays;
 static VALUE **globals;
 static size_t globals_n, globals_cap;
 static void install_hooks(void) {
@@ -244,6 +267,100 @@ sp_RbVal sp_cext_rbval(VALUE v) {
     if (r.tag == SP_TAG_INT) r.cls_id = 0;
     return r;
 }
+void sp_cext_kept_release(sp_cext_kept *kept) {
+    if (kept && SP_ATOMIC_FETCH_SUB(&kept->refs, (size_t)1, __ATOMIC_ACQ_REL) == 1) free(kept);
+}
+static void kept_unpin(sp_cext_kept *k);
+static void kept_close_from(sp_cext_kept **calls, size_t level) {
+    while (*calls && (*calls)->level >= level) {
+        sp_cext_kept *k = *calls;
+        *calls = k->next;
+        kept_unpin(k); k->closed = 1;
+        sp_cext_kept_release(k);
+    }
+}
+static void kept_unpin(sp_cext_kept *k) {
+    for (size_t i = 0; i < k->cap; i++) if (k->set[i]) handle_unpin(k->set[i]);
+    free(k->set); k->set = NULL; k->n = k->cap = 0;
+}
+size_t sp_cext_call_enter(void) {
+    SP_ATOMIC_FETCH_ADD(&open_calls, (size_t)1, __ATOMIC_RELAXED);
+    return ++call_level;
+}
+void sp_cext_call_leave(size_t level) {
+    kept_close_from(&kept_calls, level);
+    size_t left = call_level - (level - 1);
+    call_level = level - 1;
+    if (SP_ATOMIC_FETCH_SUB(&open_calls, left, __ATOMIC_RELAXED) == left && strays.n) kept_unpin(&strays);
+}
+/* The running call's list, with a reference for the caller; NULL outside a call. */
+sp_cext_kept *sp_cext_kept_current(void) {
+    if (!call_level) return NULL;
+    if (!kept_calls || kept_calls->level != call_level) {
+        sp_cext_kept *k = allocate(sizeof(*k));
+        memset(k, 0, sizeof(*k));
+        k->refs = 1; k->level = call_level; k->next = kept_calls;
+        kept_calls = k;
+    }
+    SP_ATOMIC_FETCH_ADD(&kept_calls->refs, (size_t)1, __ATOMIC_RELAXED);
+    return kept_calls;
+}
+static size_t kept_slot(sp_cext_handle **set, size_t cap, sp_cext_handle *h) {
+    size_t i = (size_t)(((uintptr_t)h >> 4) * (uintptr_t)0x9E3779B97F4A7C15ULL >> 16) & (cap - 1);
+    while (set[i] && set[i] != h) i = (i + 1) & (cap - 1);
+    return i;
+}
+static void kept_add(sp_cext_kept *k, sp_cext_handle *h) {
+    if ((k->n + 1) * 2 > k->cap) {
+        size_t cap = k->cap ? k->cap * 2 : 16;
+        sp_cext_handle **set = allocate(cap * sizeof(*set));
+        memset(set, 0, cap * sizeof(*set));
+        for (size_t i = 0; i < k->cap; i++) if (k->set[i]) set[kept_slot(set, cap, k->set[i])] = k->set[i];
+        free(k->set); k->set = set; k->cap = cap;
+    }
+    size_t i = kept_slot(k->set, k->cap, h);
+    if (k->set[i]) return;
+    handle_pin(h); k->set[i] = h; k->n++;
+}
+static void kept_add_above(sp_cext_kept *k, sp_cext_arena_mark mark) {
+    for (size_t i = mark.handles; i < arena_n; i++) kept_add(k, arena[i]);
+}
+/* Pins the handles above the mark into the owner's list, before the restore
+   that drops the arena's own pins. 1 where that is enough: the owner of an
+   rb_block_call callback, whose data is its own, or an owner under way on
+   this Fiber. 0 for a callback whose owner has returned or runs elsewhere:
+   it may have saved for any call it runs under. */
+int sp_cext_keep(sp_cext_kept *owner, sp_cext_arena_mark mark, int direct) {
+    if (owner && !owner->closed) {
+        kept_add_above(owner, mark);
+        if (direct) return 1;
+    }
+    for (sp_cext_kept *k = kept_calls; k; k = k->next)
+        if (k == owner) return 1;
+    return 0;
+}
+/* Holds them until the outermost call of C of the running Fiber (ctx NULL),
+   or of a suspended one, returns; 0 where it has none. */
+int sp_cext_keep_calls(sp_cext_arena_context *ctx, sp_cext_arena_mark mark) {
+    if (!(ctx ? ctx->calls : call_level)) return 0;
+    sp_cext_kept *head = ctx ? ctx->kept : kept_calls, *last = head;
+    while (last && last->next) last = last->next;
+    if (!last || last->level > 1) {
+        sp_cext_kept *k = allocate(sizeof(*k));
+        memset(k, 0, sizeof(*k));
+        k->refs = 1; k->level = 1;
+        if (last) last->next = k;
+        else if (ctx) ctx->kept = k;
+        else kept_calls = k;
+        last = k;
+    }
+    kept_add_above(last, mark);
+    return 1;
+}
+/* For a Thread with no call of C to follow: until there is none anywhere. */
+void sp_cext_keep_strays(sp_cext_arena_mark mark) {
+    if (SP_ATOMIC_LOAD(&open_calls, __ATOMIC_RELAXED)) kept_add_above(&strays, mark);
+}
 sp_cext_arena_mark sp_cext_arena_enter(void) {
     ensure_hooks();
     sp_cext_arena_mark mark = {arena_n, arena_depth};
@@ -332,16 +449,20 @@ void sp_cext_mark_roots(void) {
 }
 void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
     ctx->entries = arena; ctx->length = arena_n;
-    ctx->capacity = arena_cap; ctx->depth = arena_depth;ctx->frame=sp_cext_current_frame;ctx->errinfo=sp_cext_errinfo;ctx->jumped=sp_cext_jumped;
+    ctx->capacity = arena_cap; ctx->depth = arena_depth; ctx->calls = call_level; ctx->kept = kept_calls;ctx->frame=sp_cext_current_frame;ctx->errinfo=sp_cext_errinfo;ctx->jumped=sp_cext_jumped;
 }
 void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
     arena = ctx->entries; arena_n = ctx->length;
-    arena_cap = ctx->capacity; arena_depth = ctx->depth;sp_cext_current_frame=ctx->frame;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;sp_cext_jumped=ctx->jumped;
+    arena_cap = ctx->capacity; arena_depth = ctx->depth; call_level = ctx->calls; kept_calls = ctx->kept;sp_cext_current_frame=ctx->frame;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;sp_cext_jumped=ctx->jumped;
 }
 void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
     sp_cext_handle **entries = ctx->entries;
     for (size_t i = 0; i < ctx->length; ++i) handle_unpin(entries[i]);
     if (ctx->errinfo && !SPECIAL_CONST_P(ctx->errinfo)) handle_unpin((sp_cext_handle *)(uintptr_t)ctx->errinfo);
+    sp_cext_kept *kept = ctx->kept;
+    kept_close_from(&kept, 0);
+    /* a Fiber left inside a call never leaves it */
+    SP_ATOMIC_FETCH_SUB(&open_calls, ctx->calls, __ATOMIC_RELAXED);
     free(entries); memset(ctx, 0, sizeof(*ctx));
 }
 /* Called after the mark drains, before the sweep can recycle an address.

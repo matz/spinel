@@ -1,0 +1,12 @@
+2
+"own q"
+"own q"
+"own q"
+"own q"
+"sa"
+RuntimeError: q
+"sub q"
+"mm raise"
+nil
+true
+RuntimeError: yielded

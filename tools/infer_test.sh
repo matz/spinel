@@ -97,6 +97,12 @@ part_1a() {
   grep -Eq "_self.rb:34 eat receiver: Apple( [+]|$)" "$tmp/orp.txt" && grep -Eq "_self.rb:35 eat receiver: Pear( [+]|$)" "$tmp/orp.txt" || { echo "infer-test: FAIL (a dup or a << on a value of any class joined the elements of every such receiver through a self that holds none)"; ok=0; };
   compile_c test/obj_array_reduce_narrows.rb oar.c || return 1
   assert_struct Bin oar.c 'sp_PtrArray * iv_cells;' "a reduce or an inject over an Array of one class kept it boxed"
+  compile_c test/obj_array_pushed_family.rb opf.c || return 1
+  grep -Fq 'static sp_PtrArray * cst_SHAPES' "$tmp/opf.c" && grep -Fq 'static sp_PolyArray * cst_A3' "$tmp/opf.c" || { echo "infer-test: FAIL (an Array of one class's different subclasses stayed boxed, or one with an Integer beside them was narrowed)"; ok=0; };
+  "$SPINEL" test/object_array_constant_copy.rb -c --no-line-map -o "$tmp/occ.c" >/dev/null 2> "$tmp/occ.err" || { echo "infer-test: FAIL (compile object_array_constant_copy)"; ok=0; };
+  ! grep -q 'did not converge' "$tmp/occ.err" && grep -Fq 'static sp_PtrArray * cst_CELLS' "$tmp/occ.c" || { echo "infer-test: FAIL (a push to a copy of a constant's object table asked for its literal boxed every round: the fixpoint ran to its cap)"; ok=0; };
+  compile_c test/object_array_constant_empty.rb oce.c || return 1
+  grep -Fq 'static sp_PtrArray * cst_ONE' "$tmp/oce.c" && grep -Fq 'static sp_PolyArray * cst_AS4' "$tmp/oce.c" || { echo "infer-test: FAIL (a constant written [] and filled with one class's objects stayed boxed, or one of two unrelated classes was narrowed)"; ok=0; };
   compile_c test/dynamic_new_unreached_initialize.rb dnu.c
   assert_struct Holder dnu.c 'sp_Base * iv_model;' "a new on an unpinned receiver bound the initialize of a class it cannot reach"
   compile_c test/dynamic_new_unreached_initialize_any.rb dna.c
@@ -1611,6 +1617,21 @@ part_3c() {
   grep -q 'if ((lv_w.v > 2LL))' "$tmp/nnr.c" && grep -q 'if ((lv_v > lv_k))' "$tmp/nnr.c" || { echo "infer-test: FAIL (a read a guard or an in-bounds index proves non-nil still tests for nil)"; ok=0; };
   grep -q '_t[0-9]*_r = lv_best.v; _t[0-9]* > _t[0-9]*_r; })' "$tmp/nnr.c" && grep -q '_t[0-9]*_r = lv_lo.v; _t[0-9]* < _t[0-9]*_r; })' "$tmp/nnr.c" || { echo "infer-test: FAIL (a narrowed read of a nilable local does not keep the other operand's half of the test)"; ok=0; };
   grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_gv, ">"), _t[0-9]*_r = 0LL;' "$tmp/nnr.c" || { echo "infer-test: FAIL (an in-bounds read of an array a write past the end can leave a nil in lost its test)"; ok=0; };
+  compile_c test/infer/fetch_block_raise_keeps_element.rb fbr.c || return 1
+  for m in 'sp_int sp_At_hash_at(' 'sp_int sp_At_array_at(' 'sp_String \* sp_At_name_at(' 'sp_int sp_At_or_zero(' 'sp_String \* sp_At_env_at('; do
+    grep -q "$m" "$tmp/fbr.c" || { echo "infer-test: FAIL (the block of \`fetch(k) { raise ... }\`, which gives no value, boxed the element: $m)"; ok=0; };
+  done;
+  for m in 'sp_RbVal sp_At_next_at(' 'sp_RbVal sp_At_break_at(' 'sp_RbVal sp_Own_own_at('; do
+    grep -q "$m" "$tmp/fbr.c" || { echo "infer-test: FAIL (a fetch whose block gives a value of another kind was typed as the element: $m)"; ok=0; };
+  done;
+  compile_c test/infer/zip_walk_keeps_numbers.rb zwk.c || return 1
+  grep -q 'sp_int sp_dot(' "$tmp/zwk.c" && grep -q 'sp_int sp_same(' "$tmp/zwk.c" && grep -q 'sp_int sp_Vec__star(' "$tmp/zwk.c" && ! grep -q 'sp_IntArray_box_elem' "$tmp/zwk.c" || { echo "infer-test: FAIL (\`a.zip(b).sum { |x, y| ... }\` over two Arrays of numbers built its pairs)"; ok=0; };
+  compile_c test/zip_walk.rb zwa.c || return 1
+  [ "$(grep -cE '^ *sp_int lv___zw_[A-Za-z0-9_]*_i = 0;' "$tmp/zwa.c")" -eq 22 ] || { echo "infer-test: FAIL (the number of calls in test/zip_walk.rb that walk their Arrays by index is no longer 22)"; ok=0; };
+  for t in each own hidden enumerable prepend; do
+    compile_c test/zip_walk_$t.rb zwg.c || return 1
+    ! grep -q 'lv___zw_' "$tmp/zwg.c" || { echo "infer-test: FAIL (test/zip_walk_$t.rb walks by index past a method the program gives a builtin)"; ok=0; };
+  done
   compile_c test/infer/nil_narrowing_operands.rb nno.c
   grep -q 'lv_s = (lv_a.v > 1LL);' "$tmp/nno.c" || { echo "infer-test: FAIL (a local an Integer operator took still tests for nil)"; ok=0; };
   grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_b, ">"), _t[0-9]*_r = 1LL;' "$tmp/nno.c" || { echo "infer-test: FAIL (a local after == lost its nil test)"; ok=0; };

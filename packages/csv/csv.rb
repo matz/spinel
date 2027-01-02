@@ -1754,10 +1754,32 @@ class CSV
     read(path, headers: headers, converters: converters, header_converters: header_converters, **options)
   end
 
-  # The CSV made for `data` and these options before, or a new one.
+  module Lock__
+    native_func :lock,   [], :void, "sp_sched_table_lock"
+    native_func :unlock, [], :void, "sp_sched_table_unlock"
+  end
+  private_constant :Lock__
+
+  # The CSV made for `data` and these options before, or a new one. A table is
+  # never changed once it is in @instances: another with the new CSV in it
+  # replaces it, if no thread has replaced it meanwhile.
   def self.instance(data = $stdout, **options)
-    @instances ||= {}
-    csv = (@instances[[data.object_id, options]] ||= new(data, **options))
+    key = [data.object_id, options]
+    made = nil
+    csv = nil
+    until csv
+      table = @instances || {}
+      csv = table[key]
+      break if csv
+      made ||= new(data, **options)
+      added = table.merge({ key => made })
+      Lock__.lock
+      if @instances.nil? || table.equal?(@instances)
+        @instances = added
+        csv = made
+      end
+      Lock__.unlock
+    end
     return csv unless block_given?
     yield csv
   end

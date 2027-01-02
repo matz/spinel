@@ -1,11 +1,19 @@
 #ifndef SPINEL_RUBY_IO_H
 #define SPINEL_RUBY_IO_H
 #include <ruby.h>
-#include <poll.h>
 #include <sys/time.h>
+#ifdef _WIN32
+/* MinGW has no <poll.h>, and an extension is compiled without the runtime's
+   own (lib/win32/poll.h): these are its bits. sp_cext_bridge.c checks them. */
+#define RB_WAITFD_IN 0x0300
+#define RB_WAITFD_PRI 0x0400
+#define RB_WAITFD_OUT 0x0010
+#else
+#include <poll.h>
 #define RB_WAITFD_IN POLLIN
 #define RB_WAITFD_PRI POLLPRI
 #define RB_WAITFD_OUT POLLOUT
+#endif
 enum {
     RUBY_IO_READABLE = RB_WAITFD_IN,
     RUBY_IO_WRITABLE = RB_WAITFD_OUT,

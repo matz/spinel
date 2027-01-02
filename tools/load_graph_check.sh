@@ -1078,4 +1078,44 @@ EOF
 printf '%s\n' 'lib loaded' true false false false 1 'cannot load such file -- DIR/nope' > "$d/want"
 "$SPINEL" "$d/main.rb" -o "$d/bin" > "$d/err" 2>&1 && "$d/bin" > "$d/got" 2>&1 && cmp -s "$d/want" "$d/got" || { fail "a require of an absolute path"; cat "$d/err" "$d/got"; }
 
+# A load path directory under `~` that has the file is not read as one named `~`: the load is refused where no
+# directory ahead of it has the file, and compiled where one has.
+d=$tmp/load_home; mkdir -p "$d/lib" "$d/empty" "$d/home/probe"
+echo 'puts "lib"' > "$d/lib/leaf.rb"; echo 'puts "home"' > "$d/home/probe/leaf.rb"
+home_load() {  # home_load WANT INCLUDE STATEMENTS
+  printf '%s\n' "$3" 'load "leaf.rb"' > "$d/main.rb"; rm -f "$d/bin"
+  if HOME="$d/home" "$SPINEL" ${2:+-I"$2"} "$d/main.rb" -o "$d/bin" > "$d/err" 2>&1; then got=$("$d/bin" 2>&1)
+  elif [ $? -eq 1 ] && grep -qF 'the program changes $LOAD_PATH where the compiler does not follow it' "$d/err"; then got=refused
+  else got=failed; fi
+  [ "$got" = "$1" ] || { fail "a load with the home directory on the load path: $3"; echo "$got"; cat "$d/err"; }
+}
+lib='File.join(__dir__, "lib")' probe='File.expand_path("~/probe", __dir__)' empty='File.join(__dir__, "empty")'
+home_load lib "" "\$LOAD_PATH.unshift($lib, $probe)"
+home_load refused "" "\$LOAD_PATH.unshift($probe, $lib)"
+home_load lib "" "\$LOAD_PATH.push($lib, $probe)"
+home_load refused "" "\$LOAD_PATH.push($probe, $lib)"
+home_load lib "" "\$LOAD_PATH.unshift($lib).push($probe)"
+home_load refused "$d/lib" "\$LOAD_PATH.unshift($probe)
+\$LOAD_PATH.unshift($empty)"
+home_load lib "$d/lib" "\$LOAD_PATH.push($probe)"
+ln -s "$d/lib" "$d/home/lk"; link='File.expand_path("~/lk", __dir__)'   # (the same file by another path)
+home_load lib "" "\$LOAD_PATH.unshift($link, $lib)"
+home_load lib "" "\$LOAD_PATH << $link
+\$LOAD_PATH << $lib"
+home_load lib "$d/lib" "\$LOAD_PATH.unshift($link)"
+home_load lib "" "\$LOAD_PATH.unshift($link, $probe, $lib)"
+home_load refused "" "\$LOAD_PATH.unshift($probe, $link, $lib)"
+home_load ArgumentError "" "begin
+  File.expand_path('~no_such_user', __dir__)
+rescue ArgumentError => e
+  puts e.class
+  exit
+end
+\$LOAD_PATH.unshift($probe, File.expand_path('~no_such_user', __dir__))"
+mkdir -p "$d/~/probe"; echo 'puts "named"' > "$d/~/probe/leaf.rb"   # (a directory named `~`, for which the home is not read)
+named='File.join(__dir__, "~", "probe")'
+home_load named "" "\$LOAD_PATH.unshift(File.expand_path($named, $probe))"
+home_load named "" "\$LOAD_PATH.unshift($named)"
+home_load refused "" "\$LOAD_PATH.unshift($probe)"
+
 [ $ok -eq 1 ] && echo "load-graph-test: pass" || exit 1

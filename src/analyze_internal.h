@@ -207,7 +207,6 @@ int builtin_method_names(const char *cls, const char **out, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
-int poly_splat_keyed(const char *name);
 int an_bi_generic_splat(Compiler *c, int id);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi);
@@ -914,6 +913,7 @@ void seed_unsupplied_nil_defaults(Compiler *c);
 int infer_container_flow(Compiler *c);
 void an_cls_facts(Compiler *c);   /* analyze_cls.c (#8530) */
 int an_builtin_only_p(void);
+int an_reads_behind_root(int id);   /* is the call read for its builtin answer, Object's method left out? */
 /* Is the builtin-only re-derivation (an_builtin_answer) asking about the call whose receiver is recv: the answer of
    a dispatch's default arm, which takes the receivers no class's method of the name answers? */
 int an_builtin_reading(int recv);
@@ -2065,6 +2065,7 @@ int desugar_kernel_kwsplat(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
 int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);
+int class_body_begins(Compiler *c, int on);
 int desugar_object_kernel_def_supers(Compiler *c);
 int desugar_cond_mixin_chain(Compiler *c);
 int desugar_mixin_above(Compiler *c);
@@ -2442,7 +2443,6 @@ int class_includes_module(Compiler *c, int cid, int mod);
    `name` across cid's subtree. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
 /* scope_proc_form_of is declared in compiler.h. */
-int reopen_yields_known_container(Compiler *c, Scope *m);
 /* Defined in codegen_fold.c; the parameter a keyword hash binds as one more
    positional argument after `pos_argc` others, or -1. */
 int kwh_arg_param(Compiler *c, Scope *m, int pos_argc);

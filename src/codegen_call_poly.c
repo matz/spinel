@@ -2973,7 +2973,7 @@ int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char
   free(pb);
   return ok;
 }
-typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi; Repr result; } BuiltinDefaultProbe;
+typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi, tv; Repr result; } BuiltinDefaultProbe;
 /* poly_splat_keyed is defined in builtin_names.c. */
 static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   BuiltinDefaultProbe *pr = ctx;
@@ -2990,6 +2990,11 @@ static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
      every builtin to_i takes no radix, as the boxed fold answers */
   else if (pr->argc == 1 && is_to_i_name(pr->name) && pr->bt == TY_INT)
     buf_puts(nb, "(sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0)");
+  /* (fetch_values with no keys, past the values Object's method answers: an empty Array of a Hash or an Array) */
+  else if (g_arm.root_split == id + 1 && pr->argc == 0 && sp_streq(pr->name, "fetch_values") && pr->bt == TY_POLY_ARRAY &&
+           nt_ref(c->nt, id, "block") < 0)
+    buf_printf(nb, "({ if (!(_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id)))) "
+                   "sp_raise_nomethod(sp_nomethod_msg(\"fetch_values\", _t%d)); sp_PolyArray_new(); })", pr->tv, pr->tv, pr->tv, pr->tv);
   else if (pr->slot_o) emit_oint_expr(c, id, pr->ret, nb);
   else if (pr->box_o) emit_oint_expr(c, id, pr->bt, nb);
   else if (pr->ret == TY_POLY && pr->bt != TY_POLY)
@@ -3160,7 +3165,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      separator no String can be) drops the arm, not the build -- the call
      never reaches that emitter in a run where the receiver is not the
      builtin. What the emission hoists is captured, for the arm. */
-  BuiltinDefaultProbe pr = { .name = name, .argc = argc, .ret = ret, .bt = bt, .slot_o = slot_o, .root_mi = root_mi,
+  BuiltinDefaultProbe pr = { .name = name, .argc = argc, .ret = ret, .bt = bt, .slot_o = slot_o, .root_mi = root_mi, .tv = tv,
                              .result = repr_rendered(c, bt, 0) };
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
      emitters take the call without one (the plan records the same form); the
@@ -3310,6 +3315,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   }
   TyKind bt = cplan_builtin_default(c, id, name, argc, omit_block, g_arm.count_arm);
   if (bt == TY_UNKNOWN) bt = an_read_builtin_arm(c, id, omit_block);
+  /* (past the values Object's method answers, the builtin's own answer: the one recorded counts the method in) */
+  if (bt == TY_POLY && g_arm.root_split == id + 1) bt = an_read_builtin_behind_root(c, id, omit_block);
   /* an upto a String may take answers boxed, as without the program's (emit_poly_str_upto) */
   if (ret == TY_POLY && is_upto_name(name) && an_poly_str_upto_emits(c, id)) bt = TY_POLY;
   /* a reflective read of a String ivar beside a user arm
@@ -3320,7 +3327,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   /* a reflection the program defines on Object is every object's, the
      arm's receivers included: the arm is that method, and answers what it
      does */
-  int object_mi = cplan_object_default(c, id, name);
+  int object_mi = g_arm.root_split == id + 1 ? -1 : cplan_object_default(c, id, name);   /* (its values were taken ahead) */
   if (is_ivar_reflection_name(name) && object_mi >= 0)
     bt = (TyKind)c->scopes[object_mi].ret;
   /* (so is a name no builtin of a value has: the answer recorded for the arm was read before the method's own type
@@ -6020,14 +6027,10 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   }
   const char *wbase = NULL;
   int wr_kw = argc == 1 && ps.pos_argc == 0 && ps.kwh >= 0;
-  /* (one the analysis typed as the general Array or Hash, as the attributes are then, is stored as it is: the builtin
-     default would build another) */
-  int wr_empty = D.is_setter_val && ps.pos_argc == 1 && D.splat_a < 0 &&
-                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_ARRAY || D.atmp_ty[0] == TY_POLY_POLY_HASH) &&
-                 an_bare_empty_container(c, argv[0]);
+  int wr_stored = D.is_setter_val && ps.pos_argc == 1 && D.splat_a < 0 && poly_writer_value_stored(c, argv[0], D.atmp_ty[0]);
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, ps.pos_argc, ps.kwh, D.splat_a, D.ret,
                                       ps.pos_argc == 1 ? poly_arg_temp_ty(c, name, ps.pos_argc, argv[0]) : TY_POLY,
-                                      D.is_setter_val && !wr_empty, &wbase);
+                                      D.is_setter_val && !wr_stored, &wbase);
   int wr_spl = attr_wr && D.splat_a == 0;
   int wr_src = attr_wr ? (wr_kw || wr_spl ? ++g_tmp : D.atmp[0]) : -1;
   TyKind wr_ty = wr_kw || wr_spl ? TY_POLY : attr_wr ? D.atmp_ty[0] : TY_UNKNOWN;
@@ -6087,7 +6090,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     else snprintf(an, sizeof an, "_t%d", wr_src);
     snprintf(objp, sizeof objp, "_t%d.v.p", D.tv);
     emit_boxed_writer_arms_h(c, wbase, name, objp, an, wr_ty, wr_h, wr_kw ? -1 : argv[0], D.tv, wr_src, 0, 0, -1,
-                             1, wr_empty && D.atmp_ty[0] == TY_POLY ? argv[0] : -1, b);
+                             1, wr_stored && D.atmp_ty[0] == TY_POLY && an_bare_empty_container(c, argv[0]) ? argv[0] : -1, b);
   }
   int is_aref = is_aref_name(name) && argc == 1 && D.splat_a < 0;
   int is_aref2 = is_aref_name(name) && argc == 2 && D.splat_a < 0;

@@ -1085,7 +1085,8 @@ enum {
   LR_GETIFADDRS,       /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
   LR_SOCKET_SERVER,    /* none: builtins/socket_server.rb defines Socket.tcp_server_loop and the others itself */
   LR_RANDOM_DRAWS,     /* desugar_random_draws */
-  LR_RECVMSG           /* none: the runtime makes and reads the Socket::AncillaryData of the message calls */
+  LR_RECVMSG,          /* none: the runtime makes and reads the Socket::AncillaryData of the message calls */
+  LR_TO_SET_SPLAT      /* none: the call is split by its count, and the one of no argument is LR_TO_SET's */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */

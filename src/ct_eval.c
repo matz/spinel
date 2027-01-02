@@ -1998,6 +1998,7 @@ static int ct_const_name(Mv n) {
 }
 
 static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n);
+static int ct_round_cell(const NodeTable *nt, CtEnv *e, const int *body, int n, int j);
 static int ct_leave_stmt(const NodeTable *nt, CtEnv *e, int stmt, int nfx);
 /* class_variable_set call `call` on self, under cond */
 static int ct_cvar_set(const NodeTable *nt, CtEnv *e, int call, CtCvarCond cond) {
@@ -2182,6 +2183,7 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
       e->dead = 0;
       for (int j = 0; j < sn && !e->returning && !e->leaves; j++) {
         int nfx = e->nfx;
+        if (ct_round_cell(nt, e, body, sn, j)) continue;
         if (ct_exec_one(nt, e, body[j]) && !e->dead && !e->raised) continue;
         if (!ct_leave_stmt(nt, e, body[j], nfx)) { e->dead = 1; return 0; }
       }
@@ -2376,6 +2378,46 @@ static int ct_cond_super(const NodeTable *nt, CtEnv *e, int n) {
   if (!ct_exec_super(nt, e, ss[0]) || e->nfx != nfx0 + 1 || e->fx[nfx0].k != CT_FX_ATTR || e->fx[nfx0].under) return 0;
   e->fx[nfx0].under = is_if ? pred + 1 : -(pred + 1);
   return 1;
+}
+static NtWalkAction ct_names_local_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  const char *nm = nt_str(nt, id, "name");
+  /* (a define_method made a refusal keeps its block aside, which the walk does not see) */
+  if (nt_kind(nt, id) == NK_CallNode) return nt_int(nt, id, "define_method_name", 0) == 1 ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  return nm && nt_kind(nt, id) != NK_SymbolNode && !strcmp(nm, (const char *)ud) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static NtWalkAction ct_writes_local_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  return nt_kind(nt, id) == NK_LocalVariableReadNode ? NT_WALK_CONTINUE : ct_names_local_cb(nt, id, depth, ud);
+}
+/* Statement j of a loop's block, `cache = {}` or `cache = []`, where of the statements after it only the blocks of
+   define_method calls read the local, and nothing writes it: each round makes an object of its own, which a hidden local
+   holds. 1 when run. */
+static int ct_round_cell(const NodeTable *nt, CtEnv *e, const int *body, int n, int j) {
+  int w = body[j], v = nt_kind(nt, w) == NK_LocalVariableWriteNode && !nt_int(nt, w, "depth", 0) ? nt_ref(nt, w, "value") : -1, vn = 0, read = 0;
+  const char *nm = v >= 0 ? nt_str(nt, w, "name") : NULL;
+  if (!nm || !e->more || !e->self_macro || (nt_kind(nt, v) != NK_HashNode && nt_kind(nt, v) != NK_ArrayNode)) return 0;
+  nt_arr(nt, v, "elements", &vn);
+  if (vn) return 0;
+  for (int i = 0; i < n; i++) {
+    int st = body[i], call = nt_kind(nt, st) == NK_CallNode, kept = call && nt_int(nt, st, "define_method_name", 0) == 1;
+    if (i == j || (!kept && !nt_walk_preorder(nt, st, ct_names_local_cb, (void *)nm))) continue;
+    const char *cn = !call ? NULL : nt_str(nt, st, kept ? "dm_name" : "name");
+    int blk = !cn || !is_define_method_name(cn) ? -1 : kept ? (int)nt_int(nt, st, "dm_block", -1) : nt_ref(nt, st, "block");
+    int args = kept ? (int)nt_int(nt, st, "dm_args", -1) : nt_ref(nt, st, "arguments"), recv = nt_ref(nt, st, "receiver");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) ||
+        (args >= 0 && nt_walk_preorder(nt, args, ct_names_local_cb, (void *)nm)) ||
+        nt_walk_preorder(nt, blk, ct_writes_local_cb, (void *)nm)) return 0;
+    if (!nt_walk_preorder(nt, blk, ct_names_local_cb, (void *)nm)) continue;
+    if (i < j) return 0;
+    read = 1;
+  }
+  if (!read) return 0;
+  CtFx *f = ct_fx(e, CT_FX_CODE, w);
+  f->block = v;
+  f->cls = ++e->ntmp;
+  CtVal x; memset(&x, 0, sizeof x);
+  x.mv = mv_nil(); x.mv.k = MV_REF; x.mv.i = -(long long)f->cls;
+  return ct_env_write(e, nm, x, w);
 }
 
 /* the statement call `call`: one of the effects the evaluator follows */

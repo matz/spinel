@@ -20159,6 +20159,23 @@ static int cmethod_hookless(Compiler *c, int id, int ci) {
   return cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
          !(!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"));
 }
+/* The class `self.class` at recv is in a block an instance_eval or instance_exec runs on another object, where
+   nothing gives its class side the name of call id: -1 for any other. The block may be one that only might be handed
+   there, so the call is no gap in the program's own code, which a class of the program's is refused for. */
+static int ie_self_class_lacks(Compiler *c, int id, int recv, const char *name) {
+  int self = nt_ref(c->nt, recv, "receiver");
+  if (self < 0 || nt_kind(c->nt, self) != NK_SelfNode || ie_class_of(c, self) < 0) return -1;
+  int k = self_class_static_ci(c, recv);
+  if (k < 0 || cplan_builtin_call(c, id) || cplan_table_method(c, k, name, CT_CMETHOD) >= 0 ||
+      call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0 || cm_builtin_answers(c, k, name) ||
+      cls_side_program_answers(c, id, name, CT_METHODS, 0) || cplan_object_method_named(c, name) ||
+      !cmethod_hookless(c, id, k)) return -1;
+  /* (nor a `class << self; attr_accessor :m`, which no method of the tables stands for) */
+  const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
+  if (comp_is_sg_reader(&c->classes[k], rn ? rn : name) ||
+      (name_is_plain_setter(name) && comp_sg_writer_reached(c, k, name, NULL))) return -1;
+  return k;
+}
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -20173,6 +20190,11 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   if (sk >= 0 && !cplan_builtin_call(c, id) && cmethod_undef_stops(c, id, sk, name, 0) &&
       cmethod_hookless(c, id, sk)) {
     if (anon) *anon = cm_self_name(c, sk, self_text, cap) ? -1 : sk;
+    return CM_NOMETHOD;
+  }
+  int lk = rk == NK_CallNode ? ie_self_class_lacks(c, id, recv, name) : -1;
+  if (lk >= 0) {
+    if (anon) *anon = cm_self_name(c, lk, self_text, cap) ? -1 : lk;
     return CM_NOMETHOD;
   }
   if (!name || (recv >= 0 && !cr && rk != NK_SelfNode)) return CM_NONE;

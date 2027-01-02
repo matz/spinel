@@ -11955,6 +11955,23 @@ static int missing_name_param_of(Compiler *c, int arg, int pf) {
 int an_missing_name_param(Compiler *c, int arg) { return missing_name_param_of(c, arg, 0); }
 int an_missing_name_param_any(Compiler *c, int arg) { return missing_name_param_of(c, arg, 1); }
 
+/* Is node arg a read of the local sym_to_proc_poly_split makes of a value where the walk found Symbols the program
+   spells and saw none made at run time (svq_literal_names)? One may be made where the walk does not look
+   (`h.transform_values(&:to_sym)`): the send has arms for the names the program's Symbols and Strings spell alone,
+   and raises for any other. */
+int an_reads_literal_symbol(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_kind(nt, arg) == NK_LocalVariableReadNode ? nt_str(nt, arg, "name") : NULL;
+  if (!vn || strncmp(vn, "__svq_", 6) != 0) return 0;
+  int any = 0;
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn)) continue;
+    if (!nt_int(nt, w, "svq_literal_names", 0)) return 0;
+    any = 1;
+  }
+  return any;
+}
 int an_send_name_is_computed(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (arg < 0 || arg >= nt->count) return 0;
@@ -11982,16 +11999,7 @@ int an_send_name_is_computed(Compiler *c, int arg) {
        the block-argument split, `__psyt_N`, also as a block's capture of it):
        computed, whatever literal the rest of the value may be */
     if (vn && (strncmp(vn, "__psyt_", 7) == 0 || (strncmp(vn, "__cap_", 6) == 0 && strstr(vn, "___psyt_")))) return 1;
-    if (vn && strncmp(vn, "__svq_", 6) == 0) {
-      int any = 0, lit = 1;
-      for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-        const char *wn = nt_str(nt, w, "name");
-        if (!wn || !sp_streq(wn, vn)) continue;
-        any = 1;
-        if (!nt_int(nt, w, "svq_literal_names", 0)) lit = 0;
-      }
-      if (any && lit) return 0;
-    }
+    if (an_reads_literal_symbol(c, arg)) return 0;
     break;
   }
   default:

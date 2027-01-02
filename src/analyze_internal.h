@@ -1816,6 +1816,15 @@ int desugar_concurrency_raise_class(Compiler *c);
 /* Does `exception` at call id on class ci build as `new` does: a class of
    Exception, with neither a class method `exception` nor a `new` of its own? */
 int exc_ctor_class(Compiler *c, int id, int ci);
+/* Does the program def a method of attr family name nm (`def self.attr_accessor`, a module's
+   `def attr_reader`), or make one by an alias or a define_method? A call of nm may reach it in place of Module's. */
+int attr_name_defined(const NodeTable *nt, const char *nm);
+/* Is class ci an exception class, a builtin one the program reopens or one below it: what `__exc_class(k)` answers? */
+int class_builds_exception(Compiler *c, int ci);
+/* Is call id the send of a boxed value's `to_proc` (sym_to_proc_poly_split) whose name is one of the Symbols the
+   program spells, where it spells no name of a method that makes, takes away or mixes in methods, runs code given as
+   text, loads a file or sends by name? No such method runs there then, whatever the send's other arguments are. */
+int an_literal_symbol_send_plain(Compiler *c, int id);
 /* The class self is at call id, in a class method or a class body; else -1 */
 int exc_ctor_self_class(Compiler *c, int id);
 int desugar_env_enum(Compiler *c);

@@ -923,6 +923,14 @@ part_2a() {
   grep -qE '^ +sp_FloatArray \* lv_x = NULL;$' "$tmp/lrp.c" && grep -qE 'sp_F_total\(sp_F \*self, sp_FloatArray \* lv_a\);$' "$tmp/lrp.c" || { echo "infer-test: FAIL (a parameter an ivar widened after the fixpoint and a caller's typed local are both bound into, or that local, was made the general Array or boxed)"; ok=0; };
   compile_c test/table_printed_user_puts.rb tpu.c
   grep -qE '^ +sp_PolyArray \* lv_x = NULL;$' "$tmp/tpu.c" || { echo "infer-test: FAIL (a table handed to the program's own puts narrowed)"; ok=0; };
+  compile_c test/json_csv_class_table.rb jct.c
+  grep -qE ' \*?sp_Single_new\(sp_int\);$' "$tmp/jct.c" && grep -qE ' \*?sp_Scale_new\(sp_float\);$' "$tmp/jct.c" || { echo "infer-test: FAIL (json and csv box the constructor of a class the program keeps in a table)"; ok=0; };
+  compile_c test/json_csv_unheld_class.rb juc.c
+  grep -qE ' \*?sp_Coded_new\(sp_IntArray \*, sp_int\);$' "$tmp/juc.c" && grep -qE ' \*?sp_Cell_new\(sp_bool\);$' "$tmp/juc.c" || { echo "infer-test: FAIL (json's to_proc of a boxed value hides that no code takes a class as a value)"; ok=0; };
+  compile_c test/exception_on_boxed_value.rb ebv.c
+  grep -qE ' \*?sp_Single_new\(sp_int\);$' "$tmp/ebv.c" && grep -qE ' \*?sp_Own_new\(sp_RbVal, sp_' "$tmp/ebv.c" || { echo "infer-test: FAIL (x.exception(m) on a boxed x binds m to a class that is no exception, or not to one that is)"; ok=0; };
+  compile_c test/boxed_symbol_to_proc_error_key.rb bsn.c
+  grep -qE ' sp_Gauge_receiver\(sp_Gauge \*self, sp_int lv_k\);$' "$tmp/bsn.c" || { echo "infer-test: FAIL (the to_proc of a boxed value calls a method only the receiver: of a pass's own error names)"; ok=0; };
   compile_c test/table_walk_row_each_proc.rb twr.c
   awk '/^static inline sp_PolyArray \* sp_run\(sp_PtrArray \* lv_xs\) \{$/ { f = 1 } f && /^}/ { exit } f' "$tmp/twr.c" | grep -qE '^ +sp_IntArray \* lv_B[0-9]*_[A-Za-z0-9_]*_row = NULL;$' || { echo "infer-test: FAIL (a walk over a parameter's table of Integer rows kept its row boxed)"; ok=0; };
   awk '/^static inline sp_RbVal sp_floats\(sp_PtrArray \* lv_xs\) \{$/ { f = 1 } f && /^}/ { exit } f' "$tmp/twr.c" | grep -qE '^ +sp_FloatArray \* lv_B[0-9]*_[A-Za-z0-9_]*_row = NULL;$' || { echo "infer-test: FAIL (a walk over a parameter's table of Float rows kept its row boxed)"; ok=0; };

@@ -1153,9 +1153,8 @@ static int sce_fold_symbol_map(NodeTable *nt, SceConsts *x, int body, int i, int
 static int attr_family(const char *nm) {
   return nm && (is_attr_name(nm));
 }
-/* Does the program def a method of attr family name nm (`def self.attr_accessor`, a module's
-   `def attr_reader`)? A call of nm may reach it in place of Module's. */
-static int attr_name_defined(const NodeTable *nt, const char *nm) {
+/* See analyze_internal.h. */
+int attr_name_defined(const NodeTable *nt, const char *nm) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (dn && sp_streq(dn, nm)) return 1;

@@ -71,6 +71,7 @@ typedef struct AnPassCaches {
   struct { int *scopes, n, at; } crd;
   struct { int count, n; unsigned ver; char *unseal; } scv;
   struct { int count, ncls; unsigned ver; int all; SpStrSet made; } rvl;
+  struct { int count; unsigned ver; int plain; } lsp;
   struct { DniCache *e; int cap, nscopes; unsigned long edits; unsigned ver; } dni;
   struct { signed char *memo; int nscopes, nclasses; unsigned gen; } mhob;
   struct { unsigned version; int count, nscopes, nb, cap_off, cap_ws, *off, *ws; } lvr;
@@ -14391,7 +14392,10 @@ int class_value_escapes(Compiler *c, int cid) {
    take is a constant naming a class or a class builder's call: through
    parentheses, the branches of an if, unless, case or case/in, a begin (its
    body, rescue clauses and else) and the rescue modifier, and either side
-   of `||` or `&&`. 0 when some value can be anything else. */
+   of `||` or `&&`. 0 when some value can be anything else. A class is marked
+   CLASS_SET_NAMED where a value names it, and CLASS_SET_EXC where it is only
+   one of the exception classes, which is all `__exc_class(k)` answers. */
+enum { CLASS_SET_NAMED = 1, CLASS_SET_EXC = 2 };
 typedef struct {
   Compiler *c;
   char *set;
@@ -14410,7 +14414,7 @@ static int class_set_leaf(const VpLeaf *leaf, void *ud) {
       nt_is_const_ref_kind(nt_kind(nt, leaf->node))) {
     int ci = const_node_class_index(k->c, leaf->node);
     if (ci >= 0) {
-      k->set[ci] = 1;
+      k->set[ci] = CLASS_SET_NAMED;
       return 0;
     }
     /* (a builtin class or module the program neither reopens nor writes,
@@ -14431,9 +14435,16 @@ static int class_set_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_LocalVariableReadNode && k->depth < 4) {
     char *sub = sp_xcalloc((size_t)(k->c->nclasses > 0 ? k->c->nclasses : 1), 1);
     int ok = recv_class_set_at(k->c, leaf->node, sub, k->depth + 1);
-    for (int i = 0; ok && i < k->c->nclasses; i++) if (sub[i]) k->set[i] = 1;
+    for (int i = 0; ok && i < k->c->nclasses; i++) if (sub[i] && k->set[i] != CLASS_SET_NAMED) k->set[i] = sub[i];
     free(sub);
     if (ok) return 0;
+  }
+  /* (`x.exception(a)` on a boxed x, `__exc_class(x).new(a)`: any other class raised there, sp_exc_class) */
+  if (leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_CallNode && nt_ref(nt, leaf->node, "receiver") < 0 &&
+      sp_streq(nt_str(nt, leaf->node, "name"), "__exc_class")) {
+    for (int i = 0; i < k->c->nclasses; i++)
+      if (!k->set[i] && class_builds_exception(k->c, i)) k->set[i] = CLASS_SET_EXC;
+    return 0;
   }
   /* (a class builder's call, `Class.new(K)`: the class it makes, each
      evaluation's of its site class's code, cplan_class_new) */
@@ -14441,7 +14452,7 @@ static int class_set_leaf(const VpLeaf *leaf, void *ud) {
     int ci = -1;
     cplan_class_new(k->c, leaf->node, &ci);
     if (ci >= 0) {
-      k->set[ci] = 1;
+      k->set[ci] = CLASS_SET_NAMED;
       return 0;
     }
   }
@@ -14584,7 +14595,7 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
     ap->rcs.ok = ap->rcs.set && recv_class_set(c, recv, ap->rcs.set);
     ap->rcs.call = call_id; ap->rcs.n = c->nclasses; ap->rcs.count = nt->count;
   }
-  if (ap->rcs.ok && cid >= 0 && cid < c->nclasses) return ap->rcs.set[cid];
+  if (ap->rcs.ok && cid >= 0 && cid < c->nclasses && ap->rcs.set[cid] != CLASS_SET_EXC) return ap->rcs.set[cid];
   /* (the class-fact walk's answer holds here too: that walk bound no
      initialize of a class it does not reach) */
   return class_value_escapes(c, cid) && dynamic_new_may_reach_untyped(c, call_id, cid);
@@ -15253,7 +15264,7 @@ static int class_value_sealed(Compiler *c, int cid) {
     /* a name read at run time */
     if (str_in(un, scv_name_takers) && !str_in(un, scv_evals) && !sp_streq(un, "const_get") && an > 0) {
       const char *lit;
-      if (!scv_lit(nt, av[0], &lit)) { s.all = 1; break; }
+      if (!scv_lit(nt, av[0], &lit) && !an_literal_symbol_send_plain(c, u)) { s.all = 1; break; }
     }
     if (str_in(un, scv_evals) && an > 0) { s.all = 1; break; }
     if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode && str_in(un, scv_loaders)) {
@@ -15268,8 +15279,9 @@ static int class_value_sealed(Compiler *c, int cid) {
           !scv_pos_safe(&s, u, str_in(un, scv_class_answers) ? -1 : -3)) { s.all = 1; break; }
       continue;
     }
-    /* a builder handed a block made elsewhere (`Class.new(&blk)`): its self is not seen */
-    if (rc >= 0 && scv_builder_recv(nt, rc)) {
+    /* a builder handed a block made elsewhere (`Class.new(&blk)`): its self is not seen. Not a class method of the
+       program's own on its own class (`CSV.instance(&blk)`), which is no builder */
+    if (rc >= 0 && scv_builder_recv(nt, rc) && !(const_node_class_index(c, rc) >= 0 && scv_only_cmethods(&s, un))) {
       int blk = nt_ref(nt, u, "block");
       if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) { s.all = 1; break; }
     }
@@ -15396,6 +15408,39 @@ static int rvl_plain_body(Compiler *c, const NodeTable *nt, const int *parent, i
 static int rvl_makes_methods(const char *v) {
   return !v || str_in(v, rvl_all_names) || str_in(v, rvl_binders) || str_in(v, rvl_name_takers) || is_file_load_name(v);
 }
+/* Is constant read k only compared for identity, `x.equal?(Kernel)`, as the split of a call by its class value does? */
+static int rvl_only_compared(Compiler *c, const int *parent, int k) {
+  const NodeTable *nt = c->nt;
+  int a = parent[k], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? parent[a] : -1;
+  return call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "equal?") &&
+         !an_user_defines_or_reads(c, "equal?");
+}
+/* Does no Symbol or String literal of the program name a method that makes, removes or mixes in another, sets a
+   constant, evaluates code, loads a file or sends? */
+static int literals_name_no_maker(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  AnPassCaches *ap = an_pass_caches(c);
+  if (ap->lsp.count != nt->count || ap->lsp.ver != nt->version) {
+    static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+    const int *par = comp_parent_map(c);
+    ap->lsp.count = nt->count; ap->lsp.ver = nt->version; ap->lsp.plain = 1;
+    for (int k = 0; k < 2 && ap->lsp.plain; k++)
+      NT_FOREACH_KIND(nt, lits[k], y) {
+        const char *v;
+        /* (the names of an `alias`, and a `private :load` whose value is dropped, are in no variable) */
+        if (!scv_lit(nt, y, &v) || (par[y] >= 0 && nt_kind(nt, par[y]) == NK_AliasMethodNode)) continue;
+        if (is_file_load_name(v) && elab_not_kernel_load(c, y)) continue;
+        if (rvl_makes_methods(v) || is_method_naming_call(v) || is_mixin_call(v) || is_const_set_name(v) ||
+            sp_streq(v, "import_methods")) { ap->lsp.plain = 0; break; }
+      }
+  }
+  return ap->lsp.plain;
+}
+/* See analyze_internal.h. */
+int an_literal_symbol_send_plain(Compiler *c, int id) {
+  int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+  return an > 0 && is_send_family(nt_str(c->nt, id, "name")) && an_reads_literal_symbol(c, av[0]) && literals_name_no_maker(c);
+}
 /* Is constant read k the header of a `module Kernel` that hands the module
    on to nothing: a body of plain defs and bare visibility words alone,
    where no `self` is read (Kernel itself, in a body or in a method called on
@@ -15471,7 +15516,8 @@ static void rvl_scan(Compiler *c) {
       NodeKind lk = lr >= 0 ? nt_kind(nt, lr) : NK_NONE;
       const char *ln = lk == NK_ConstantReadNode ? nt_str(nt, lr, "name") : lk == NK_ConstantPathNode ? nt_str(nt, lr, "name") : NULL;
       if (!ln || sp_streq(ln, "Kernel")) {
-        if (!elab_not_kernel_load(c, u)) { all = 1; break; }
+        /* (an arm of a public_send, `x.load(*r)`: Kernel's is private, and nothing names it to make it public) */
+        if (!elab_not_kernel_load(c, u) && !(sp_streq(un, "load") && nt_int(nt, u, "dyn_arm_public", 0) && literals_name_no_maker(c))) { all = 1; break; }
         own_load = 1;
       }
     }
@@ -15483,7 +15529,7 @@ static void rvl_scan(Compiler *c) {
        the Symbol scan below does not see it) */
     /* (with no argument at all it is an accessor, `request.method`, or
        raises for want of a name) */
-    if (str_in(un, rvl_name_takers) && (an > 0 ? rvl_makes_methods(an_literal_name(nt, av[0])) : nt_ref(nt, u, "arguments") >= 0)) { all = 1; break; }
+    if (str_in(un, rvl_name_takers) && !an_literal_symbol_send_plain(c, u) && (an > 0 ? rvl_makes_methods(an_literal_name(nt, av[0])) : nt_ref(nt, u, "arguments") >= 0)) { all = 1; break; }
     if (!str_in(un, rvl_binders)) continue;
     int rc = nt_ref(nt, u, "receiver");
     int plain = (rc < 0 || nt_kind(nt, rc) == NK_SelfNode) && !sp_streq(un, "define_singleton_method") &&
@@ -15533,7 +15579,8 @@ static void rvl_scan(Compiler *c) {
       const char *kn = nt_str(nt, k, "name");
       if (all || !seen[k] || !kn || !sp_streq(kn, "Kernel")) continue;
       int p = parent[k];
-      if ((p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != k) && !rvl_kernel_header(nt, parent, k)) all = 1;
+      if ((p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != k) &&
+          !rvl_kernel_header(nt, parent, k) && !rvl_only_compared(c, parent, k)) all = 1;
     }
   if (sp_strset_has(&ap->rvl.made, METHOD_MISSING_NAME) || sp_strset_has(&ap->rvl.made, RESPOND_TO_MISSING_NAME)) all = 1;
   ap->rvl.all = all;

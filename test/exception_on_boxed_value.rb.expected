@@ -1,0 +1,50 @@
+ArgumentError: m
+ArgumentError: a
+ArgumentError: z
+ArgumentError: m
+ArgumentError: ArgumentError
+ArgumentError: z
+Own: own m 2
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+Own: own z 2
+Sub: own m 2
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+Sub: own z 2
+Anon: anon m
+ArgumentError: wrong number of arguments (given 0, expected 1)
+Anon: anon z
+KeyError: m
+KeyError: KeyError
+KeyError: z
+String: maker m
+String: maker 1
+String: maker z
+String: plain m
+String: plain 1
+String: plain z
+NoMethodError: undefined method 'exception' for class Single
+NoMethodError: undefined method 'exception' for class Single
+NoMethodError: undefined method 'exception' for class Single
+NoMethodError: undefined method 'exception' for an instance of Integer
+NoMethodError: undefined method 'exception' for an instance of Integer
+NoMethodError: undefined method 'exception' for an instance of Integer
+NoMethodError: undefined method 'exception' for class Pair
+NoMethodError: undefined method 'exception' for class Pair
+NoMethodError: undefined method 'exception' for class Pair
+NoMethodError: undefined method 'exception' for class Plain
+NoMethodError: undefined method 'exception' for class Plain
+NoMethodError: undefined method 'exception' for class Plain
+Exception: m
+Exception: Exception
+Exception: z
+IOError: m
+IOError: IOError
+IOError: z
+Own: own [1, 2] 2
+Anon: anon s
+Own: Own
+"reopened"
+"q"
+6
+8
+#<struct Pair a=1, b="b">

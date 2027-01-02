@@ -133,6 +133,27 @@ already answers, or should:
 - a list of names, or a walk over class bodies, collected for a fact the
   load record holds (`elab_names_method`, `elab_defines`, `elab_entries`).
 
+## Measuring remaining emission work
+
+`make arch-kpi-check` runs in `gate-props` and enforces the 17 bypass and
+legacy ceilings in `tools/arch_kpi.baseline`. `make arch-kpi-report` shows
+all 20 source counts, their ceilings and the files with the most occurrences,
+including the three report-only indicators (`cg_repr_as_ty`, `cg_view_push`
+and `cg_view_bind`).
+The following counters cover `src/codegen*.c`.
+
+- `cg_settled` counts direct reads through `comp_ntype_settled`.
+  `cg_repr_as_ty` counts both the cheap `repr_as_ty` projection and reads
+  of the `as_ty` field. Review what the caller does with the type. A
+  diagnostic can need the type itself. An emitter choosing a target
+  needs a plan.
+- `cg_node_create` counts calls that construct, clone or import nodes.
+  `cg_node_mut` counts calls to node editing helpers, including both a
+  swap and its restore. A shared unwind path can restore several swaps.
+
+The counts measure occurrences in the source. A single occurrence can
+run many times or belong to an unused path.
+
 ## Checking dependencies between compiler objects
 
 `make tu-dependencies-check` reads the normal compiler's objects with
@@ -158,27 +179,6 @@ exceptions and existing TU roles. To reproduce that check locally, pass
 base the local target checks the current build, including in a source archive.
 A deliberate change of ownership or widening of permissions needs a separate
 policy review. Regenerating a list cannot authorize an additional dependency.
-
-## Measuring remaining emission work
-
-`make arch-kpi-check` runs in `gate-props` and enforces the 17 bypass and
-legacy ceilings in `tools/arch_kpi.baseline`. `make arch-kpi-report` shows
-all 20 source counts, their ceilings and the files with the most occurrences,
-including the three report-only indicators (`cg_repr_as_ty`, `cg_view_push`
-and `cg_view_bind`).
-The following counters cover `src/codegen*.c`.
-
-- `cg_settled` counts direct reads through `comp_ntype_settled`.
-  `cg_repr_as_ty` counts both the cheap `repr_as_ty` projection and reads
-  of the `as_ty` field. Review what the caller does with the type. A
-  diagnostic can need the type itself. An emitter choosing a target
-  needs a plan.
-- `cg_node_create` counts calls that construct, clone or import nodes.
-  `cg_node_mut` counts calls to node editing helpers, including both a
-  swap and its restore. A shared unwind path can restore several swaps.
-
-The counts measure occurrences in the source. A single occurrence can
-run many times or belong to an unused path.
 
 ## The verifiers
 

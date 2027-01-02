@@ -84831,6 +84831,139 @@ int desugar_core_kernel_name_split(Compiler *c) {
   free(ds.v); free(calls); free(xs);
   return changed;
 }
+static int mo_defaults_match(const NodeTable *nt, int a, int b);
+/* May subtree n of a method of Numeric's stand in Object's method: no super, block, def, instance variable or constant,
+   and no bare call of a name the program defines? */
+static int mo_numeric_portable(const NodeTable *nt, int n0, int n) {
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_class_mod_def_kind(k) || k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode ||
+      k == NK_BlockNode || k == NK_LambdaNode || k == NK_BlockArgumentNode || k == NK_ConstantReadNode ||
+      k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode) return 0;
+  const char *nm = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  for (int d = 0; nm && d < n0; d++)
+    if (nt_kind(nt, d) == NK_DefNode && nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!mo_numeric_portable(nt, n0, ch)) return 0;
+  return 1;
+}
+static int mo_reads_self(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_SelfNode || (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (mo_reads_self(nt, ch)) return 1;
+  return 0;
+}
+/* Numeric's def of nm, where the program has that one in the body of a `class Numeric` no call runs ahead of, each
+   class of numbers at most one def of nm in place, and nothing else that defines, hides or renames it; else -1.
+   Def st of Rational's or Complex's body is the one asked for. */
+static int mo_numeric_plain(Compiler *c, NodeTable *nt, int n0, int st, const char *nm, int hooks) {
+  static const char *const nums[] = { "Numeric", "Rational", "Complex", "Integer", "Float", NULL };
+  static const char *const roots[] = { "Object", "BasicObject", "Kernel", "Comparable", NULL };
+  static const char *const asks[] = { "send", "__send__", "public_send", "respond_to?", NULL };
+  if (!nm || is_object_method_name(nm)) return -1;
+  for (int i = 0; i < 3; i++) if (builtin_method_known(nums[i], nm)) return -1;
+  if (builtin_method_known("Object", nm)) return -1;
+  const int *par = nt_parents(nt);
+  int per[5] = { 0 }, num = -1, found = 0, rc[2] = { -1, -1 };
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *dn = nt_str(nt, id, "name");
+      int missing = dn && (is_method_missing_name(dn) || sp_streq(dn, "respond_to_missing?"));
+      if (!dn || !(missing || sp_streq(dn, nm))) continue;
+      int b = par[id], m = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? par[b] : -1;
+      if (m < 0 || nt_kind(nt, m) != NK_ClassNode || nt_ref(nt, id, "receiver") >= 0) return -1;
+      const char *cn = class_def_name(nt, m);
+      if (!cn || str_in(cn, roots)) return -1;
+      int i = 0;
+      while (nums[i] && !sp_streq(nums[i], cn)) i++;
+      if (!nums[i]) continue;   /* (a class of the program's own) */
+      if (missing || !mo_def_is_toplevel(nt, m) || per[i]++) return -1;
+      if (i == 0) num = id;
+      found |= id == st;
+      if (i == 1 || i == 2) rc[i - 1] = id;
+    }
+    else if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+      if (!v || !sp_streq(v, nm)) continue;
+      int a = par[id], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+      const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if ((a >= 0 && nt_kind(nt, a) == NK_StatementsNode) ||
+          (k == NK_SymbolNode && a >= 0 && nt_kind(nt, a) == NK_BlockArgumentNode) || (cn && str_in(cn, asks))) continue;
+      return -1;
+    }
+    else if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
+      /* (a word in a number's body that may change who sees a method, or what the class is) */
+      int b = par[id], m = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? par[b] : -1;
+      const char *cn = m >= 0 && nt_kind(nt, m) == NK_ClassNode ? class_def_name(nt, m) : NULL;
+      if (cn && (str_in(cn, nums) || str_in(cn, roots))) return -1;
+    }
+  }
+  if (num < 0 || !found || (per[1] && per[2] && nt_ref(nt, num, "parameters") >= 0)) return -1;
+  int b = par[num], m = par[b], bn = 0;
+  const int *bs = nt_arr(nt, b, "body", &bn);
+  if (!mo_reopen_first(nt, m, hooks)) return -1;
+  for (int i = 0; i < bn && bs[i] != num; i++) if (!mo_inert_body_stmt(nt, bs[i], hooks)) return -1;
+  int ps = nt_ref(nt, num, "parameters");
+  if (ps >= 0 && (nt_ref(nt, ps, "block") >= 0 || mo_reads_self(nt, ps))) return -1;
+  if (!mo_numeric_portable(nt, n0, ps) || !mo_numeric_portable(nt, n0, nt_ref(nt, num, "body"))) return -1;
+  /* (Rational's and Complex's defs share Object's method, with Numeric's parameters) */
+  for (int i = 0; i < 2; i++) {
+    if (rc[i] < 0) continue;
+    char a[512], z[512];
+    int sp = nt_ref(nt, rc[i], "parameters");
+    if (!mo_params_sig(nt, num, a, sizeof a) || !mo_params_sig(nt, rc[i], z, sizeof z) || !sp_streq(a, z) ||
+        !mo_defaults_match(nt, num, rc[i]) || (sp >= 0 && mo_reads_self(nt, sp))) return -1;
+  }
+  return num;
+}
+/* mo_numeric_plain of each def in a body of Rational or Complex, by node; -1 for the others */
+static int *mo_numeric_plain_defs(Compiler *c, NodeTable *nt, int n0) {
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(n0 ? n0 : 1)), hooks = mo_program_hooks(nt);
+  for (int i = 0; i < n0; i++) out[i] = -1;
+  for (int m = 0; m < n0; m++) {
+    const char *cn = nt_kind(nt, m) == NK_ClassNode ? class_def_name(nt, m) : NULL;
+    if (!cn || !(sp_streq(cn, "Rational") || sp_streq(cn, "Complex"))) continue;
+    int b = class_def_body(nt, m), bn = 0;
+    const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int k = 0; k < bn; k++)
+      if (nt_kind(nt, bs[k]) == NK_DefNode) out[bs[k]] = mo_numeric_plain(c, nt, n0, bs[k], nt_str(nt, bs[k], "name"), hooks);
+  }
+  return out;
+}
+/* `$mark`, set where the def ran, as a predicate */
+static int mo_mark_ran(NodeTable *nt, int like, const char *mark) {
+  int rd = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
+  nt_node_set_str(nt, rd, "name", mark);
+  int ran = ast_call_args(nt, -1, "__reopen_ran", &rd, 1);
+  nt_mark_builtin_call(nt, ran);
+  return ran;
+}
+/* Each default of def d is Numeric's until d ran */
+static void mo_numeric_defaults(NodeTable *nt, int d, int num, const char *mark) {
+  static const char *const L[] = { "optionals", "keywords" };
+  int ps = nt_ref(nt, d, "parameters"), ns = nt_ref(nt, num, "parameters");
+  for (int l = 0; ps >= 0 && ns >= 0 && l < 2; l++) {
+    int n = 0, nn = 0;
+    const int *pv = nt_arr(nt, ps, L[l], &n), *nv = nt_arr(nt, ns, L[l], &nn);
+    for (int i = 0; i < n && i < nn; i++) {
+      int dv = nt_ref(nt, pv[i], "value"), o = nt_ref(nt, nv[i], "value");
+      if (dv < 0 || o < 0) continue;
+      int p = pv[i], ov = nt_clone_subtree(nt, o);
+      int iff = fwd_new_node_like(nt, d, "IfNode"), t = fwd_new_node_like(nt, d, "StatementsNode");
+      int e = fwd_new_node_like(nt, d, "ElseNode"), es = fwd_new_node_like(nt, d, "StatementsNode");
+      nt_node_set_arr(nt, t, "body", &dv, 1);
+      nt_node_set_arr(nt, es, "body", &ov, 1);
+      nt_node_set_ref(nt, e, "statements", es);
+      nt_node_set_ref(nt, iff, "predicate", mo_mark_ran(nt, d, mark));
+      nt_node_set_ref(nt, iff, "statements", t);
+      nt_node_set_ref(nt, iff, "subsequent", e);
+      nt_node_set_ref(nt, p, "value", iff);
+      pv = nt_arr(nt, ps, L[l], &n); nv = nt_arr(nt, ns, L[l], &nn);
+    }
+  }
+}
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, bro_serial = 0, hooks = -1;
@@ -84843,6 +84976,10 @@ int desugar_builtin_reopen_methods(Compiler *c) {
      class: a second `def` on Object replaced the first class's method */
   int nmv = 0, cmv = 0;
   struct { const char *name; int def, head, tail; char sig[512]; } *mv = NULL;
+  int has_numeric = 0;
+  for (int m = 0; m < n0 && !has_numeric; m++)
+    has_numeric = nt_kind(nt, m) == NK_ClassNode && class_def_name(nt, m) && sp_streq(class_def_name(nt, m), "Numeric");
+  int *plain = has_numeric ? mo_numeric_plain_defs(c, nt, n0) : NULL;   /* (read ahead of the moves below) */
   for (int m = 0; m < n0; m++) {
     if (!class_def_is_class(nt, m)) continue;
     int cp = nt_ref(nt, m, "constant_path");
@@ -84869,6 +85006,8 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       int d = k < bn ? bs[k] : arms[k - bn];
       int sure = first && body_ok;
       if (k < bn && body_ok) body_ok = mo_inert_body_stmt(nt, d, hooks);
+      /* (Numeric's def of the name, which a Rational keeps until this def runs) */
+      int num = plain && k < bn ? plain[d] : -1;
       if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) { keep[nk++] = d; continue; }
       /* (a def a call may meet ahead of: a mark where it stands, which Object's method tests) */
       int marked = nt_str(nt, d, "mo_cond_mark") != NULL;
@@ -84887,7 +85026,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
           nt_node_set_str(nt, d, "mo_cond_mark", mark);
           keep[nk++] = wk;
         }
-        if (!mo_builtin_has(c, g, nt_str(nt, d, "name"), mo_required_count(nt, d))) {
+        if (num < 0 && !mo_builtin_has(c, g, nt_str(nt, d, "name"), mo_required_count(nt, d))) {
           const char *rm = nt_str(nt, d, "mo_cond_mark"), *rn = nt_str(nt, d, "name");
           int dup = 0;
           for (int q = 0; q < nrtq && !dup; q++)
@@ -84912,6 +85051,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       /* the same class again replaces its own branch, as a redefinition does */
       int same = -1;
       const char *cmark = nt_str(nt, d, "mo_cond_mark");   /* (a def under a condition: a branch of its own) */
+      if (num >= 0 && cmark) mo_numeric_defaults(nt, d, num, cmark);
       for (int x = prev >= 0 && !cmark ? mv[prev].head : -1; x >= 0 && nt_kind(nt, x) == NK_IfNode && same < 0;
            x = nt_ref(nt, x, "subsequent")) {
         int pa = nt_ref(nt, nt_ref(nt, x, "predicate"), "arguments"), pn = 0;
@@ -85008,6 +85148,19 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         nt_node_set_ref(nt, ifn, "subsequent", bif);
         last = bif;
       }
+      else if (num >= 0 && cmark) {
+        int nif = fwd_new_node_like(nt, d, "IfNode"), nbody = nt_ref(nt, num, "body");
+        int nst = nbody >= 0 ? nt_clone_subtree(nt, nbody) : fwd_new_node_like(nt, d, "NilNode");
+        if (nt_kind(nt, nst) != NK_StatementsNode) {
+          int one = nst;
+          nst = fwd_new_node_like(nt, d, "StatementsNode");
+          nt_node_set_arr(nt, nst, "body", &one, 1);
+        }
+        nt_node_set_ref(nt, nif, "predicate", mo_guard_pred(nt, d, g));
+        nt_node_set_ref(nt, nif, "statements", nst);
+        nt_node_set_ref(nt, ifn, "subsequent", nif);
+        last = nif;
+      }
       /* a name every Object has (to_s, inspect, ==): the other classes keep
          Object's own method, which the else arm reaches by super (not a hash
          with parameters, which that super would pass on) */
@@ -85042,7 +85195,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         }
         /* (a def under a condition answers ahead of the ones before it once its branch ran: the first branch) */
         if (cmark) {
-          nt_node_set_ref(nt, ifn, "subsequent", mv[prev].head);
+          nt_node_set_ref(nt, last, "subsequent", mv[prev].head);
           int hb = fwd_new_node_like(nt, d, "StatementsNode");
           nt_node_set_arr(nt, hb, "body", &ifn, 1);
           nt_node_set_ref(nt, mv[prev].def, "body", hb);
@@ -85116,6 +85269,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       changed = 1;
     }
   }
+  free(plain);
   free(rtq);
   free(mv);
   if (changed) comp_grow_node_arrays(c);

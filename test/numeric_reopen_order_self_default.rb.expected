@@ -1,0 +1,34 @@
+[[:numeric, [1, 3], [1, 5], [:numeric, 1, [2], (3/1)]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], (0+2i)]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], 7]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], 2.5]]]
+:numeric
+:numeric
+[1, 3]
+[8, 3]
+:numeric
+[:numeric, :numeric]
+[true, true, true, false]
+true
+[[:rational, [:rational, 2, 3], [:rational, 2, 5], [:rational, 1, [2], 3]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], (0+2i)]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], 7]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], 2.5]]]
+:rational
+:numeric
+[:rational, 2, 3]
+[:rational, 8, 9]
+:rational
+[:rational, :numeric]
+[true, true, true, false]
+true
+[[:rational, [:rational, 2, 3], [:rational, 2, 5], [:rational, 1, [2], 3]], [[:complex, 0], [1, 3], [1, 5], [:numeric, 1, [2], (0+2i)]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], 7]], [:numeric, [1, 3], [1, 5], [:numeric, 1, [2], 2.5]]]
+:rational
+[:complex, 0]
+[:rational, 2, 3]
+[:rational, 8, 9]
+:rational
+[:rational, [:complex, 0]]
+[true, true, true, false]
+true
+2
+3.5
+(4/1)
+(1+2i)
+100000000000000000001
+3
+[[2, [1, Integer]], [3.5, [2.5, Float]], [(4/1), [(3/1), Rational]], [(1+2i), [(0+2i), Complex]], [100000000000000000001, [100000000000000000000, Integer]]]

@@ -1,0 +1,21 @@
+row: row
+symbol: NameError undefined method 'zone' for class 'Symbol'
+proc: NameError undefined method 'zone' for class 'Proc'
+regexp: NameError undefined method 'zone' for class 'Regexp'
+match: NameError undefined method 'zone' for class 'MatchData'
+row: row_name
+symbol: k
+proc: NameError undefined method 'name' for class 'Proc'
+regexp: NameError undefined method 'name' for class 'Regexp'
+match: NameError undefined method 'name' for class 'MatchData'
+row: row_call
+symbol: NameError undefined method 'call' for class 'Symbol'
+proc: ran
+regexp: NameError undefined method 'call' for class 'Regexp'
+match: NameError undefined method 'call' for class 'MatchData'
+row: row_source
+symbol: NameError undefined method 'source' for class 'Symbol'
+proc: NameError undefined method 'source' for class 'Proc'
+regexp: a+
+match: NameError undefined method 'source' for class 'MatchData'
+1

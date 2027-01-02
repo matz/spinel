@@ -5,7 +5,7 @@
 # names has this file spliced ahead of it (spinel_parse.c), and the analyzer
 # rewrites every definition into a top-level function that takes the
 # receiver as its first parameter, `self` and the receiverless calls in the
-# body becoming that parameter (analyze_desugar.c, desugar_builtins). A call
+# body becoming that parameter (analyze_desugar_builtins.c, desugar_builtins). A call
 # `recv.m(args) { }` on an Array, a Hash, a Range, an Enumerator, a class
 # that includes Enumerable, or a value only known at run time is rewritten
 # into `__enum_m(recv, args) { }`, which the inliner then specializes for

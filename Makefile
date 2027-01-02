@@ -446,6 +446,7 @@ SPINEL_MEMBERS = \
 	analyze_core_extend \
 	analyze_ct \
 	analyze_desugar \
+	analyze_desugar_builtins \
 	analyze_desugar_const \
 	analyze_desugar_engine \
 	analyze_desugar_masgn \

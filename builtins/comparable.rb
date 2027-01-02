@@ -3,7 +3,7 @@
 # Each method here is the one definition of that name for a CONCRETE
 # Integer, Bignum or Float receiver: the compiler has no C emitter for that
 # receiver shape any more. String and a user class with its own `<=>` are
-# NOT covered (see analyze_desugar.c's SP_BX_COMPARABLE receiver rule for
+# NOT covered (see analyze_desugar_builtins.c's SP_BX_COMPARABLE receiver rule for
 # the two separate pre-existing gaps that ruled them out this pass). A
 # run-time-typed (poly) receiver is
 # NOT rewritten onto these definitions: it keeps using the existing
@@ -36,7 +36,7 @@
 # This is a general, pre-existing method-typing gap (a method's parameter
 # type has to account for every REACHABLE caller, hook-based ones
 # included), not something to paper over inside one migration; see
-# analyze_desugar.c's own comment on the SP_BX_COMPARABLE receiver rule
+# analyze_desugar_builtins.c's own comment on the SP_BX_COMPARABLE receiver rule
 # for where the exclusion lives, and the eighth pass's policy proposal for
 # the recommended follow-up.
 #
@@ -51,7 +51,7 @@
 #
 # `clamp` ALSO takes a single Range argument, deliberately NOT covered by
 # this file: `def clamp(lo, hi)` here has exactly two required parameters,
-# so the desugar mechanism's own arity gate (analyze_desugar.c's
+# so the desugar mechanism's own arity gate (analyze_desugar_builtins.c's
 # desugar_builtin_scalar_calls checks a call site's argument count against
 # the generic def's requireds/optionals) leaves a one-argument `clamp`
 # call on the UNCHANGED, pre-existing C emitter entirely -- a real

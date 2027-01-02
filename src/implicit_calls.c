@@ -233,7 +233,7 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
                               (is_store_alias(name) && call_plain_argc(c, id) == 2))) {
       int recv = nt_ref(nt, id, "receiver");
       int env = c->ic && c->ic->typed ? env_value_recv(c, recv, comp_ntype(c, recv))
-                : nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ENV);
+                : const_reads_env(c, recv);
       /* A boxed receiver can still be ENV. Keep callbacks of the other
          possible receivers too, including Array's index conversions. */
       int mixed = c->env_value_flows && c->ic && c->ic->typed && recv >= 0 &&

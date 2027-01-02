@@ -516,6 +516,7 @@ static inline const char *const_key_at(Compiler *c, int node) {
    PR 3a), so a slot can later be the entity's instead of a name's */
 #ifndef SP_CODEGEN_TU
 LocalVar *comp_const_at(Compiler *c, int node);
+int const_reads_env(Compiler *c, int node);
 #endif
 /* A constant can hold an ordinary receiver, even one named like a
    builtin class. Its new is a method call. Keep class aliases on the

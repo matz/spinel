@@ -10765,7 +10765,7 @@ int desugar_env_enum(Compiler *c) {
        TY_ENV before a caller's Hash reaches it, and the snapshot's marks (env_key's NUL check) would then apply to
        that Hash. Its read is dropped, which runs no code; an_env_value_recv_check refuses the call should the type
        still widen after. */
-    int lit = nt_kind(nt, recv) == NK_ConstantReadNode && key_name(c, recv) && sp_streq(key_name(c, recv), "ENV");
+    int lit = const_reads_env(c, recv);
     int vq = sp_streq(nm, "value?") || sp_streq(nm, "has_value?");
     TyKind vat = TY_UNKNOWN;
     if (vq && nt_ref(nt, id, "block") < 0) {

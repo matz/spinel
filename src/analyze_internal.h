@@ -1972,6 +1972,7 @@ int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 /* The streaming helper (synth_enum_stream) of the Enumerable method that method s of an object's singleton class stands in
    front of, where the object's class has the name from Enumerable alone; -1 for none (analyze.c) */
 int an_enum_stream_behind(Compiler *c, const Scope *s);
+int enum_blockless_enumerates(const char *mn, int argc);   /* does the builtin mn answer an Enumerator for argc arguments and no block? */
 int disp_raise_undefined_on(Compiler *c, int cls, const char *name, int recv, const int *args, int n);
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);

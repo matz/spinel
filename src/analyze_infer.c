@@ -8682,11 +8682,10 @@ int an_named_code_makes_bigint(Compiler *c) {
   }
   return nb;
 }
-/* Is node a call whose boxed answer holds no Bignum: one with no argument or
-   block of a name that builtins answer with a word (bytesize, length) or an
-   Array (bytes), where no method or reader of the program's that the
-   receiver can reach answers a box, a Bignum or an object? One not typed yet
-   is asked again in the next round. */
+/* Is a word enough for the Integer conversion of this size call? Builtins
+   return a word or an Array. Only trust user methods and readers known
+   to return a word: even a Float or String can convert to a Bignum.
+   An unknown answer is checked again in the next round. */
 static int an_call_answers_no_bignum(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
@@ -8719,7 +8718,7 @@ static int an_call_answers_no_bignum(Compiler *c, int node) {
       r = iv >= 0 ? ivar_value_ty(ci, iv) : TY_UNKNOWN;
     }
     else return 0;
-    if (r == TY_POLY || r == TY_BIGINT || ty_is_object(r)) return 0;
+    if (r != TY_INT && r != TY_UNKNOWN) return 0;
   }
   return 1;
 }

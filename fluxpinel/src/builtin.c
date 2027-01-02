@@ -358,10 +358,6 @@ static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     *out = sp_poly_prec_n(r, n, op);
   } else if (r.tag == SP_TAG_FLT && has_half) {
     *out = sp_float_round_half_v(r.v.f, n, half);
-  } else if (r.tag == SP_TAG_FLT && n > 0) {
-    /* a nonzero value that rounds to zero is +0.0, as in CRuby */
-    double x = r.v.f, v = sp_float_prec_op(x, n, SP_PREC_ROUND);
-    *out = sp_box_float(x != 0.0 && v == 0.0 ? 0.0 : v);
   } else if (r.tag == SP_TAG_INT && has_half) {
     /* a boxed answer: it is a Bignum past the word */
     *out = sp_int_round_half_v(r.v.i, n, half);

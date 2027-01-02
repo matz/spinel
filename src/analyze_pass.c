@@ -17414,7 +17414,7 @@ int cmr_opt_begin(Compiler *c) {
   g_cmr_opt = on;
   cl_stale_reset();
   cplan_new_initializers_drop();
-  psb_no_drop();
+  psb_no_begin();
   return on;
 }
 void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
@@ -17435,10 +17435,11 @@ void cmr_opt_drop_typed(Compiler *c) { container_memo_drop_typed(c); }
 int cmr_opt_exit(Compiler *c, int *opt) {
   if (!*opt) return 1;
   *opt = 0; g_cmr_opt = 0;
-  int inits = cplan_new_initializers_hold(c), ok = inits && psb_no_hold(c) && cl_stale_hold(c);
+  int inits = cplan_new_initializers_hold(c), noes = inits && psb_no_hold(c), ok = noes && cl_stale_hold(c);
   if (!inits && c->an_main) iai_memo_free(c->an_main);   /* (its answers came of the lists) */
   cplan_new_initializers_drop();
-  psb_no_drop();
+  if (noes) psb_no_carry();   /* (whatever else no longer holds) */
+  else psb_no_drop();
   cl_stale_reset();
   container_memo_drop_typed(c);
   /* (and what was inferred off an answer that no longer holds: the iteration afresh derives it again) */
@@ -18163,6 +18164,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     else {
       if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN) continue;
       if (!is_push && kt != TY_INT && kt != TY_POLY) continue;
+      /* (one built as an Array of objects: narrow_object_arrays decides it from the stores too, each round anew) */
+      if (ty_is_obj_array(lt) || (c->arr_want && l < c->node_cap && ty_is_obj_array(c->arr_want[l]))) continue;
       if (vt == TY_POLY) {
         if (boxed_st_how(c, bx) == BOXED_STORE_NONE) continue;
         /* (a value of the row's own kind fits it) */

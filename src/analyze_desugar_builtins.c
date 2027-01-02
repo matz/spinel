@@ -2586,8 +2586,8 @@ static int enum_gsub_walk(Compiler *c, int n) {
    that is no literal serve a substitution, which always ends, as well. None of sum's and zip's blocks' values goes back to
    the substitution. */
 static int enum_walk_gsub_kept(const NodeTable *nt, int id, const char *hn) {
-  if (sp_streq(hn, "__enumw_sum0") || sp_streq(hn, "__enumw_sum1") ||
-      sp_streq(hn, "__enumw_sum_splat") || sp_streq(hn, "__enumw_zip1")) return 1;
+  if (sp_streq(hn, "__enumw_sum0") || sp_streq(hn, "__enumw_sum1") || sp_streq(hn, "__enumw_sum_splat") ||
+      sp_streq(hn, "__enumw_zip1") || sp_streq(hn, "__enumw_zips")) return 1;
   if (nt_subtree_has_kind(nt, nt_ref(nt, id, "block"), NK_RedoNode)) return 1;
   if (!sp_streq(hn, "__enumw_each_slice") && !sp_streq(hn, "__enumw_each_cons")) return 0;
   int an = 0; const int *av = nt_call_args(nt, id, &an);
@@ -2898,7 +2898,8 @@ static const char *enum_walk_zip_none_helper(Compiler *c, int id, int recv, TyKi
 /* `recv.zip(*a) { }`: with a empty, any value but an Array gives the block each member itself (enum_walk_zip_none_helper),
    and an Enumerator's walk that a break may leave reads one other side (__enumw_zip1). Which it is only the run tells:
      (r = recv; s = [*a]; s.length > 0 ? r.zip(*s) { } : r.zip { })
-   with `s.length == 1 ? r.zip(s[0]) { } :` ahead where the block breaks out of, or returns from, an Enumerator's. */
+   with `s.length == 1 ? r.zip(s[0]) { } :` ahead where the block breaks out of, or returns from, an Enumerator's, and
+   `__enumw_zips_takes(s) ? __enumw_zips(r, s) { } :` ahead of that where the receiver is known to be one. */
 int zip_splat_splits(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (!nt_str_is(nt, id, "name", "zip") || nt_int(nt, id, "zip_kept", 0) || !lower_row_nt(nt, id, LR_ZIP_SPLAT)) return 0;
@@ -3025,15 +3026,25 @@ int desugar_enum_walk_calls(Compiler *c) {
     if (rt != TY_ENUMERATOR && !zip0 && !range_leaving_walk(c, id)) continue;
     /* (each count of inject(*a) has its own helper: desugar_reduce_splat_args tells them apart first) */
     if (is_reduce_alias(nt_str(nt, id, "name")) && nt_argv_has_splat(nt, av, an)) continue;
-    /* (not a Symbol's proc made a block, whose call takes a step's values
-       its own way, nor a name the program gives Enumerator itself) */
-    if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
-                    comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) >= 0 ||
-                    !enum_walk_steps_code(c, recv, 0, no_gsub))) continue;
+    /* (not a name the program gives Enumerator itself) */
+    if (rt == TY_ENUMERATOR && comp_builtin_kind_reopen_mi(c, id, rt, nt_str(nt, id, "name")) >= 0) continue;
+    /* (nor a Symbol's proc made a block, whose call takes a step's values its own way) */
+    if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") || !enum_walk_steps_code(c, recv, 0, no_gsub))) continue;
     if (call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) < 0) continue;
     if (ary_arg) {
       if (enum_walk_poly_split(c, id, hn, 1, 0)) changed = 1;
       continue;
+    }
+    /* (zips's helper reads the other sides by index, and takes them as one Array) */
+    int lists = -1;
+    if (sp_streq(hn, "__enumw_zips")) {
+      int all = 1;
+      for (int j = 0; j < an && all; j++) all = ty_is_array(infer_type(c, av[j]));
+      if (!all || (lists = nt_new_node(nt, "ArrayNode")) < 0) continue;
+      nt_node_set_arr(nt, lists, "elements", av, an);
+      comp_grow_node_arrays(c);
+      c->nscope[lists] = c->nscope[id];
+      av = &lists; an = 1;
     }
     int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
     if (!na) { nt_work_step("desugar_enum_walk_calls", work); return changed; }

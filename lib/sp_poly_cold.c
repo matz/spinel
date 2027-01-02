@@ -11021,7 +11021,11 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
     sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
   }
-  if (v.tag != SP_TAG_OBJ) return 0;
+  /* (a class has none either) */
+  if (v.tag != SP_TAG_OBJ) {
+    SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+    sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
+  }
   /* an object of the program's counts the elements its class's Enumerable
      walks, as sp_poly_count does: it answered 0 */
   if (v.cls_id >= 0) {
@@ -11058,7 +11062,18 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
     for (sp_int i = 0; i < items->len; i++) if (sp_poly_rb_equal(items->data[i], x)) cnt++;
     return cnt;
   }
-  if (!sp_poly_is_array_kind(v.cls_id)) return 0;
+  /* a builtin with no Enumerable (a Rational, a Time, a Proc) has no count, as sp_poly_count finds; a Dir's, a Struct's
+     or a Range of Floats' is the walk's */
+  if (!sp_poly_is_array_kind(v.cls_id)) {
+    SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+    if (v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
+    sp_poly_enum_name_chk(v, "count");
+    sp_PolyArray *items = sp_poly_to_a_arr_as(v, "count", 0);
+    SP_GC_ROOT(items);
+    sp_int cnt = 0;
+    for (sp_int i = 0; i < items->len; i++) if (sp_poly_rb_equal(items->data[i], x)) cnt++;
+    return cnt;
+  }
   sp_int n = sp_poly_length(v), cnt = 0;
   const int user = x.tag == SP_TAG_OBJ || x.tag == SP_TAG_CLASS;   /* (a number asks it) */
   for (sp_int i = 0; i < n; i++) {
@@ -14117,7 +14132,8 @@ sp_RbVal sp_str_aset_box_key3(sp_String *h, sp_RbVal key, sp_RbVal n, sp_RbVal v
 }
 
 sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
-  const char *nm = op == 0 ? "count" : op == 1 ? "delete" : "squeeze";
+  static const char *const nms[] = { "count", "delete", "squeeze", "strip", "lstrip", "rstrip" };
+  const char *nm = nms[op];
   if (sp_rbval_is_string(v)) {
     /* the operands arrive in the call site's rooted temps; only the
        receiver needs a root of its own across the helper's allocations */
@@ -14138,7 +14154,8 @@ sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
     sp_RbVal r;
     if (op == 0) r = sp_box_int(sp_str_count_n(s, sets, n));
     else if (op == 1) r = sp_box_str_new(sp_str_delete_n(s, sets, n));
-    else r = sp_box_str_new(sp_str_squeeze_n(s, sets, n));
+    else if (op == 2) r = sp_box_str_new(sp_str_squeeze_n(s, sets, n));
+    else r = sp_box_str_new(op == 3 ? sp_str_strip_n(s, sets, n) : op == 4 ? sp_str_lstrip_n(s, sets, n) : sp_str_rstrip_n(s, sets, n));
     return r;
   }
   sp_raise_nomethod(sp_nomethod_msg_args(nm, v, n, args));
@@ -14561,6 +14578,9 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = s
       return sp_SymPolyHash_values((sp_SymPolyHash *)h.v.p);
     }
   }
+  /* Process.times, a Struct of the core's own: its four members */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TMS && v.v.p)
+    return sp_poly_to_poly_array(sp_box_obj(sp_tms_deconstruct(*(sp_Tms *)v.v.p), SP_BUILTIN_FLT_ARRAY));
   /* an Enumerator read out of a container drains like the typed receiver does */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
     return sp_enum_to_a_boxed(v);

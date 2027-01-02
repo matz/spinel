@@ -1,0 +1,38 @@
+[S, S, 3, [3]]
+[S, T, 3, [3]]
+[S, U, 3, [3]]
+[S, V, 7, [7]]
+[T, S, 3, [3]]
+[T, T, 3, [3]]
+[T, U, 3, [3]]
+[T, V, 7, [7]]
+[U, S, 3, [3]]
+[U, T, 3, [3]]
+[U, U, 3, [3]]
+[U, V, 7, [7]]
+[V, S, 3, [3]]
+[V, T, 3, [3]]
+[V, U, 3, [3]]
+[V, V, 7, [7]]
+3
+[S, S, 3, [3]]
+[S, T, "protected method 'three' called for an instance of T", "protected method 'three' called for an instance of T"]
+[S, U, "protected method 'three' called for an instance of U", "protected method 'three' called for an instance of U"]
+[S, V, 7, [7]]
+[T, S, 3, [3]]
+[T, T, 33, [33]]
+[T, U, 33, [33]]
+[T, V, 7, [7]]
+[U, S, 3, [3]]
+[U, T, 33, [33]]
+[U, U, 33, [33]]
+[U, V, 7, [7]]
+[V, S, 3, [3]]
+[V, T, "protected method 'three' called for an instance of T", "protected method 'three' called for an instance of T"]
+[V, U, "protected method 'three' called for an instance of U", "protected method 'three' called for an instance of U"]
+[V, V, 7, [7]]
+"protected method 'three' called for an instance of T"
+4
+4
+"protected method 'four' called for an instance of B"
+44

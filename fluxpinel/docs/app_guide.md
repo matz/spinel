@@ -346,4 +346,7 @@ end
   the class from one part works in the other.
 - Do not do this for a package in Ruby that the compiled part
   requires, such as `uri`. `URI.parse` works in a loaded file with no
-  `require`, and raises `TypeError` after a `require "uri"` there.
+  `require`. There, write `URI.parse(base).merge(path)` in place of
+  `URI.join` (matz/spinel#22041), and `URI.parse(text)` in place of
+  `URI(text)`. After a `require "uri"` there, many methods of a URI
+  raise `NotImplementedError` (`URI.join`, `==`, `path=`).

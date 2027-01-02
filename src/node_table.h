@@ -350,8 +350,10 @@ typedef struct {
      maps a growth replaced, which a caller may still be reading, until the
      next ask. par is NULL until the first ask and after an edit it cannot
      follow. par_ahead is the lowest id past the count a slot names (0:
-     none), which the map counts once the node is made. */
-  int *par, *par_nref, par_cap, par_ahead, par_live;
+     none), which the map counts once the node is made. par_prev[ch] is
+     the holder par[ch] replaced (-1: none): the one an unlink from par[ch]
+     falls back to when its slot is the one left. */
+  int *par, *par_nref, *par_prev, par_cap, par_ahead, par_live;
   int **par_old, npar_old, cpar_old;
   /* Long-identifier bounded-name table (nt_name_bounded / nt_name_written),
      owned by this NodeTable and freed in nt_free. */
@@ -1742,6 +1744,13 @@ static inline int nt_socket_recv_list(const NodeTable *nt, const char *name, con
   int nb = name && strcmp(name, "recv_nonblock") == 0;
   if (!name || (!nb && strcmp(name, "recv") != 0 && strcmp(name, "recvfrom") != 0)) return 0;
   return nt_argv_has_splat(nt, argv, argc) || argc - (nt_argv_kwh(nt, argv, argc) >= 0) > (nb ? 1 : 2);
+}
+/* Split trailing KeywordHashNode (if any) from positional arguments; writes
+   positional count to *pos_argc and returns the kwh node id or -1. */
+static inline int nt_argv_split_kwh(const NodeTable *nt, const int *argv, int argc, int *pos_argc) {
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (pos_argc) *pos_argc = kwh >= 0 ? argc - 1 : argc;
+  return kwh;
 }
 /* Value node for keyword `kname` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */

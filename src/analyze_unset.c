@@ -149,6 +149,7 @@ static struct {
   unsigned long par_edits, edits;
   int par_probe, in_probe;
   int par_count, count;
+  unsigned par_drop_ver;   /* (the table's cuts and renumberings: a held map is rebuilt past one) */
   int *par;
   DUPos dp;
   unsigned char *ans;
@@ -268,6 +269,37 @@ static int du_stmt_index(const NodeTable *nt, const int *par, DUPos *dp, int p, 
   }
   return dp->pos[cur];
 }
+/* While held, the parent map is kept as it is for the nodes it covers and
+   extended over the ones added since, instead of being rebuilt after every
+   edit of the table: a pass that rewrites one call and then asks about a
+   read beside it, site after site (the dynamic send's arms), adds
+   statements ahead of the read and moves none of the writes the read
+   follows, so the program as it was read answers. A node added since takes
+   the parent the table holds for it, and a list a new statement joined is
+   read again for its positions. Holds nest. */
+static int du_hold_depth;
+void du_hold(int on) {
+  if (on) du_hold_depth++;
+  else if (du_hold_depth > 0) du_hold_depth--;
+}
+static void du_extend_par(const NodeTable *nt, unsigned pver, unsigned long pedits) {
+  int n0 = g_du.par_count, n1 = nt->count;
+  if (n1 > n0) {
+    const int *tpar = nt_parents((NodeTable *)nt);
+    g_du.par = sp_xrealloc(g_du.par, sizeof(int) * ((size_t)n1 + 1));
+    g_du.dp.pos = sp_xrealloc(g_du.dp.pos, sizeof(int) * ((size_t)n1 + 1));
+    g_du.dp.done = sp_xrealloc(g_du.dp.done, (size_t)n1 + 1);
+    for (int i = n0; i < n1; i++) { g_du.par[i] = tpar ? tpar[i] : -1; g_du.dp.pos[i] = -1; g_du.dp.done[i] = 0; }
+    for (int i = n0; i < n1; i++) {
+      int p = g_du.par[i];
+      if (p < 0 || p >= n0 || !g_du.dp.done[p]) continue;
+      int bn = 0; const int *b = nt_arr(nt, p, "body", &bn);
+      for (int k = 0; k < bn; k++) if (b[k] >= 0 && b[k] < n1) g_du.dp.pos[b[k]] = -1;
+      g_du.dp.done[p] = 0;
+    }
+  }
+  g_du.par_ver = pver; g_du.par_edits = pedits; g_du.par_count = n1;
+}
 /* The walk needs the parent map to prove that a write covers a read. */
 static void du_ensure_par(const NodeTable *nt) {
   unsigned pver = nt->version;
@@ -276,6 +308,11 @@ static void du_ensure_par(const NodeTable *nt) {
   if (g_du.par && g_du.par_nt == nt && g_du.par_ver == pver &&
       g_du.par_edits == pedits && g_du.par_probe == in_probe && g_du.par_count == nt->count)
     return;
+  if (du_hold_depth > 0 && g_du.par && g_du.par_nt == nt && g_du.par_probe == in_probe &&
+      g_du.par_drop_ver == nt->kind_drop_ver && nt->count >= g_du.par_count) {
+    du_extend_par(nt, pver, pedits);
+    return;
+  }
   free(g_du.par); free(g_du.dp.pos); free(g_du.dp.done);
   g_du.par = du_parent_map(nt);
   if (!g_du.par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -283,7 +320,7 @@ static void du_ensure_par(const NodeTable *nt) {
   g_du.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int k = 0; k < nt->count; k++) g_du.dp.pos[k] = -1;
   g_du.par_nt = nt; g_du.par_ver = pver; g_du.par_edits = pedits;
-  g_du.par_probe = in_probe; g_du.par_count = nt->count;
+  g_du.par_probe = in_probe; g_du.par_count = nt->count; g_du.par_drop_ver = nt->kind_drop_ver;
 }
 int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
   const NodeTable *nt = c->nt;

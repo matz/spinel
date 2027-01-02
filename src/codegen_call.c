@@ -55,6 +55,8 @@ void emit_bm_self_arg(const char *sct, const char *bm, Buf *b) {
 static int g_pp_hash_node = -1;
 /* ...and whether that face boxes the call's value itself (its hbox) */
 static int g_pp_hash_boxes = 0;
+/* See codegen_internal.h. */
+int pp_hash_face_boxes(int id) { return g_pp_hash_node == id && g_pp_hash_boxes; }
 /* Recursion guard for the boxed-handle face re-entry, the same shape as
    g_pp_hash_node: the re-emission asks the inference again, and a type cache
    is not a recursion guard. */
@@ -1387,7 +1389,7 @@ static int np_block_node = -1;
 /* Does reading n run nothing a program can see, so a check may go ahead
    of it: a local, an instance variable, self, a constant or a literal, an
    Array literal, an Array's element read (`a[0]`, the splat arms'
-   reads), a splat of one? */
+   reads), a splat of one, keywords of such values? */
 static int np_operand_pure(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
@@ -1401,6 +1403,17 @@ static int np_operand_pure(Compiler *c, int n) {
   case NK_ArrayNode: {
     int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
     for (int i = 0; i < en; i++) if (!np_operand_pure(c, ev[i])) return 0;
+    return 1;
+  }
+  case NK_KeywordHashNode: {
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      int v = nt_ref(nt, ev[i], "value");
+      /* (a `**v` of a Hash: any other converts by its to_hash) */
+      if (nt_kind(nt, ev[i]) == NK_AssocSplatNode ? v < 0 || !ty_is_hash(repr_as_ty(c, v))
+                                                  : !np_operand_pure(c, nt_ref(nt, ev[i], "key"))) return 0;
+      if (!np_operand_pure(c, v)) return 0;
+    }
     return 1;
   }
   case NK_CallNode: {
@@ -1485,12 +1498,23 @@ int np_check_ahead_ok(Compiler *c, int id, int fe) {
 static int np_unused_boxed_conv(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-  const char *name = nt_str(nt, id, "name");
-  if (blk < 0 || recv < 0 || !name || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  if (blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk, "expression");
   if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || repr_of(c, fe).kind != RK_BOXED || nt_held_block_conv(nt, fe)) return 0;
-  if (repr_of(c, recv).kind != RK_BOXED || !builtin_ignores_block_at(c, id, name)) return 0;
-  return !comp_name_answered(c, name, 0) && call_block_reaches_no_method_missing(c, id);
+  return repr_of(c, recv).kind == RK_BOXED && call_block_unused(c, id);
+}
+/* Call id, its `&` argument checked already, emitted into b. One every
+   receiver of which leaves the block unused goes out without it: the arms of
+   a boxed receiver's numeric methods with arguments (`x.round(1, &b)`, pow,
+   fdiv, digits) take the call only where no block is written. */
+static void np_emit_checked_call(Compiler *c, int id, Buf *b) {
+  int sv = np_block_node;
+  int recv = nt_ref(c->nt, id, "receiver");
+  int nb = recv >= 0 && repr_of(c, recv).kind == RK_BOXED && call_block_unused(c, id) ? view_push_ref(c, id, "block", -1) : -1;
+  np_block_node = id;
+  emit_call(c, id, b);
+  np_block_node = sv;
+  if (nb >= 0) view_pop(c, nb);
 }
 /* Does the check of call id's `&` argument, where it cannot go ahead of the call (np_check_ahead_ok), go between
    the operands, run into temps, and the call? A builtin that leaves the block unused converts it nowhere else, and
@@ -1512,6 +1536,28 @@ static int np_check_held(Compiler *c, int id, int fe) {
          !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
          (cplan_builtin_call(c, id) || (!comp_name_answered(c, nm, 0) && call_block_reaches_no_method_missing(c, id)));
 }
+/* An emitter of a builtin that leaves its block unused, which holds its operands in temps itself: can it take the
+   block of call id (none, a block written there, nil, a Symbol, a local), whose check, where the run has one to make,
+   emit_unused_block_held_check writes behind those temps? */
+int unused_block_held_ok(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || np_block_node == id) return 1;
+  int fe = nt_ref(nt, blk, "expression");
+  if (fe < 0 || nt_kind(nt, fe) == NK_NilNode || nt_kind(nt, fe) == NK_SymbolNode) return 1;
+  const char *cn;
+  return nt_kind(nt, fe) == NK_LocalVariableReadNode && cplan_block_arg(c, id, &cn) != CB_RAISE;
+}
+void emit_unused_block_held_check(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && np_block_node != id ? nt_ref(nt, blk, "expression") : -1;
+  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || nt_held_block_conv(nt, fe)) return;
+  const char *cn = NULL;
+  int cb = cplan_block_arg(c, id, &cn);
+  if (cb == CB_BINDS && repr_of(c, fe).kind != RK_BOXED) return;
+  buf_puts(b, "(void)"); emit_block_arg_check(c, fe, cb == CB_BINDS ? NULL : cn, b); buf_puts(b, "; ");
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
@@ -1531,7 +1577,7 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
      arguments and fe run nothing. */
   if (!np_check_ahead_ok(c, id, fe)) {
     if (!np_check_held(c, id, fe)) return 0;
-    int sv_argov = g_argov.n, sv_np = np_block_node;
+    int sv_argov = g_argov.n;
     emit_args_before_range_ends(c, &recv, 1, g_pre);
     emit_args_off_self_raising(c, av, an, g_pre);
     emit_indent(g_pre, g_indent);
@@ -1539,17 +1585,12 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
     emit_block_arg_check(c, fe, cn, &cb1);
     buf_printf(g_pre, "(void)%s;\n", cb1.p);
     free(cb1.p);
-    np_block_node = id;
-    emit_call(c, id, b);
-    np_block_node = sv_np;
+    np_emit_checked_call(c, id, b);
     view_unbind(sv_argov);
     return 1;
   }
-  int sv = np_block_node;
   Buf call = {0};
-  np_block_node = id;
-  emit_call(c, id, &call);
-  np_block_node = sv;
+  np_emit_checked_call(c, id, &call);
   /* (a call that only raises stays one that text_diverges sees, for the slot or the arm it stands in) */
   int raises = text_diverges(call.p ? call.p : "");
   buf_puts(b, raises ? "({ (void)" : "((void)");
@@ -1697,119 +1738,7 @@ static int warn_unresolved_pos(Compiler *c, int id) {
   return 1;
 }
 
-/* Is name an attribute or a member that instances of class k are sure to have as their index or rindex? Not where
-   an Object, Kernel or BasicObject reopening holds the name, nor where the program takes a method of the name away. */
-static int class_reads_index(Compiler *c, int id, int k, const char *name) {
-  return is_string_index(name) && !c->classes[k].is_native_class && !is_builtin_reopen(c->classes[k].name) &&
-         call_attr_target(c, id, k, name, CT_ATTR, NULL) && !root_reopen_holds(c, name) && !oa_name_may_be_removed(c, name);
-}
-/* A block-carrying call on a POLY receiver whose name an instantiated user
-   class also owns as a block-taking method (it yields, or keeps a real &blk).
-   The element-loop emitters assume the receiver is a builtin container and
-   walk it as one, which answers empty when the value is the user object --
-   the mirror of the dispatch dropping the builtin arm. Only the cls_id
-   dispatch can serve both, so those emitters decline here and let it. Limited
-   to the names the dispatch has a builtin arm for: declining any other would
-   trade a wrong answer for a NoMethodError on a container receiver. */
-int poly_recv_only_objects(Compiler *c, int id) {
-  int recv = nt_ref(c->nt, id, "receiver");
-  if (recv < 0 || nt_kind(c->nt, recv) != NK_SelfNode) return 0;
-  Scope *sc = comp_scope_of(c, id);
-  int k = sc && !sc->is_cmethod ? sc->class_id : -1;
-  if (k < 0 || k >= c->nclasses || k == comp_core_class(c, CORE_OBJECT) || comp_class_is_module(c, &c->classes[k]))
-    return 0;
-  for (int d = 0; d < c->nclasses; d++)
-    if ((d == k || is_descendant(c, d, k)) &&
-        (is_builtin_reopen(c->classes[d].name) || comp_enum_behind(c, d) ||
-         !is_plain_builtin_superclass(class_builtin_superclass(c, d))))
-      return 0;
-  return 1;
-}
-/* Does a builtin class the program opens again, one call id's receiver may be of, define name itself? Not where the
-   program takes a method of the name away. */
-static int builtin_reopen_owns(Compiler *c, int id, const char *name) {
-  if (oa_name_may_be_removed(c, name)) return 0;
-  for (int k = 0; k < c->nclasses; k++)
-    if (is_builtin_reopen(c->classes[k].name) && !sp_streq(c->classes[k].name, "Enumerable") &&
-        call_target(c, id, k, name, CT_OWN, NULL) >= 0 && poly_recv_may_be(c, id, k)) return 1;
-  return 0;
-}
-int poly_block_call_needs_dispatch(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "block") < 0) return 0;
-  int recv = nt_ref(nt, id, "receiver");
-  /* The receiver's settled type has to say poly. It is what the element-loop
-     emitters themselves consult, so declining on anything else keeps a Range
-     or a typed array on its own path; and it is what a_block_is_lifted read
-     when the analysis's last capture pass decided the capture cells, so a
-     call routed here has them celled. */
-  if (recv < 0 || repr_of(c, recv).kind != RK_BOXED) return 0;
-  const char *name = nt_str(nt, id, "name");
-  /* (the default arm's own emission of Object's tap or then) */
-  if (iter_hands_recv(name) && view_builtin_arm_call(id)) return 0;
-  /* (and the Array iterators the dispatch's default arm re-enters:
-     poly_ary_blk_default_name; that arm's own emission is the builtin's) */
-  /* the self of a program class's method is an object of the program's, which has no builtin
-     walk, whatever the name */
-  /* (one? has no op of its own; its quantifier siblings do, and the walk it stands down for is the same) */
-  if (!poly_enum_op_for(name) && !is_quantifier(name) && !poly_recv_only_objects(c, id)) {
-    int args = nt_ref(nt, id, "arguments"), an = 0;
-    if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
-    if ((!poly_ary_blk_default_name(name, an) && !builtin_reopen_owns(c, id, name)) || view_builtin_arm_call(id)) return 0;
-  }
-  /* A block whose body yields can only be SPLICED: routing it to the dispatch
-     lifts it to a standalone proc, where the enclosing method's block is not
-     in scope and the yield lowers to a LocalJumpError. That is the shape of a
-     yielding method's own body (`@a.each { |x| yield x }`), which is inlined
-     at its call sites. A proc form is the exception: there the block is a real
-     parameter and the lifted proc captures it. */
-  /* (a predicate a class owns with a method that takes no block, `def
-     none?(*) = :picky`, is that method's for the class's instances, as the
-     loops below are not: the dispatch has the builtin's arm for the others
-     (emit_poly_builtin_default_at), whose loop runs the block in place, and
-     the class's arm hands it none, so a yield in the block stays where it is) */
-  int quant = is_quantifier(name);
-  { int blk = nt_ref(nt, id, "block");
-    int bb = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
-    Scope *es = comp_scope_of(c, id);
-    if (bb >= 0 && proc_body_has_yield(c, bb) &&
-        !(es && scope_yields_by_proc(es))) {
-      if (!quant) return 0;
-      quant = 2;   /* only a class's method that takes no block */
-    } }
-  /* Only a class the receiver can hold: an IO::Buffer the program makes
-     elsewhere (its `each` yields) sent every boxed Hash's `each` in the
-     program through a proc, where the walk bounds them to builtins. For
-     `each`, a class the receiver's class fact keeps out does not count
-     either, as the dispatch has no arm for it (comp_poly_candidates_at);
-     the other names keep it, whose element loops differ from the
-     dispatch's walk on a receiver the block changes (reverse_each). */
-  int nk = 0, owned = 0;
-  const int *ks = poly_recv_classes(c, id, &nk);
-  for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
-    int k = ks ? ks[i] : i;
-    if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) continue;
-    if ((is_each_name(name) || cplan_facts_builtin(c, id)) && cls_fact_excludes(c, recv, k)) continue;
-    int mi = call_target(c, id, k, name, 0, NULL);
-    /* (an attribute or a member of the name is the instance's, which the element loop does not have) */
-    if (mi < 0 && class_reads_index(c, id, k, name)) owned = 1;
-    if (mi < 0) continue;
-    Scope *m = &c->scopes[mi];
-    int takes = m->yields || (m->blk_param && m->blk_param[0]);
-    if (takes && quant == 2) return 0;
-    /* (a method that takes no block answers for the class's instances all
-       the same: the element loop would walk the object as a container) */
-    (void)takes;
-    owned = 1;
-  }
-  /* (a reopened Array or Hash, or a module it prepends, whose method of the name takes no block: the boxed
-     Array's or Hash's answer is that method's, which only the dispatch has an arm for) */
-  if (!owned && quant != 2 && an_poly_builtin_owner(c, id, name) >= 0) owned = 1;
-  /* (another builtin class the program opens again with the name, String's each, or Object's map: the element loop
-     has no String to walk) */
-  if (!owned && quant != 2) owned = builtin_reopen_owns(c, id, name);
-  return owned;
-}
+/* poly_recv_only_objects and poly_block_call_needs_dispatch are defined in call_plan.c. */
 
 /* Whether a `&.` call has yet to pass through its nil guard (the guard on
    its receiver, or on the chain's source at a lazy terminal:
@@ -1870,21 +1799,7 @@ static int g_subdispatch_unrooted = 0;
    the statement rebinds, so the object stays reachable through the arms */
 int poly_recv_held_unrooted(int id) { return g_subdispatch_id == id && g_subdispatch_unrooted; }
 /* g_cls_value_recv lives in g_cg.arm (codegen_internal.h) */
-/* Neither class is the other, nor an ancestor of the other. Such a pair has no
-   conversion: their structs share no prefix by construction. */
-int obj_class_unrelated(Compiler *c, int a, int b) {
-  if (a < 0 || b < 0 || a == b) return 0;
-  for (int k = c->classes[a].parent; k >= 0; k = c->classes[k].parent) if (k == b) return 0;
-  for (int k = c->classes[b].parent; k >= 0; k = c->classes[k].parent) if (k == a) return 0;
-  return 1;
-}
-
-/* Emit the switch key for a poly method dispatch. An SP_TAG_OBJ value uses its
-   real cls_id; a boxed scalar maps to its reopened primitive class index (so a
-   reopened Integer/Float/String/Symbol/nil method still dispatches), else to a
-   sentinel matching no case -- this keeps a plain scalar (cls_id 0) from
-   aliasing a regular user class that happens to occupy index 0. */
-/* class_is_prim_reopen and comp_exc_subclasses are defined in call_plan.c. */
+/* obj_class_unrelated, class_is_prim_reopen, comp_exc_subclasses, and poly_exc_cand are defined in call_plan.c. */
 
 /* Enumerator::ArithmeticSequence.instance_methods(false): a reopened
    Enumerator's method of one of these names is not an arithmetic sequence's */
@@ -1893,21 +1808,6 @@ static int aseq_own_name(const char *name) {
     "==", "===", "begin", "each", "end", "eql?", "exclude_end?", "first", "hash", "inspect", "last", "size",
     "step", NULL };
   for (int i = 0; name && own[i]; i++) if (sp_streq(own[i], name)) return 1;
-  return 0;
-}
-
-/* Whether a user exception class answers `name`: the dispatch key then has
-   to map a boxed exception (tagged SP_BUILTIN_EXCEPTION) to its class. */
-int poly_exc_cand(Compiler *c, const char *name) {
-  if (cplan_exc_reopened(c, name, -1)) return 1;
-  /* a class with the method or a reader is one of the name's candidates
-     (comp_poly_candidates): asked of the exception subclasses alone, where
-     every candidate of the name was asked whether it is one (#10546) */
-  IMEMO_DEP_GLOBAL();   /* (the candidates are read over every class) */
-  int nxs = 0;
-  const int *xs = comp_exc_subclasses(c, &nxs);
-  for (int i = 0; i < nxs; i++)
-    if (call_answers(c, -1, xs[i], name, 0, NULL)) return 1;
   return 0;
 }
 
@@ -3096,107 +2996,7 @@ int poly_cmethod_collision(Compiler *c, int id, const char *name) {
    comp_cmethod_candidates. Their count; *wants_blk when one takes the
    call's block as a proc. diag reports a splat the arms cannot spread
    (the dispatch's own pass, not the resolver's). */
-int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int diag,
-                         int *ccls8, int *cmi8, char (*cexp8)[600], int *wants_blk) {
-  const NodeTable *nt = c->nt;
-  const PolyKw *kw = A->kw;
-  const TyKind *atmp_ty = A->atmp_ty;
-  int kwh = kw ? kw->kwh : -1;
-  int nc8 = 0;
-  int ncc8 = 0;
-  const PolyCand *cc8 = comp_cmethod_candidates(c, name, &ncc8);   /* per name, not per site (#4966) */
-  PolyArgs pargs = *A;
-  int splat = -1;
-  for (int k = 0; A->argv && k < argc; k++)
-    if (nt_kind(nt, A->argv[k]) == NK_SplatNode) splat = k;
-  int has_kw = kw && kw->kwh >= 0;
-  int sg_ok = splat < 0 && !(has_kw && kw->kwall >= 0);
-  *wants_blk = 0;
-  for (int ki = 0; ki < ncc8; ki++) {
-    int k = cc8[ki].cls;
-    if (!comp_cv_arm_class(c, k)) continue;
-    /* the Class values the receiver can hold, when the walk bounds them: a
-       class method of any other class is unreachable (Shellwords.split for
-       a value that is a String or Integer), and its arm would put that
-       method's answer into a slot typed for the others. Asked of a
-       candidate it can drop; the walk is memoized per call. */
-    if (!poly_cls_value_reaches(c, id, k)) continue;
-    if (sg_ok && cls_sg_accessor_owns(c, id, k, name)) continue;
-    /* the method the call runs on k (cplan_cand_target): for a name with
-       versions or a later prepend's copy, the one the plan binds, as the
-       analysis bound the call's arguments to it */
-    int kmi = cplan_cand_target(c, id, name, &cc8[ki], CT_CMETHOD);
-    /* nor a module's own `def self.x` when no box can hold the module, one
-       the program only calls by name (comp_class_may_be_value), or no box
-       reaches the method (cplan_target_reachable): the analysis leaves its
-       answer out of the call's type (an_class_concrete), so its arm would put
-       that answer into a slot typed for the others -- Shellwords.split beside
-       a String's split in a lambda's parameter, or beside a Class value the
-       walk cannot name (`1.class`, a Struct.new). A class keeps its arms, and
-       so does a reopened builtin (`class Class`, registered as Class__reopen)
-       or a method copied in from elsewhere (a module mixed into Class):
-       every class answers those. */
-    if (poly_cls_arm_left_out(c, id, k, kmi)) continue;
-    /* a yielding candidate is called through its proc form (#3399) */
-    int kpf = scope_proc_form_of(c, kmi);
-    if (kpf >= 0 && !proc_form_live(c, kpf)) kpf = -1;
-    if (!scope_has_callable_symbol(c, kmi) && kpf < 0) continue;
-    if (kpf >= 0) kmi = kpf;
-    Scope *ks = &c->scopes[kmi];
-    /* a rest candidate has an arm as an instance one does: the arm's
-       layout (emit_poly_arm_args) packs the surplus arguments into the rest
-       and the keywords into a **rest beside it. Only the boxed-array rest
-       with no keywords used to be packed, so `def self.split(...)` fell to
-       the default raise (#9878). */
-    if (ks->yields) continue;
-    /* the count and the keywords as the instance arms judge them: a
-       candidate the call gets wrong raises CRuby's ArgumentError, where it
-       used to be left out and the call answered NoMethodError */
-    int fit = poly_arm_count(c, ks, kwh, argc, splat, cexp8[nc8], sizeof cexp8[nc8]);
-    if (fit == 0) continue;
-    if (fit > 0) {
-      cexp8[nc8][0] = 0;
-      ArgLayout L;
-      poly_arm_layout(c, ks, &pargs, &L);
-      /* a splat binds through the gather (emit_poly_arm_args) */
-      if (diag && splat >= 0 && !L.gather)
-        unsupported(c, id, "a splat into this parameter list, on a value of more than one type");
-      PolyArgFit af = cplan_arm_args_fit(c, ks, &L, argc, atmp_ty, kw);
-      arg_layout_free(&L);
-      if (af == PAF_DROP) continue;
-      if (af == PAF_UNFIT_DECL) {
-        const char *cn = class_ruby_name(c, k);
-        snprintf(cexp8[nc8], sizeof cexp8[nc8], "\001an argument of %s.%s has another type than the one declared",
-                 cn ? cn : c->classes[k].name, name);
-      }
-      else if (ks->blk_param && ks->blk_param[0]) *wants_blk = 1;
-    }
-    ccls8[nc8] = k; cmi8[nc8] = kmi; nc8++;
-  }
-  return nc8;
-}
-
-/* The classes whose `class << self` accessor owns call `id`'s `name` ahead
-   of any class method (including wrong-arity calls so the arm raises
-   ArgumentError rather than NoMethodError). Writes into `csg` when non-NULL
-   and returns the count. */
-int poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int *csg) {
-  if (!name || !cls_value_sg_accessor_any(c, name)) return 0;
-  int has_kw = A && A->kw && A->kw->kwh >= 0;
-  if (has_kw && A->kw->kwall >= 0) return 0;
-  if (A && A->argv) {
-    for (int a = 0; a < argc; a++)
-      if (nt_kind(c->nt, A->argv[a]) == NK_SplatNode) return 0;
-  }
-  int n = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
-    if (!cls_sg_accessor_owns(c, id, k, name)) continue;
-    if (csg) csg[n] = k;
-    n++;
-  }
-  return n;
-}
+/* poly_cls_value_cands and poly_cls_sg_cands are defined in call_plan.c. */
 
 /* the answer type, asked under the face; no emission when it does not fit
    the slot, or is an Integer / Float that can be nil */
@@ -3580,7 +3380,12 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   int *cmi8 = sp_xmalloc(sizeof(int) * (size_t)(ncc8 > 0 ? ncc8 : 1));
   char (*cexp8)[600] = sp_xmalloc(sizeof *cexp8 * (size_t)(ncc8 > 0 ? ncc8 : 1));
   int wants_blk = 0;
-  int nc8 = poly_cls_value_cands(c, id, name, argc, &pargs, 1, ccls8, cmi8, cexp8, &wants_blk);
+  const char *refusal;
+  int nc8 = poly_cls_value_cands(c, id, name, argc, &pargs, &refusal, ccls8, cmi8, cexp8, &wants_blk);
+  if (refusal) {
+    free(ccls8); free(cmi8); free(cexp8);
+    unsupported(c, id, refusal);
+  }
   int nsg8 = 0;
   int *csg8 = NULL;
   int sg_has_kw8 = kw && kw->kwh >= 0;
@@ -4500,10 +4305,7 @@ int cls_value_owns_name(Compiler *c, int id, const char *name) {
   return 0;
 }
 
-int diag_user_defines(Compiler *c, int id, const char *name) {
-  if (comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
-  return cplan_recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0;
-}
+/* diag_user_defines is defined in call_plan.c. */
 
 /* Like diag_user_defines, but also counts an attr_reader / Struct / Data member
    -- a real method living in a class's readers list rather than the method
@@ -5662,7 +5464,7 @@ static void emit_dsend_miss_args(Compiler *c, int call, const int *av, int ac, B
 
 static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b);
 /* The NoMethodError of a computed send whose lookup fails, naming its arguments (NoMethodError#args) where they are
-   plain positionals, each boxed once in order; else the operands that act or raise (emit_dsend_miss_args) and the
+   plain positionals or gathered from a splat; else the operands that act or raise (emit_dsend_miss_args) and the
    error with no list. trv holds the boxed receiver. With kernel, Kernel's too-few check between them. */
 static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, int t, int trv, int args, int kernel, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -5672,6 +5474,17 @@ static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, 
   if (plain) {
     g_tmp += ac;
     for (int k = 0; k < ac; k++) emit_root_boxed_node(c, av[k], t0 + k, " ", b);
+  }
+  else if (args && ac > 0 && nt_argv_has(nt, av, ac, NT_ARG_SPLAT) &&
+           !nt_argv_has(nt, av, ac, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+    /* Forwarders (including aliases of send) carry their positionals
+       as a splat. Gather once, including any nonempty keyword hash. */
+    int ta = ++g_tmp;
+    emit_gather_call_args(c, av, ac, ta, b);
+    if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
+    buf_printf(b, "sp_raise_nomethod(sp_send_miss_msg_args(_t%d, _t%d, %d, _t%d->len, _t%d->data)); ",
+               t, trv, !nt_name_is(nt, call, SYM_PUBLIC_SEND), ta, ta);
+    return;
   }
   else if (args) emit_dsend_miss_args(c, call, av, ac, b);
   if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
@@ -5782,8 +5595,11 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
        unresolved: it is kept as the program's method is. One with a splat
        is a call on the switch over its count, whose every branch raises,
        with the receiver the send has too) */
+    /* (nor one whose name Kernel has too, dsend_kernel_shared_guard: `exit(2)` is no call of Thread's, and Kernel's
+       function on every other object) */
     int ar = nt_ref(nt, arm, "receiver"), kern = nt_int(nt, arm, "kernel_recv", 0);
-    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) &&
+    int shared = kg0 >= 0 && ke0 >= 0 && nt_int(nt, kg0, "dsend_shared_guard", 0);
+    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) && !shared &&
         !((kern || (is_diverging_call(nm) && kernel_private_method(nm))) && block_never_answers(c, ar)) &&
         !cplan_diverges(c, arm, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return;
     at = TY_NIL;
@@ -8518,6 +8334,15 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       emit_str_literal(b, nt_str(nt, argv[2], "value"));
       if (ta) buf_printf(b, ", 1, _t%d); })", ta);
       else buf_puts(b, ", 0, sp_box_nil()); })");
+      return 1;
+    }
+    if (sp_streq(name, "__enum_sized") && argc == 2) {
+      int boxed = repr_of(c, argv[0]).kind == RK_BOXED, te = ++g_tmp, ts = ++g_tmp;
+      if (!boxed && repr_as_ty(c, argv[0]) != TY_ENUMERATOR) { emit_expr(c, argv[0], b); return 1; }
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], te, " ", b);
+      emit_root_boxed_node(c, argv[1], ts, " ", b);
+      if (boxed) buf_printf(b, "sp_poly_enum_sized(_t%d, _t%d); })", te, ts);
+      else buf_printf(b, "sp_enum_sized((sp_Enumerator *)_t%d.v.p, _t%d); })", te, ts);
       return 1;
     }
     if (sp_streq(name, "__enum_sizeless") && argc == 3) {
@@ -14039,6 +13864,8 @@ static int hash_counted(Compiler *c, int id, const char *cls, const char *name, 
    (cplan_hash_positionals). Nothing says: not counted. */
 static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char *name,
                                 int with_block, int *argc, int kwh, char *exp, size_t n) {
+  /* Dir[] lowers to glob but takes any number of patterns. */
+  if (nt_pass_flag(c->nt, id, NT_PF_DIR_AREF)) name = "[]";
   const char *owner = is_new_name(name) ? NULL : bop_class_owner(cls, name);
   const char *a = cls;
   for (int i = 0; a; a = builtin_ancestor_above_at(cls, i++)) {
@@ -15805,8 +15632,7 @@ static void emit_checked_range_bounds(Compiler *c, int range, int lo, int hi, Bu
   buf_printf(b, "sp_range_poly_check(_t%d, _t%d); ", lo, hi);
 }
 
-/* A FloatRange would round an Integer endpoint above 2^53. Keep the
-   literal bounds in their own types until Comparable picks a value. */
+/* A literal clamp needs no materialized Range. */
 int emit_float_range_clamp(Compiler *c, int arg, int recv, Buf *b) {
   int range = nt_paren_single(c->nt, arg);
   if (range < 0 || nt_kind(c->nt, range) != NK_RangeNode || repr_as_ty(c, arg) != TY_FLOAT_RANGE) return 0;
@@ -16886,7 +16712,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     }
     /* ...unless the dispatch's Hash face is emitting it and boxes the
        call's value itself (g_pp_hash_boxes) */
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;
@@ -16900,7 +16726,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int th = ++g_tmp;
     buf_puts(&eb, "({ "); emit_root_boxed_node(c, recv, th, " ", &eb);
     buf_printf(&eb, "sp_enum_hash_side_enum(_t%d, %d); })", th, sp_streq(name, "each_key") ? 1 : 0);
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;
@@ -21853,6 +21679,8 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
   int last = -1;
   for (int i = literal ? 0 : first_arg; i < u; i++) {
     if (nt_kind_is_constant(nt_kind(nt, operand[i])) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
+    /* (a literal's elements are hoisted, ahead of an operand that runs code) */
+    if (literal && order_runs_code(c, operand[i])) { last = i; continue; }
     if (!literal && nt_kind(nt, operand[i]) != NK_LocalVariableReadNode) continue;
     for (int j = u; j < nop && last < i; j++)
       if (operand_local_rebound_by(c, operand[i], operand[j])) last = i;
@@ -21996,6 +21824,18 @@ static int string_group_at(Compiler *c, int id, const int *operand, int nop, uns
 static int operand_binds_as_value(NodeKind k) {
   return k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode && k != NK_SplatNode &&
          k != NK_AssocSplatNode && k != NK_BlockArgumentNode && k != NK_RangeNode && k != NK_LambdaNode;
+}
+
+/* Is an operand of kind k a value built of other nodes, where it is no read, literal or block itself? */
+static int operand_built_of_reads(NodeKind k) {
+  return k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode || k == NK_CallNode || k == NK_ParenthesesNode ||
+         k == NK_InterpolatedStringNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_AndNode || k == NK_OrNode;
+}
+/* Can an operand after the i-th change what the i-th reads (read_rebound_by)? */
+static int operand_rebound_later(Compiler *c, const int *operand, int nop, int i) {
+  for (int j = i + 1; j < nop; j++)
+    if (subtree_has_side_effect(c, operand[j]) && read_rebound_by(c, operand[i], operand[j])) return 1;
+  return 0;
 }
 
 /* is operand v the message of the `raise` or `fail` call id
@@ -22508,6 +22348,11 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       for (int j = i + 1; j < nop && !later_effect; j++) later_effect = subtree_has_side_effect(c, operand[j]);
       if (later_effect) { if (unb < 0) unb = i; unb_lit = 1; obs[i] = 2; continue; }
     }
+    /* a value built of reads (`[v]`, `"#{v}"`, `v + 1`) that a later operand changes is taken in its place too */
+    if (!held[i] && !state_read && !local_read && at[i] == OPA_INLINE && !str_slot_hold &&
+        operand_built_of_reads(k) && (k != NK_RangeNode || nrecv == 0 || !ty_runs_no_code(repr_as_ty(c, operand[0]))) &&
+        !subtree_has_side_effect(c, opnd) && operand_rebound_later(c, operand, nop, i))
+      local_read = 1;
     if (!held[i] && !state_read && !local_read && at[i] != OPA_AHEAD &&
         !subtree_has_side_effect(c, opnd)) {
       cand[i] = (at[i] == OPA_HOLD || str_slot_hold) && or_.kind != RK_BOXED;
@@ -22933,10 +22778,6 @@ int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Bu
   if (g_argov.n > argov_mark) view_unbind(argov_mark);
   return 0;
 }
-/* nonzero while a setter call is re-entered for its own emission, its value
-   already arranged (the `def x=` value-position arm); the emission may go
-   through a copy of the node, so a depth rather than the node id */
-/* g_setter_value_inner lives in g_cg.arm (codegen_internal.h) */
 
 /* Every String a call's operands convert to is declared in a rooted temp in
    front of the call, inside one statement expression, so a #to_path that
@@ -24391,7 +24232,7 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
 
 /* The call at the root of call id's receiver when that is a path of constants (`own(x)::Inner`) the plan resolves
    to one class method with no read of the receiver, else -1 */
-static int call_recv_path_root_call(Compiler *c, int id) {
+int call_recv_path_root_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
   if (r < 0 || nt_kind(nt, r) != NK_ConstantPathNode) return -1;
@@ -25464,6 +25305,8 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a class method called through a path that starts with a call (`own(x)::Inner.hi`): the plan binds the method
      by the class the path names, and the receiver is not emitted, so the call under it runs here */
   int root = call_recv_path_root_call(c, id);
+  /* (the writer's call of an assignment, which ran it: emit_setter_assign_value) */
+  if (g_arm.effect_id == id) root = -1;
   if (root >= 0) { buf_puts(b, "("); emit_path_root_effect(c, root, b); buf_puts(b, ", "); }
   emit_call_unwrapped(c, id, b);
   if (root >= 0) buf_puts(b, ")");
@@ -27984,58 +27827,7 @@ void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b) {
    passes the method's block parameter on (`g(x, &blk)`, `g(x, &)`) is taken
    to do so. A parameter with a default is read as its default's type where
    the parameter itself is boxed. */
-static int hands_block_container(Compiler *c, const Scope *m, int id, int strict) {
-  const char *blk = m->blk_param && m->blk_param[0] ? m->blk_param : NULL;
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-  const char *nm = recv >= 0 ? nt_str(nt, id, "name") : NULL;
-  if (nt_kind(nt, id) == NK_CallNode && m->blk_param) {
-    int ba = nt_call_block_arg(nt, id);
-    if (ba >= 0) {
-      int e = nt_ref(nt, ba, "expression");
-      if (e < 0 || (blk && nt_kind(nt, e) == NK_LocalVariableReadNode &&
-                    sp_streq(nt_str(nt, e, "name"), blk))) return 1;
-    }
-  }
-  if (nt_kind(nt, id) == NK_YieldNode ||
-      (nm && blk && is_call_or_yield(nm) && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-       sp_streq(nt_str(nt, recv, "name"), blk))) {
-    int an; const int *av = nt_call_args(nt, id, &an);
-    for (int i = 0; i < an; i++) {
-      TyKind t = repr_as_ty(c, av[i]);
-      if (nt_kind(nt, av[i]) == NK_LocalVariableReadNode && (ty_is_untyped(t)))
-        for (int j = 0; j < m->nparams; j++)
-          if (m->pnames[j] && m->pdefault[j] >= 0 && sp_streq(m->pnames[j], nt_str(nt, av[i], "name")))
-            t = repr_as_ty(c, m->pdefault[j]);
-      if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_ArrayNode ||
-          nt_kind(nt, av[i]) == NK_HashNode || ty_is_array(t) || ty_is_hash(t) ||
-          (!strict && (ty_is_untyped(t)))) return 1;
-    }
-  }
-  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-  for (int i = 0; i < nr; i++) if (hands_block_container(c, m, nt_ref_at(nt, id, i), strict)) return 1;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (hands_block_container(c, m, ids[j], strict)) return 1;
-  }
-  return 0;
-}
-/* A method that hands its block a container stays off the receiver-default
-   route, whatever its defaults are: the proc form takes its arguments boxed
-   and yields the container as a boxed value, which a block typed for the
-   container reads back as an integer slot (also with explicit arguments). */
-int reopen_yields_container(Compiler *c, Scope *m) {
-  if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 0);
-}
-/* The same for the analysis, where a type may not be settled yet: only a
-   value known to be a container counts. */
-int reopen_yields_known_container(Compiler *c, Scope *m) {
-  if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 1);
-}
+/* reopen_yields_container and reopen_yields_known_container are defined in call_plan.c. */
 /* Random, Integer, Float, Symbol, Fiber, Thread, NilClass, Range and Time
    proc forms take their receiver as the raw value (a NilClass method's
    `int self`). */

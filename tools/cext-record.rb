@@ -105,13 +105,24 @@ module CextRecord
                rb_eval_string_protect
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_obj_dup rb_obj_clone
+               rb_hash
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_str_to_str rb_String
                rb_str_format
+               rb_str_scrub
                rb_to_symbol
                rb_range_values
                rb_to_int rb_check_to_int
                rb_ary_each].freeze
+  # what the runtime sends for rb_check_funcall (lib/sp_cext_bridge.c): names, and lookups with their argument counts
+  CHECKED = %w[name receiver message respond_to? respond_to_missing?].freeze
+  CHECKED_STUBS = {
+    "::Object === r && ::Kernel.instance_method(:singleton_methods).bind_call(r).include?(a0)\nrescue ::NoMethodError\nfalse" => 1,
+    "::Object === r && ::Kernel.instance_method(:respond_to?).bind_call(r, a0, a1)" => 2,
+    "::Module.instance_method(:method_defined?).bind_call(r, a0, a1) || ::Module.instance_method(:private_method_defined?).bind_call(r, a0, a1)" => 2,
+    "::Module.instance_method(:ancestors).bind_call(r)" => 0,
+    "r.method(:respond_to?).arity" => 0,
+  }.freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
@@ -146,6 +157,7 @@ module CextRecord
     rb_ary_each rb_ary_includes
     rb_ary_reverse rb_ary_sort rb_ary_sort_bang
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
+    rb_frame_this_func
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
@@ -158,12 +170,14 @@ module CextRecord
     rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_each
     rb_cloexec_dup rb_cloexec_fcntl_dupfd rb_cloexec_open rb_fd_fix_cloexec
+    rb_data_object_wrap rb_data_object_zalloc
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
     rb_define_protected_method
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
+    rb_enc_mbcput rb_enc_strlen
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
     rb_during_gc
     rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
@@ -172,21 +186,26 @@ module CextRecord
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
+    rb_check_funcall
     rb_Float rb_big2dbl rb_float_value
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
     rb_extract_keywords rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_hash
     rb_range_new rb_range_values
     rb_get_kwargs
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
+    rb_hash_update_by
     rb_id2name rb_include_module rb_prepend_module rb_integer_pack rb_integer_unpack
+    rb_is_const_id rb_is_global_id rb_is_instance_id rb_is_class_id rb_is_local_id rb_is_attrset_id
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
     rb_cstr_to_dbl rb_str_to_dbl
     rb_intern rb_intern2 rb_io_path rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
     rb_io_print
+    rb_io_set_nonblock
     rb_isalnum rb_isalpha rb_isdigit rb_islower rb_isupper rb_isxdigit
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
@@ -194,6 +213,7 @@ module CextRecord
     rb_make_backtrace
     rb_name_error
     rb_nogvl
+    rb_notimplement
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_obj_dup rb_obj_clone
@@ -201,6 +221,7 @@ module CextRecord
     rb_check_frozen rb_error_frozen_object rb_error_frozen rb_io_taint_check
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_vsprintf rb_str_catf rb_str_vcatf
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export rb_str_export_to_enc rb_str_freeze
     rb_str_tmp_new
     rb_str_conv_enc
@@ -216,6 +237,7 @@ module CextRecord
     rb_str_format
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
     rb_struct_alloc
+    rb_str_scrub
     rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
@@ -224,6 +246,7 @@ module CextRecord
     rb_thread_call_with_gvl
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_to_int rb_check_to_int
+    rb_time_num_new
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum
@@ -231,6 +254,7 @@ module CextRecord
     rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
+    rb_usascii_str_new rb_usascii_str_new_cstr
     rb_category_warn rb_category_warning
     rb_thread_fd_writable rb_thread_wait_fd rb_wait_for_single_fd
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
@@ -242,7 +266,7 @@ module CextRecord
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
     sp_cext_data_slot
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
-    sp_cext_scan_digits
+    sp_cext_memsize sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
     sp_cext_struct_get sp_cext_to_str sp_st_bucket sp_st_murmur_finish sp_st_murmur_step sp_st_rebuild
   ].freeze
@@ -261,14 +285,14 @@ module CextRecord
     rb_define_class_id
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
-  HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
+  HOST_API_TYPES = %w[rb_block_call_func rb_hash_update_func rb_unblock_function_t].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
   DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
-  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
+  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id rb_frame_this_func].freeze
 
   OPERATOR_ID = /\A[-+*\/%<>!~^&|`]\z/
 
@@ -290,7 +314,7 @@ module CextRecord
       raise Refusal, "scanner: inline assembly is outside the recorder subset" if %w[asm __asm __asm__].include?(t)
       raise Refusal, "#{t}: runtime-computed method IDs are unsupported" if DYNAMIC_IDS.include?(t)
       computed = true if SYMBOL_IDS.include?(t)
-      next unless SCANNED.include?(t)
+      next unless SCANNED.include?(t) || t == "rb_check_funcall"
       raise Refusal, "#{t}: taking an API function address is outside the literal scanner subset" unless tokens[i+1] == "("
       args, = arguments(tokens, i+2)
       case t
@@ -304,6 +328,9 @@ module CextRecord
       when "rb_str_format"   # (its format converts as rb_str_to_str does, its arguments as String#%'s)
         names.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
         arities.concat([0, 1, 2])
+      when "rb_str_scrub"
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
         count = Integer(args[0].join, 10)
@@ -325,20 +352,21 @@ module CextRecord
           value = value.byteslice(0, len)
         end
         names << value
-      when "rb_funcall", "rb_funcallv", "rb_block_call"
+      when "rb_funcall", "rb_funcallv", "rb_check_funcall", "rb_block_call"
+        vector = t == "rb_funcallv" || t == "rb_check_funcall"
         # A single-character operator ID can be written as a C character.
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         a = args[2]
         # rb_funcallv with a count it computes (sqlite3's aggregator hands on
         # what SQLite gave it) is a spread send: the stub takes the arguments
         # as one Array, as rb_apply's does
-        if t == "rb_funcallv" && args.length == 4 && !(a && a.length == 1 && a[0] =~ /\A[0-9]+\z/)
+        if vector && args.length == 4 && !(a && a.length == 1 && a[0] =~ /\A[0-9]+\z/)
           spread = true
           next
         end
         raise Refusal, "#{t}: arity must be a nonnegative integer literal" unless a && a.length == 1 && a[0] =~ /\A[0-9]+\z/
         arity = Integer(a[0], 10)
-        expected = t == "rb_funcall" ? 3 + arity : t == "rb_funcallv" ? 4 : 6
+        expected = t == "rb_funcall" ? 3 + arity : vector ? 4 : 6
         raise Refusal, "#{t}: argument count does not match literal arity" unless args.length == expected
         arities << arity
       when "rb_Integer"
@@ -360,6 +388,9 @@ module CextRecord
         # The compiler retains initialize_dup and initialize_clone for these sends.
         names << (t == "rb_obj_dup" ? "dup" : "clone")
         arities << 0
+      when "rb_hash"
+        names.concat(%w[hash respond_to? to_int message method_defined? private_method_defined? method arity])
+        arities.concat([0, 1, 2])
       when "rb_apply"
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
@@ -879,6 +910,10 @@ module CextRecord
         names << "each"
         arities << 0
       end
+      if undefined.include?("rb_check_funcall")
+        names.concat(CHECKED)
+        arities.push(0, 1, 2)
+      end
       # An extension can register rb_io_print directly as a method.
       if undefined.include?("rb_io_print")
         names << "write"
@@ -892,6 +927,7 @@ module CextRecord
       manifest["link_flags"] = weak_flags unless weak_flags.empty?
       manifest["struct_alloc"] = true if undefined.include?("rb_struct_alloc")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
+      manifest["checked_sends"] = true if undefined.include?("rb_check_funcall")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -1009,6 +1045,7 @@ module CextRecord
     end
     # Keep the class-value allocation path reachable even for a class only C builds.
     lines << '__cext_stub(4, "at_exit(&block)", 0)' if manifest["end_proc"]
+    CHECKED_STUBS.each { |code, argc| lines << "__cext_stub(4, #{code.dump}, #{argc})" } if manifest["checked_sends"]
     lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"

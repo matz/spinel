@@ -19,6 +19,7 @@
 #include "repr.h"
 #include "order_plan.h"
 #include "view_state.h"
+#include "param_layout.h"
 #include "../lib/sp_sym_names.h"
 
 #include <stdio.h>
@@ -226,6 +227,7 @@ void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
+const char *io_readpartial_buf_entry(const char *name, int into);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
 int sb_block_hoists(Compiler *c, int id);
@@ -541,7 +543,6 @@ typedef struct {
 } CgKwCall;
 typedef struct {
   int ie_poly_node;
-  int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
@@ -1916,6 +1917,7 @@ void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, cons
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
 int setter_arg_rereads(Compiler *c, int arg);
+int call_recv_path_root_call(Compiler *c, int id);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
@@ -2192,6 +2194,7 @@ int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
 int pattern_is_str_obj(Compiler *c, int node);
+int str_index_is_text(Compiler *c, int node);
 /* A String comparison's operand: the shape test both the type rules and the
    arms ask, the conversion emitted on a spilled temp, and the prologue the
    arms share. See codegen.c. */
@@ -2585,6 +2588,8 @@ const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname);
 const char *mc_top(Compiler *c, const char *name);
 /* A method's C function, spelled from the method (codegen_util.c) */
 const char *mc_method(Compiler *c, const Scope *s);
+int sg_repl_bit(Compiler *c, const char *name);   /* the bit of _sp_sgrepl for the accessor name, or -1 */
+int sg_held_scope(Compiler *c, int si);           /* does scope si have a second entry for a Method taken of it? */
 int mc_version_unkept(const Scope *s);
 /* The next of the eight names mc_method's answers live in, set to the
    formatted text: valid for the next seven spellings */
@@ -2978,16 +2983,6 @@ void emit_kw_splat_conv_check(Compiler *c, TyKind t, const char *val);
    stands, the temp then holding what binds: nil, a Hash, or the Hash a user
    object's #to_hash answered; anything else raises the TypeError. */
 void emit_kw_splat_conv_temp(Compiler *c, const char *tmp);
-/* Can method_missing handle a boxed object with no #to_hash? */
-int kw_splat_user_may_convert(Compiler *c);
-/* A `**` operand of a kind that is no Hash but can still be nil at run time
-   -- a nilable Integer or Float slot's nil, a pointer-backed kind's
-   NULL -- or that is true or false, which CRuby's TypeError names by value:
-   its conversion is checked on the boxed value, as a boxed one is. */
-int kw_splat_checked_boxed(Compiler *c, int node);
-/* A `**` operand that raises its TypeError whatever it holds: true or
-   false, or a kind that is no Hash and cannot be nil. */
-int kw_splat_raises(Compiler *c, int node);
 /* The same conversion inline, as a statement of an enclosing `({ ... })`:
    evaluates the `**` operand `node` into `b` and checks it there, for a
    site that evaluates its arguments in its own order. */
@@ -3011,7 +3006,10 @@ int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int unused_block_held_ok(Compiler *c, int id);
+void emit_unused_block_held_check(Compiler *c, int id, Buf *b);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
+int call_block_unused(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
@@ -3080,7 +3078,9 @@ int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 /* Hold the `&` argument `block` of a call as a rooted Proc temp inside the
    call's expression, and answer the temp. An inlined body can resolve it to a
    literal, a real proc parameter or no block at all (a NULL temp). */
-int emit_block_proc_temp(Compiler *c, int block, Buf *b);   /* codegen_call.c */
+int emit_block_proc_temp(Compiler *c, int block, Buf *b);
+/* Does the Hash face of `id`'s boxed receiver box the call's answer itself (emit_hash_face)? The call then emits it unboxed. */
+int pp_hash_face_boxes(int id);   /* codegen_call.c */
 int call_unchecked_block_arg(Compiler *c, int id);         /* codegen_call.c */
 void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);

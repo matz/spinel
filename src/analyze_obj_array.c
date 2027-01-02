@@ -158,16 +158,18 @@ static int oa_builtin_part_named(Compiler *c, int node, const ClsSet *s) {
    -1 where the facts leave it open (it may be a builtin value as well). */
 static int oa_boxed_class_of(Compiler *c, int node) {
   const ClsSet *s = cls_fact_node(c, node);
-  if (!s || s->all || s->os) return -1;
+  if (!s || s->all) return -1;
   int builtin = s->bv || cls_bk_any(s);
-  if (s->n == 0) return builtin ? -2 : -1;
+  if (s->n == 0) return s->os ? -1 : builtin ? -2 : -1;
   /* Several classes of the program, or a Class object, can never be the
      one class of a pointer array, whatever builtin the value may also be:
      left neutral, a box that may be a builtin as well as an Ok or an Ng
      let a push of Skip narrow the array to Skip, and the Ok and the Ng
-     pushed into it were read as Skips. */
+     pushed into it were read as Skips. So too where it may be an OpenStruct
+     besides, as what a send by a run-time name answers may be. */
   int k = cls_set_next(s, -1);
   if (s->n != 1 || k >= c->nclasses) return -2;
+  if (s->os) return -1;
   /* (a builtin part that names its classes is a value seen on some path, `n == 1 ? 9 : self`: the pointer array held it
      as nil. One of any builtin class is a walk with no answer, and no evidence.) */
   if (builtin) return oa_builtin_part_named(c, node, s) ? -2 : -1;
@@ -412,6 +414,14 @@ static int oa_boxed_row(Compiler *c, int node) {
   for (int k = 0; k < en && boxed; k++) boxed = nt_kind(c->nt, els[k]) != NK_SplatNode && infer_type(c, els[k]) == TY_POLY;
   return boxed;
 }
+/* A boxed parameter or block parameter: oa_local_write_evidence sees no write of it, so its kind is unknown, not another. */
+static int oa_boxed_param(Compiler *c, int node) {
+  if (node < 0 || nt_kind(c->nt, node) != NK_LocalVariableReadNode || infer_type(c, node) != TY_POLY) return 0;
+  const char *nm = nt_str(c->nt, node, "name");
+  int s = c->nscope[node];
+  LocalVar *lv = nm && s >= 0 && s < c->nscopes ? scope_local(&c->scopes[s], nm) : NULL;
+  return lv && (lv->is_param || lv->is_block_param);
+}
 /* Is call node an element read of slot S (`t[i]`, `t.first`)? (Not a
    removal: a table of rows has no typed one, and a removed row a local holds
    may be widened where the table's own rows are not.) */
@@ -464,7 +474,7 @@ static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *re
      the table is, typed with it once the table narrows */
   if (oa_own_elem(c, sl, S, node, read_slot)) return -1;
   /* (not a row of another kind against a seed: the slot stays the boxed array) */
-  if (oa_boxed_row(c, node)) { sl[S].alive = 0; return -1; }
+  if (oa_boxed_row(c, node) || oa_boxed_param(c, node)) { sl[S].alive = 0; return -1; }
   int ec, boxed = 0;
   if (node >= 0 && infer_type(c, node) == TY_POLY) {
     sl[S].poly_elem = 1; boxed = 1;
@@ -4256,7 +4266,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
          and built at the component's kind if it narrows (oa_note_empty). */
       if (is_empty_array_literal(nt, el[e], c->node_cap) && !OA_CLS_IS_NESTED(ec)) continue;
       /* (a boxed row ends nothing: a foreign row after it is still the conflict) */
-      if (ec == -1 && oa_boxed_row(c, el[e])) continue;
+      if (ec == -1 && (oa_boxed_row(c, el[e]) || oa_boxed_param(c, el[e]))) continue;
       /* a foreign row is the conflict the seed check reports, whatever rows came before it */
       if (ec < 0 && !OA_CLS_IS_ROW(ec)) { if (ec == -2 && ek != NK_SplatNode) sl[S].cls = -2; sl[S].alive = 0; break; }
       sl[S].cls = oa_cls_join(sl[S].cls, ec);
@@ -6083,14 +6093,14 @@ static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int
       int T = plv ? oa_find(sl, n, oa_tmi, plv) : -1;
       if (T < 0) continue;
       int a = layout_plain_arg(c, M, argv, &L, k);
-      /* (not the rows for an Enumerable copy's receiver: the round start
-         puts a table there back on the poly array, and narrowed again
-         from its literal it traded the parameter every round) */
       if (a >= 0 && an_setter_empty_read(c, id, oa_tmi)) {
         /* (the value of `o.v = []` is the general Array the writer was handed: narrowed, the parameter took
            another) */
         sl[T].alive = 0;
       }
+      /* (not the rows for an Enumerable copy's receiver: the round start
+         puts a table there back on the poly array, and narrowed again
+         from its literal it traded the parameter every round) */
       else if (oa_array_operand(c, ctx, T, a, !(M->name && strncmp(M->name, "__enum_", 7) == 0))) {
       }
       /* no argument reaches it (`m("d")`): its default does, which

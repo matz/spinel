@@ -138,6 +138,12 @@ int imemo_step_close(int rec, int *dep);
 int imemo_sub_open(void);
 int imemo_sub_close(int rec, int *dep);
 void imemo_deps_join(const int *dep, int n);
+/* The owners of the answers of a memo that drops them all at once (when the
+   edit count moves): keep answers where in the pool n owners went, and the
+   memo joins them (imemo_deps_join) each time it gives the answer. One that
+   did not left its asker's kept answer standing on fewer owners than it read. */
+typedef struct { int *v, n, cap; } ImemoDepPool;
+int imemo_pool_keep(ImemoDepPool *p, const int *dep, int n);
 /* no owner in dep[0..n) (n < 0: none at all) has moved past edit count at */
 int imemo_owners_stand(const int *dep, int n, unsigned long at);
 /* the node table's edits less those of the probes that put the tree back as it was, and whether one is under way
@@ -900,6 +906,8 @@ typedef struct {
      infer_type's memo keeps this edit count, plus one (0: not read). */
   unsigned long bp_edits;
   int bp_bits;
+  int bp_dep, bp_ndep;   /* the owners it was read from (ImemoDepPool) ... */
+  unsigned bp_gen;       /* ... in the pool of this generation */
 
   SP_TY_FIELD TyKind ret;     /* inferred return type */
   SlotWhy ret_why;  /* how `ret` came to be untyped, if it is */
@@ -1705,7 +1713,7 @@ typedef struct {
   unsigned send_name_waits;   /* the reads an_send_name_is_computed met whose receiver or index had no type yet */
   unsigned send_name_waits_from;   /* ...their count where the walk under way began */
   int send_lists_read;        /* ...asked with a block's parameter taken as an element of a list of literals */
-  int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element (dedit_shape's undefs) */
+  int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element; 2: but not a name from outside the program (dedit_shape's undefs) */
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
   char *touch_name; int touch_nodes, touch_classes, touch_result;   /* an_prog_touches_method, kept */
@@ -2010,6 +2018,7 @@ typedef struct {
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
   int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
   int n_self_attrs;     /* the statements that give self accessors of its own, each a bit of _sp_sgdefs */
+  int sg_held;          /* scope index + 1 whose second entry (sg_held_scope) is being named; 0 otherwise */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers
@@ -2419,7 +2428,7 @@ typedef struct {
      Zero for none. Face: VF_NONE, or the visibility the arms of the versions
      that are closed to it raise for (call_plan.h); vis, 1 where a class method's respond_to? reads the
      entry's cells (cplan_cmethod_presence), so its versions' visibility cells are written whatever the face
-     (ver_presence_mark), or 2 where an instance guard reflects a hidden
+     (ver_entry_vis_mark), or 2 where an instance guard reflects a hidden
      String history; anyform, 1 where its else arm runs a method or
      the core's no-op, raising nothing of its own, so a variable-like call
      takes it as a call with a receiver does (ver_late_make). Each name
@@ -2439,6 +2448,10 @@ typedef struct {
      leaves out (call_plan.c, ver_cells_settle) */
   unsigned char *ver_cell_dropped;
   int nver_cell_dropped;
+  /* Reflection reads from the latest demand round. Global slots stay
+     stable when inference adds more globals. A list can read many. */
+  struct PresenceRead { int call, slot; } *presence_reads;
+  int npresence_reads, presence_reads_cap;
   /* the visibility cells a visibility word inside an expression writes as
      its own call runs (`c && public(:m, :n)`), one per cell, with the
      value (call_plan.c, ver_cells_put; cplan_vis_cell_after) */
@@ -3280,7 +3293,7 @@ int const_alias_reads_as_class(Compiler *c, int id);
 int an_instances_plain(Compiler *c, int cid);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);
-/* Does scope s call `super` in its body or its parameter defaults (analyze.c).
+/* Does scope s call `super` in its body or its parameter defaults (analyze_reach.c).
    Analysis and codegen both ask it. */
 int scope_calls_super(Compiler *c, int s);
 void builtin_given_free(Compiler *c);
@@ -3329,8 +3342,9 @@ void       const_path_written(const NodeTable *nt, int id, char *out, size_t cap
 /* The class Ruby sees for `ci`: a synthesized singleton subclass reports its
    parent (CRuby hides the singleton class), every other class reports itself. */
 static inline int singleton_visible_ci(Compiler *c, int ci) {
-  if (ci < 0 || ci >= c->nclasses) return ci;
-  return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
+  /* (a loop: a singleton class made for accessors hides behind a link of the chain, itself a singleton class) */
+  while (ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of) ci = c->classes[ci].is_singleton_of - 1;
+  return ci;
 }
 /* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
    (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */
@@ -4107,6 +4121,7 @@ const char *core_ancestor_step(const char *p, size_t *len);   /* builtin_names.c
 int        core_ancestry_contains(const char *ancestors, const char *name);   /* builtin_names.c */
 int        core_vis_of_bit(int bit);   /* builtin_names.c: SP_VIS_* of a core_method_vis bit */
 int        core_bit_of_vis(int vis);   /* ...and the bit of an SP_VIS_* */
+int        core_enum_sub_own_vis(int i, const char *m);   /* builtin_names.c: the bit CRuby's own table of Enumerator's subclass i (ArithmeticSequence, Chain, Product) gives m, whatever the program reopens; 0 none, -1 undefined there */
 int        core_method_undefined(const char *cls, const char *m);   /* builtin_names.c: does core class cls undefine an ancestor's m itself (Complex#round)? */
 void       core_enum_subs_hide(int on);   /* builtin_names.c: hide the Enumerator subclasses' rows (a program that changes their methods) */
 int        comp_is_writer(ClassInfo *ci, const char *name);
@@ -4239,7 +4254,7 @@ int cls_switch_rest_arm(Compiler *c, Scope *s);
 int callee_declares_kwargs(Compiler *c, Scope *m);
 int scope_proc_form_of(Compiler *c, int s);
 int scope_uses_ivars(Compiler *c, int mi);
-int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
+int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze_reach.c) */
 int an_dead_const_write(int id);   /* the write of one */
 int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (analyze_util.c) */
 int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (analyze_util.c) */

@@ -150,13 +150,11 @@ sp_float sp_str_to_f_cruby(const char *s) {
   /* copy the leading numeric run, dropping `_` that sit between two digits;
      a run that may not fit the local buffer takes one of its own */
   char local[512];
-  size_t len = strlen(p), cap = sizeof local;
-  char *buf = len < cap ? local : malloc(len + 1);
-  if (buf && buf != local) cap = len + 1;
-  else buf = local;
-  size_t n = 0;
-  if (*p == '+' || *p == '-') { if (n < cap - 1) buf[n++] = *p; p++; }
-  for (; *p && n < cap - 1; p++) {
+  size_t len = strlen(p), n = 0;
+  char *buf = len < sizeof local ? local : malloc(len + 1);
+  if (!buf) sp_oom_die();
+  if (*p == '+' || *p == '-') buf[n++] = *p++;
+  for (; *p; p++) {
     if ((*p >= '0' && *p <= '9') || *p == '.' || *p == 'e' || *p == 'E' ||
         *p == '+' || *p == '-') {
       buf[n++] = *p;

@@ -3453,10 +3453,11 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
           buf_printf(b, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"negative length %%lld given\", (long long)_t%d)); ", tn, tn);
         emit_root_ptr(b, "sp_String", th, hr.p, " ");
         buf_printf(b, "if (_t%d) { if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data); sp_str_check_mutable(_t%d->data); } "
-                      "const char *_t%d = _t%d ? sp_File_readpartial_into((sp_File *)_t%d.v.p, _t%d, _t%d)"
-                      " : sp_File_readpartial_or_nil((sp_File *)_t%d.v.p, _t%d); "
+                      "const char *_t%d = _t%d ? %s((sp_File *)_t%d.v.p, _t%d, _t%d)"
+                      " : %s((sp_File *)_t%d.v.p, _t%d); "
                       "if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); ",
-                   th, th, th, th, trp, th, T->tv, tn, th, T->tv, tn, trp);
+                   th, th, th, th, trp, th, io_readpartial_buf_entry(name, 1), T->tv, tn, th,
+                   io_readpartial_buf_entry(name, 0), T->tv, tn, trp);
       }
       else if (T->atmp_ty[1] == TY_POLY) {
         int th = ++g_tmp;
@@ -3468,7 +3469,7 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
       }
       else {
         buf_printf(b, " case SP_BUILTIN_IO: { const char *_t%d = %s((sp_File *)_t%d.v.p, ", trp,
-                   !flag ? "sp_File_readpartial_checked" : "sp_File_readpartial", T->tv);
+                   io_readpartial_entry(name), T->tv);
         poly_emit_int_arg(T, 0, b);
         buf_puts(b, "); ");
         if (nt_kind(nt, T->argv[1]) == NK_LocalVariableReadNode)

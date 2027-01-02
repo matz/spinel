@@ -8693,23 +8693,29 @@ static int an_call_answers_no_bignum(Compiler *c, int node) {
   if (!name || !(sp_streq(name, "bytesize") || sp_streq(name, "length") || sp_streq(name, "bytes")) ||
       nt_ref(nt, node, "receiver") < 0 || nt_ref(nt, node, "arguments") >= 0 || nt_ref(nt, node, "block") >= 0 ||
       an_user_defines_or_reads(c, "method_missing")) return 0;
-  int n = 0;
+  /* OpenStruct members have no method or reader in the candidate lists. */
+  TyKind rt = infer_type(c, nt_ref(nt, node, "receiver"));
+  if (rt == TY_OPENSTRUCT || ostruct_member_read(c, node, rt)) return 0;
+  int n = 0, nc = 0;
   const PolyCand *pcs = comp_poly_candidates_at(c, node, name, &n);
-  for (int i = 0; i < n; i++) {
-    int k = pcs[i].cls, mi = -1;
+  const PolyCand *ccs = comp_cmethod_candidates_at(c, node, name, &nc);
+  for (int i = 0; i < n + nc; i++) {
+    int cm = i >= n;
+    const PolyCand *pc = cm ? &ccs[i - n] : &pcs[i];
+    int k = pc->cls, mi = -1;
     TyKind r;
     IMEMO_DEP_CLASS(k);
-    if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0)
+    if (!cm && c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0)
       r = an_native_answer_ty(c, node, k, name, 0);
-    else if ((mi = cplan_cand_target(c, node, name, &pcs[i], 0)) >= 0) {
+    else if ((mi = cplan_cand_target(c, node, name, pc, cm ? CT_CMETHOD : 0)) >= 0) {
       if (mi >= c->nscopes || c->scopes[mi].yields) return 0;
       IMEMO_DEP_SCOPE(mi);
       r = (TyKind)c->scopes[mi].ret;
     }
-    else if (pcs[i].rdcls >= 0) {
-      ClassInfo *ci = &c->classes[pcs[i].rdcls];
+    else if (!cm && pc->rdcls >= 0) {
+      ClassInfo *ci = &c->classes[pc->rdcls];
       int iv = comp_attr_ivar_index(ci, comp_resolve_alias(c, k, name));
-      IMEMO_DEP_CLASS(pcs[i].rdcls);
+      IMEMO_DEP_CLASS(pc->rdcls);
       r = iv >= 0 ? ivar_value_ty(ci, iv) : TY_UNKNOWN;
     }
     else return 0;

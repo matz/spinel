@@ -9830,6 +9830,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
   int n0 = nt->count;
   static const char *const calls_of[] = { "with_index", "each_with_index", "each", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  int en = c->has_arysub ? comp_builtin_class_named(c, "Enumerator") : -1;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -9880,6 +9881,8 @@ int desugar_hash_iter_with_index(Compiler *c) {
     TyKind st = TY_UNKNOWN;
     int arysub = hwi_arysub_walk(c, recv, &st);
     if (!m || (src < 0 && !arysub)) continue;
+    /* (the program's own Enumerator#with_index is the one called) */
+    if (arysub && sp_streq(nm, "with_index") && en >= 0 && call_answers(c, id, en, "with_index", 0, NULL)) continue;
     if (!arysub) st = infer_type(c, src);
     int pair = ty_is_hash(st) &&
                (is_map_alias(m) || sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
@@ -9979,6 +9982,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
       nt_node_set_ref(nt, plus, "receiver", hwi_lread(nt, cn));
       nt_node_set_ref(nt, plus, "arguments", pa);
       nt_node_set_ref(nt, plus, "block", -1);
+      nt_mark_builtin_call(nt, plus);   /* (the walk counts for itself: a program's Integer#+ is not called) */
       pre[npre++] = hwi_lwrite(nt, cn, plus, -1); }
     if (!lone) scope_local_intern(&c->scopes[bscope], iname)->is_block_param = 0;
     int newp = nt_new_node(nt, "ParametersNode");

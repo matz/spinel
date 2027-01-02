@@ -99241,6 +99241,7 @@ static void feat_ck_name_is(Buf *t, const char *w, int n, int k) {
 /* Is w one of the space-separated words of list? */
 static int feat_ck_word(const char *list, const char *w) {
   size_t n = strlen(w);
+  if (!n) return 0;   /* (`:""`: the search below would not move past it) */
   for (const char *q = list; q && (q = strstr(q, w)); q += n)
     if ((q == list || q[-1] == ' ') && (!q[n] || q[n] == ' ')) return 1;
   return 0;
@@ -99427,8 +99428,8 @@ buf_puts(&t, ")");
   return made > 0;
 }
 
-/* A send whose name the check holds, and which turns out to be a literal Symbol the check does not stop, as a class
-   macro's parameter does once the macro is expanded: write the literal back, and the other arguments, so the send
+/* A send whose name the check holds, and which is a literal Symbol the check does not stop, as a class macro's
+   parameter is once the macro is expanded: write the literal back, and the other arguments, so the send
    answers as any send of a literal name does, with method_missing and its errors. The parentheses are
    `(__featnK = name; __featgK_i = arg; ...; if ... end; __featnK)`. 1 when rewritten */
 static int feat_ck_unwrap_literal(Compiler *c, int id, int args) {
@@ -99453,7 +99454,8 @@ static int feat_ck_unwrap_literal(Compiler *c, int id, int args) {
     read++;
   }
   if (read != n - 3) return 0;
-  int src = dsend_name_source(c, argv[0]);
+  /* (the literal where the name stood, not one traced through a local: a local's only write may not have run) */
+  int src = nt_ref(nt, st[0], "value");
   const char *nm = src >= 0 && nt_kind(nt, src) == NK_SymbolNode ? nt_str(nt, src, "value") : NULL;
   if (!nm || lr_name_makes_code(nm) || feat_ck_word(nt_str(nt, id, "feat_ck"), nm)) return 0;
   int lit = nt_clone_subtree(nt, src);

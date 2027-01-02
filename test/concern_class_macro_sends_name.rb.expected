@@ -6,3 +6,5 @@ nil
 "b"
 "a"
 [[1, 2], [1, 2]]
+TypeError
+"OK"

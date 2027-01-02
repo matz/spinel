@@ -88,3 +88,15 @@ class Caller
 end
 
 p Caller.new.call_pair
+
+# A name a local holds is read at the call: its only write may not have run.
+def held(flag)
+  name = :upcase if flag
+  "ok".public_send(name)
+end
+
+[false, true].each do |flag|
+  p held(flag)
+rescue TypeError => e
+  puts e.class
+end

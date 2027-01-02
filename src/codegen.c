@@ -22194,6 +22194,8 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
   TyKind ivt = cls->ivar_types[a];
   int ivt_h = repr_storage_is_handle(ivt);
   if (super_member_nilbit(c, cls, a, v, b)) return;
+  /* (an empty `{}` or `[]` is built at the member's kind, as an ivar's write builds it) */
+  if ((ty_is_array(ivt) || ty_is_hash(ivt)) && emit_empty_container_for_slot(c, nt_paren_single(c->nt, v), ivt, b)) return;
   Repr vr = repr_of(c, v);
   int at_boxed = vr.kind == RK_BOXED;
   if (ivt_h && !at_boxed && (ty_is_string(vr.as_ty) || vr.as_ty == TY_NIL)) emit_strbuf_handle_of(c, v, b);
@@ -24650,12 +24652,14 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n");
   buf_puts(b, "  }\n");
   /* (no `<=>` of the class's own: Object's, 0 for the same object, which a
-     class below BasicObject has none of) */
+     class below BasicObject has none of. Another object may still be == to
+     it, which the callers that order ask: SP_CMP_UNASKED tells them) */
   int blank = 0;
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_blank_slate(c, k)) { buf_printf(b, "%s a.cls_id == %d", blank ? " ||" : "  if (a.tag == SP_TAG_OBJ && (", k); blank = 1; }
   if (blank) buf_puts(b, ")) { *comparable = FALSE; return 0; }\n");
-  buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p; return 0;\n}\n");
+  buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p;\n"
+              "  return *comparable ? 0 : SP_CMP_UNASKED;\n}\n");
   for (int i = 0; i < CMPINT_N; i++) free(reopened[i].p);
 }
 

@@ -169,6 +169,34 @@ module FxKernel
   #: (String, Integer) -> Shape
   def self.shape(name, w) = Shape.new(name, w)
 
+  # ivars of several kinds, which a script writes with
+  # instance_variable_set, and which line reads
+  class Cell
+    def initialize(name, w)
+      @name = name
+      @label = "cell"
+      @w = w
+      @ratio = w / 2.0
+      @kind = :square
+      @open = false
+      @owner = Counter.new(name)
+      @tags = ["a", "b"]
+      @sizes = { "w" => 1 }
+    end
+
+    # @late is set here first
+    def grow
+      @late = :late
+    end
+
+    def line = "#{@name} #{@label.upcase} #{@w + 1} #{@ratio * 2} #{@kind} #{@open ? 'open' : 'shut'} #{@owner.bump(1)}"
+  end
+
+  #: (String, Integer) -> Cell
+  def self.cell(name, w) = Cell.new(name, w)
+  def self.cell_grow(c) = c.grow
+  def self.cell_line(c) = c.line
+
   # Hash keys of the program: a Struct, and an object with a hash and an
   # eql? of its own, each looked up by an equal one
   class Tag

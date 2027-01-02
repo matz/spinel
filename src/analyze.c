@@ -35724,6 +35724,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_object_hook_builtins", desugar_object_hook_builtins(c));   /* class Object; def method_missing -> + class Integer; end; class String; end ... */
   AN_STEP_V("desugar_object_kernel_def_supers", desugar_object_kernel_def_supers(c));   /* class Object; def puts(*a) = super(*a) -> Kernel.puts(*a) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
+  AN_STEP_V("desugar_blockless_definers", desugar_blockless_definers(c));   /* define_method(:m) with no block -> raise ArgumentError */
   AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
   AN_STEP_V("desugar_sclass_self_calls", desugar_sclass_self_calls(c));   /* class << self; p x; end, x a class method -> p raise NameError */
@@ -38671,6 +38672,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_multi_yield_map_param, ANPF_NONE),  /* multi-yield each: map's |x| takes the 1st */
   FP_MUT(desugar_ewi_pack_values, ANPF_NONE),  /* multi-yield each: each_with_index packs */
   FP_MUT(desugar_zip_splat_args, ANPF_NONE),  /* zip(*a) { } -> a.length > 0 ? zip(*a) { } : zip { } */
+  FP_MUT(desugar_zip_walk, ANPF_NONE),  /* a.zip(b).sum { |x, y| } -> (0...a.size).sum { |i| x = a[i]; y = b[i]; } */
   FP_MUT(desugar_enum_walk_calls, ANPF_NONE),  /* enum.map { break } -> __enumw_map(enum) { } */
   FP_MUT(desugar_quant_callable_pattern, ANPF_NONE),  /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */

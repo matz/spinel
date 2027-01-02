@@ -104,7 +104,7 @@ typedef struct AnDesugarCaches {
   /* Errno namespace walk */
   struct { const NodeTable *nt; int count, n; const char *names[192]; AdNameList owners, bodies; } ew_walk;
   /* Enumerable reopening & site specialization */
-  struct { AdNameList names; int late; } enum_reopen;
+  struct { AdNameList names, builtin; int late; } enum_reopen;   /* builtin: of a name Enumerable has (a generic copy) */
   AdNameList enum_alias_bare;
   AdNameList cls_side;   /* desugar_cls_side_helpers */
   int *site_seq;

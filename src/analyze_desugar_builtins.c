@@ -1510,6 +1510,8 @@ int desugar_builtins(Compiler *c) {
   /* the own methods join the builtins' names; a later reopening's
      definition of a name replaces an earlier one's, as in Ruby */
   int nbuiltin = sp_builtin_enum_names_n, own_lo = nt->count;
+  for (int k = 0; k < nbuiltin; k++)
+    if (gdef[k] >= 0 && nt_pass_flag(nt, gdef[k], NT_PF_ENUM_PROG_DEF)) ad_namelist_add(&ad->enum_reopen.builtin, sp_builtin_enum_names[k]);
   for (int k = 0; k < nown; k++) {
     int d = fwd_body_def(nt, own[k]);
     const char *name = nt_str(nt, d, "name");

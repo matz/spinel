@@ -116,8 +116,8 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   spinel does not export a method (a private method is one example), the
   interpreter runs that method from its source on the compiled object.
   `xpin build` prints the count of such methods, and `xpin check` lists
-  them. There is one limit. Such a method cannot write an instance
-  variable.
+  them. There is one limit. Such a method writes an instance variable
+  only with a value that fits the field of the compiled class.
 - **A method of the top level is one of the interpreter too.** spinel
   does not export such a method, so the interpreter runs its own copy
   from the source. It has no copy of a method that names a global

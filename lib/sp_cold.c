@@ -8389,11 +8389,19 @@ static int sp_sig_nclaimed;
 /* The signals sp_sig_claims_drop left and that have not run yet: a thread that
    finds one running on another leaves the higher ones to it (sp_sig_run_pending) */
 static unsigned char sp_sig_dropped[SP_SIG_MAX];
+/* Does a trap proc run now (or is one claimed, to run next)? Every other signal waits for it, as CRuby masks its trap
+   interrupt while a trap's block runs: sp_sig_proc_left asks for the safe point that runs what was left. The store
+   there and the loads here are sequentially consistent: a scan that saw the claim has its signal seen by the leaving. */
+static int sp_sig_proc_runs(void) {
+  for (int no = 1; no < SP_SIG_MAX; no++) if (SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_SEQ_CST)) return 1;
+  return 0;
+}
 void sp_sig_proc_left(int no) {
-  int dropped = sp_sig_dropped[no];
-  if (dropped) sp_sig_dropped[no] = 0;
-  SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
-  if (!dropped && !SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) return;
+  int left = sp_sig_dropped[no];
+  if (left) sp_sig_dropped[no] = 0;
+  SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_SEQ_CST);
+  for (int k = 1; k < SP_SIG_MAX && !left; k++) left = SP_ATOMIC_LOAD(&sp_sig_pending[k], __ATOMIC_SEQ_CST) != 0;
+  if (!left) return;
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 #ifdef SP_THREADS
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
@@ -8593,6 +8601,7 @@ void sp_sig_run_pending(void) {
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     /* (its proc is open on this fiber: the delivery waits for it, sp_sig_proc_done) */
     if (sp_sig_open_here(no)) continue;
+    if (sp_sig_proc_runs()) return;
     /* the proc of this signal runs now: sp_sig_proc_left raises the flag again.
        The depth check sp_trap_call makes first is made here, before the
        claim: its raise would leave the claim held for good. */
@@ -8704,7 +8713,8 @@ void sp_sig_hold_end_run(void) {
   }
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
   int dno = sp_sig_default_raiser ? sp_sig_default_take() : 0;
-  for (int no = 1; !dno && no < SP_SIG_MAX; no++) {
+  int busy = sp_sig_proc_runs();   /* (that proc's end runs them) */
+  for (int no = 1; !dno && !busy && no < SP_SIG_MAX; no++) {
     int idle = 0;
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     if (sp_sig_open_here(no)) continue;

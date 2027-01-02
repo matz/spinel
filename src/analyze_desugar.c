@@ -8039,38 +8039,39 @@ static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
    A value no such class covers raises NameError, which is what the builtin
    Module#const_missing does; that method is not one a program can call by
    itself here (`Integer.const_missing(:X)` is NoMethodError). */
-/* Class k into ks, which holds *nk classes, the deepest first; 0 when it is there or the list is full */
-static int cm_class_add(const Compiler *c, int k, int *ks, int *dp, int *nk) {
-  for (int j = 0; j < *nk; j++) if (ks[j] == k) return 0;
-  if (*nk >= 16) return 0;
-  int d = 0, at = (*nk)++;
-  for (int p = c->classes[k].parent; p >= 0 && p < c->nclasses && d < 64; p = c->classes[p].parent) d++;
-  while (at > 0 && dp[at - 1] < d) { ks[at] = ks[at - 1]; dp[at] = dp[at - 1]; at--; }
-  ks[at] = k; dp[at] = d;
-  return 1;
+/* The classes of desugar_value_const_missing's arms into *out, a class before its superclass: each with a const_missing of its
+   own, and each class below one of them, whose hook runs with that class as self */
+static int cm_classes(Compiler *c, int **out) {
+  int n = c->nclasses, nk = 0, deep = 0;
+  char *own = sp_xcalloc((size_t)n + 1, 1);
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->is_cmethod && sc->class_id >= 0 && sc->class_id < n && sc->name && sp_streq(sc->name, "const_missing") &&
+        class_ruby_name(c, sc->class_id))
+      own[sc->class_id] = 1, nk++;
+  }
+  *out = NULL;
+  if (nk == 0) { free(own); return 0; }
+  int *depth = sp_xmalloc((size_t)n * sizeof *depth), *ks = sp_xmalloc((size_t)n * sizeof *ks);
+  for (int k = 0; k < n; k++) {
+    int d = 0, under = own[k];
+    for (int p = c->classes[k].parent; p >= 0 && p < n && d < n; p = c->classes[p].parent, d++) under |= own[p] == 1;
+    if (!own[k] && (!under || !class_ruby_name(c, k) || c->classes[k].is_singleton_of || c->classes[k].unreferenced)) d = -1;
+    depth[k] = d;
+    if (d > deep) deep = d;
+  }
+  nk = 0;
+  for (int d = deep; d >= 0; d--)
+    for (int k = 0; k < n; k++) if (depth[k] == d) ks[nk++] = k;
+  free(own); free(depth);
+  *out = ks;
+  return nk;
 }
 int desugar_value_const_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int ks[16], dp[16], nk = 0;
-  for (int s = 0; s < c->nscopes && nk < 16; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (!sc->is_cmethod || sc->class_id < 0 || sc->class_id >= c->nclasses || !sc->name || !sp_streq(sc->name, "const_missing") ||
-        !class_ruby_name(c, sc->class_id))
-      continue;
-    cm_class_add(c, sc->class_id, ks, dp, &nk);
-  }
-  /* (and each class below one of them, whose hook runs with that class as self, while they fit) */
-  int below[16], nb = 0, fit = 1;
-  for (int k = 0; k < c->nclasses && nk > 0 && fit; k++) {
-    int under = 0;
-    for (int j = 0; j < nk && !under; j++) under = ks[j] != k && is_descendant(c, k, ks[j]);
-    if (!under || !class_ruby_name(c, k) || c->classes[k].is_singleton_of || c->classes[k].unreferenced) continue;
-    if (nk + nb >= 16) fit = 0;
-    else below[nb++] = k;
-  }
-  for (int j = 0; j < nb && fit; j++) cm_class_add(c, below[j], ks, dp, &nk);
+  int *ks, nk = cm_classes(c, &ks);
   if (nk == 0) return 0;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, *arms = sp_xmalloc((size_t)nk * sizeof *arms);
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     const char *nm = NULL;
@@ -8091,7 +8092,7 @@ int desugar_value_const_missing(Compiler *c) {
     }
     if (!nm && arg < 0) continue;
     { int dn = 0; nt_arr(nt, id, "cm_arms", &dn); if (dn > 0) continue; }
-    int arms[16], na = 0;
+    int na = 0;
     for (int j = 0; j < nk; j++) {
       int on = -1;
       for (const char *sg = class_ruby_name(c, ks[j]); ; ) {
@@ -8126,6 +8127,7 @@ int desugar_value_const_missing(Compiler *c) {
     nt_node_set_arr(nt, id, "cm_arms", arms, na);
     changed = 1;
   }
+  free(ks); free(arms);
   return changed;
 }
 
@@ -17822,6 +17824,8 @@ static void dsn_memo_free(Compiler *c) {
 void dsn_free(Compiler *c) {
   dsn_memo_free(c);
   anh_free(&c->dsn.lits); anh_free(&c->dsn.handed);
+  for (int i = 0; i < c->n_ext_unset_ivars; i++) free(c->ext_unset_ivars[i].name);
+  free(c->ext_unset_ivars);
   free(c->dsn.by_name); free(c->dsn.by_param);
 }
 /* The distinct names of the program's instance methods -- a named scope in
@@ -32149,6 +32153,9 @@ int desugar_value_callable_forwards(Compiler *c) {
   int *calls, ncalls = an_calls_with_block_arg(c, n0, &calls);
   AnDesugarCaches *ad = ad_caches(c);
   ad->fwm.on = 1;
+  /* (the rewrites stand where the calls they replace stood and move none of the writes a read follows: the unset
+     analysis's parent map is held across the pass, as across the dynamic-send pass, instead of being rebuilt per ask) */
+  du_hold(1);
   if (ncalls > 0) fwd_type_proc_block_params(c, nt, n0);
   fwa_fill(c, calls, ncalls, n0);
   for (int q = 0; q < ncalls; q++) {
@@ -32411,6 +32418,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     free(ahead);
     if (attached) changed = 1;
   }
+  du_hold(0);
   fwm_end(ad);
   ad->fwa.nt = NULL;
   free(calls);
@@ -41308,6 +41316,15 @@ int disp_cell_and(NodeTable *nt, int pred, const char *sel, int val) {
   nt_node_set_ref(nt, and, "left", pred);
   nt_node_set_ref(nt, and, "right", disp_cell_match(nt, sel, val));
   return and;
+}
+/* `nil.equal?(self)`, true where a method made for one class runs on a variable of it that holds nil; with operand,
+   `nil.equal?(__cond0)`, what nil's own == answers for the dispatcher's operand */
+int disp_is_nil(NodeTable *nt, int operand) {
+  int n = operand ? cdef_local(nt, "LocalVariableReadNode", "__cond0") : nt_new_node(nt, "SelfNode");
+  int t = fwd_new_call(nt, nt_new_node(nt, "NilNode"), "equal?", n);
+  nt_mark_builtin_call(nt, t);
+  nt_set_ignore_visibility(nt, t, 1);
+  return t;
 }
 /* ...and `super(<args>)`, the same arguments passed on to the method the
    ancestors answer (the call that built them is left out of the tree);
@@ -83154,9 +83171,10 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       for (int q = no - 1; q >= 0; q--) {
         int ifn = fwd_new_node_like(nt, odef, "IfNode");
         nt_node_set_ref(nt, ifn, "predicate", mo_guard_pred(nt, odef, ocls[q]));
-        /* (Object's method holds the class's own: cplan_numeric_reach) */
+        /* (Object's method holds the class's own: cplan_numeric_reach, core_eq_reopened) */
         if (sp_streq(ocls[q], "Rational")) nt_node_set_int(nt, odef, "fold_rational", 1);
         if (sp_streq(ocls[q], "Complex")) nt_node_set_int(nt, odef, "fold_complex", 1);
+        nt_node_set_int(nt, odef, "fold_core", 1);
         int body = nt_ref(nt, ovr[q], "body");
         /* a copy: the same override may serve several Object definitions
            (one file inlined under several conditions) */

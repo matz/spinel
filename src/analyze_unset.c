@@ -297,8 +297,29 @@ static void du_extend_par(const NodeTable *nt, unsigned pver, unsigned long pedi
       for (int k = 0; k < bn; k++) if (b[k] >= 0 && b[k] < n1) g_du.dp.pos[b[k]] = -1;
       g_du.dp.done[p] = 0;
     }
+    /* (a node the map covers that a new node took as a child, a receiver moved
+       under the sequence that stands for its call: the new node is its parent
+       now, and the list it left reads its positions again) */
+    for (int p = n0; p < n1; p++) {
+      int ch;
+      for (NtChildIter it = nt_children(nt, p); nt_child_next(nt, &it, &ch); ) {
+        if (ch < 0 || ch >= n0 || g_du.par[ch] == p) continue;
+        int old = g_du.par[ch];
+        g_du.par[ch] = p; g_du.dp.pos[ch] = -1;
+        if (old >= 0 && old < n1) g_du.dp.done[old] = 0;
+      }
+    }
   }
-  g_du.par_ver = pver; g_du.par_edits = pedits; g_du.par_count = n1;
+  /* (the children the swaps since handed to the other node: the one this map
+     named as a child's parent gives way to the other, and the lists it left
+     and joined read again for their positions) */
+  for (int i = 0; i < nt->nswaps; i++) {
+    int ch = nt->swaps[3 * i], from = nt->swaps[3 * i + 1], to = nt->swaps[3 * i + 2];
+    if (ch < 0 || ch >= n1 || to < 0 || to >= n1 || g_du.par[ch] != from) continue;
+    g_du.par[ch] = to; g_du.dp.pos[ch] = -1; g_du.dp.done[to] = 0; g_du.dp.done[from] = 0;
+  }
+  nt_swap_watch((NodeTable *)nt);
+  g_du.par_ver = pver; g_du.par_edits = pedits; g_du.par_count = n1; g_du.par_drop_ver = nt->kind_drop_ver;
 }
 /* The walk needs the parent map to prove that a write covers a read. */
 static void du_ensure_par(const NodeTable *nt) {
@@ -309,7 +330,10 @@ static void du_ensure_par(const NodeTable *nt) {
       g_du.par_edits == pedits && g_du.par_probe == in_probe && g_du.par_count == nt->count)
     return;
   if (du_hold_depth > 0 && g_du.par && g_du.par_nt == nt && g_du.par_probe == in_probe &&
-      g_du.par_drop_ver == nt->kind_drop_ver && nt->count >= g_du.par_count) {
+      (g_du.par_drop_ver == nt->kind_drop_ver ||
+       /* (drops that were swaps, each logged: the map trades their children below) */
+       (!nt->swaps_over && g_du.par_drop_ver + (unsigned)nt->nswap_events == nt->kind_drop_ver)) &&
+      nt->count >= g_du.par_count) {
     du_extend_par(nt, pver, pedits);
     return;
   }
@@ -321,6 +345,7 @@ static void du_ensure_par(const NodeTable *nt) {
   for (int k = 0; k < nt->count; k++) g_du.dp.pos[k] = -1;
   g_du.par_nt = nt; g_du.par_ver = pver; g_du.par_edits = pedits;
   g_du.par_probe = in_probe; g_du.par_count = nt->count; g_du.par_drop_ver = nt->kind_drop_ver;
+  nt_swap_watch((NodeTable *)nt);
 }
 int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
   const NodeTable *nt = c->nt;
@@ -385,6 +410,9 @@ int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
       int bn = 0;
       const int *b = nt_arr(nt, p, "body", &bn);
       int at = du_stmt_index(nt, par, dp, p, cur), near = 0;
+      /* (a held map's node the list no longer holds, a call a rewrite moved under a sequence of its own: the list
+         says nothing of the read, which climbs on) */
+      if (at < 0 && du_hold_depth > 0) { below = cur; cur = p; continue; }
       /* (a copy's locals are written just ahead of their reads, in a list that may hold a thousand copies) */
       for (int i = at - 1; i >= 0 && i >= at - 8 && !near; i--) near = du_writes(c, b[i], nm, 0);
       if (near) { res = 0; break; }

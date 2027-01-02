@@ -18063,6 +18063,20 @@ void cplan_module_methods(Compiler *c, int m, int own, CplanCandFn fn, void *ud)
 }
 
 
+/* The class whose class method holds self at node recv, where self is that class or one below it; -1 where another
+   object may be self there (a block instance_eval runs, a module's method an extend copies). A self a desugar gave a
+   bare call has no class fact to ask (cls_fact_excludes_class_value). */
+static int class_method_self_root(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_SelfNode || nt_pass_flag(nt, recv, NT_PF_IE_SELF) || nt_int(nt, recv, "ie_rself", 0) ||
+      ie_class_of(c, recv) != -1) return -1;
+  const Scope *s = comp_scope_of(c, recv);
+  int k = s && s->is_cmethod ? s->class_id : -1;
+  if (k < 0 || k >= c->nclasses) return -1;
+  const ClassInfo *ci = &c->classes[k];
+  return !ci->name || ci->is_singleton_of || comp_class_is_module(c, ci) || ci->def_node < 0 ||
+         nt_kind(nt, ci->def_node) != NK_ClassNode || is_builtin_class_name(ci->name) ? -1 : k;
+}
 int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
   const NodeTable *nt = c->nt;
   int ci = class_recv_static_ci(c, recv);
@@ -18078,8 +18092,10 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
     for (int i = 0; i < g_argov.n && !bound; i++) bound = g_argov.node[i] == recv;
     /* Not every class's: a class the value cannot be (Gem::Specification's `def self.include?`, beside an app's
        own classes) left `kind.include?(M)` to a dispatch with no arm for the classes it may be */
+    int root = bound ? -1 : class_method_self_root(c, recv);
     for (int k = 0; !bound && k < c->nclasses; k++)
-      if (!cls_fact_excludes_class_value(c, recv, k) && call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
+      if ((root < 0 || k == root || is_descendant(c, k, root)) &&
+          !cls_fact_excludes_class_value(c, recv, k) && call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
   }
   int fl = bop_flags(TY_CLASS, name);
   if ((fl & BOPF_CLASS_ONLY) && !cplan_recv_class(c, id, recv)) return 0;

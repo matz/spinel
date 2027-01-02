@@ -1,0 +1,15 @@
+{1 => 4, 3 => 1}
+{1 => 2}
+TypeError: wrong argument type Integer (expected Integer)
+{2 => -2, 1 => 1}
+TypeError: no implicit conversion of BasicObject into Hash
+TypeError: wrong argument type BasicObject (expected Integer)
+TypeError: wrong argument type String (expected Integer)
+{1 => 2, 2 => "x"}
+{1 => 2}
+TypeError: wrong argument type String (expected Integer)
+{1 => 2, 2 => "x"}
+{4 => 1}
+{4 => 2, 5 => 1}
+{1 => 1}
+{4 => 1, 5 => 1}

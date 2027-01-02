@@ -8559,7 +8559,91 @@ static void sym_proc_call_stamp(NodeTable *nt, int call, const char *name) {
   nt_set_vis_enforce(nt, call, 1);
   nt_set_ignore_visibility(nt, call, 0);
 }
+enum { SPM_BLOCK = 1, SPM_KEYWORDS = 2 };
+/* Which of a block and keywords the program calls a proc with, where that proc may be a Symbol's (SPM_*). (Not the one a
+   literal's to_proc answers, called in place: desugar_sym_to_proc_call_at. builtins/ calls none so.) */
+static int sym_proc_called_with_more(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const names[] = { "call", "yield", NULL };
+  int *calls, n = an_calls_named_any(c, names, nt->count, &calls), more = 0;
+  for (int q = 0; q < n && more != (SPM_BLOCK | SPM_KEYWORDS); q++) {
+    int id = calls[q], r = nt_ref(nt, id, "receiver"), an = 0;
+    if (nt_kind(nt, id) != NK_CallNode || r < 0) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    int with = (nt_ref(nt, id, "block") >= 0 ? SPM_BLOCK : 0) | (nt_argv_kwh(nt, av, an) >= 0 ? SPM_KEYWORDS : 0);
+    if (!with) continue;
+    if (nt_kind(nt, r) == NK_CallNode && is_to_proc_name(nt_str(nt, r, "name")) && nt_ref(nt, r, "receiver") >= 0 &&
+        nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SymbolNode) continue;
+    more |= with;
+  }
+  free(calls);
+  return more;
+}
+/* |r, *a, **kw, &b| r.name(*a, **kw, &b): what a Symbol's lambda `lam` (sym_proc_lambda) is called with is handed on, as
+   Symbol#to_proc's is (a trailing Hash stays in *a): the keywords and the block, those `more` names (SPM_*). A name's
+   call is kept as it was where neither is given (`split`), `b.nil? && kw.empty? ? r.name(*a) : r.name(*a, **kw, &b)`:
+   it is made after the calls that spread a list beside them were taken apart. */
+static void sym_proc_hand_on(Compiler *c, int lam, int more, int split) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, lam, "block"), prm = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
+  int body = nt_ref(nt, blk, "body"), n = 0;
+  const int *bs = nt_arr(nt, body, "body", &n);
+  int call = n == 1 ? bs[0] : -1;
+  if (call < 0 || nt_ref(nt, call, "arguments") < 0) return;
+  char pk[64], pb[64];
+  snprintf(pk, sizeof pk, "__svp_k_%s", comp_node_tag(c, lam));
+  snprintf(pb, sizeof pb, "__svp_b_%s", comp_node_tag(c, lam));
+  int bare = split ? nt_clone_subtree(nt, call) : -1, none[2], nnone = 0;
+  if (more & SPM_BLOCK) {
+    int bp = nt_new_node(nt, "BlockParameterNode");
+    nt_node_set_str(nt, bp, "name", pb);
+    nt_node_set_int(nt, bp, "desugared_param", DPN_NONE);   /* (Proc#parameters lists [[:req], [:rest]]) */
+    nt_node_set_ref(nt, prm, "block", bp);
+    int ba = nt_new_node(nt, "BlockArgumentNode");
+    nt_node_set_ref(nt, ba, "expression", ast_lvar_read(nt, pb));
+    nt_node_set_ref(nt, call, "block", ba);
+    if (bare >= 0) none[nnone++] = ast_call(nt, ast_lvar_read(nt, pb), "nil?", -1);
+  }
+  if (more & SPM_KEYWORDS) {
+    int kp = nt_new_node(nt, "KeywordRestParameterNode");
+    nt_node_set_str(nt, kp, "name", pk);
+    nt_node_set_int(nt, kp, "desugared_param", DPN_NONE);
+    nt_node_set_ref(nt, prm, "keyword_rest", kp);
+    int args = nt_ref(nt, call, "arguments"), na = 0, nav[9];
+    const int *av = nt_arr(nt, args, "arguments", &na);
+    for (int k = 0; k < na && k < 8; k++) nav[k] = av[k];
+    int as = nt_new_node(nt, "AssocSplatNode");
+    nt_node_set_ref(nt, as, "value", ast_lvar_read(nt, pk));
+    int kh = nt_new_node(nt, "KeywordHashNode");
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    nav[na] = kh;
+    nt_node_set_arr(nt, args, "arguments", nav, na + 1);
+    if (bare >= 0) none[nnone++] = ast_call(nt, ast_lvar_read(nt, pk), "empty?", -1);
+  }
+  if (nnone) {
+    for (int k = 0; k < nnone; k++) nt_mark_builtin_call(nt, none[k]);
+    int pred = none[0];
+    if (nnone == 2) {
+      pred = nt_new_node(nt, "AndNode");
+      nt_node_set_ref(nt, pred, "left", none[0]);
+      nt_node_set_ref(nt, pred, "right", none[1]);
+    }
+    int els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &call, 1));
+    nt_node_set_ref(nt, ifn, "predicate", pred);
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &bare, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    nt_node_set_arr(nt, body, "body", &ifn, 1);
+  }
+  comp_grow_node_arrays(c);
+  Scope *sc = comp_scope_of(c, lam);
+  LocalVar *lk = sc && (more & SPM_KEYWORDS) ? scope_local_intern(sc, pk) : NULL;
+  if (lk) lk->is_block_param = 1;
+  LocalVar *lb = sc && (more & SPM_BLOCK) ? scope_local_intern(sc, pb) : NULL;
+  if (lb) lb->is_block_param = 1;
+}
 static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg) {
+  int more = name_arg >= 0 || (!is_binary_operator(name) && !is_match_operator(name)) ? sym_proc_called_with_more(c) : 0;
   NodeTable *nt = (NodeTable *)c->nt;
   char pa[64], rn[64];
   snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, id));
@@ -8592,7 +8676,7 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
        A binary operator (the equalities and =~ among them) and !~ ignore
        a block, so the call is the one without it, counted by the method
        as CRuby counts it */
-    if (!is_binary_operator(name) && !is_match_operator(name))
+    if (!more && !is_binary_operator(name) && !is_match_operator(name))
       nt_node_set_int(nt, id, "stp_block_arity", 1);
   }
   int body = ast_stmts(nt, &call, 1);
@@ -8606,6 +8690,12 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   nt_pass_flag_set(nt, id, NT_PF_STP_ARITY);   /* Symbol#to_proc is -2 (#3053) */
   if (name_arg < 0) nt_node_set_str(nt, id, "stp_name", name);   /* (#inspect's `(&:name)`) */
   comp_grow_node_arrays(c);
+  /* (a name builtins alone answer, and none of them with a block, or with a keyword, which a Hash at the end of *a is) */
+  if (more && name_arg < 0 && !an_user_defines_method_any_side(c, name)) {
+    if (builtin_name_ignores_block(name)) more &= ~SPM_BLOCK;
+    if (builtin_name_kwless(name)) more &= ~SPM_KEYWORDS;
+  }
+  if (more) sym_proc_hand_on(c, id, more, name_arg < 0);
 }
 
 /* The class or module body, or the def outside any, node n stands in, looking through the defs of a class body;
@@ -31161,50 +31251,13 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
     if (ln) nt_node_set_int(nt, lam, "node_line", ln);
     comp_stamp_scope_from(c, first, id);
     sym_proc_lambda(c, lam, "public_send", psb_local(nt, "LocalVariableReadNode", vn));
-    char pa[64], pr2[64], pk[64], pb[64];
+    char pa[64], pr2[64];
     snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
     snprintf(pr2, sizeof pr2, "__svp_r_%s", comp_node_tag(c, lam));
-    snprintf(pk, sizeof pk, "__svp_k_%s", comp_node_tag(c, lam));
-    snprintf(pb, sizeof pb, "__svp_b_%s", comp_node_tag(c, lam));
-    /* |r, *a, **kw, &b| r.public_send(t, *a, **kw, &b): the keywords and
-       the block the proc is called with are handed on, as Symbol#to_proc's
-       are (a trailing Hash stays in *a) */
-    {
-      int blk = nt_ref(nt, lam, "block");
-      int prm = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
-      int kp = nt_new_node(nt, "KeywordRestParameterNode");
-      nt_node_set_str(nt, kp, "name", pk);
-      nt_node_set_int(nt, kp, "desugared_param", DPN_NONE);   /* (Proc#parameters lists [[:req], [:rest]]) */
-      int bp = nt_new_node(nt, "BlockParameterNode");
-      nt_node_set_str(nt, bp, "name", pb);
-      nt_node_set_int(nt, bp, "desugared_param", DPN_NONE);
-      nt_node_set_ref(nt, prm, "keyword_rest", kp);
-      nt_node_set_ref(nt, prm, "block", bp);
-      int n = 0;
-      const int *bs = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &n);
-      int call = n == 1 ? bs[0] : -1, args = call >= 0 ? nt_ref(nt, call, "arguments") : -1;
-      int na = 0;
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &na) : NULL;
-      if (args >= 0 && na < 8) {
-        int nav[9];
-        for (int j = 0; j < na; j++) nav[j] = av[j];
-        int as = nt_new_node(nt, "AssocSplatNode");
-        nt_node_set_ref(nt, as, "value", ast_lvar_read(nt, pk));
-        int kh = nt_new_node(nt, "KeywordHashNode");
-        nt_node_set_arr(nt, kh, "elements", &as, 1);
-        nav[na] = kh;
-        nt_node_set_arr(nt, args, "arguments", nav, na + 1);
-        int ba = nt_new_node(nt, "BlockArgumentNode");
-        nt_node_set_ref(nt, ba, "expression", ast_lvar_read(nt, pb));
-        nt_node_set_ref(nt, call, "block", ba);
-      }
-      comp_stamp_scope_from(c, first, id);
-      comp_grow_node_arrays(c);
-    }
+    sym_proc_hand_on(c, lam, (SPM_BLOCK | SPM_KEYWORDS) & ~sym_proc_called_with_more(c), 0);
+    comp_stamp_scope_from(c, first, id);
     LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
     LocalVar *lr = scope_local_intern(sc, pr2); if (lr) lr->is_block_param = 1;
-    LocalVar *lk = scope_local_intern(sc, pk); if (lk) lk->is_block_param = 1;
-    LocalVar *lb = scope_local_intern(sc, pb); if (lb) lb->is_block_param = 1;
     proc_param_syms_intern(c, lam);
     int tp = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "to_proc", -1);
     nt_node_set_int(nt, tp, "sp2p_done", 1);

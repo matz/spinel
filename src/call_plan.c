@@ -14330,6 +14330,102 @@ int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out
   out->els = 0;
   return !cplan_cells_fixed(out) && cplan_cells_testable(c, out);
 }
+/* See call_plan.h. */
+int cplan_pattern_calls(Compiler *c, const char *name) {
+  int n, m = 0;
+  nt_nodes_of_kind(c->nt, sp_streq(name, "deconstruct") ? NK_ArrayPatternNode : NK_HashPatternNode, &n);
+  if (sp_streq(name, "deconstruct")) nt_nodes_of_kind(c->nt, NK_FindPatternNode, &m);
+  return n + m > 0;
+}
+/* Does class cls's own history of a pattern's `name` keep a cell: a visibility word may run after an object of the class
+   is made, or not run? Not where a def, an undef or a remove follows a word, which no cell tells: the tables' answer
+   then. *init: the cell's value ahead of those words (cplan_pattern_cell), the visibility of the class's own def among
+   them. */
+static int pattern_own_cell(Compiler *c, int cls, const char *name, int *init) {
+  const LrDef *v;
+  int made, late = 0, word = 0;
+  /* (a word that repeats the inherited visibility makes no entry: what stands above it tells) */
+  *init = 0;
+  for (int k = 0; (v = elab_own_entry(c, cls, name, k, &made)) != NULL; k++) {
+    if (v->kind == LR_UNDEF || v->kind == LR_REMOVE || (v->kind != LR_VIS && word)) return 0;
+    /* (a def that may run later is the word's own, which gives the class a copy of an inherited method: what stands above
+       it tells until the word runs) */
+    if (v->kind != LR_VIS) { if (made) *init = v->vis + 1; continue; }
+    word = 1;
+    if (!made) late = 1;
+    else if (!late && v->inherited != ELAB_YES) *init = v->vis + 1;
+  }
+  return late;
+}
+/* Is a visibility word that repeats the inherited visibility all that class cls's own history of name holds? */
+static int pattern_words_repeat(Compiler *c, int cls, const char *name) {
+  const LrDef *v;
+  int made;
+  for (int k = 0; (v = elab_own_entry(c, cls, name, k, &made)) != NULL; k++)
+    if (v->kind != LR_VIS || v->inherited != ELAB_YES) return 0;
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_pattern_cell(Compiler *c, int cls, const char *name, int *init, int *vis) {
+  int n = 0;
+  for (int k = cls; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++) {
+    if (pattern_own_cell(c, k, name, init)) return k;
+    /* (its own method, a mixin's copy or a word of its body: what the tables hold) */
+    if (pattern_words_repeat(c, k, name) && call_target(c, -1, k, name, CT_OWN | CT_SHARED, NULL) < 0) continue;
+    *vis = cplan_method_vis(c, -1, k, name, 0, NULL);
+    return -1;
+  }
+  *vis = SP_VIS_PUBLIC;
+  return -1;
+}
+/* See call_plan.h. */
+int cplan_pattern_hides(Compiler *c, int cls, const char *name) {
+  if (cls < 0 || cls >= c->nclasses || c->classes[cls].is_native_class || comp_class_is_module(c, &c->classes[cls]) ||
+      cplan_conv_asked(c, cls, "respond_to?", NULL) >= 0 || cplan_conv_asked(c, cls, RESPOND_TO_MISSING_NAME, NULL) >= 0) return CPH_NO;
+  int init, vis;
+  if (cplan_pattern_cell(c, cls, name, &init, &vis) >= 0) return CPH_RUN;
+  CplanPresence pr;
+  cplan_table_presence(c, cls, 0, name, &pr);
+  if (!pr.undef) return pr.vis != SP_VIS_PUBLIC ? CPH_YES : CPH_NO;
+  /* (an undef ahead of every object; a later one, or one a def follows, is the method lookup's to tell) */
+  if (pr.table) return CPH_NO;
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++) {
+    const LrDef *v;
+    int made;
+    for (int j = 0; (v = elab_own_entry(c, k, name, j, &made)) != NULL; j++) if (!made) return CPH_NO;
+  }
+  return CPH_YES;
+}
+/* See call_plan.h. */
+int cplan_pattern_may_hide(Compiler *c, int cls, const char *name) {
+  int n = 0;
+  if (!elab_method_may_be_hidden(c, name, 0)) return 0;
+  const int *ds = comp_descendants(c, cls, &n);
+  for (int i = -1; i < n; i++) if (cplan_pattern_hides(c, i < 0 ? cls : ds[i], name) != CPH_NO) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_pattern_cell_write(Compiler *c, int node, int k, int *cls, const char **name, int *vis) {
+  static const char *const names[] = { "deconstruct", "deconstruct_keys" };
+  for (int i = 0; i < 2; i++) {
+    int named = 0, def, made, init;
+    for (int e = elab_word_elems(c->nt, node) - 1; e >= 0 && !named; e--) {
+      const char *nm = elab_word_elem(c->nt, node, e, &def);
+      named = nm && sp_streq(nm, names[i]);
+    }
+    if (!named || !cplan_pattern_calls(c, names[i])) continue;
+    for (int d = 0; d < c->nclasses; d++) {
+      const LrDef *v;
+      if (!elab_own_entry(c, d, names[i], 0, &made) || !pattern_own_cell(c, d, names[i], &init)) continue;
+      for (int j = 0; (v = elab_own_entry(c, d, names[i], j, &made)) != NULL; j++) {
+        if (v->kind != LR_VIS || v->node != node || k--) continue;
+        *cls = d; *name = names[i]; *vis = v->vis;
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
 /* An unseeded selector can still be nil. emit_cell_match handles
    optional integers as well as plain and promoted integers. */
 static int version_cell_testable(Compiler *c, const char *cell) {

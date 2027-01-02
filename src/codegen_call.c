@@ -12815,7 +12815,8 @@ static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b) {
     buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "gv_%s = sp_box_int(%dLL)" : "gv_%s = %dLL", g->name, v);
     if (only >= 0) buf_puts(b, ") : (void)0");
   }
-  return n > 0;
+  /* (and the cells a pattern reads, whether a deconstruct is public) */
+  return emit_pattern_cell_write(c, id, elem < 0 ? n : -1, b) || n > 0;
 }
 int emit_vis_cell_write(Compiler *c, int id, Buf *b) { return emit_vis_cell_writes(c, id, -1, b); }
 static void emit_method_string_name(Compiler *c, int string_name, const char *cell, Buf *b) {

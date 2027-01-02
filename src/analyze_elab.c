@@ -40873,6 +40873,17 @@ int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
   if (framed) elab_plan_leave(c);
   return at;
 }
+/* See analyze.h. */
+const LrDef *elab_own_entry(Compiler *c, int cls, const char *name, int k, int *made) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name && cls >= 0 && cls < c->nclasses ? lr_hist(r, cls, 0, name, 0) : NULL;
+  if (!h || k < 0 || k >= h->n) return NULL;
+  const LrDef *v = &h->v[k];
+  LoadPoint p = v->node >= 0 ? elab_point_of(c, v->node) : (LoadPoint){ -1, -1, -1 };
+  *made = !v->may && !v->unplaced && !v->body && !v->cut && !v->gate && !v->absent && p.region >= 0 &&
+          !elab_point_partial(c, v->node) && !elab_class_live_at(c, cls, 0, p);
+  return v;
+}
 /* What code may ask a class about its mixins, for lr_asked_settle: the names of the program's methods that reach such
    a question, by the names they call. One walk of the program makes the calls' edges (called name -> the name of the
    method that calls it), and the questions spread over them. */

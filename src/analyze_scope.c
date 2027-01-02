@@ -1114,6 +1114,11 @@ static void walk_scope_from(Compiler *c, int id, const WalkCtx *w, ElabPos pos, 
                                .direct = w->direct, .hdr = w->hdr, .dm_sclass = dm_sclass, .pos = pos });
 }
 
+/* A copy of the text s that node keeps under key, or NULL for none, and for one with a NUL in it, which a name here,
+   a C string, would lose the rest of */
+static char *dm_text(const NodeTable *nt, int node, const char *key, const char *s) {
+  return s && nt_str_len(nt, node, key) == strlen(s) ? sp_xstrdup(s) : NULL;
+}
 /* String form of an int/string/symbol literal node, for compile-time
    `define_method` name interpolation. Returns malloc'd, or NULL. */
 static char *dm_lit_str(Compiler *c, int lit) {
@@ -1126,11 +1131,10 @@ static char *dm_lit_str(Compiler *c, int lit) {
     return sp_xstrdup(buf);
   }
   if (k == NK_StringNode) {
-    const char *s = nt_str(nt, lit, "content");
-    if (!s) s = nt_str(nt, lit, "unescaped");
-    return s ? sp_xstrdup(s) : NULL;
+    const char *key = nt_str(nt, lit, "content") ? "content" : "unescaped";
+    return dm_text(nt, lit, key, nt_str(nt, lit, key));
   }
-  if (k == NK_SymbolNode) { const char *s = nt_str(nt, lit, "value"); return s ? sp_xstrdup(s) : NULL; }
+  if (k == NK_SymbolNode) return dm_text(nt, lit, "value", nt_str(nt, lit, "value"));
   return NULL;
 }
 
@@ -1144,11 +1148,10 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
   NodeKind ty_k = nt_kind(nt, node);
   if (!ty) return NULL;
   if (ty_k == NK_StringNode) {
-    const char *s = nt_str(nt, node, "content");
-    if (!s) s = nt_str(nt, node, "unescaped");
-    return s ? sp_xstrdup(s) : NULL;
+    const char *key = nt_str(nt, node, "content") ? "content" : "unescaped";
+    return dm_text(nt, node, key, nt_str(nt, node, key));
   }
-  if (ty_k == NK_SymbolNode) { const char *s = nt_str(nt, node, "value"); return s ? sp_xstrdup(s) : NULL; }
+  if (ty_k == NK_SymbolNode) return dm_text(nt, node, "value", nt_str(nt, node, "value"));
   if (ty_k == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, node, "name");
     if (nm && bv && sp_streq(nm, bv)) return dm_lit_str(c, lit);
@@ -4817,6 +4820,8 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
   NodeKind dm_ak = nt_kind(c->nt, dm_argv[0]);
   const char *dm_mname = dm_ak == NK_SymbolNode ? nt_str(c->nt, dm_argv[0], "value")
                        : dm_ak == NK_StringNode ? nt_str(c->nt, dm_argv[0], "content") : NULL;
+  /* (a name with a NUL in it is none a method here can have: the definer raises, or is refused, as a computed one) */
+  if (dm_mname && nt_str_len(c->nt, dm_argv[0], dm_ak == NK_SymbolNode ? "value" : "content") != strlen(dm_mname)) return;
   int dm_blk = nt_ref(c->nt, id, "block");
   /* Explicit `self.define_method` bypasses desugar_define_method_keywords,
      so do not silently drop keyword parameters: leave unregistered to refuse. */

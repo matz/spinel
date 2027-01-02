@@ -3172,6 +3172,12 @@ spinel: 1 refusal, nothing written
 == test/reject/computed_send_mixin_forwarder_super.rb [promote] rc=1
 spinel: test/reject/computed_send_mixin_forwarder_super.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/concern_class_macro_empty_name.rb [default] rc=1
+spinel: test/reject/concern_class_macro_empty_name.rb:47: unsupported call: node N (CallNode `public_send`) recv=ParenthesesNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/concern_class_macro_empty_name.rb [promote] rc=1
+spinel: test/reject/concern_class_macro_empty_name.rb:47: unsupported call: node N (CallNode `public_send`) recv=ParenthesesNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/concern_unexpanded_hook_block_aliased_catch.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_aliased_catch.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_aliased_catch.rb [promote] rc=1

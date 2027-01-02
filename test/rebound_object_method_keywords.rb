@@ -74,3 +74,13 @@ end
 w = Fills.new
 p w.held(w), w.held(1)
 message { w.run }
+# the Hash handed on is a copy
+class Stores
+  OLD = Object.instance_method(:instance_variable_set)
+  def run(**kw)
+    OLD.bind_call(self, :@value, **kw)
+    kw[:later] = 42
+    [@value, kw]
+  end
+end
+p Stores.new.run(a: 1)

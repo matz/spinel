@@ -21,3 +21,4 @@ false
 true
 false
 wrong number of arguments (given 2, expected 1)
+[{a: 1}, {a: 1, later: 42}]

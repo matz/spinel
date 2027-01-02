@@ -49436,7 +49436,8 @@ void spl_part_root_keywords(Compiler *c, int id) {
   const char *kwn = spl_kwsplat_local(nt, av[an - 1]);
   int base = nt->count, *nv = sp_xmalloc(sizeof *nv * (size_t)an);
   memcpy(nv, av, sizeof *nv * (size_t)an);
-  nv[an - 1] = hwi_lread(nt, kwn);
+  nv[an - 1] = spl_call(nt, hwi_lread(nt, kwn), "dup", NULL, 0, -1);   /* (a Hash of the call's own) */
+  nt_mark_builtin_call(nt, nv[an - 1]);
   nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", nv, an);
   free(nv);
   comp_grow_node_arrays(c);

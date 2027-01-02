@@ -1,0 +1,30 @@
+to_a 1
+[:slice, [1]]
+to_a 1
+2
+to_a 1
+[1]
+to_a 1
+[:slice, [1]]
+to_a 1
+2
+to_a 1
+[:first, 1]
+to_a 1
+[1]
+to_a 1
+ArgumentError: wrong number of arguments (given 3, expected 0..1)
+to_a 1
+[:take, [1]]
+to_a 1
+[1]
+to_a 1
+[:slice, [1, 1]]
+to_a 1
+[1]
+to_a 1
+[[:slice, [1]]]
+to_a 1
+[:slice, [1]]
+[:slice, [1]]
+5

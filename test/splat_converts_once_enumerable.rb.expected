@@ -1,0 +1,12 @@
+each
+each
+each
+each
+[:slice, [1]]
+2
+[1]
+1
+missing to_a
+[1]
+nil
+no implicit conversion of Nil into Integer

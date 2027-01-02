@@ -6528,7 +6528,7 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
     if (est > s->cap) sp_fd_grow(s, est);
   }
   int st = -1;   /* the joined encoding, part by part (sp_join_enc_step) */
-  int str_first = a->data[0].tag == SP_TAG_OBJ && a->data[0].cls_id == SP_BUILTIN_STRBUF;
+  int str_first = a->len > 0 && a->data[0].tag == SP_TAG_OBJ && a->data[0].cls_id == SP_BUILTIN_STRBUF;   /* (a #to_str above may have emptied a) */
   int acc_non_ascii = 0;
   const char *part = NULL;
   SP_GC_ROOT_STR(part);

@@ -11,3 +11,5 @@ a-count-count
 asked
 a-1-count
 can't convert Class to String (Class#to_str gives Integer)
+""
+0

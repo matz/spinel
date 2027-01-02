@@ -42,3 +42,14 @@ begin
 rescue TypeError => e
   puts e.message
 end
+# a to_str that empties the array leaves nothing to join (17: a full buffer)
+DRAINED = []
+class Drain
+  def self.to_str
+    DRAINED.shift while DRAINED.size > 0
+    "drain"
+  end
+end
+DRAINED << Drain
+16.times { |i| DRAINED << (i.even? ? "x" : :s) }
+p DRAINED.join("-"), DRAINED.size

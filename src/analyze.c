@@ -23760,6 +23760,8 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
        empty splat is the plain call, any other is the arity error */
     { "size", 0, 0, 0 }, { "length", 0, 0, 0 }, { "empty?", 0, 0, 0 },
     { "keys", 0, 0, 0 }, { "values", 0, 0, 0 }, { "to_a", 0, 0, 0 },
+    /* (one with a class to build is the call as written) */
+    { "to_set", 0, 0, 2 },
     { NULL, 0, 0, 0 }
   };
   for (int i = 0; tab[i].name; i++)

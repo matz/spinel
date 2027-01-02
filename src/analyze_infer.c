@@ -15025,6 +15025,34 @@ static int infer_reopen_recv_call(Compiler *c, int id, int recv, int blk, TyKind
   return 0;
 }
 
+/* Does call id, asked of class k by name, land on a method: one that yields, or any method at all (any)? */
+static int poly_block_target(Compiler *c, int id, int k, const char *name, int any) {
+  if (!c->classes[k].ctor_reachable) return 0;
+  int ymi = call_target(c, id, k, name, 0, NULL);
+  return ymi >= 0 && (any || c->scopes[ymi].yields);
+}
+/* ...asked of the classes that may answer. The tables' list of them (comp_name_responders_nodep) and Object are all
+   there are where the call has no pin, no undef or remove_method of the name sends a lookup on to Object's method, and
+   main's history of the name is not Object's too; every class of the program is asked elsewhere. A class left out
+   answers once the tables give it the name, so the asker's answer stands on their shape. */
+static int poly_block_any_target(Compiler *c, int id, const char *name, int any) {
+  int nr = -1;
+  const int *resp = cplan_pinned(c, id) || elab_name_may_be_gone(c, name) || elab_main_object_one_entry(c, name)
+                      ? NULL : comp_name_responders_nodep(c, name, 0, &nr);
+  if (nr < 0) {
+    for (int k = 0; k < c->nclasses; k++) if (poly_block_target(c, id, k, name, any)) return 1;
+    return 0;
+  }
+  IMEMO_DEP_STRUCT();
+  /* (the list is the lookup memo's, which an ask of a version may drop) */
+  int buf[32], *ks = nr <= 32 ? buf : sp_xmalloc(sizeof *ks * (size_t)nr), found = 0;
+  for (int i = 0; i < nr; i++) ks[i] = resp[2 * i];
+  for (int i = 0; i < nr && !found; i++) found = poly_block_target(c, id, ks[i], name, any);
+  if (ks != buf) free(ks);
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return found || (oc >= 0 && poly_block_target(c, id, oc, name, any));
+}
+
 /* A block call on a poly receiver whose candidates include a yielding method
    or any candidate for poly enum/array block surfaces answers TY_POLY (#3399, #3409). */
 static int infer_poly_block_dispatch_call(Compiler *c, int id, int recv, int blk, TyKind rt,
@@ -15032,14 +15060,9 @@ static int infer_poly_block_dispatch_call(Compiler *c, int id, int recv, int blk
   if (recv < 0 || rt != TY_POLY || blk < 0 || an_builtin_only || cplan_facts_builtin(c, id)) return 0;
   int enum_op = poly_enum_op_for(name) != 0;
   int ary_def = poly_ary_blk_default_name(name, argc) != 0;
-  int any_target = enum_op || ary_def;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].ctor_reachable) continue;
-    int ymi = call_target(c, id, k, name, 0, NULL);
-    if (ymi >= 0 && (any_target || c->scopes[ymi].yields)) {
-      *out = TY_POLY;
-      return 1;
-    }
+  if (poly_block_any_target(c, id, name, enum_op || ary_def)) {
+    *out = TY_POLY;
+    return 1;
   }
   if ((enum_op && an_poly_builtin_owner(c, id, name) >= 0) ||
       (ary_def && (reopen_owner_of(c, id, CORE_HASH, name) >= 0 ||

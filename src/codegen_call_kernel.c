@@ -1259,7 +1259,7 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        own name, which no call site writes: the scope's) */
     if (mn && mn[0] && op == KINT_CALLEE) {
       const char *base = s->def_node >= 0 && !s->alias_of ? nt_str(c->nt, s->def_node, "cond_base") : NULL;
-      if (!base) base = comp_scope_user_name(s);
+      if (!base) base = mn == pfb ? pfb : comp_scope_user_name(s);
       /* A spliced body has no function prologue. Its lexical call site
          supplies the alias, even inside another method's yielded block. */
       int mi = (int)(s - c->scopes), site = inline_splice_call_for(mi);

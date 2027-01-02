@@ -4977,6 +4977,8 @@ typedef struct {
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
                 cmethod_named, inst_named, late_called, foreign_called, self_via,
                 uses_ivar, sent, cond_def, hidden,   /* hidden: a def that goes to Object calls it, and a class has its own */
+                chosen,       /* chosen: one def of several a run-time condition picks (disp_def_build) */
+                rebound,      /* rebound: an UnboundMethod of it may take another self (tpo_mark_rebinds) */
                 class_call;   /* calls a name that classes of the program define and main has not (tpo_mark_class_calls) */
 } TpoEntry;
 
@@ -5207,6 +5209,7 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
         else {
           if ((*ents)[ei].has_def < 2) (*ents)[ei].has_def++;
           (*ents)[ei].cond_def |= !in_top_body;
+          (*ents)[ei].chosen |= nt_pass_flag(nt, st, NT_PF_COND_DISPATCH) != 0;
           if (*sect == BVIS_PUBLIC) (*ents)[ei].is_public = (*ents)[ei].def_public = 1;
           else (*ents)[ei].is_private = 1;
         }
@@ -5435,7 +5438,7 @@ static int tpo_wrap_in_object(NodeTable *nt, int st, int bare_def, int sect) {
 static int tpo_should_promote(const TpoEntry *e) {
   if (!e || !e->has_def || e->blocked) return 0;
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
-  if (e->hidden || e->class_call) return 1;
+  if (e->hidden || e->class_call || e->rebound) return 1;
   if (e->uses_ivar)
     return e->captured || e->late_called || e->sent || (e->self_via && e->foreign_called);
   return (e->is_public && (e->reads_self || e->late_public)) ||
@@ -6529,6 +6532,76 @@ static void tpo_copies(Compiler *c, const int *par, const TpoEntry *ents, int ne
   free(w.cv); free(w.dv);
   anh_free(&w.names); tpo_names_free(&names);
 }
+/* Mark what expression v, the receiver of an `unbind`, may be a Method of: main's own `method(:m)`, or a local all of
+   whose writes are such captures or another object's. 0 where it may be any Method. */
+static int tpo_mark_rebound(Compiler *c, int v, TpoEntry *ents, int nent) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_LocalVariableReadNode) {
+    const char *name = nt_str(nt, v, "name");
+    int known = 1, written = 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+      int val = nt_ref(nt, w, "value");
+      if (!sp_streq(nt_str(nt, w, "name"), name)) continue;
+      written = 1;
+      known &= nt_kind(nt, val) == NK_CallNode && tpo_mark_rebound(c, val, ents, nent);
+    }
+    return written && known;   /* (a parameter has no write) */
+  }
+  if (k != NK_CallNode || !is_bound_method_maker(nt_str(nt, v, "name"))) return 0;
+  int recv = nt_ref(nt, v, "receiver");
+  int ei = recv < 0 || nt_kind(nt, recv) == NK_SelfNode ? tpo_find(ents, nent, method_sym_arg(c, v)) : -1;
+  if (ei >= 0 && !ents[ei].cond_def && !ents[ei].chosen) ents[ei].captured = ents[ei].rebound = ents[ei].foreign_called = 1;
+  return 1;
+}
+/* May the program see a def of ents, which are private methods of each object, other than by its `method(:m)` on main and
+   a call with main as self: by a name on another receiver (`x.m`, `defined?(x.m)`), a symbol, a question or a send with
+   the name or one known where it runs, or a list of methods? A def moved to Object changes some of these answers. */
+static int tpo_asked(Compiler *c, const TpoEntry *ents, int nent) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if ((k != NK_SymbolNode && k != NK_StringNode && k != NK_CallNode) || ext_def_in_builtins(nt, id)) continue;
+    const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : sym_or_str_literal(nt, id);
+    if (!nm) continue;
+    for (int i = 0; method_list_name_at(i); i++) if (sp_streq(nm, method_list_name_at(i))) return 1;
+    for (int i = 0; singleton_list_name_at(i); i++) if (sp_streq(nm, singleton_list_name_at(i))) return 1;
+    int ask = is_method_presence_name_query(nm) || is_respond_to_missing_method(nm) || is_method_object_maker(nm);
+    if (k != NK_CallNode) {
+      if (ask) return 1;
+      int p = par[id], call = p >= 0 ? par[p] : -1;
+      if (k != NK_SymbolNode || tpo_find(ents, nent, nm) < 0 || (p >= 0 && nt_kind(nt, p) == NK_AssocNode)) continue;
+      int recv = call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "method") ? nt_ref(nt, call, "receiver") : -2;
+      if (recv == -2 || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 1;
+      continue;
+    }
+    int n = 0, recv = nt_ref(nt, id, "receiver"), on_self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    if (!on_self && tpo_find(ents, nent, nm) >= 0) return 1;
+    if ((!ask && !is_send_family(nm)) || (on_self && sp_streq(nm, "method"))) continue;
+    const int *av = nt_call_args(nt, id, &n);
+    const char *q = n ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (n && (!q || tpo_find(ents, nent, q) >= 0)) return 1;
+  }
+  return 0;
+}
+/* Mark the defs whose UnboundMethod a bind or bind_call of the program may give another self. One chosen by a
+   condition keeps its place: its Method reads its parameters there. */
+static void tpo_mark_rebinds(Compiler *c, TpoEntry *ents, int nent) {
+  const NodeTable *nt = c->nt;
+  int binds = 0, known = 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int n = 0;
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && (sp_streq(cn, "bind") || sp_streq(cn, "bind_call")) && nt_ref(nt, id, "receiver") >= 0 && nt_call_args(nt, id, &n) && n) { binds = 1; break; }
+  }
+  if (!binds || tpo_asked(c, ents, nent)) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && sp_streq(nt_str(nt, id, "name"), "unbind")) known &= tpo_mark_rebound(c, recv, ents, nent);
+  }
+  if (!known) NT_FOREACH_KIND(nt, NK_CallNode, id) if (is_bound_method_maker(nt_str(nt, id, "name"))) tpo_mark_rebound(c, id, ents, nent);
+}
 int desugar_top_public_object(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   TpoEntry *ents = NULL;
@@ -6548,6 +6621,7 @@ int desugar_top_public_object(Compiler *c) {
   free(visited);
   /* A Method made on another receiver must run the body with that
      receiver as self. A self-free def can still use the top-level ABI. */
+  tpo_mark_rebinds(c, ents, nent);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
@@ -8670,7 +8744,7 @@ static int reopen_kernel_name(const char *nm) {
     "rand", "srand", "sleep", "exit", "exit!", "abort", "at_exit", "catch", "throw",
     "binding", "caller", "gets", "open", "system", "exec", "fork", "spawn",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex", NULL };
-  return str_in(nm, set);
+  return str_in(nm, set) || is_frame_reading_function(nm);
 }
 
 int desugar_reopen_implicit_self(Compiler *c) {

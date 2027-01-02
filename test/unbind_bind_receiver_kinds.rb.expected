@@ -1,0 +1,15 @@
+#<Method: Module(Object)#who()>
+#<Method: #<Class:Own>(Object)#who()>
+#<Method: #<Class:Extended>(Object)#who()>
+#<Method: #<Class:Kind>(Object)#who()>
+#<Method: Module(Object)#who()>
+#<Method: #<Class:String>(Object)#who()>
+#<Method: #<Class:Process>(Object)#who()>
+#<Method: TrueClass(Object)#who()>
+#<Method: FalseClass(Object)#who()>
+#<UnboundMethod: Object#who()>
+true
+false
+#<Method: Object#who()>
+#<Method: Integer(Object)#who()>
+true

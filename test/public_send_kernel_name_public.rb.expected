@@ -1,0 +1,7 @@
+"f"
+2
+nil
+0
+:mine
+:mine
+[:puts, "private method 'puts' called for an instance of Plain"]

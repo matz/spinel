@@ -23921,12 +23921,34 @@ static int cplan_top_root_vis(Compiler *c, int id, const char *name, int *known)
   if (known) *known = (v >= 0);
   return v >= 0 ? v : SP_VIS_PRIVATE;
 }
+/* Is call id in the block its method is made of (define_method, define_singleton_method), which runs with the
+   method's self? */
+static int in_method_block(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  return s && s->def_node >= 0 && ct_block_self_call(c, id) == s->def_node;
+}
+/* Kernel's function nm is private: may self, of class k (its class side with cmethod), find a public method of the
+   name ahead of it that no def shows? A reader's (a Struct member's), a builtin superclass's or module's, one an
+   included module's word opens (refl_builtin_vis), or, for a class or module itself, Module's or Class's. A
+   superclass the tables do not know (a native class, StringIO) may have any: held in a method's block alone, where
+   the call did not raise before */
+static int kernel_fn_shadowed(Compiler *c, int id, int k, int cmethod, const char *nm) {
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  if (!root) return in_method_block(c, id);
+  if (!cmethod)
+    return builtin_answers_ahead_of(root, nm, "Object") || comp_chain_core_answers(c, k, nm) ||
+           refl_builtin_vis(c, k, nm, 1, 1, NULL) == 1 || call_attr_target(c, id, k, nm, CT_ATTR, NULL);
+  if (comp_class_is_module(c, &c->classes[k])) return core_method_vis("Module", nm, 1, NULL) == 1;
+  return builtin_singleton(root, nm, BSG_CERTAIN).certain;
+}
 /* The visibility (SP_VIS_*) a public_send reads of the method of
    name nm it finds for self: a chain's method's, or the word self's chain
    says of the name (an accessor's, which has no method scope, mi -1; a
    `public :format` that opens Kernel's function), a top-level def's
    (private until a word opens it, as the root lookup has it at the call), a
-   Kernel function's (private); main's singleton method's, as the record
+   Kernel function's (private; -1, which holds the answer, where a public
+   one may stand ahead of it, kernel_fn_shadowed); a Kernel reopening's
+   def of such a name, the word it is under; main's singleton method's, as the record
    has it at the call (elab_method_vis_at on main's singleton side), -1
    where it cannot tell; public for anything else */
 static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm, int mi, int top) {
@@ -23937,6 +23959,9 @@ static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm
     int at = -1, v = cplan_method_vis(c, id, ci, nm, cmethod ? CPV_CMETHOD : 0, &at);
     if (mi >= 0 || at >= 0) return v;
   }
+  if (top && mi >= 0 && kernel_private_method(nm) && c->scopes[mi].def_node >= 0 &&
+      nt_int(c->nt, c->scopes[mi].def_node, "kernel_def", 0))
+    return elab_kernel_def_vis_at(c, id, nm);
   if (top) {
     int known = 0, v = cplan_top_root_vis(c, id, nm, &known);
     if (!known && cplan_top_lone_vis(c, nm, 0, NULL) == -1) return -1;
@@ -23944,7 +23969,8 @@ static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm
   }
   if (kernel_private_method(nm)) {
     int v = cplan_root_declared_vis(c, id, nm, 0);
-    return v >= 0 ? v : SP_VIS_PRIVATE;
+    if (v >= 0) return v;
+    return ci >= 0 && kernel_fn_shadowed(c, id, ci, cmethod, nm) ? -1 : SP_VIS_PRIVATE;
   }
   return SP_VIS_PUBLIC;
 }
@@ -24114,8 +24140,12 @@ static BareArm bare_arm_answer(Compiler *c, int id, int self, int settle) {
                                                 mm_object_answers(c, id, nm, self, 1)
                                             : bop_find(BOP_KERNEL, nm, argc, blk) != NULL || builtin_object_method_known(nm) ||
                                                 is_kernel_module_function(nm) || kernel_private_method(nm));
-  if (row && (!pub || (a.priv = (unsigned char)bare_pub_vis(c, id, ci, cs >= 0, nm, -1, 0)) == SP_VIS_PUBLIC)) {
-    a.priv = 0;
+  if (row && pub) {
+    vis = bare_pub_vis(c, id, ci, cs >= 0, nm, -1, 0);
+    if (vis < 0) a.held = 1, vis = SP_VIS_PUBLIC;
+    a.priv = (unsigned char)vis;
+  }
+  if (row && a.priv == SP_VIS_PUBLIC) {
     /* (the builtin above self's chain by a method of its own, ahead of Object: a Kernel function a Hash subclass
        reaches is Kernel's row) */
     a.kind = self >= 0 && mm_builtin_above_answers(c, self, nm, 1) ? BA_BUILTIN : BA_ROW;
@@ -24723,6 +24753,35 @@ static int bare_rebound_class(Compiler *c, int id) {
   }
   return -1;
 }
+/* May a module put a public nm on a self by a route its chain does not record, an extend of one object or a sent
+   include? A module of the program's (Module or Class reopened too) whose word opens it, or a builtin module the
+   program names whose method it is
+   (Warning's warn, Enumerable's select) */
+static int module_may_open(Compiler *c, const char *nm) {
+  static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int m = 0; m < c->nclasses; m++) {
+    const ClassInfo *k = &c->classes[m];
+    if ((comp_class_is_module(c, (ClassInfo *)k) || k->core_slot == CORE_MODULE || k->core_slot == CORE_CLASS) &&
+        refl_explicit_vis(k, nm) == core_bit_of_vis(SP_VIS_PUBLIC))
+      return 1;
+  }
+  const int *par = comp_parent_map(c);
+  for (int k = 0; k < 2; k++)
+    for (int n = comp_kind_first(c, kinds[k]); n >= 0; n = comp_kind_next(c, n)) {
+      const char *m = nt_str(c->nt, n, "name");
+      /* (`Warning[:deprecated] = false` mixes nothing in) */
+      if (m && is_builtin_module_const_name(m) && core_method_vis(m, nm, 0, NULL) == 1 &&
+          !(par && par[n] >= 0 && nt_kind(c->nt, par[n]) == NK_CallNode && nt_ref(c->nt, par[n], "receiver") == n))
+        return 1;
+    }
+  return 0;
+}
+/* Is call id a public_send of a Kernel function's name in its method's block, where its selves are the method's? For
+   any other call in a block the self is taken as unknown. */
+static int method_block_kernel_send(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  return nt_vis_enforce(c->nt, id) && nm && kernel_private_method(nm) && in_method_block(c, id) && !module_may_open(c, nm);
+}
 int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   if (!cplan_bare_site(c, id)) return -1;
   const Scope *s = comp_scope_of(c, id);
@@ -24761,7 +24820,8 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
     out[0] = BARE_SELF_MAIN;
     return 1;
   }
-  if (s->class_id < 0 || s->class_id >= c->nclasses || cplan_block_self_call(c, id) >= 0) return -1;
+  if (s->class_id < 0 || s->class_id >= c->nclasses ||
+      (cplan_block_self_call(c, id) >= 0 && !method_block_kernel_send(c, id))) return -1;
   /* (a module's own class method runs on the module alone; a module function is its instance method too, which runs on
      the objects that include the module, and a def in a block another self runs, a hook's class_eval, defines on that
      self) */
@@ -25231,7 +25291,10 @@ BareVisRaise cplan_bare_vis_raise(Compiler *c, int id, int iec, int classes) {
   if (!cplan_bare_site(c, id) || !nt_vis_enforce(c->nt, id) ||
       nt_pass_flag(c->nt, id, NT_PF_KERNEL_MOD_CALL) || bare_refusal_kept(c, id)) return r;
   int self = cplan_bare_one_self(c, id, iec);
-  if (self == BARE_SELF_ANY && ct_block_self_call(c, id) >= 0 && !ct_runs_on_main(c, id)) return r;
+  /* (no raise in a block whose self is unknown) */
+  if (self == BARE_SELF_ANY && ct_block_self_call(c, id) >= 0 && !ct_runs_on_main(c, id) &&
+      !method_block_kernel_send(c, id))
+    return r;
   /* (in a method of the roots, the selves bare_root_list gives, class sides among them, less those the method_missing
      split took, which never reach the call it left) */
   int sel[64], *root = NULL, rcap = 0, nrep = 0, n = self != BARE_SELF_ANY ? 1 : cplan_bare_selves(c, id, sel, 64);

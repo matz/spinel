@@ -3887,6 +3887,49 @@ static int own_dsm_answers_object(Compiler *c, int cls) {
   }
   return dsm_name_made_without_def(c, cls);
 }
+/* Does a class of cls's chain have a define_singleton_method of its own by now? (From the scopes: the walk that asks is
+   still making the methods.) */
+static int own_dsm_in_chain(Compiler *c, int cls) {
+  static const char *const nm = "define_singleton_method";
+  for (int si = an_scopes_named_first(c, nm); si >= 0; si = an_scopes_named_next(c, nm, si)) {
+    const Scope *sc = &c->scopes[si];
+    for (int k = cls, d = 0; k >= 0 && d < 256 && !sc->is_cmethod; k = c->classes[k].parent, d++)
+      if (sc->class_id == k) return 1;
+  }
+  return 0;
+}
+/* ...and of a call on a variable or a constant, recv: is each value the program writes to it a `new` of a class whose
+   instances answer one the program defined ahead of the call? (A local's writes are those of its name in the same
+   method or file.) */
+static int own_dsm_answers_var(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_str(nt, recv, "name");
+  if (!vn || !an_user_method_reaches(c, "define_singleton_method", 0)) return 0;
+  const int *par = comp_parent_map(c);
+  int local = nt_kind(nt, recv) == NK_LocalVariableReadNode, home = -1, seen = 0;
+  for (int h = local ? par[recv] : -1; h >= 0 && home < 0; h = par[h])
+    if (nt_kind(nt, h) == NK_DefNode || nt_is_class_mod_def_kind(nt_kind(nt, h)) || nt_kind(nt, h) == NK_ProgramNode) home = h;
+  for (int w = 0; w < nt->count; w++) {
+    int path = nt_kind(nt, w) == NK_ConstantPathWriteNode;
+    const char *wn = path ? nt_str(nt, nt_ref(nt, w, "target"), "name") : nt_str(nt, w, "name");
+    NodeKind wk = nt_kind(nt, w);
+    int param = local && nt_is_param_kind(wk);
+    if (!wn || !sp_streq(wn, vn) || !(nt_is_write_kind(wk) || nt_is_op_write_kind(wk) || nt_is_target_kind(wk) || path || param)) continue;
+    if (local) {
+      int h = par[w];
+      while (h >= 0 && h != home && nt_kind(nt, h) != NK_DefNode && !nt_is_class_mod_def_kind(nt_kind(nt, h))) h = par[h];
+      if (h != home) continue;
+    }
+    if (param || nt_is_op_write_kind(wk)) return 0;
+    int v = nt_ref(nt, w, "value"), cls = nt_ref(nt, v, "receiver");
+    const char *cn = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+    if (!cn || !sp_streq(cn, "new") || !nt_is_const_ref_kind(nt_kind(nt, cls))) return 0;
+    int ci = const_node_class_index(c, cls);
+    if (ci < 0 || !own_dsm_in_chain(c, ci)) return 0;
+    seen = 1;
+  }
+  return seen;
+}
 /* Does the define_singleton_method call id, on self, stand in the block of an
    eval form whose receiver is a value (`k.instance_eval { ... }`), and not
    self or a class the program names? The method is that value's alone: filed
@@ -4752,6 +4795,9 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
     int on_object = class_id >= 0 && !comp_class_is_module(c, &c->classes[class_id]) && (dm_recv < 0 || dsm_rk == NK_SelfNode) && scope_idx > 0 && !c->scopes[scope_idx].is_cmethod &&
                     c->scopes[scope_idx].def_node >= 0 && nt_kind(c->nt, c->scopes[scope_idx].def_node) == NK_DefNode;
     int own_answers = dm_ok && (on_object ? own_dsm_answers_object(c, class_id) : own_dsm_answers(c, scope_idx, id, dm_cls, 1));
+    if (!dm_ok && !own_answers && (dsm_rk == NK_LocalVariableReadNode || dsm_rk == NK_ConstantReadNode || dsm_rk == NK_InstanceVariableReadNode ||
+                                   dsm_rk == NK_ClassVariableReadNode || dsm_rk == NK_GlobalVariableReadNode))
+      own_answers = own_dsm_answers_var(c, dm_recv);
     if (own_answers) dm_ok = 0;
     /* (a call like any other then: an_dsm_call_runs_own) */
     if (own_answers) nt_node_set_int((NodeTable *)c->nt, id, "dsm_own", 1);

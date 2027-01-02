@@ -1,0 +1,48 @@
+"undefined method 'foo' for an instance of A"
+"undefined method 'zip' for an instance of A"
+"undefined method 'foo' for an instance of B"
+"undefined method 'zip' for an instance of B"
+"undefined method 'foo' for an instance of C"
+"undefined method 'zip' for an instance of C"
+"undefined method 'zip' for an instance of C"
+"undefined method 'size' for an instance of A"
+[:a, :foo, [1]]
+[:a, :zip, []]
+[:a, :foo, [1]]
+[:a, :zip, []]
+[:a, :foo, [1]]
+[:a, :zip, []]
+[:a, :zip, [1]]
+[:a, :size, []]
+[:a, :foo, [1]]
+[:a, :zip, []]
+[:a, :foo, [1]]
+[:a, :zip, []]
+[:c, :foo, [1]]
+[:a, :zip, []]
+[:a, :zip, [1]]
+[:a, :size, []]
+[:a, :foo, [1]]
+[:a, :zip, []]
+[:a, :foo, [1]]
+[:b, :zip, 3]
+[:c, :foo, [1]]
+[:b, :zip, 3]
+[:a, :zip, [1]]
+[:a, :size, []]
+"undefined method 'foo' for an instance of A"
+"undefined method 'zip' for an instance of A"
+"super: no superclass method 'foo' for an instance of B"
+[:b, :zip, 3]
+[:c, :foo, [1]]
+[:b, :zip, 3]
+"super: no superclass method 'zip' for an instance of C"
+"undefined method 'size' for an instance of A"
+:foo
+B
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+[:p, :bar]
+[:p, :bar]

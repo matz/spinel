@@ -36396,6 +36396,7 @@ enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_C
 struct VerNamedAsks;
 static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
 static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
+static int ver_basic_mm_eligible(Compiler *c, int cls, int sg);
 static int mm_late_cell(Compiler *c, int id, int k, char cell[32]);
 static int mm_hook_taken_out(Compiler *c, int hook);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
@@ -36754,10 +36755,19 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   /* (a method_missing some of the calls run ahead of: a closed arm asks its cell) */
   int asks = !sg && (late ? mm & MM_NOT_RUN : 1), ran;
   for (int k = 0; k < na; k++) if (avis[k].missing == 1 && asks) avis[k].missing = 3;
+  int basic_arm = 0;
   for (int k = 0; k < na; k++)
     if (to[k] < 0 && arm[k].stmt <= 0) {
+      /* (an undefined method_missing leaves the lookup none, and CRuby's raise names the call it was made for) */
+      if (is_method_missing_method(name) && ar != 0 && ver_basic_mm_eligible(c, into, sg)) {
+        int told = fwd_new_call((NodeTable *)c->nt, -1, "__mm_why_undef", -1);   /* (a super tells itself) */
+        nt_mark_builtin_call((NodeTable *)c->nt, told);
+        int raise = ver_absent_else(c, VK_BASIC_MM, into, sg, name, dto, nd, ar, 0, &blk, &spliced);
+        arm[k].stmt = 1 + disp_ahead((NodeTable *)c->nt, &told, 1, raise);
+        basic_arm = 1;
+      }
       /* (a method_missing there at some of the calls only: its cell tells) */
-      if (nd > 0 && asks && face != VF_IMPLIED && (mm & MM_RAN) && (ran = cplan_late_hook_guard(c, -1, mc)) >= 0) {
+      else if (nd > 0 && asks && face != VF_IMPLIED && (mm & MM_RAN) && (ran = cplan_late_hook_guard(c, -1, mc)) >= 0) {
         int made = ver_absent_else(c, VK_MM, mc, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
         arm[k].stmt = 1 + disp_choose((NodeTable *)c->nt, ran, made, ver_no_method_raise(c, into, sg, name, ar, ver_face_raise(face)));
       }
@@ -36781,9 +36791,9 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (e >= 0 && capture)
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "capture_super_from",
                     vs[0].hist == vs[nd - 1].hist ? dto[0] : e);
-  if (e >= 0 && els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
+  if (e >= 0 && (basic_arm || (els >= 0 && (kind == VK_BASIC_MM || priv_else)))) {
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "vk_basic_mm", 1);
-    if (kind == VK_BASIC_MM) {
+    if (basic_arm || kind == VK_BASIC_MM) {
       scope_local_intern(&c->scopes[e], "__bmm_w");
       scope_local_intern(&c->scopes[e], "__bmm_m");
       if (ar < 0) { scope_local_intern(&c->scopes[e], "__bmm_n"); scope_local_intern(&c->scopes[e], "__bmm_a"); }
@@ -39038,7 +39048,6 @@ static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds) {
    names the receiver's class by its Ruby name, read at run time when cls
    has subclasses, is a module or is a Class.new class (which may have no
    name, or take one only at run time) */
-static int ver_basic_mm_eligible(Compiler *c, int cls, int sg);
 static int ver_chain_has_open_mm(Compiler *c, int cls, int sg);
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg);
 /* Record an absent-entry resolution in c->ver_entries (shared by
@@ -41525,6 +41534,41 @@ static int mm_late_cell(Compiler *c, int id, int k, char cell[32]) {
   if (id < 0 && mm_hook_versions(c, o.hook, v, 2) == 1 && v[0].v->early) return 0;
   return cplan_hook_definition_cell(c, id, o.hook, 1, cell);
 }
+/* The versions of every method_missing on class k's chain, the nearest first, where the def of each may run after call id
+   (-1: some call), as the tests of their cells: how many, and 0 where one is there at each call, one undefined hides
+   what is above it, one has no cell that tells, it is a builtin class's, or the chain holds one version alone, whose
+   entry raises where it has not run. */
+#define MM_LATE_CHAIN 8
+static int mm_late_chain(Compiler *c, int id, int k, char cells[][32], DispArm *arm) {
+  int n = 0, versions = 0;
+  for (int at = k, hop = 0; at >= 0 && hop < c->nclasses; hop++) {
+    MmOwner o = id >= 0 ? cplan_mm_owner_run(c, id, at, 0) : cplan_mm_owner(c, -1, at, 0);
+    if (o.hook < 0) break;
+    const Scope *s = &c->scopes[o.hook];
+    if (o.run == MM_RAN || s->class_id < 0 || s->is_cmethod || c->classes[s->class_id].core_slot >= 0) return 0;
+    int cls = s->class_id, up = comp_super_parent(c, cls, 0);
+    ElabVersion v[8];
+    int nv = elab_history_versions(c, cls, 0, s->name, v, 8);
+    if (!nv && s->origin_module_ci > 0) nv = elab_history_versions(c, cls = s->origin_module_ci - 1, 0, s->name, v, 8);
+    if (nv < 1 || (id < 0 && nv == 1 && v[0].v->early)) return 0;
+    versions += nv;
+    int above = up >= 0 && cplan_mm_owner(c, -1, up, 0).hook >= 0;
+    for (int i = 0; i < nv; i++) {
+      if (v[i].v->kind == LR_REMOVE) continue;
+      if (v[i].v->kind == LR_UNDEF) {
+        if (above) return 0;
+        continue;
+      }
+      if (n == MM_LATE_CHAIN) return 0;
+      ver_cell_name(v[i].cell, cells[n]);
+      arm[n] = (DispArm){ cells[n], v[i].n, METHOD_MISSING_NAME, 0, 0 };
+      n++;
+    }
+    ver_need_history_guard(c, cls, 0, s->name);
+    at = up;
+  }
+  return versions > 1 ? n : 0;
+}
 /* See call_plan.h. */
 int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]) {
   MmOwner o = cplan_mm_owner_run(c, id, k, 1);
@@ -41548,14 +41592,23 @@ int cplan_late_class_hook_guard(Compiler *c, int id, int k) {
 int cplan_hook_may_be_late(Compiler *c, int id, int k) {
   char cell[32];
   MmOwner o = cplan_mm_owner(c, id, k, 0);
-  return o.hook >= 0 && !mm_hook_taken_out(c, o.hook) && mm_late_cell(c, id, k, cell) != 0;
+  if (o.hook < 0) return 0;
+  if (!mm_hook_taken_out(c, o.hook) && mm_late_cell(c, id, k, cell)) return 1;
+  char cells[MM_LATE_CHAIN][32];
+  DispArm arm[MM_LATE_CHAIN];
+  return mm_late_chain(c, id, k, cells, arm) != 0;
 }
 /* See call_plan.h. */
 int cplan_late_hook_guard(Compiler *c, int id, int k) {
   char cell[32];
   int val = mm_late_cell(c, id, k, cell);
   DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
-  return val ? disp_cell_any((NodeTable *)c->nt, &ran, 1) : -1;
+  if (val) return disp_cell_any((NodeTable *)c->nt, &ran, 1);
+  /* (several on the chain, none there yet at some call: any of them having run answers it) */
+  char cells[MM_LATE_CHAIN][32];
+  DispArm arm[MM_LATE_CHAIN];
+  int n = mm_late_chain(c, id, k, cells, arm);
+  return n ? disp_cell_any((NodeTable *)c->nt, arm, n) : -1;
 }
 /* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
    side's, or a builtin's class side's (sg) */

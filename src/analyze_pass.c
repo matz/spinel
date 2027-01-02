@@ -20856,6 +20856,45 @@ static int widen_hash_elems_of_stores(Compiler *c, int recv, TyKind hk, TyKind h
   }
   return ch;
 }
+/* Records on ek, a method's `**opts` or `*rest`, a store of key kind hk and value kind hv into a Hash it holds, for the callers'
+   binding (widen_kwrest_arg_arrays, widen_rest_gathered_stores) */
+static int note_kwrest_hash_store(LocalVar *ek, TyKind hk, TyKind hv) {
+  if (ek->rbs_seeded) return 0;
+  int ch = 0;
+  if (hk != TY_UNKNOWN) ch |= fold_store_kind(&ek->boxed_store_key, hk);
+  if (hv != TY_UNKNOWN) ch |= fold_store_kind(&ek->boxed_store_val, hv);
+  return ch;
+}
+/* ...on the one that r reads, or that an ivar r reads was given (`@rows = rows`), if it reads one */
+static int note_rest_hash_store(Compiler *c, int r, TyKind hk, TyKind hv);
+typedef struct { TyKind hk, hv; int ch; } RestStoreNote;
+static int rest_store_write(Compiler *c, int w, void *ud) {
+  RestStoreNote *x = ud;
+  int v = slot_write_form(nt_kind(c->nt, w)) == SW_VALUE ? nt_ref(c->nt, w, "value") : -1;
+  if (v >= 0 && nt_kind(c->nt, v) == NK_LocalVariableReadNode) x->ch |= note_rest_hash_store(c, v, x->hk, x->hv);
+  return 0;
+}
+static int note_rest_hash_store(Compiler *c, int r, TyKind hk, TyKind hv) {
+  if (nt_kind(c->nt, r) == NK_InstanceVariableReadNode) {
+    const char *ivn = NULL;
+    IvarSlots isl;
+    RestStoreNote x = { hk, hv, 0 };
+    int n = ivar_value_slots(c, r, &ivn, &isl);
+    if (n <= 0) return 0;
+    for (int q = 0; q < n; q++) slot_writes_each(c, NS_IVAR, ivn, isl.cls[q], rest_store_write, &x);
+    ivar_slots_free(&isl);
+    return x.ch;
+  }
+  if (nt_kind(c->nt, r) != NK_LocalVariableReadNode) return 0;
+  Scope *s = comp_scope_of(c, r);
+  const char *nm = nt_str(c->nt, r, "name");
+  for (int q = 0; s && nm && q < 2; q++) {
+    int at = q ? s->rest_idx : s->kwrest_idx;
+    LocalVar *ek = at >= 0 && s->pnames[at] && sp_streq(s->pnames[at], nm) ? scope_local(s, nm) : NULL;
+    if (ek) return note_kwrest_hash_store(ek, hk, hv);
+  }
+  return 0;
+}
 static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 6) return 0;
@@ -20894,7 +20933,10 @@ static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKin
       }
     }
     if (!used_self) {
-      if (r >= 0) container_literals(c, r, &lits, 0);
+      if (r >= 0) {
+        ch |= note_rest_hash_store(c, r, hk, hv);
+        container_literals(c, r, &lits, 0);
+      }
       else container_reopen_self_literals(c, comp_scope_of(c, pairs[2 * i]), &lits, 0);
     }
     ch |= widen_hash_elems_of_lits(c, &lits, NULL, hk, hv, depth);
@@ -21068,25 +21110,10 @@ static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, i
 enum { HO_NONE, HO_ELEM, HO_SAME, HO_NESTED };
 static int handed_on_recv(const NodeTable *nt, int v);
 static int elem_hand_on(Compiler *c, int v);
-/* Records on ek, a method's `**opts`, a store of key kind hk and value kind hv into a Hash it holds, for the callers'
-   binding (widen_kwrest_arg_arrays) */
-static int note_kwrest_hash_store(LocalVar *ek, TyKind hk, TyKind hv) {
-  if (ek->rbs_seeded) return 0;
-  int ch = 0;
-  if (hk != TY_UNKNOWN) ch |= fold_store_kind(&ek->boxed_store_key, hk);
-  if (hv != TY_UNKNOWN) ch |= fold_store_kind(&ek->boxed_store_val, hv);
-  return ch;
-}
 /* The Hashes that are elements of container r (rk: under that Symbol key alone), by its literals and the stores into it;
-   of a method's `**opts`, its callers' too */
+   of a method's `**opts` or `*rest`, its callers' too */
 static int widen_hash_elems_of(Compiler *c, int r, const char *rk, TyKind hk, TyKind hv, int depth) {
-  int noted = 0;
-  if (nt_kind(c->nt, r) == NK_LocalVariableReadNode) {
-    Scope *s = comp_scope_of(c, r);
-    const char *nm = nt_str(c->nt, r, "name");
-    LocalVar *ek = s && nm && s->kwrest_idx >= 0 && s->pnames[s->kwrest_idx] && sp_streq(s->pnames[s->kwrest_idx], nm) ? scope_local(s, nm) : NULL;
-    if (ek) noted = note_kwrest_hash_store(ek, hk, hv);
-  }
+  int noted = note_rest_hash_store(c, r, hk, hv);
   ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
   container_literals(c, r, &lits, 0);
   int ch = widen_hash_elems_of_lits(c, &lits, rk, hk, hv, depth);
@@ -26654,7 +26681,7 @@ static LocalVar *splat_of_caller_rest(Compiler *c, int call_id, int a) {
 }
 /* A boxed parameter funded by a splat of the caller's rest holds a Hash the
    caller gathered: the keys and values stored through it are recorded on
-   that rest (boxed_store_key/val, which no rest otherwise holds), for the
+   that rest (boxed_store_key/val), for the
    caller's own binding to widen the Hashes its rest gathers (rest_gathered_stores).
    Left out, `def kb(*a, &b) = inner(*a, &b)` (and the dispatcher a def
    chosen by a run-time condition becomes) stored a String key through
@@ -26695,7 +26722,7 @@ static int widen_splat_elem_arrays(Compiler *c, Scope *m, const int *argv, const
   return ch;
 }
 /* The Hashes the rest of method m gathers from a call, where stores through
-   the rest's elements are recorded on it (note_rest_splat_stores): each that
+   the rest's elements are recorded on it (note_rest_splat_stores, note_rest_hash_store): each that
    cannot hold them widens as it does where a boxed parameter takes it, and a
    splat of the caller's own rest hands the record on. */
 static int widen_rest_gathered_stores(Compiler *c, int call_id, Scope *m, const int *argv, int pos_argc, const ArgLayout *L) {
@@ -26716,7 +26743,11 @@ static int widen_rest_gathered_stores(Compiler *c, int call_id, Scope *m, const 
       if (rl->boxed_store_val != TY_UNKNOWN) ch |= fold_store_kind(&up->boxed_store_val, rl->boxed_store_val);
       continue;
     }
-    if (nt_kind(nt, a) == NK_SplatNode) continue;
+    if (nt_kind(nt, a) == NK_SplatNode) {
+      int of = nt_ref(nt, a, "expression");
+      if (of >= 0) ch |= widen_hash_elems_of(c, of, NULL, rl->boxed_store_key, rl->boxed_store_val, 0);
+      continue;
+    }
     TyKind at = infer_type(c, a);
     if (ty_is_hash(at) && at != TY_POLY_POLY_HASH) {
       TyKind folded = at;

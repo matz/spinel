@@ -725,6 +725,21 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
 /* File.open with a block: the block takes the File, and the File closes
    when the block ends, also by a raise or a jump. Answers the value of the
    block. */
+/* The close of File.open with a block, as its ensure clause: a jump that
+   passes waits for it, and a close that raises takes its place. */
+static void fx_file_close_block(sp_File *f) {
+  SP_GC_SAVE();
+  const FxCtl ctl = L.ctl;
+  sp_RbVal val = L.ctl_val;
+  SP_GC_ROOT_RBVAL(val);
+  const void *const target = L.ctl_target;
+  L.ctl = FX_CTL_NONE;
+  if (!sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
+  L.ctl = ctl;
+  L.ctl_val = val;
+  L.ctl_target = target;
+}
+
 static sp_RbVal fx_file_with(sp_File *f, const FxBlock *blk) {
   SP_GC_SAVE();
   SP_GC_ROOT(f);
@@ -738,12 +753,28 @@ static sp_RbVal fx_file_with(sp_File *f, const FxBlock *blk) {
     sp_exc_top--;
   } else {
     FX_TRY_LANDED(depth);
-    if (!sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
     /* a throw or a proc return goes on to its target */
-    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
-    fx_reraise(fx_caught());
+    if (sp_unwind_kind != SP_UNWIND_NONE) {
+      const int kind = sp_unwind_kind, target = sp_unwind_target, exc_top = sp_unwind_exc_top;
+      __typeof__(sp_unwind_home) const home = sp_unwind_home;
+      sp_unwind_kind = SP_UNWIND_NONE;
+      fx_file_close_block(f);
+      sp_unwind_kind = kind;
+      sp_unwind_target = target;
+      sp_unwind_exc_top = exc_top;
+      sp_unwind_home = home;
+      sp_unwind_resume();
+    }
+    FxCaught c = fx_caught();
+    sp_Exception *exc = fx_caught_obj(&c);
+    SP_GC_ROOT(exc);
+    /* a close that raises has the exception of the block as its cause */
+    sp_rescue_push(exc);
+    fx_file_close_block(f);
+    sp_rescue_sp--;
+    fx_reraise(c);
   }
-  if (!sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
+  fx_file_close_block(f);
   return v;
 }
 

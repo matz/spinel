@@ -538,7 +538,9 @@ static int an_nonblock_no_exception(Compiler *c, int id) {
    receiver provably carries a container needs both that answer and the user
    one, and codegen needs to know the builtin shape to emit its arm (#3459). */
 static int an_builtin_only = 0;
+static int an_behind_root = -1;   /* the call an_read_builtin_behind_root reads */
 int an_builtin_only_p(void) { return an_builtin_only; }
+int an_reads_behind_root(int id) { return an_behind_root == id; }
 /* Set while a pure read asks (an_pure_read_begin, analyze.h): the answer is
    wanted, but nothing derived on the way is recorded. Codegen asks repr_of
    while a view overrides a node's type, and nullable_int_value re-derives a
@@ -1024,6 +1026,25 @@ TyKind an_read_builtin_arm(Compiler *c, int id, int omit_block) {
   }
   an_pure_read_end();
   return t;
+}
+
+/* The builtin's answer of a call whose dispatch gives Object's method its values ahead of the builtin default,
+   read with the method left out; boxed where none is known. */
+TyKind an_read_builtin_behind_root(Compiler *c, int id, int omit_block) {
+  int was = an_behind_root;
+  an_behind_root = id;
+  an_pure_read_begin();
+  TyKind t = an_builtin_answer_form(c, id, omit_block);
+  /* (a name whose answer only the typed receiver's row states: fetch_values without keys) */
+  if (ty_is_unknown_or_void(t)) {
+    int argc, recv = nt_ref(c->nt, id, "receiver");
+    nt_call_args(c->nt, id, &argc);
+    unsigned own = ty_poly_face_owners(nt_str(c->nt, id, "name"), argc, nt_ref(c->nt, id, "block") >= 0, nt_call_args_plain(c->nt, id), 1);
+    if (own & PF_HASH) t = face_arm_answer(c, id, recv, TY_POLY_POLY_HASH);
+  }
+  an_pure_read_end();
+  an_behind_root = was;
+  return ty_is_unknown_or_void(t) ? TY_POLY : t;
 }
 
 /* Only the dispatch arms that can ask for a separate builtin answer.
@@ -6215,7 +6236,7 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
    builtin's names there, so does this reader). */
 static int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   const char *name = nt_str(c->nt, call_id, "name");
-  if (!name || builtin_object_method_known(name)) return 0;
+  if (!name || call_id == an_behind_root || builtin_object_method_known(name)) return 0;
   /* a name a builtin class answers too (Random#rand, Hash#store): the
      receiver may be one, whose method answers its own kind, so the call
      answers boxed; the dispatch still reaches Object's for the rest */
@@ -13287,7 +13308,8 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
      link is typed as the chain without `&.` is. Made poly,
      `v&.lazy&.map { }` was an eager map over a boxed value. */
   {
-    if (recv >= 0 && comp_safe_nav(c, id) && !an_lazy_link_guarded_above(c, id)) { *out = TY_POLY; return 1; }
+    /* (nor the builtin default behind Object's method, which runs past the guard) */
+    if (recv >= 0 && id != an_behind_root && comp_safe_nav(c, id) && !an_lazy_link_guarded_above(c, id)) { *out = TY_POLY; return 1; }
   }
 
   /* Builtin class reopening: look up user-defined methods on Array/Numeric/Object
@@ -13852,6 +13874,12 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
         *out = TY_POLY; return 1;
       }
     }
+  }
+  /* (the same split where the call has a block the def leaves unread) */
+  if (blk >= 0 && recv >= 0 && nt_send_marks(nt, id, NT_CF_SEND_BLIND) && infer_type(c, recv) == TY_POLY &&
+      send_blind_recv_owns(c, id, recv, TY_POLY, name)) {
+    int smi = cplan_send_block_fallback(c, id, name);
+    if (smi >= 0) { an_user_call_record(c, id, smi, UC_POLY, -1); *out = TY_POLY; return 1; }
   }
 
   return 0;
@@ -15768,6 +15796,24 @@ static int yu_itself_over(const NodeTable *nt, int w, int r) {
   return nt_kind(nt, w) == NK_CallNode && nt_ref(nt, w, "receiver") == r && nt_kind(nt, r) != NK_YieldNode &&
          nt_name_is(nt, w, SYM_ITSELF) && nt_ref(nt, w, "arguments") < 0 && nt_ref(nt, w, "block") < 0;
 }
+/* The yield that node r is, or that ends the parentheses r is (`(t = yield(2, 3); yield(1, t)).then { }`); else -1 */
+static int yu_paren_yield(const NodeTable *nt, int r) {
+  while (r >= 0 && r < nt->count && (nt_kind(nt, r) == NK_ParenthesesNode || nt_kind(nt, r) == NK_StatementsNode)) {
+    int n = 0;
+    const int *b = nt_kind(nt, r) == NK_StatementsNode ? nt_arr(nt, r, "body", &n) : NULL;
+    r = b ? (n > 0 ? b[n - 1] : -1) : nt_kind(nt, r) == NK_ParenthesesNode ? nt_ref(nt, r, "body") : -1;
+  }
+  return r >= 0 && r < nt->count && nt_kind(nt, r) == NK_YieldNode ? r : -1;
+}
+/* The value that method mi falls off its end with, no lone yield, where its body is a copy of a module's method's:
+   no DefNode holds such a body. Else -1. */
+static int yu_copy_tail(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  if (!m->yields || m->body < 0 || m->body >= nt->count || (m->def_node >= 0 && nt_ref(nt, m->def_node, "body") == m->body)) return -1;
+  int last = scope_body_last(c, mi);
+  return last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0 ? -1 : last;
+}
 static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
   for (int wk = 0; wk < (int)(sizeof yu_write_kinds / sizeof yu_write_kinds[0]); wk++)
     NT_FOREACH_KIND(nt, yu_write_kinds[wk], w) yu_collect(ic, nt, nt_ref(nt, w, "value"), w, YU_WRITE);
@@ -15777,8 +15823,9 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     int r = nt_ref(nt, w, "receiver");
-    if (r >= 0 && r < nt->count && nt_kind(nt, r) == NK_YieldNode) yu_add(ic, r, w, YU_RECEIVER);
-    else if (r >= 0 && r < nt->count && yu_itself_over(nt, w, r)) yu_collect(ic, nt, r, w, YU_RETURN);
+    int py = yu_paren_yield(nt, r);
+    if (py >= 0) yu_add(ic, py, w, YU_RECEIVER);
+    if (r >= 0 && r < nt->count && yu_itself_over(nt, w, r)) yu_collect(ic, nt, r, w, YU_RETURN);
     int bk = nt_ref(nt, w, "block");
     if (bk >= 0 && bk < nt->count && nt_kind(nt, bk) == NK_BlockNode)
       yu_collect(ic, nt, nt_ref(nt, bk, "body"), w, YU_BLOCK);
@@ -15814,6 +15861,10 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
       continue;
     yu_collect(ic, nt, last, w, YU_RETURN);
   }
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    int last = yu_copy_tail(c, mi);
+    if (last >= 0) yu_collect(ic, nt, last, c->scopes[mi].body, YU_RETURN);
+  }
   NT_FOREACH_KIND(nt, NK_BeginNode, w) {
     int st = nt_ref(nt, w, "statements");
     if (st < 0) continue;
@@ -15848,6 +15899,12 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
         }
       }
     }
+    /* (and the receiver that parentheses around it are) */
+    for (int q = y, p = p0; p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode); ) {
+      if (p >= nt->par_cap || nt->par_nref[p] > 1) return 0;
+      q = p; p = par[p];
+      if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == q && yu_paren_yield(nt, q) == y) yu_add(ic, y, p, YU_RECEIVER);
+    }
     /* Climb YU_ARMS value edges to find enclosing writes, array elements,
        call args/blocks, rescue-modifier frames, returns, and def tails. */
     int cur = y;
@@ -15856,7 +15913,11 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
       if (--budget < 0) return 0;
       if (cur < 0 || cur >= nt->count || cur >= nt->par_cap || nt->par_nref[cur] > 1) return 0;
       int p = par[cur];
-      if (p < 0) break;
+      if (p < 0) {
+        const Scope *m = comp_scope_of(c, y);
+        if (m->body == cur && yu_copy_tail(c, (int)(m - c->scopes)) >= 0) yu_add(ic, y, cur, YU_RETURN);
+        break;
+      }
       NodeKind pk = nt_kind(nt, p);
       if (nt_is_var_write_kind(pk)) {
         if (nt_ref(nt, p, "value") == cur) yu_add(ic, y, p, YU_WRITE);
@@ -16921,7 +16982,8 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            it emits is boxed into it. Only the operators that helper types:
            for another method on the yield, codegen still emits one site's
            concrete result into the slot unboxed. */
-        if (nt_ref(nt, w, "receiver") != id) break;
+        int direct = nt_ref(nt, w, "receiver") == id;
+        if (!direct && yu_paren_yield(nt, nt_ref(nt, w, "receiver")) != id) break;
         /* tap / then with a block hands the yield's value to the block and
            answers it (tap) or the block's (then): a slot typed from the
            first site's block took the other site's value converted, `yield.tap
@@ -16932,6 +16994,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
               yvd_once(c, ymi, &dv)) { poly = 1; break; }
           if (!yield_chain_block_unused(c, w)) break;
         }
+        if (!direct) break;   /* (codegen types the calls below from the yield itself) */
         const char *op = nt_str(nt, w, "name");
         int an = nt_ref(nt, w, "arguments"), ac = 0;
         if (an >= 0) nt_arr(nt, an, "arguments", &ac);
@@ -17856,9 +17919,9 @@ static TyKind ctr_site_join(TyKind nat, TyKind want) {
    (CallPlan.bsuper), the one the super emission renders */
 static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *uname) {
   g_cplan_inferring = 1;
-  BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
+  const CallPlan plan = cplan_user_fresh(c, id);
   g_cplan_inferring = 0;
-  switch (arm) {
+  switch ((BsuperArm)plan.bsuper) {
   case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_JSON_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
@@ -17872,7 +17935,14 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: case BSUP_INSTANCE_METHODS: case BSUP_INCLUDED_MODULES: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return is_len_alias(uname) ? TY_INT : sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
-  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL: return TY_BOOL;
+  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL:
+    {
+      /* (or what Object's method answers, where self is nil) */
+      if (plan.nil_mi < 0) return TY_BOOL;
+      IMEMO_DEP_SCOPE(plan.nil_mi);
+      TyKind t = super_target_ret(c, s, plan.nil_mi, id);
+      return t == TY_VOID ? TY_BOOL : ty_unify(TY_BOOL, t);
+    }
   case BSUP_SUPERCLASS: return TY_CLASS;
   case BSUP_CLASS_TEXT: return TY_STRING;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,

@@ -1,8 +1,8 @@
 # The writes of the ivars of an object of the kernel (test/kernel/app.rb)
 # from a script. A value that fits the C type of the field goes to the
-# field, and the compiled code reads it. A value that does not fit raises
-# TypeError, so the file has its own expected output. Only make test-host
-# runs this file.
+# field, and the compiled code reads it. So does an Integer for a Float,
+# as a Float. Another value raises TypeError, so the file has its own
+# expected output. Only make test-host runs this file.
 
 def try(what)
   yield
@@ -46,12 +46,12 @@ try("a field of any value and nil") { c.instance_variable_set(:@name, nil) }
 p c.instance_variable_get(:@name)
 c.instance_variable_set(:@name, "crate")
 
-# the kinds with no write
+# an Array and a Hash
 try("an Array field") { c.instance_variable_set(:@tags, ["c"]) }
 try("a Hash field") { c.instance_variable_set(:@sizes, { "w" => 2 }) }
 
 # an ivar that the object has not set, in a class that keeps the order of
-# the first writes; after the compiled code sets it, the write goes on
+# the first writes, and then after the compiled code sets it
 try("an ivar that is not set") { c.instance_variable_set(:@late, :early) }
 FxKernel.cell_grow(c)
 try("the ivar after the compiled code set it") { c.instance_variable_set(:@late, :again) }

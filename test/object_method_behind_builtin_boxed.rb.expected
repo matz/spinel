@@ -1,0 +1,95 @@
+[:mc, [2]]
+[:mc, [2]]
+[:o, [2]]
+[:o, [2]]
+[:o, []]
+[:mc, [2]]
+[:mc, [2]]
+[:o, [2]]
+[:o, [2]]
+[:o, []]
+1
+1
+true
+true
+{2 => 1}
+[:mc, [2]]
+[:mc, [2]]
+[:o, [2]]
+[:o, [2]]
+[:o, []]
+[:mc, [2]]
+[:mc, [2]]
+[:o, [2]]
+[:o, [2]]
+[:o, []]
+[:mc, [2]]
+[:mc, [2]]
+[:o, [2]]
+[:o, [2]]
+[:o, []]
+[:mc, [2]]
+[:mc, [2]]
+[:o, [2]]
+[:o, [2]]
+[:o, []]
+[:mc, [2, 3]]
+{1 => 2, 3 => 4}
+[:o, [{3 => 4}]]
+wrong number of arguments (given 2, expected 1)
+[:o, []]
+[:o, []]
+[:o, []]
+[:o, [1]]
+[:o, [1]]
+[:o, [nil]]
+[:o, []]
+{1 => 3}
+[3, 1]
+tried to create Proc object without a block
+ArgumentError
+[[:o, []], [:cw, []], ArgumentError]
+[1, 2, 1]
+[1, 2, 1, 2]
+[:o, []]
+[:o, [2]]
+[[:a, 1], [:a, 1]]
+[2, 3, 2]
+[]
+[]
+[:o, []]
+[]
+[:o, []]
+#<Enumerator: {a: 1}:transform_values>
+#<Enumerator: {a: 1}:transform_keys>
+[:o, []]
+#<Enumerator: {a: 1}:cycle(1)>
+nil
+[:b, :a]
+{9 => 1}
+[:o, [{a: 9}]]
+ArgumentError
+6
+ArgumentError
+10
+ArgumentError
+[:o, 1]
+ArgumentError
+ArgumentError
+[:cs, [1, 2]]
+[:cs, [1]]
+:stop
+:a
+:r
+:stop
+"a"
+"a"
+:stop
+1
+1
+:stop
+1.5
+:r
+:stop
+1
+1

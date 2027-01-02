@@ -1137,7 +1137,7 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
 
 /* Method#arity of one of Enumerable's own methods */
 int kernel_fn_takes_block(const char *name) {
-  static const char *const names[] = { "loop", "catch", "open", "at_exit", "fork", "trap", NULL };
+  static const char *const names[] = { "loop", "catch", "open", "at_exit", "fork", "trap", "proc", "lambda", NULL };
   for (int i = 0; name && names[i]; i++) if (sp_streq(names[i], name)) return 1;
   return 0;
 }
@@ -4000,6 +4000,8 @@ static const LowerRow lower_rows[] = {
     "__sp_random_draws", "builtins/random_draws" },
   { LR_RANDOM_DRAWS, "shuffle!", LR_RECV_ANY, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
     "__sp_random_draws", "builtins/random_draws" },
+  /* (to_set(*a): a may be empty. Not with a block: builtins/gem.rb hands one on, and a program with Gem needs no Set) */
+  { LR_TO_SET_SPLAT, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_SPLATS | LR_NO_BLOCK, 0, 0, 0, "Set", "set" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

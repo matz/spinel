@@ -5276,8 +5276,10 @@ static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq,
   if (!eq && user) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
   if (eq && user) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
-  /* (super of a subclass's == is Array's or Hash's own: the boxed compare would ask the subclass's again) */
-  if (eq && cplan_builtin_call(c, id) && (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
+  /* (super of a subclass's == is Array's or Hash's own, and so is a version entry's: the boxed compare would ask the
+     subclass's again) */
+  if (eq && (cplan_builtin_call(c, id) || eq_in_version_entry(c, id)) &&
+      (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
     emit_poly_cmp_ordered(c, "sp_open_own_eq", recv, arg, b);
     return;
   }
@@ -9521,7 +9523,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   int scalar = (ar.kind == RK_SCALAR || ar.kind == RK_OPT) &&
                (at == TY_INT || at == TY_FLOAT || at == TY_BOOL || at == TY_SYMBOL);
   if (!lit_nil && ar.kind != RK_PTR && ar.kind != RK_BOXED && !scalar) return 0;
-  if (cplan_core_eq_overridden(c, id, CORE_NILCLASS)) return 0;
+  if (cplan_core_eq_overridden(c, id, CORE_NILCLASS) || cplan_nil_eq_live(c, id) >= 0) return 0;
   int st;
   Buf selfb = emit_cmp_self(c, recv, rt, &st);
   int mark = -1;
@@ -10511,11 +10513,39 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "; sp_poly_truthy(sp_poly_eq_value(_t%d, _t%d, 1)); })", ta, tb);
     return 1;
   }
+  /* super in an exception's own == */
+  if (argc == 1 && recv >= 0 && ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)) &&
+      nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t); emit_expr(c, recv, b);
+    buf_puts(b, "); "); emit_gc_root_tmp(c, TY_EXCEPTION, t, b); buf_puts(b, " ");
+    if (cplan_nil_eq_live(c, id) >= 0) {
+      buf_printf(b, "sp_exc_own_eq(_t%d, ", t); emit_boxed(c, argv[0], b);
+      buf_puts(b, "); })");
+    } else {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; _t%d ? sp_exc_own_eq(_t%d, _t%d) : sp_poly_nil_p(_t%d); })", t, t, tv, tv);
+    }
+    return 1;
+  }
   /* Object#equal? (and BasicObject#== builtin_only) pointer identity */
   if (argc == 1 && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) &&
       (is_equal_name(name) ? cplan_builtin_call(c, id) || !call_answers(c, -1, ty_object_class(rt), "equal?", 0, &ml)
                            : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name) &&
                              !eq_chain_is_record(c, ty_object_class(rt)))) {
+    /* (a `super` in an exception's own ==: Exception#==, by class and message, not Object's) */
+    if (nt_name_is(nt, id, SYM_EQ) && class_is_exc_subclass(c, ty_object_class(rt)) && !class_is_comparable(c, ty_object_class(rt)) &&
+        (a0r.exc || a0r.kind == RK_BOXED || (ty_is_object(a0) && class_is_exc_subclass(c, ty_object_class(a0))))) {
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t); emit_expr(c, recv, b);
+      buf_puts(b, "); "); emit_gc_root_tmp(c, TY_EXCEPTION, t, b);
+      buf_printf(b, " sp_exc_eq(_t%d, ", t);
+      if (a0r.kind == RK_BOXED) { buf_puts(b, "sp_poly_as_exc_or_null("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      else { buf_puts(b, "(sp_Exception *)("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      buf_puts(b, "); })");
+      return 1;
+    }
     if (ty_is_object(a0) && !comp_ty_value_obj(c, a0)) {
       buf_puts(b, "((void *)("); emit_expr(c, recv, b); buf_puts(b, ") == (void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, "))");
@@ -10574,7 +10604,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (op == CVE_STRICT && (ty_is_array(rt) || ty_is_array(a0) || ty_is_hash(rt) || ty_is_hash(a0))) {
-    emit_poly_cmp_ordered(c, "sp_poly_eql", recv, argv[0], b);
+    /* (super of a Hash subclass's eql?, which is not asked again) */
+    emit_poly_cmp_ordered(c, cplan_builtins_own(c, id) ? "sp_poly_own_eql" : "sp_poly_eql", recv, argv[0], b);
     return 1;
   }
   {
@@ -10700,6 +10731,17 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   /* (an operand that raises: nothing is compared) */
   if (recv >= 0 && (operand_only_raises(c, argv[0]) || operand_only_raises(c, recv))) {
     emit_voided_effects(c, recv, argv[0], 0, b);
+    return 1;
+  }
+  /* (an object whose class gets its own == later: the one it has until then, as the boxed compare finds it. Not for a !=
+     or === that reads the answer as that own == types it, emit_delegated_equality) */
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  if (recv >= 0 && ty_is_object(rt) && (boxed || repr_as_ty(c, id) == TY_BOOL) &&
+      !eq_in_version_entry(c, id) &&
+      call_answers(c, -1, ty_object_class(rt), "==", 0, &ml)) {
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
+    if (boxed) buf_puts(b, ")");
     return 1;
   }
   unsupported(c, id, "equality");
@@ -15697,7 +15739,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
      they are CRuby's ArgumentError (an_blockless_chunk_raises, which types
      the call as the Enumerator its block form answers). A boxed value that
      is no collection is the call's NoMethodError (sp_poly_enum_chk). */
-  if (an_blockless_chunk_raises(c, id)) {
+  /* (so does the builtin arm of a dispatch, ahead of which the program's methods took their values) */
+  int chunk_arm = view_builtin_arm_call(id) && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && repr_as_ty(c, recv) == TY_POLY &&
+                  (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when"));
+  if (chunk_arm || an_blockless_chunk_raises(c, id)) {
     int boxed = repr_as_ty(c, recv) == TY_POLY;
     buf_puts(b, "({ ");
     if (boxed) { buf_puts(b, "(void)sp_poly_enum_chk("); emit_boxed(c, recv, b); buf_printf(b, ", \"%s\")", name); }
@@ -22839,14 +22884,15 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   /* (a call a literal send or public_send was rewritten to: the guarded
      method is the send, which a blank slate without Kernel lacks) */
   const char *sent = nt_str(nt, id, "sent_by");
-  int via_send = sent && *sent;
+  int via_send = sent && *sent, own_send = via_send && basicobject_own_method(sent);   /* (__send__, which every object has) */
+  if (own_send) via_send = 0;
   if (via_send) name = sent;
   else if (is_itself_name(name) && comp_ignore_visibility(c, id)) return 0;
   if (basicobject_own_method(name)) return 0;
   /* (a define_singleton_method that moves its receiver to a singleton
      class: the receiver is the pointer in its slot, an object of the class) */
   if (sg_activates_ci(c, id) >= 0) return 0;
-  int is_obj_m = via_send || object_instance_method_name(name);
+  int is_obj_m = via_send || (!own_send && object_instance_method_name(name));
   /* (a method the program gives Object, Kernel or the top level, which the dispatch's default runs: sp_blank_slate_rt
      lists the builtin names only, so the test names the classes that lack it, kept in mm_cls) */
   int root_def = !is_obj_m && cplan_root_method(c, id, "Object", name, NULL) >= 0;
@@ -28202,6 +28248,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_nullable_scalar_nil_only)) return;
   if (emit_or_take_back(c, id, b, emit_nil_object_match)) return;
   if (emit_call_object_attr_reader(c, id, b)) return;
+  if (nt_send_blind(nt, id) && emit_boxed_blank_slate_guard(c, id, b)) return;
   if (emit_send_blind(c, id, b)) return;
   if (nt_vis_enforce(nt, id)) {
     int vr0 = nt_ref(nt, id, "receiver");

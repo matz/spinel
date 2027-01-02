@@ -215,6 +215,7 @@ typedef struct CallPlan {
   const char *delegate;     /* the protocol method name, before alias resolution */
   unsigned char delegate_cut;   /* with delegate_undef: what the builtin answers before it calls the undefined delegate (BCUT_*, the delegate row's): the same object answers true (`==`, `===`) or false (`!=`), clamp's nil bounds and min above max answer as CRuby's */
   unsigned char delegate_undef; /* mi is -1 and delegate (`<=>` behind a Comparable operator, `==` behind `!=` and `===`, or the operator's own name where the record proves it undefined itself) is a method the record proves undefined where the call runs (cplan_implied_target's MLW_RECORD): the call raises CRuby's NoMethodError naming it */
+  int nil_mi;               /* a super that Struct's or Data's own == or eql? answers (BSUP_STRUCT_EQ, BSUP_STRUCT_EQL): Object's method of the name, which stands behind that one but answers a self that is nil, as a variable of the class may hold; else -1 */
   int vis_cell;             /* the history cell + 1 whose visibility cell guards the call (a top-level def's visibility only the run tells, cplan_root_top_def), 0 for none */
 } CallPlan;
 
@@ -257,6 +258,9 @@ int cplan_class_reaches_object(Compiler *c, int id, const char *name);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
+/* The top-level def a send with a block runs for a boxed receiver whose class has none of the name (send_fallback),
+   a def that leaves the block unread; -1 for none. */
+int cplan_send_block_fallback(Compiler *c, int id, const char *name);
 /* Does a zero-argument boxed call's default arm split between the root method (cplan_root_default) and the builtin
    default: a builtin answers the name ahead of Object? (freeze has a guard of its own: emit_poly_obj_default_own_guard) */
 int cplan_root_split0(Compiler *c, int id, TyKind ret);
@@ -666,8 +670,9 @@ typedef enum { ML_METHOD, ML_ENTRY, ML_NONE, ML_OBJECT, ML_TABLE, ML_SINGLETON, 
    class at run time, whose method they need not hold */
 typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE, MLW_NEVER, MLW_UNASKED, MLW_ACCESSOR, MLW_RECORD, MLW_VIS, MLW_UNDEF, MLW_HELD } MlWhy;
 /* unsure: the answer is one for a body the fixpoint has not reached yet,
-   which asked no entry; the plan keeps no memo of it (ct_version) */
-typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
+   which asked no entry; the plan keeps no memo of it (ct_version). behind:
+   a super's, the scope + 1 of the method CallPlan.nil_mi names */
+typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from, behind; const char *bowner; } MethodLookup;
 #if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_CALL_TARGET)
 /* ml (NULL for a caller that wants the scope only) */
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
@@ -1173,6 +1178,11 @@ int obj_no_to_str(Compiler *c, TyKind t);
    renders the class by the builtin's own table, not by a class method the
    program defines: that method is the one the entry has not reached */
 int cplan_pinned_builtin(const Compiler *c, int id);
+/* Is call id the builtin's own method of its name, whatever def or undef the program gives the name: one bound to it
+   (cplan_builtin_call: a lowered super, or the == by which a version entry reads its cell), or the call that entry
+   makes while no version is in force (cplan_pinned_builtin)? What asks the class again, by the name or by a box of
+   the receiver, would come back to the same method or entry. */
+int cplan_builtins_own(const Compiler *c, int id);
 /* Is call id an entry's arm (or else arm) call, pinned to the method it
    runs or to the builtin (ver_entry_targets lists the methods)? */
 int cplan_pinned(const Compiler *c, int id);
@@ -1509,6 +1519,12 @@ int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *
    sp_user_aset_dispatch): its arms tell there which version has run, as a
    call's do; -1 where none was made, and the hook keeps the table's method. */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
+/* Does the program reopen or mix in == on BasicObject, Kernel, Object or NilClass (including top-level def ==)? */
+int cplan_nil_eq_reopened(Compiler *c);
+/* The scope of nil's own == when it is surely live at every run of call id, else -1. */
+int cplan_nil_eq_live(Compiler *c, int id);
+/* Does a core superclass of class cls (String, Array, Hash, Struct, Data, Exception) have its own == ahead of Object's? */
+int cplan_core_eq_runs(Compiler *c, int cls);
 /* Arity of a runtime operator/protocol hook for `name` (0 for hash, 1 for
    binary operators/eql?/coerce, 2 for []=), or -1 when `name` is not one. */
 int cplan_hook_op_arity(const char *name);
@@ -4890,6 +4906,82 @@ LocalVar *poly_anon_kwrest(Compiler *c, int node);
 int poly_kw_empty_literal(const NodeTable *nt, int src);
 int poly_kw_brings_none(Compiler *c, int src);
 int exc_um_skip_swap(int id);
+int reopen_yields_container(Compiler *c, Scope *m);
+int reopen_yields_known_container(Compiler *c, Scope *m);
+
+/* Numeric default arms for poly dispatch (shared with codegen_poly_plan.c). */
+typedef enum {
+  NPA_BOXED,
+  NPA_PAIR,
+  NPA_FLOAT,
+  NPA_INT_ARRAY,
+  NPA_BOOL
+} NumArmKind;
+typedef struct {
+  const char *nm;
+  int min_argc, max_argc;
+  const char *fn;
+  const char *fn2;
+  NumArmKind kind;
+  int arg_int;
+  int extra;
+  TyKind box_as;
+} NumPolyArm;
+int poly_num_arm(const char *name, int argc);
+const NumPolyArm *poly_num_arm_at(int i);
+
+/* Boxed IO dispatch arm table (shared with codegen_call_io.c). */
+typedef enum {
+  PIO_UNARY, PIO_WRITE, PIO_SYSWRITE, PIO_READ, PIO_LINE_READ, PIO_CLOSE,
+  PIO_PRINT, PIO_PUTC, PIO_PATH, PIO_BM_GETC, PIO_BM_READER, PIO_BM_GETBYTE,
+  PIO_BM_BINMODE, PIO_BM_CLOSE_HALF, PIO_BM_UNGET, PIO_BM_SET_ENC, PIO_TTY_CTL,
+  PIO_READLINES, PIO_REWIND, PIO_READPARTIAL, PIO_BOOL_SETTER, PIO_SEEK,
+  PIO_PREAD, PIO_PWRITE, PIO_IO_TIMEOUT_SET, PIO_NONBLOCK, PIO_TO_IO, PIO_REOPEN,
+} PolyIoOp;
+typedef enum {
+  PIOG_ANY = 0, PIOG_ARGC0, PIOG_ARGC1, PIOG_ARGC1_NOSPLAT,
+  PIOG_ARGC1_NO_ATTRW, PIOG_SET_ENC, PIOG_TTY_1_OR_4, PIOG_TTY_4,
+} PolyIoGuard;
+enum {
+  PIO_ALT_Q_CLOSE   = 1 << 0, PIO_ALT_Q_CLOSED  = 1 << 1, PIO_ALT_RX_TO     = 1 << 2,
+  PIO_F_ARGC0_INNER = 1 << 3, PIO_F_ARGC1_INNER = 1 << 4, PIO_F_ROOT_SETTER = 1 << 5,
+  PIO_F_IS_PUTS     = 1 << 6, PIO_F_IS_GETS     = 1 << 7, PIO_F_FLAG1       = 1 << 8,
+};
+typedef struct {
+  const char *name; PolyIoOp op; PolyIoGuard guard;
+  const char *fn; const char *dir_fn; TyKind ret_ty; unsigned flags;
+  const char *count;
+} PolyIoArm;
+const PolyIoArm *poly_io_arm_find(const char *name);
+
+/* Run-time dynamic-send table eligibility and guarded cell queries (shared with codegen_dsend.c). */
+int dt_class_ok(Compiler *c, int k, int side);
+int dt_def_ok(Compiler *c, int k, int side);
+int dsend_table_on(Compiler *c);
+void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+
+/* Reflection name-set and method_defined? table planning (shared with codegen_call_refl.c / codegen_call_class.c). */
+enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
+typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side, *hash; int *slot, nslot; const char *obj; int own; } ReflNames;
+int refl_find(const ReflNames *r, const char *m);
+int refl_note(ReflNames *r, const char *m, int show);
+void refl_free(ReflNames *r);
+typedef struct { char **names; int *slot; unsigned mask; int *mark; int stamp; } MdChain;
+int md_name_find(const MdChain *m, const char *name);
+void md_chain_index(MdChain *m, char **names, int nn);
+void md_chain_free(MdChain *m);
+void md_chain_class(Compiler *c, MdChain *m, int k);
+int md_chain_has(Compiler *c, const MdChain *m, int k, int i);
+enum { MD_TOP_CELLS = 8 };
+int refl_md_literal_call(const NodeTable *nt, int recv, int arg);
+int refl_md_dynamic_used(Compiler *c);
+int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked);
+void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **names, int nn);
+int *refl_md_callers(Compiler *c, int *n);
+int refl_md_undef_settled(Compiler *c, int k, const char *qm, const int *ids, int n);
+void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name));
+
 
 /* Class-body self query, mutable String lvalue check, and builtin arity
    refusal queries shared between frontend and codegen. */

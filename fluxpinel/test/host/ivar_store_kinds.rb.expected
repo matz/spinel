@@ -1,0 +1,204 @@
+@sym <- 1: TypeError: no implicit conversion of Integer into Symbol
+@sym <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Symbol
+@sym <- 1.5: TypeError: no implicit conversion of Float into Symbol
+@sym <- (1/2): TypeError: no implicit conversion of Rational into Symbol
+@sym <- nil: TypeError: nil for @sym of FxStore, which the compiled code holds as Symbol and never as nil
+@sym <- "s": TypeError: no implicit conversion of String into Symbol
+@sym <- :q: :q
+@sym <- true: TypeError: no implicit conversion of TrueClass into Symbol
+@sym <- [1]: TypeError: no implicit conversion of Array into Symbol
+@sym <- ["s"]: TypeError: no implicit conversion of Array into Symbol
+@sym <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Symbol
+@sym <- {1 => 2}: TypeError: no implicit conversion of Hash into Symbol
+@sym <- 1..2: TypeError: no implicit conversion of Range into Symbol
+@sym <- String: TypeError: no implicit conversion of Class into Symbol
+@counts <- 1: TypeError: no implicit conversion of Integer into Hash
+@counts <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Hash
+@counts <- 1.5: TypeError: no implicit conversion of Float into Hash
+@counts <- (1/2): TypeError: no implicit conversion of Rational into Hash
+@counts <- nil: TypeError: nil for @counts of FxStore, which the compiled code holds as Hash and never as nil
+@counts <- "s": TypeError: no implicit conversion of String into Hash
+@counts <- :q: TypeError: no implicit conversion of Symbol into Hash
+@counts <- true: TypeError: no implicit conversion of TrueClass into Hash
+@counts <- [1]: TypeError: no implicit conversion of Array into Hash
+@counts <- ["s"]: TypeError: no implicit conversion of Array into Hash
+@counts <- {"a" => "b"}: TypeError: wrong Hash entry type for the parameter
+@counts <- {1 => 2}: TypeError: wrong Hash entry type for the parameter
+@counts <- 1..2: TypeError: no implicit conversion of Range into Hash
+@counts <- String: TypeError: no implicit conversion of Class into Hash
+@names <- 1: TypeError: no implicit conversion of Integer into Hash
+@names <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Hash
+@names <- 1.5: TypeError: no implicit conversion of Float into Hash
+@names <- (1/2): TypeError: no implicit conversion of Rational into Hash
+@names <- nil: TypeError: nil for @names of FxStore, which the compiled code holds as Hash and never as nil
+@names <- "s": TypeError: no implicit conversion of String into Hash
+@names <- :q: TypeError: no implicit conversion of Symbol into Hash
+@names <- true: TypeError: no implicit conversion of TrueClass into Hash
+@names <- [1]: TypeError: no implicit conversion of Array into Hash
+@names <- ["s"]: TypeError: no implicit conversion of Array into Hash
+@names <- {"a" => "b"}: TypeError: wrong Hash entry type for the parameter
+@names <- {1 => 2}: TypeError: wrong Hash entry type for the parameter
+@names <- 1..2: TypeError: no implicit conversion of Range into Hash
+@names <- String: TypeError: no implicit conversion of Class into Hash
+@span <- 1: TypeError: no implicit conversion of Integer into Range of Integers
+@span <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Range of Integers
+@span <- 1.5: TypeError: no implicit conversion of Float into Range of Integers
+@span <- (1/2): TypeError: no implicit conversion of Rational into Range of Integers
+@span <- nil: TypeError: nil for @span of FxStore, which the compiled code holds as Range of Integers and never as nil
+@span <- "s": TypeError: no implicit conversion of String into Range of Integers
+@span <- :q: TypeError: no implicit conversion of Symbol into Range of Integers
+@span <- true: TypeError: no implicit conversion of TrueClass into Range of Integers
+@span <- [1]: TypeError: no implicit conversion of Array into Range of Integers
+@span <- ["s"]: TypeError: no implicit conversion of Array into Range of Integers
+@span <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Range of Integers
+@span <- {1 => 2}: TypeError: no implicit conversion of Hash into Range of Integers
+@span <- 1..2: 1..2
+@span <- String: TypeError: no implicit conversion of Class into Range of Integers
+@letters <- 1: TypeError: no implicit conversion of Integer into Range of Strings
+@letters <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Range of Strings
+@letters <- 1.5: TypeError: no implicit conversion of Float into Range of Strings
+@letters <- (1/2): TypeError: no implicit conversion of Rational into Range of Strings
+@letters <- nil: TypeError: nil for @letters of FxStore, which the compiled code holds as Range of Strings and never as nil
+@letters <- "s": TypeError: no implicit conversion of String into Range of Strings
+@letters <- :q: TypeError: no implicit conversion of Symbol into Range of Strings
+@letters <- true: TypeError: no implicit conversion of TrueClass into Range of Strings
+@letters <- [1]: TypeError: no implicit conversion of Array into Range of Strings
+@letters <- ["s"]: TypeError: no implicit conversion of Array into Range of Strings
+@letters <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Range of Strings
+@letters <- {1 => 2}: TypeError: no implicit conversion of Hash into Range of Strings
+@letters <- 1..2: TypeError: no implicit conversion of Range into Range of Strings
+@letters <- String: TypeError: no implicit conversion of Class into Range of Strings
+@time <- 1: TypeError: no implicit conversion of Integer into Time
+@time <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Time
+@time <- 1.5: TypeError: no implicit conversion of Float into Time
+@time <- (1/2): TypeError: no implicit conversion of Rational into Time
+@time <- nil: TypeError: nil for @time of FxStore, which the compiled code holds as Time and never as nil
+@time <- "s": TypeError: no implicit conversion of String into Time
+@time <- :q: TypeError: no implicit conversion of Symbol into Time
+@time <- true: TypeError: no implicit conversion of TrueClass into Time
+@time <- [1]: TypeError: no implicit conversion of Array into Time
+@time <- ["s"]: TypeError: no implicit conversion of Array into Time
+@time <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Time
+@time <- {1 => 2}: TypeError: no implicit conversion of Hash into Time
+@time <- 1..2: TypeError: no implicit conversion of Range into Time
+@time <- String: TypeError: no implicit conversion of Class into Time
+@re <- 1: TypeError: no implicit conversion of Integer into Regexp
+@re <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Regexp
+@re <- 1.5: TypeError: no implicit conversion of Float into Regexp
+@re <- (1/2): TypeError: no implicit conversion of Rational into Regexp
+@re <- nil: TypeError: nil for @re of FxStore, which the compiled code holds as Regexp and never as nil
+@re <- "s": TypeError: no implicit conversion of String into Regexp
+@re <- :q: TypeError: no implicit conversion of Symbol into Regexp
+@re <- true: TypeError: no implicit conversion of TrueClass into Regexp
+@re <- [1]: TypeError: no implicit conversion of Array into Regexp
+@re <- ["s"]: TypeError: no implicit conversion of Array into Regexp
+@re <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Regexp
+@re <- {1 => 2}: TypeError: no implicit conversion of Hash into Regexp
+@re <- 1..2: TypeError: no implicit conversion of Range into Regexp
+@re <- String: TypeError: no implicit conversion of Class into Regexp
+@cls <- 1: TypeError: no implicit conversion of Integer into Class
+@cls <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Class
+@cls <- 1.5: TypeError: no implicit conversion of Float into Class
+@cls <- (1/2): TypeError: no implicit conversion of Rational into Class
+@cls <- nil: TypeError: nil for @cls of FxStore, which the compiled code holds as Class and never as nil
+@cls <- "s": TypeError: no implicit conversion of String into Class
+@cls <- :q: TypeError: no implicit conversion of Symbol into Class
+@cls <- true: TypeError: no implicit conversion of TrueClass into Class
+@cls <- [1]: TypeError: no implicit conversion of Array into Class
+@cls <- ["s"]: TypeError: no implicit conversion of Array into Class
+@cls <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Class
+@cls <- {1 => 2}: TypeError: no implicit conversion of Hash into Class
+@cls <- 1..2: TypeError: no implicit conversion of Range into Class
+@cls <- String: String
+@ratio <- 1: 1.0
+@ratio <- 1180591620717411303424: 1.1805916207174113e+21
+@ratio <- 1.5: 1.5
+@ratio <- (1/2): TypeError: no implicit conversion of Rational into Float
+@ratio <- nil: TypeError: nil for @ratio of FxStore, which the compiled code holds as Float and never as nil
+@ratio <- "s": TypeError: no implicit conversion of String into Float
+@ratio <- :q: TypeError: no implicit conversion of Symbol into Float
+@ratio <- true: TypeError: no implicit conversion of TrueClass into Float
+@ratio <- [1]: TypeError: no implicit conversion of Array into Float
+@ratio <- ["s"]: TypeError: no implicit conversion of Array into Float
+@ratio <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Float
+@ratio <- {1 => 2}: TypeError: no implicit conversion of Hash into Float
+@ratio <- 1..2: TypeError: no implicit conversion of Range into Float
+@ratio <- String: TypeError: no implicit conversion of Class into Float
+@text <- 1: TypeError: no implicit conversion of Integer into String
+@text <- 1180591620717411303424: TypeError: no implicit conversion of Integer into String
+@text <- 1.5: TypeError: no implicit conversion of Float into String
+@text <- (1/2): TypeError: no implicit conversion of Rational into String
+@text <- nil: TypeError: nil for @text of FxStore, which the compiled code holds as String and never as nil
+@text <- "s": "s"
+@text <- :q: TypeError: no implicit conversion of Symbol into String
+@text <- true: TypeError: no implicit conversion of TrueClass into String
+@text <- [1]: TypeError: no implicit conversion of Array into String
+@text <- ["s"]: TypeError: no implicit conversion of Array into String
+@text <- {"a" => "b"}: TypeError: no implicit conversion of Hash into String
+@text <- {1 => 2}: TypeError: no implicit conversion of Hash into String
+@text <- 1..2: TypeError: no implicit conversion of Range into String
+@text <- String: TypeError: no implicit conversion of Class into String
+@list <- 1: TypeError: no implicit conversion of Integer into Array
+@list <- 1180591620717411303424: TypeError: no implicit conversion of Integer into Array
+@list <- 1.5: TypeError: no implicit conversion of Float into Array
+@list <- (1/2): TypeError: no implicit conversion of Rational into Array
+@list <- nil: TypeError: nil for @list of FxStore, which the compiled code holds as Array and never as nil
+@list <- "s": TypeError: no implicit conversion of String into Array
+@list <- :q: TypeError: no implicit conversion of Symbol into Array
+@list <- true: TypeError: no implicit conversion of TrueClass into Array
+@list <- [1]: [1]
+@list <- ["s"]: TypeError: an Array holding String reached a slot typed as an Integer Array
+@list <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Array
+@list <- {1 => 2}: TypeError: no implicit conversion of Hash into Array
+@list <- 1..2: TypeError: no implicit conversion of Range into Array
+@list <- String: TypeError: no implicit conversion of Class into Array
+@maybe <- 1: 1.0
+@maybe <- 1180591620717411303424: 1.1805916207174113e+21
+@maybe <- 1.5: 1.5
+@maybe <- (1/2): TypeError: no implicit conversion of Rational into Float
+@maybe <- nil: nil
+@maybe <- "s": TypeError: no implicit conversion of String into Float
+@maybe <- :q: TypeError: no implicit conversion of Symbol into Float
+@maybe <- true: TypeError: no implicit conversion of TrueClass into Float
+@maybe <- [1]: TypeError: no implicit conversion of Array into Float
+@maybe <- ["s"]: TypeError: no implicit conversion of Array into Float
+@maybe <- {"a" => "b"}: TypeError: no implicit conversion of Hash into Float
+@maybe <- {1 => 2}: TypeError: no implicit conversion of Hash into Float
+@maybe <- 1..2: TypeError: no implicit conversion of Range into Float
+@maybe <- String: TypeError: no implicit conversion of Class into Float
+@owner <- 1: TypeError: wrong argument type Integer (expected FxKernel::Counter)
+@owner <- 1180591620717411303424: TypeError: wrong argument type Integer (expected FxKernel::Counter)
+@owner <- 1.5: TypeError: wrong argument type Float (expected FxKernel::Counter)
+@owner <- (1/2): TypeError: wrong argument type Rational (expected FxKernel::Counter)
+@owner <- nil: TypeError: nil for @owner of FxStore, which the compiled code holds as FxKernel::Counter and never as nil
+@owner <- "s": TypeError: wrong argument type String (expected FxKernel::Counter)
+@owner <- :q: TypeError: wrong argument type Symbol (expected FxKernel::Counter)
+@owner <- true: TypeError: wrong argument type TrueClass (expected FxKernel::Counter)
+@owner <- [1]: TypeError: wrong argument type Array (expected FxKernel::Counter)
+@owner <- ["s"]: TypeError: wrong argument type Array (expected FxKernel::Counter)
+@owner <- {"a" => "b"}: TypeError: wrong argument type Hash (expected FxKernel::Counter)
+@owner <- {1 => 2}: TypeError: wrong argument type Hash (expected FxKernel::Counter)
+@owner <- 1..2: TypeError: wrong argument type Range (expected FxKernel::Counter)
+@owner <- String: TypeError: wrong argument type Class (expected FxKernel::Counter)
+half 1: 0.5
+half 1180591620717411303424: 5.902958103587057e+20
+half 1.5: 0.75
+half (1/2): "TypeError: can't convert Rational into Float"
+half nil: "TypeError: can't convert NilClass into Float"
+half "s": "TypeError: can't convert String into Float"
+half :q: "TypeError: can't convert Symbol into Float"
+half true: "TypeError: can't convert TrueClass into Float"
+half [1]: "TypeError: can't convert Array into Float"
+half ["s"]: "TypeError: can't convert Array into Float"
+half {"a" => "b"}: "TypeError: can't convert Hash into Float"
+half {1 => 2}: "TypeError: can't convert Hash into Float"
+half 1..2: "TypeError: can't convert Range into Float"
+half String: "TypeError: can't convert Class into Float"
+"TypeError: no implicit conversion of String into Symbol"
+"TypeError: wrong Hash entry type for the parameter"
+"TypeError: no implicit conversion of Range into Range of Integers"
+true
+1
+1
+1
+true

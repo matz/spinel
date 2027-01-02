@@ -9450,7 +9450,8 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
 static int alias_prim_class(const char *cn) {
   return cn && (sp_streq(cn, "String") || sp_streq(cn, "Integer") || sp_streq(cn, "Float") ||
                 sp_streq(cn, "Symbol") || sp_streq(cn, "Time") || sp_streq(cn, "Proc") ||
-                sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range"));
+                sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range") ||
+                sp_streq(cn, "NilClass") || is_boolean_class_name(cn));
 }
 /* Did the program define `od` in class cid -- a def, or an alias of that
    name -- before node `at`? */
@@ -19930,14 +19931,16 @@ void specialize_inherited_cls_new(Compiler *c) {
       int rr = nt_ref(nt, recv, "receiver");
       const char *mname = cls_call_name(c, id);
       Scope *encl = comp_scope_of(c, id);
-      if (rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode &&
-          mname && !sp_streq(mname, "new") && encl && !encl->is_cmethod && encl->class_id >= 0 &&
-          !comp_class_is_module(c, &c->classes[encl->class_id])) {
-        int base = encl->class_id;
+      int on_self = rr >= 0 && nt_kind(nt, rr) == NK_SelfNode;
+      if (rn && sp_streq(rn, "class") && rr >= 0 && mname && !sp_streq(mname, "new") &&
+          (!on_self || (encl && !encl->is_cmethod && encl->class_id >= 0 &&
+                        !comp_class_is_module(c, &c->classes[encl->class_id])))) {
+        /* (another object's class, `x.class.m`, may be any: no type is known yet) */
+        int base = on_self ? encl->class_id : -1;
         /* the enclosing class too: one that inherits the method holds its
            own class-level ivars as its descendants do */
         for (int k = 0; k < c->nclasses; k++) {
-          if (k != base && !is_descendant(c, k, base)) continue;
+          if (base >= 0 && k != base && !is_descendant(c, k, base)) continue;
           if (call_target(c, id, k, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;
           MethodLookup ml = { .def_class = -1 };
           int mi = call_target(c, id, k, mname, CT_CMETHOD, &ml), def_cls = ml.def_class;

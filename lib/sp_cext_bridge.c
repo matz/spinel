@@ -1301,14 +1301,15 @@ static VALUE checked_call(VALUE data) {
     struct checked_send *c=(struct checked_send *)data;
     return rb_funcallv(c->value,c->method,c->argc,c->args);
 }
+static int conversion_there(VALUE value,ID method);
 static VALUE checked_missing(VALUE data,VALUE error) {
     struct checked_send *c=(struct checked_send *)data;
     if(!strcmp(rb_obj_classname(error),"NoMethodError") &&
        rb_funcall(error,rb_intern("name"),0)==ID2SYM(c->method) &&
        rb_funcall(error,rb_intern("receiver"),0)==c->value) {
-        /* a `super` with no parent method was raised inside a method that is
-         * there, the class's or the object's own */
-        if(!sp_cext_super_error(error))return Qundef;
+        /* out of a method that is there, the class's or the object's own, the
+         * error was raised inside it, by a `super` with no parent method too */
+        if(!sp_cext_super_error(error) && (c->argc || !conversion_there(c->value,c->method)))return Qundef;
     }
     rb_exc_raise(error);
 }
@@ -1333,6 +1334,21 @@ static VALUE hook_none(VALUE data,VALUE error) { (void)data; (void)error; return
 static VALUE own_hook(VALUE value,const char *name) {
     struct checked_send c={value,0,0,{ID2SYM(rb_intern(name)),Qnil}};
     return rb_rescue2(hook_lookup,(VALUE)&c,hook_none,(VALUE)&c,rb_eStandardError,(VALUE)0);
+}
+/* the methods of the object's own, from a singleton_methods that is Kernel's */
+static VALUE own_methods(VALUE value) { return rb_funcall(value,rb_intern("singleton_methods"),0); }
+/* Has the class a method of the name, private too, or the object itself? (A
+ * builtin value or class takes none of its own.) */
+static int conversion_there(VALUE value,ID method) {
+    VALUE klass=rb_obj_class(value), sym=ID2SYM(method);
+    if(RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,sym)) ||
+       RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,sym)))return 1;
+    sp_RbVal v=sp_cext_rbval(value);
+    if((v.tag!=SP_TAG_OBJ && v.tag!=SP_TAG_CLASS) || v.cls_id<0 || rb_obj_is_kind_of(value,rb_cObject)!=Qtrue ||
+       !NIL_P(own_hook(value,"singleton_methods")))return 0;
+    VALUE own=rb_rescue2(own_methods,value,hook_none,value,rb_eStandardError,rb_eNotImpError,(VALUE)0);
+    for(long i=0;!NIL_P(own) && i<RARRAY_LEN(own);i++)if(rb_ary_entry(own,i)==sym)return 1;
+    return 0;
 }
 /* A to_str or to_s as CRuby converts with it: a respond_to? of the class's own
  * that answers false stops it, and so does such a respond_to_missing? where
@@ -1366,12 +1382,8 @@ static VALUE checked_conversion(VALUE value,ID method) {
         if(NIL_P(hook)) {
             if(!RTEST(rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue)) &&
              !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
-        } else {
-            VALUE klass=rb_obj_class(value);
-            if(!RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,sym)) &&
-               !RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,sym)) &&
-               !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
-        }
+        } else if(!conversion_there(value,method) &&
+                  !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
     }
     struct checked_send convert={value,method,0,{Qnil,Qnil}};
     return checked_send(&convert);

@@ -34178,10 +34178,13 @@ typedef struct { const char *name; int def; } FwdNamed;
 typedef struct { int holder; const char *name; int bits, nreach, reader, opaque; int *reach; } FwdSuper;
 /* (shape: the def's by its place in named, 1 more than def_shape's once it is not -1, which no rewrite changes; calls:
    the calls by the name each may call, itself or the literal a send is handed, read up to node ncalls_seen; next goes
-   to the one before that is counted, past the own ones, forwards a def's callers count for, which its rewrite keeps) */
+   to the one before that is counted, past the own ones, forwards a def's callers count for, which its rewrite keeps;
+   unnamed: the names fwd_unnamed_callers was asked, each one's answer at its place in ushape, and what the calls
+   written by the name give it (fwd_written_callers) beside it in wshape, -1 until asked) */
 typedef struct { int id, next, own; } FwdCall;
 typedef struct FwdCtx { Compiler *c; const NodeTable *nt; FwdNamed *named; int nnamed; FwdSuper *sup; int nsup, csup;
-                        signed char *shape; ANameHash calls; FwdCall *call; int ccall, ncalls_seen; } FwdCtx;
+                        signed char *shape; ANameHash calls; FwdCall *call; int ccall, ncalls_seen;
+                        ANameHash unnamed; int *ushape, cushape, *wshape, cwshape; } FwdCtx;
 static int fwd_named_cmp(const void *a, const void *b) {
   const FwdNamed *p = a, *q = b;
   int d = strcmp(p->name, q->name);
@@ -34206,8 +34209,8 @@ static void fwd_ctx_init(FwdCtx *fx, Compiler *c) {
 }
 static void fwd_ctx_free(FwdCtx *fx) {
   for (int i = 0; i < fx->nsup; i++) free(fx->sup[i].reach);
-  free(fx->sup); free(fx->named); free(fx->shape); free(fx->call);
-  anh_free(&fx->calls);
+  free(fx->sup); free(fx->named); free(fx->shape); free(fx->call); free(fx->ushape); free(fx->wshape);
+  anh_free(&fx->calls); anh_free(&fx->unnamed);
 }
 /* def_shape of the def at named[k] */
 static int fwd_named_shape(FwdCtx *fx, int k) {
@@ -39101,6 +39104,19 @@ static int fwd_uncalled_rest(const char *nm) {
 static int fwd_keywords_spread(FwdCtx *fx, const char *name) {
   return sp_streq(name, "encode") || !fwd_caller_channels(fx, name, 2, 0);
 }
+/* Does call `call` to target hand on more patterns from a caller of `name` than a splat into delete or squeeze is
+   dispatched for, which is eight? */
+static int fwd_past_patterns(FwdCtx *fx, int call, const char *target, const char *name) {
+  int lo, hi;
+  if (!(sp_streq(target, "delete") || sp_streq(target, "delete!") || sp_streq(target, "squeeze") || sp_streq(target, "squeeze!")) ||
+      !fwd_call_counts_but(fx, name, 0, call, &lo, &hi)) return 0;
+  /* (what the callers pass, and the operands written ahead of the `...`; the def has no other parameter) */
+  int an = 0;
+  const int *av = nt_call_args(fx->nt, call, &an);
+  int past = hi > 0 ? hi : 0;
+  for (int i = 0; i < an; i++) if (nt_kind(fx->nt, av[i]) != NK_ForwardingArgumentsNode) past++;
+  return past > 8;
+}
 /* May call `call` of a `(...)` method `def`, whose calls differ in their positional count, take them spread from
    a rest? Only the String methods that ActiveSupport::SafeBuffer guards (and the padding ones), forwarded by `super`
    or to `to_str` from a `class X < String`, with no call of the name passing a block. Another builtin may read the
@@ -39115,17 +39131,7 @@ static int fwd_string_counts_ok(FwdCtx *fx, int def, int call, int is_super, con
   if (!str_in(name, NAMES)) return 0;
   const char *target = is_super ? name : nt_str(nt, call, "name");
   if (!target || !str_in(target, NAMES)) return 0;
-  /* (a splat into delete or squeeze is dispatched up to eight patterns) */
-  int lo, hi;
-  if ((sp_streq(target, "delete") || sp_streq(target, "delete!") || sp_streq(target, "squeeze") || sp_streq(target, "squeeze!")) &&
-      fwd_call_counts_but(fx, name, 0, call, &lo, &hi)) {
-    /* (what the callers pass, and the operands written ahead of the `...`; this def has no other parameter) */
-    int an = 0;
-    const int *av = nt_call_args(nt, call, &an);
-    int past = hi > 0 ? hi : 0;
-    for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_ForwardingArgumentsNode) past++;
-    if (past > 8) return 0;
-  }
+  if (fwd_past_patterns(fx, call, target, name)) return 0;
   if (!is_super) {
     int r = nt_ref(nt, call, "receiver");
     if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), "to_str") || nt_ref(nt, r, "arguments") >= 0) return 0;
@@ -39246,12 +39252,15 @@ static int fwd_const_names_class(const NodeTable *nt, int recv) {
   }
   return 0;
 }
-/* The channels def, of the name, is given where no call names it: by a `super` in another def of the name, and a block
-   by an alias of it or a Method */
-static int fwd_unnamed_callers(const NodeTable *nt, int def, const char *name) {
-  int shape = 0;
+/* The channels a def of the name is given where no call names it: by a `super` in a def of the name (one that forwards
+   its `...` beside a `super` of its own is never asked of), and a block by an alias of it or a Method. Read once for a
+   name, for a program of N forwarders of one. */
+static int fwd_unnamed_callers(FwdCtx *fx, const char *name) {
+  const NodeTable *nt = fx->nt;
+  int shape = 0, at = anh_find(&fx->unnamed, name);
+  if (at >= 0) return fx->ushape[at];
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    if (d == def || !sp_streq(nt_str(nt, d, "name"), name)) continue;
+    if (!sp_streq(nt_str(nt, d, "name"), name)) continue;
     int nsub = 0;
     int *sub = nt_subtree_ids((NodeTable *)nt, &d, 1, &nsub);
     for (int i = 0; i < nsub; i++) {
@@ -39276,7 +39285,20 @@ static int fwd_unnamed_callers(const NodeTable *nt, int def, const char *name) {
     const char *cn = ac ? nt_str(nt, id, "name") : NULL;
     if (cn && (is_method_object_maker(cn) || sp_streq(cn, "alias_method")) && sp_streq(sym_or_str_literal(nt, av[ac - 1]), name)) shape |= 4;
   }
+  at = fx->unnamed.n;
+  SP_VEC_ENSURE(fx->ushape, fx->cushape, at + 1, 16);
+  anh_add(&fx->unnamed, name);
+  fx->ushape[at] = shape;
+  SP_VEC_ENSURE(fx->wshape, fx->cwshape, at + 1, 16);
+  fx->wshape[at] = -1;
   return shape;
+}
+/* The channels the calls written by the name give it, a forwarder's own aside; read once for a name too. */
+static int fwd_written_callers(FwdCtx *fx, const char *name) {
+  fwd_unnamed_callers(fx, name);
+  int at = anh_find(&fx->unnamed, name);
+  if (fx->wshape[at] < 0) fx->wshape[at] = fwd_caller_channels_of(fx, name, 7, 0, 1);
+  return fx->wshape[at];
 }
 /* The channels the `...` of def takes where it is handed to a method of the program's name that the receiver, whose
    class is not read here, may have of a builtin's: those the defs of the name and the def's own callers use, together.
@@ -39305,10 +39327,18 @@ static int fwd_beside_builtin_shape(FwdCtx *fx, int def) {
        shows; a forward by any other call keeps fwd_rest_callee_pass's answer) */
     int enumerated = sent && fwd_fixed_arity(fx, dname) == -2 && fwd_enumerated(fx, dname);
     int sh = def_shape_union_by_name(fx, name);
-    if (sh < 0 && !enumerated) continue;
+    /* (calls that pass different counts are a rest's to hand on, which the pass after takes for the few names it
+       proves: fwd_string_counts_ok) */
+    int varies = sh < 0 && !sent && fwd_fixed_arity(fx, dname) == -1 && !fwd_uncalled_rest(dname) &&
+                 !fwd_past_patterns(fx, id, name, dname) && !fwd_string_counts_ok(fx, def, id, 0, dname);
+    /* (...as is a block an alias or a Method may bring that no call of the name passes) */
+    if (sh < 0 && !sent && !varies && !fwd_uncalled_rest(dname))
+      varies = (fwd_unnamed_callers(fx, dname) & ~fwd_written_callers(fx, dname) & 4) != 0;
+    if (varies) beside = 1;
+    if (sh < 0 && !enumerated && !varies) continue;
     if (sh < 0) sh = 0;
     if (enumerated) { sh |= 5; beside = 1; }
-    if (callers < 0) callers = fwd_caller_channels_of(fx, dname, 7, 0, 1) | fwd_unnamed_callers(nt, def, dname);
+    if (callers < 0) callers = fwd_written_callers(fx, dname) | fwd_unnamed_callers(fx, dname);
     want |= sh | callers | (sent ? 4 : 0);   /* (`...` hands a send the block too, whichever method it reaches) */
     if (((sh | callers) & 2) || (callers & ~sh & 1)) beside = 1;
   }
@@ -39337,6 +39367,7 @@ int desugar_forwarding_beside_builtin(Compiler *c) {
     int def = defs[2 * k], shape = defs[2 * k + 1], pn = nt_ref(nt, def, "parameters");
     int nsub = 0;
     int *sub = nt_subtree_ids(nt, &def, 1, &nsub);
+    nt_node_set_int(nt, def, "fwd_params", 1);   /* (#parameters answers the `...` written) */
     if (shape & 1) nt_node_set_ref(nt, pn, "rest", fwd_new_node_like(nt, pn, "RestParameterNode"));
     nt_node_set_ref(nt, pn, "keyword_rest", shape & 2 ? fwd_new_node_like(nt, pn, "KeywordRestParameterNode") : -1);
     if (shape & 4) nt_node_set_ref(nt, pn, "block", fwd_new_node_like(nt, pn, "BlockParameterNode"));
@@ -49372,7 +49403,11 @@ int desugar_builtin_splat_forward(Compiler *c) {
           ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || plain || (ty_is_string(wt) && !affix)) &&
            !recv_may_reach_program_method(c, id, wt, nm))) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
-        nt_node_set_int(nt, id, "spl_recv_typed", any ? 1 : 2);
+        /* (2: no method of the program's is counted. A call with no keywords counts them still: a def of the name that
+           takes a rest lets a list past the cap reach the builtin, whose ArgumentError it is) */
+        int wn = 0;
+        const int *wv = nt_call_args(nt, id, &wn);
+        nt_node_set_int(nt, id, "spl_recv_typed", any && (wt == TY_POLY || nt_argv_kwh(nt, wv, wn) < 0) ? 1 : 2);
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
         continue;
@@ -55580,13 +55615,16 @@ static int iter_splat_args(Compiler *c, int late) {
     if (!known || iter_name_program_defined(c, id, nm)) continue;
     int argc = 0; const int *av0 = nt_arr(nt, args, "arguments", &argc);
     if (argc < 1 || argc > 16) continue;
-    int av[16], only_splats = 1;
+    int av[16], only_splats = 1, kwh = -1;
     for (int k = 0; k < argc; k++) {
       av[k] = av0[k];
-      if (nt_kind(nt, av[k]) != NK_SplatNode || nt_ref(nt, av[k], "expression") < 0) only_splats = 0;
+      /* (keywords behind a splat are one argument more where there are any, as the list [*args, **k] holds them) */
+      if (k > 0 && k == argc - 1 && nt_kind(nt, av[k]) == NK_KeywordHashNode) kwh = av[k];
+      else if (nt_kind(nt, av[k]) != NK_SplatNode || nt_ref(nt, av[k], "expression") < 0) only_splats = 0;
     }
     if (!only_splats || nt_int(nt, id, "isp_kept", 0)) continue;
     TyKind rt = infer_type(c, recv);
+    if (kwh >= 0 && !ty_is_array(rt) && !ty_is_hash(rt)) continue;
     /* A boxed receiver (`@o.select(*a, &b)` where @o may be an Integer
        Array or a Struct) takes the same rewrite: the builtins' iterators
        of these names take no argument. Where the value may be an object

@@ -3632,12 +3632,48 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   return 0;
 }
 
+/* Past this many arms the sites of a class list share one function of them */
+#define CMA_INLINE 16
+static void cma_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  int na = 0, literals = fzl_mark();
+  const int *arms = nt_arr(c->nt, *(int *)ud, "cm_arms", &na);
+  Buf *saved = g_pre;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_Class k, sp_sym n, sp_RbVal *out);\n", fname);
+  buf_printf(def, "/* the const_missing of a class value, by its class */\nstatic int sp_pd_%s(sp_Class k, sp_sym n, sp_RbVal *out) {\n", fname);
+  for (int i = 0; i < na; i++) {
+    int r = nt_ref(c->nt, arms[i], "receiver");
+    if (const_node_class_index(c, r) < 0) continue;
+    Buf pre = {0}, call = {0};
+    ViewMark mark = view_mark();
+    view_bind(nt_call_args(c->nt, arms[i], NULL)[0], "n");
+    g_pre = &pre;
+    emit_boxed(c, arms[i], &call);
+    view_unwind(mark);
+    g_pre = saved;
+    buf_puts(def, "  if (sp_class_le(k, ");
+    emit_expr(c, r, def);
+    buf_printf(def, ")) { %s *out = %s; return 1; }\n", pre.p ? pre.p : "", call.p);
+    free(pre.p); free(call.p);
+  }
+  buf_puts(def, "  return 0;\n}\n");
+  fzl_publish(literals);
+}
 /* The const_missing arms of node id (desugar_value_const_missing), each
    ` if (sp_class_le(CLS, K)) _t<tr> = <its answer, boxed>; else`, the
    nearest class first; the caller writes the miss after them */
 void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *b) {
   int na = 0;
   const int *arms = nt_arr(c->nt, id, "cm_arms", &na);
+  if (na > CMA_INLINE) {
+    Buf key = {0};
+    buf_puts(&key, "cmarms");
+    for (int i = 0; i < na; i++) buf_printf(&key, ":%d", const_node_class_index(c, nt_ref(c->nt, arms[i], "receiver")));
+    buf_printf(b, " if (sp_pd_%s(%s, ", pd_helper(c, key.p, cma_make, &id), cls);
+    emit_expr(c, nt_call_args(c->nt, arms[0], NULL)[0], b);
+    buf_printf(b, ", &_t%d)) ; else", tr);
+    free(key.p);
+    return;
+  }
   for (int i = 0; i < na; i++) {
     /* (the class as its constant reads: a builtin the program reopens is the builtin's value) */
     int r = nt_ref(c->nt, arms[i], "receiver");

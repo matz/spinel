@@ -2123,14 +2123,18 @@ static int sp_str_set_ascii(const char *s) {
    encoding. squeeze can walk a US-ASCII receiver byte by byte. */
 static void sp_str_filter_check(const char *s, const char **sets, sp_int n, int squeeze) {
   int mode = sp_str_encoding_mode_of(s);
-  int invalid = !squeeze && mode == SP_STR_US_ASCII && !sp_str_ascii_only(s);
+  int s_ascii = !squeeze && mode == SP_STR_US_ASCII ? sp_str_ascii_only(s) : -1;
+  int invalid = s_ascii == 0;
   for (sp_int i = 0; i < n; i++) {
     const char *set = sets[i];
     if (!set) continue;
     int other = sp_str_encoding_mode_of(set);
     if (other != mode) {
       if (sp_str_ascii_only(set)) other = mode;
-      else if (!sp_str_ascii_only(s)) sp_str_enc_mismatch(mode, other);
+      else {
+        if (s_ascii < 0) s_ascii = sp_str_ascii_only(s);
+        if (!s_ascii) sp_str_enc_mismatch(mode, other);
+      }
     }
     if (other == SP_STR_US_ASCII && sp_str_high_bytes(set)) invalid = 1;
     if (other == SP_STR_UTF8) sp_str_set_ascii(set);

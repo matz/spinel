@@ -35913,6 +35913,32 @@ static int ds_desugar_dir_chdir_block(Compiler *c, int id, int args, int blk) {
   return 1;
 }
 
+/* `Dir[0...n]`, `Dir[i]` with the index written out, a split's arm for `v[0...n]` where v may be Dir: no Range or
+   Integer is a path, so the call is its TypeError. Left a glob, its Array was among the values `v[0...n]` gives. */
+static int ds_dir_aref_no_path(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc != 1 || nt_ref(nt, id, "block") >= 0) return 0;
+  NodeKind k = nt_kind(nt, argv[0]);
+  if (k != NK_RangeNode && k != NK_IntegerNode) return 0;
+  /* (a program's own conversion, one it gives Object, may make a path of it) */
+  if (an_user_defines_method(c, "to_path") || an_user_defines_method(c, "to_str")) return 0;
+  int base = nt->count, arg = argv[0];
+  int top = nt_new_node(nt, "ConstantPathNode");
+  nt_node_set_str(nt, top, "name", "TypeError");
+  nt_node_set_ref(nt, top, "parent", -1);
+  int ra[2] = { top, nt_new_frozen_str_like(nt, -1, k == NK_RangeNode ? "no implicit conversion of Range into String"
+                                                                      : "no implicit conversion of Integer into String") };
+  int raise = fwd_new_call(nt, -1, "raise", -1);
+  nt_node_set_ref(nt, raise, "arguments", ast_args(nt, ra, 2));
+  nt_node_set_int(nt, raise, "kernel_recv", 1);
+  int body[2] = { arg, raise }, paren = nt_new_node(nt, "ParenthesesNode");
+  nt_node_set_ref(nt, paren, "body", ast_stmts(nt, body, 2));
+  ds_wrap_itself(nt, id, paren);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 /* Dir.* class-method desugaring (aliases, bare chdir, foreach/each_child/glob blocks, chdir block). */
 static int ds_desugar_dir_call(Compiler *c, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -35922,6 +35948,7 @@ static int ds_desugar_dir_call(Compiler *c, int id, const char *nm, int recv) {
 
   /* plain aliases */
   const char *alias = dir_surface_alias(nm, 0);
+  if (alias && is_aref_name(nm) && ds_dir_aref_no_path(c, id)) return 1;
   if (alias) {
     if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);
     if (builtin_cmethod_block_use("Dir", nm, NULL, NULL) == BU_IGNORES && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)

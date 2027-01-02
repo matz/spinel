@@ -1,0 +1,9 @@
+"abc..."
+undefined method 'length' for class String
+abc!
+TypeError: no implicit conversion of Range into String
+"b"
+TypeError: no implicit conversion of Integer into String
+bound
+no implicit conversion of Range into String
+true

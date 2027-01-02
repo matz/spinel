@@ -1,0 +1,13 @@
+[1, 2]
+"xxx"
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+1
+IndexError: offset 5 too large for struct(size:2)
+TypeError: no implicit conversion of Range into Integer
+RangeError: bignum too big to convert into 'long'
+TypeError: no implicit conversion of Array into Integer
+#<struct S a="xxx", b="yy">

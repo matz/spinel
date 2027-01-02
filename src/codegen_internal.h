@@ -2194,6 +2194,7 @@ int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
 int pattern_is_str_obj(Compiler *c, int node);
+int str_index_is_text(Compiler *c, int node);
 /* A String comparison's operand: the shape test both the type rules and the
    arms ask, the conversion emitted on a spilled temp, and the prologue the
    arms share. See codegen.c. */
@@ -3005,7 +3006,10 @@ int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int unused_block_held_ok(Compiler *c, int id);
+void emit_unused_block_held_check(Compiler *c, int id, Buf *b);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
+int call_block_unused(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
@@ -3074,7 +3078,9 @@ int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 /* Hold the `&` argument `block` of a call as a rooted Proc temp inside the
    call's expression, and answer the temp. An inlined body can resolve it to a
    literal, a real proc parameter or no block at all (a NULL temp). */
-int emit_block_proc_temp(Compiler *c, int block, Buf *b);   /* codegen_call.c */
+int emit_block_proc_temp(Compiler *c, int block, Buf *b);
+/* Does the Hash face of `id`'s boxed receiver box the call's answer itself (emit_hash_face)? The call then emits it unboxed. */
+int pp_hash_face_boxes(int id);   /* codegen_call.c */
 int call_unchecked_block_arg(Compiler *c, int id);         /* codegen_call.c */
 void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);

@@ -1,0 +1,18 @@
+P1
+P2
+P3
+P5
+Printer
+C1
+C2
+C3
+C5
+Child
+4
+6
+[[:own, "1"], [:own, "2"]]
+[:loud, ["%d", 1]]
+T7
+8
+9
+R9

@@ -273,7 +273,8 @@ sp_Enumerator *sp_enum_derive(sp_Enumerator *e, unsigned char kind, sp_int arg) 
   /* (the name is a String of its own, young where r aged while it was made) */
   sp_gc_wb((void *)r);
   r->meth = m;
-  return sp_enum_inherit_size(r, e);
+  sp_enum_inherit_size(r, e);
+  return r->size_own == 3 && kind != SP_ENUM_DER_PAIRS ? sp_enum_own_windows(r, e->size, arg, kind == SP_ENUM_DER_CONS) : r;
 }
 /* The items of an Enumerator over an Array (sp_enum_ary_new), from the
    Array's elements: those, from the last one for reverse_each, or as

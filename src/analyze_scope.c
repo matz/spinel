@@ -1450,9 +1450,6 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     int dpn = nt_ref(nt, kblk, "parameters");
     if (dpn >= 0 && nt_kind(nt, dpn) == NK_BlockParametersNode) {
       collect_def_params(c, dpn, ms);
-      int dps = nt_ref(nt, dpn, "parameters"), drn = 0;
-      if (dps >= 0) (void)nt_arr(nt, dps, "requireds", &drn);
-      ms->nrequired = drn;
     }
     int ms_idx = c->nscopes - 1;
     if (kbody >= 0) walk_scope_from(c, kbody, w, (ElabPos){ .e = -1 }, ms_idx, class_id, 0);
@@ -2539,6 +2536,10 @@ int an_dsm_call_runs_own_on_main(Compiler *c, int id) {
   int rv = nt_ref(nt, id, "receiver");
   return (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) &&
          prog_is_top_scope(c, comp_scope_of(c, id)) && an_own_dsm_on_main(c);
+}
+/* ...or one that the walk found the program's own definer to answer, on a class or module? */
+int an_dsm_call_runs_own(Compiler *c, int id) {
+  return nt_int(c->nt, id, "dsm_own", 0) || an_dsm_call_runs_own_on_main(c, id);
 }
 static void umk_put(AnScopeCaches *as, const char *name, int kinds) {
   if (!name || !kinds) return;
@@ -3683,14 +3684,16 @@ static int dsm_module_extended(Compiler *c, const char *leaf, int cls, int call)
    attr, directly or through a send of one)? It has no scope the walk can
    scan. Only the name the call defines counts, as for the user-method
    index (umk_call): an alias_method's new name, a definer's first
-   argument, an attr's each. */
-static int dsm_name_made_without_def(Compiler *c) {
+   argument, an attr's each. With cls >= 0, only one that an instance of
+   cls may answer by (dsm_made_for_instance). */
+static int dsm_made_for_instance(Compiler *c, int n, int cls);
+static int dsm_name_made_without_def(Compiler *c, int cls) {
   const NodeTable *nt = c->nt;
   const char *nm = "define_singleton_method";
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     int nn = nt_ref(nt, a, "new_name");
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (v && sp_streq(v, nm)) return 1;
+    if (v && sp_streq(v, nm) && (cls < 0 || dsm_made_for_instance(c, a, cls))) return 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     int used = 0;
@@ -3699,7 +3702,7 @@ static int dsm_name_made_without_def(Compiler *c) {
     int an; const int *av = nt_call_args(nt, k, &an);
     for (int i = used; i < an && (i == used || is_attr_name(dn)); i++) {
       const char *v = vis_arg_name(nt, av[i]);
-      if (v && sp_streq(v, nm)) return 1;
+      if (v && sp_streq(v, nm) && (cls < 0 || dsm_made_for_instance(c, k, cls))) return 1;
     }
   }
   return 0;
@@ -3771,7 +3774,7 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
       const char *dn = nt_str(nt, d, "name");
       if (dn && sp_streq(dn, nm) && dsm_def_reaches_class(c, nt, par, d, cls)) return 1;
     }
-    return dsm_name_made_without_def(c);
+    return dsm_name_made_without_def(c, -1);
   }
   for (int si = an_scopes_named_first(c, nm); si >= 0; si = an_scopes_named_next(c, nm, si)) {
     const Scope *sc = &c->scopes[si];
@@ -3790,9 +3793,100 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
       return 1;
     if (comp_class_is_module(c, ki) && dsm_module_extended(c, dsm_leaf(ki->name), cls, now ? call : -1)) return 1;
   }
-  return dsm_name_made_without_def(c);
+  return dsm_name_made_without_def(c, -1);
 }
 
+/* Is the class named leaf cls, one up its chain, or one below it, by the superclasses the program writes (a class
+   written later is no class yet)? */
+static int dsm_answers_below(Compiler *c, const char *leaf, int cls) {
+  const NodeTable *nt = c->nt;
+  const char *cl = dsm_leaf(c->classes[cls].name);
+  if (dsm_names_related(c, leaf, cls, 1)) return 1;
+  for (int i = 0; leaf && i < 16; i++) {
+    if (cl && sp_streq(leaf, cl)) return 1;
+    const char *up = NULL;
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      int sup = nt_ref(nt, k, "superclass");
+      const char *kl = dsm_leaf(const_key_at(c, nt_ref(nt, k, "constant_path")));
+      if (sup < 0 || !kl || !sp_streq(kl, leaf)) continue;
+      if (!nt_is_const_ref_kind(nt_kind(nt, sup))) return 1;
+      up = dsm_leaf(const_key_at(c, sup));
+      break;
+    }
+    leaf = up;
+  }
+  return 0;
+}
+/* Does the `class << self` at h stand in an instance method's body, where it opens an object's singleton? One in a
+   class body, or in a class method's (`def self.`, a def in a `class << self`), opens the class's. */
+static int dsm_singleton_in_def(const NodeTable *nt, const int *par, int h) {
+  int of = nt_ref(nt, h, "expression");
+  if (nt_is_const_ref_kind(nt_kind(nt, of))) return 0;
+  while (h >= 0 && nt_kind(nt, h) != NK_DefNode) h = par[h];
+  if (h < 0 || nt_kind(nt, of) != NK_SelfNode) return h >= 0;
+  if (nt_ref(nt, h, "receiver") >= 0) return 0;
+  for (h = par[h]; h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode; h = par[h])
+    if (nt_kind(nt, h) == NK_SingletonClassNode) return 0;
+  return 1;
+}
+/* Is the def, alias or definer call n, by the class it stands in or is sent to, one that gives its method to an
+   instance of cls or of a class below it, as the self of a method of cls is: in cls or a class up or down its chain, or
+   in a module that such a class includes or prepends? One at the top level, in a method's body or sent to a computed
+   value may be any. */
+static int dsm_made_for_instance(Compiler *c, int n, int cls) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  const char *leaf = NULL;
+  int mod = 0, rv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, rv))) return 1;
+    leaf = dsm_leaf(const_key_at(c, rv));
+    mod = 1;   /* (a class or a module) */
+  }
+  else {
+    int h = par[n];
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode &&
+           nt_kind(nt, h) != NK_DefNode && nt_kind(nt, h) != NK_BlockNode) h = par[h];
+    if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) return dsm_singleton_in_def(nt, par, h);
+    if (h < 0 || (nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode)) return 1;
+    leaf = dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
+    mod = nt_kind(nt, h) == NK_ModuleNode;
+  }
+  if (!leaf || dsm_answers_below(c, leaf, cls)) return 1;
+  if (!mod) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, e) {
+    const char *en = nt_str(nt, e, "name");
+    if (!en || (!sp_streq(en, "include") && !sp_streq(en, "prepend"))) continue;
+    int an, brings = 0;
+    const int *av = nt_call_args(nt, e, &an);
+    for (int i = 0; i < an && !brings; i++)
+      brings = !nt_is_const_ref_kind(nt_kind(nt, av[i])) || dsm_module_brings(c, par, dsm_leaf(const_key_at(c, av[i])), leaf, 0);
+    if (!brings) continue;
+    int to = nt_ref(nt, e, "receiver"), h = par[e];
+    if (to >= 0 && nt_kind(nt, to) != NK_SelfNode) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, to)) || dsm_answers_below(c, dsm_leaf(const_key_at(c, to)), cls)) return 1;
+      continue;
+    }
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode &&
+           nt_kind(nt, h) != NK_DefNode) h = par[h];
+    if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode && !dsm_singleton_in_def(nt, par, h)) continue;
+    if (h < 0 || nt_kind(nt, h) == NK_DefNode || nt_kind(nt, h) == NK_SingletonClassNode) return 1;
+    if (nt_kind(nt, h) == NK_ClassNode && dsm_answers_below(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls)) return 1;
+  }
+  return 0;
+}
+/* ...and of a call on self in an instance method of class cls: does the program define one, by a def, an alias or a
+   definer, that an instance of cls or of a class below it answers by? */
+static int own_dsm_answers_object(Compiler *c, int cls) {
+  const char *nm = "define_singleton_method";
+  if (cls < 0 || cls >= c->nclasses || !an_user_method_reaches(c, nm, 0)) return 0;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && sp_streq(dn, nm) && nt_ref(nt, d, "receiver") < 0 && dsm_made_for_instance(c, d, cls)) return 1;
+  }
+  return dsm_name_made_without_def(c, cls);
+}
 /* Does the define_singleton_method call id, on self, stand in the block of an
    eval form whose receiver is a value (`k.instance_eval { ... }`), and not
    self or a class the program names? The method is that value's alone: filed
@@ -4654,8 +4748,13 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
     else if (dsm_rk == NK_SelfNode) dm_cls = class_id;
     else dm_cls = -1;
     dm_ok = dm_cls >= 0 || dm_cls == -2;
-    int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
+    /* (a module's method may run on a class it is extended onto) */
+    int on_object = class_id >= 0 && !comp_class_is_module(c, &c->classes[class_id]) && (dm_recv < 0 || dsm_rk == NK_SelfNode) && scope_idx > 0 && !c->scopes[scope_idx].is_cmethod &&
+                    c->scopes[scope_idx].def_node >= 0 && nt_kind(c->nt, c->scopes[scope_idx].def_node) == NK_DefNode;
+    int own_answers = dm_ok && (on_object ? own_dsm_answers_object(c, class_id) : own_dsm_answers(c, scope_idx, id, dm_cls, 1));
     if (own_answers) dm_ok = 0;
+    /* (a call like any other then: an_dsm_call_runs_own) */
+    if (own_answers) nt_node_set_int((NodeTable *)c->nt, id, "dsm_own", 1);
     /* (refused where it runs, late_mixin_limit) */
     int on_value = !own_answers && dsm_on_evaled_value(c, id);
     if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);
@@ -4759,14 +4858,10 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
   int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
   int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
             ? nt_ref(c->nt, dm_pn, "parameters") : -1;
-  int dm_rn = 0, dm_kn = 0;
-  if (dm_ps >= 0) {
-    (void)nt_arr(c->nt, dm_ps, "requireds", &dm_rn);
-    (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
-  }
+  int dm_kn = 0;
+  if (dm_ps >= 0) (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
   if (dm_kn == 0) collect_def_params(c, dm_pn, dm_s);
   else collect_positional_params(c, dm_ps, dm_s);
-  dm_s->nrequired = dm_rn;
   scope_env_link(c, dm_s, scope_idx, dm_blk);
   *child_out = dm_new_idx;
 }
@@ -9113,6 +9208,20 @@ static int alias_cmethod_known(const char *cls, const char *name) {
   return builtin_cmethod_known(cls, name) ||
          (cls && name && sp_streq(cls, "Random") && (sp_streq(name, "bytes") || sp_streq(name, "urandom")));
 }
+/* Is scope sc, of the class and the side asked, a definition of `od` an
+   alias may capture: one under the name, or one whose def is written under
+   it (a capture's rename hides the scope's name, not the def's)? A method
+   made of an accessor has a def no statement holds, which would stand after
+   every alias: the one a def replaces (attr_version) is in no table, and
+   the one another alias of the accessor keeps (`alias old size` ahead of
+   `def size`) answers to that alias's name alone. */
+static int alias_candidate(const NodeTable *nt, const Scope *sc, const char *od) {
+  if (sc->is_proc_form || sc->attr_version || !sc->name) return 0;
+  if (sp_streq(sc->name, od)) return 1;
+  if (sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode || sc->accessor_of || nt_int(nt, sc->def_node, "member_alias", 0)) return 0;
+  const char *dn = nt_str(nt, sc->def_node, "name");
+  return dn && sp_streq(dn, od);
+}
 static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
                                      const char *nw, const char *od, int alias_node, int cm) {
   if (!nw || !od || !cls->name) return 0;
@@ -9130,10 +9239,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
      then order only when selecting among multiple versions. */
   for (int si = 1; si < c->nscopes; si++) {
     Scope *sc = &c->scopes[si];
-    if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-    const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                     ? nt_str(nt, sc->def_node, "name") : NULL;
-    if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+    if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
     candidates++;
     lone = si;
   }
@@ -9141,10 +9247,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
   else {
     for (int si = 1; si < c->nscopes; si++) {
       Scope *sc = &c->scopes[si];
-      if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-      const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                       ? nt_str(nt, sc->def_node, "name") : NULL;
-      if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+      if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
       if (sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, alias_node, alias_node, "the alias reading") < 0) {
         if (before < 0 || prog_cmp_run(c, sc->def_node, c->scopes[before].def_node, alias_node, "the alias reading") > 0) before = si;
       }
@@ -20469,6 +20572,29 @@ static int prepend_defines(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+/* Does a method stand for the accessor `name` (a writer's as `x=`) that
+   class or module k answers as the load phase ends: k's own later def or
+   alias, or, where k's body declares no accessor of the name, k's def in
+   front of a module's, or a def in the module that gave k the accessor
+   (`module W; attr_reader :cas; def cas(a) = a; end`), the last one k
+   includes that has the name? */
+static int attr_replaced_above(Compiler *c, int k, const char *name, int depth) {
+  if (elab_inst_attr_replaced(c, k, name)) return 1;
+  if (depth > 32 || elab_declares_accessor(c, k, name)) return 0;
+  int own = comp_method_in_class(c, k, name);
+  if (own >= 0 && !c->scopes[own].is_include_copy) return 1;
+  const ClassInfo *ki = &c->classes[k];
+  const char *base = name_is_plain_setter(name) ? setter_base(name) : NULL;
+  for (int j = ki->nincluded_mods - 1; j >= 0; j--) {
+    int m = ki->included_mods[j];
+    if (m < 0 || m >= c->nclasses || m == k) continue;
+    ClassInfo *mod = &c->classes[m];
+    if (base ? comp_is_writer(mod, base) : comp_is_reader(mod, name)) return attr_replaced_above(c, m, name, depth + 1);
+    if (comp_method_in_class(c, m, name) >= 0) return 1;
+  }
+  return 0;
+}
+
 /* Merge inherited ivar/reader/writer NAMES into subclasses so the struct
    layout is [parent ivars..., own ivars...] (cast-compatible). Types are
    propagated later in the fixpoint. Parent-first order. */
@@ -20637,7 +20763,7 @@ void inherit_members(Compiler *c) {
       for (int j = 0; j < pc->nundefs && !undeffed; j++) undeffed = sp_streq(pc->undefs[j], pc->readers[k]);
       /* a reader the parent's own later def (or alias) replaces is not the
          parent's method any more: the def answers the child too */
-      if (!ci->is_struct && elab_inst_attr_replaced(c, p, pc->readers[k])) continue;
+      if (!ci->is_struct && attr_replaced_above(c, p, pc->readers[k], 0)) continue;
       /* nor one a call may meet before it is made: its method, an entry's version, answers the child */
       if (!ci->is_struct && elab_inst_attr_late(c, p, pc->readers[k])) continue;
       /* nor is one a module the parent prepends defines: the module's
@@ -20649,7 +20775,7 @@ void inherit_members(Compiler *c) {
     for (int k = 0; k < pc->nwriters; k++) {
       char wn[300];
       snprintf(wn, sizeof wn, "%s=", pc->writers[k]);
-      if (!ci->is_struct && (elab_inst_attr_replaced(c, p, wn) || elab_inst_attr_late(c, p, wn) || prepend_defines(c, p, wn))) continue;
+      if (!ci->is_struct && (attr_replaced_above(c, p, wn, 0) || elab_inst_attr_late(c, p, wn) || prepend_defines(c, p, wn))) continue;
       if (!class_defines_member(c, i, wn)) comp_add_writer(ci, pc->writers[k]);
     }
     }
@@ -22977,6 +23103,10 @@ int call_reaches_program_method(Compiler *c, int call) {
   if (recv >= 0 && comp_ntype(c, recv) == TY_POLY) return poly_recv_defines(c, call, nt_str(c->nt, call, "name"));
   int tg[CPT_MAX];
   return cplan_targets(c, call, tg, CPT_MAX) != 0;
+}
+/* See analyze.h. */
+int poly_recv_known_builtin(Compiler *c, int call) {
+  return pivs_call_set(c, call, NULL, NULL, 0) && poly_recv_builtin(c, call);
 }
 /* See analyze.h. */
 int poly_recv_builtin(Compiler *c, int call) {

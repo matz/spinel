@@ -1,0 +1,6 @@
+[[:a, 3], [:b, 4]]
+[[3, 0], [4, 1]]
+private method 'each_pair' called for an instance of E
+private method 'each_with_index' called for an instance of E
+private method 'each_pair' called for an instance of E
+[[:a, 3], [:b, 4]]

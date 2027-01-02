@@ -1,0 +1,5 @@
+[1, 2]
+:module_function
+private method 'a' called for an instance of C
+nil
+3

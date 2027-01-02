@@ -1510,7 +1510,8 @@ static int prog_alias_names(const NodeTable *nt, int st, const char **nw, const 
 /* The names the statements of a rescued begin's list have made so far, and not taken away since: a def's, an alias's
    and an attr_reader's in `plain`, an attr_writer's (without its `=`) in `writers` */
 typedef struct { ANameHash at; char *on; int cap; } DeclNames;
-typedef struct { DeclNames plain, writers; int definer, mixer; } DeclIndex;
+typedef struct { DeclNames plain, writers; int definer, mixer; } DeclIndex;   /* definer: PROG_OWN_* */
+enum { PROG_OWN_DM = 1, PROG_OWN_MF = 2 };   /* (the words that may be the program's own: define_method, module_function) */
 static void prog_names_set(DeclNames *d, const char *nm) {
   int i = anh_find(&d->at, nm);
   if (i < 0) {
@@ -1652,6 +1653,13 @@ static int prog_decl_place(Compiler *c, int st) {
   }
   return PROG_AT_TOP;
 }
+/* ...in a module's, which alone has module_function? */
+static int prog_in_module(const NodeTable *nt, int st) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int p = par[st];
+  while (p >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_SingletonClassNode) p = par[p];
+  return p >= 0 && nt_kind(nt, p) == NK_ModuleNode;
+}
 /* Is statement v[i] of a rescued begin's list a declaration that cannot raise there: a visibility word with no
    argument, an attr_* of literal names, an include of Comparable or Enumerable, or an `undef` or visibility word of names a `def` or an attr_* earlier in
    the list defines? (An alias is prog_alias_quiet's.) Any other may raise (a NameError of a name not there yet). */
@@ -1665,7 +1673,7 @@ static int prog_decl_quiet(const NodeTable *nt, int st, const DeclIndex *x, int 
     const char *nm = nt_str(nt, st, "name");
     /* (main has no define_method) */
     if (nm && sp_streq(nm, "define_method"))
-      return !x->definer && place == PROG_IN_BODY && prog_define_method_literal(nt, st) != NULL;
+      return !(x->definer & PROG_OWN_DM) && place == PROG_IN_BODY && prog_define_method_literal(nt, st) != NULL;
     if (nt_ref(nt, st, "block") >= 0) return 0;
     av = nt_call_args(nt, st, &ac);
     /* (an include of Comparable or Enumerable, in a program with no include, no hook and no constant of the name of its own: x->mixer) */
@@ -1682,7 +1690,8 @@ static int prog_decl_quiet(const NodeTable *nt, int st, const DeclIndex *x, int 
       }
       return 1;
     }
-    if (!nm || !(sp_streq(nm, "private") || sp_streq(nm, "public") || sp_streq(nm, "protected"))) return 0;
+    if (!nm || !(sp_streq(nm, "private") || sp_streq(nm, "public") || sp_streq(nm, "protected") ||
+                 (sp_streq(nm, "module_function") && !(x->definer & PROG_OWN_MF) && prog_in_module(nt, st)))) return 0;
   }
   for (int q = 0; q < ac; q++) {
     const char *want = av[q] >= 0 ? vis_arg_name(nt, av[q]) : NULL;
@@ -1699,12 +1708,12 @@ static int prog_decl_word(const char *n) {
     if (sp_streq(n, words[i])) return 1;
   return 0;
 }
-/* May a define_method be one of the program's: a def of the name, or a literal of it, which an alias or a
-   define_method may take? */
-static int prog_own_definer(const NodeTable *nt) {
-  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *n = nt_str(nt, d, "name"); if (n && sp_streq(n, "define_method")) return 1; }
-  NT_FOREACH_KIND(nt, NK_SymbolNode, y) { const char *n = nt_str(nt, y, "value"); if (n && sp_streq(n, "define_method")) return 1; }
-  NT_FOREACH_KIND(nt, NK_StringNode, t) { const char *n = vis_arg_name(nt, t); if (n && sp_streq(n, "define_method")) return 1; }
+/* May a call of w, define_method or module_function, be one of a method of the program's: a def of the name, or a
+   literal of it, which an alias or a define_method may take? */
+static int prog_own_word(const NodeTable *nt, const char *w) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *n = nt_str(nt, d, "name"); if (n && sp_streq(n, w)) return 1; }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) { const char *n = nt_str(nt, y, "value"); if (n && sp_streq(n, w)) return 1; }
+  NT_FOREACH_KIND(nt, NK_StringNode, t) { const char *n = vis_arg_name(nt, t); if (n && sp_streq(n, w)) return 1; }
   return 0;
 }
 /* ...may an include be, or run a method of the program's, or name something of the program's: a constant Comparable or
@@ -1863,7 +1872,7 @@ static void prog_note_rescues(Compiler *c) {
   }
   src.edits = prog_edits_methods(c, hooks);
   src.unsure = prog_decl_unsure(c, hooks);
-  src.definer = prog_own_definer(nt);
+  src.definer = (prog_own_word(nt, "define_method") ? PROG_OWN_DM : 0) | (prog_own_word(nt, "module_function") ? PROG_OWN_MF : 0);
   src.mixer = prog_own_mixer(nt);
   src.idx = scc;
   src.low = scc + nt_nroots(nt) + 1;

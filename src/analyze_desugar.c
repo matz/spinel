@@ -41521,13 +41521,7 @@ int disp_cell_guard(NodeTable *nt, const DispArm *arm, int narm, int then) {
 }
 /* `if <pred> then <then> else <els> end` */
 int disp_choose(NodeTable *nt, int pred, int then, int els) {
-  int ifn = nt_new_node(nt, "IfNode"), el;
-  nt_node_set_ref(nt, ifn, "predicate", pred);
-  nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, then));
-  el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, els));
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-  return ifn;
+  return ast_if(nt, pred, then, els);
 }
 /* `case when <when[0]> then <then[0]> ... else <els> end`, the arms flat (an
    elsif chain nests one in the other's subsequent) */
@@ -68063,15 +68057,6 @@ static int cn_block_param(const NodeTable *nt, int blk) {
    not run again, or one ahead of a declaration firing a hook the program
    defines (decl_fires_defined_hook: the hook would see it run late), keeps
    its body: registration then keeps the site class itself. */
-/* A ternary `p ? a : b` */
-static int cn_ternary(NodeTable *nt, int p, int a, int b) {
-  int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, ifn, "predicate", p);
-  nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, a));
-  nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, b));
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-  return ifn;
-}
 static int cn_gvar(NodeTable *nt, const char *name, int value) {
   int g = nt_new_node(nt, value >= 0 ? "GlobalVariableWriteNode" : "GlobalVariableReadNode");
   nt_node_set_str(nt, g, "name", name);
@@ -68102,7 +68087,7 @@ static int cn_branch_record(NodeTable *nt, int s) {
     for (int j = 0; j < m && !dn; j++) if (nt_kind(nt, ss[j]) == NK_DefNode) dn = nt_str(nt, ss[j], "name");
     int p = nt_ref(nt, cur, "predicate");
     preds[np++] = nt_clone_subtree(nt, p);
-    int k = np, w = cn_gvar(nt, bn, cn_ternary(nt, p, nt_new_int(nt, k), nt_new_int(nt, -k)));
+    int k = np, w = cn_gvar(nt, bn, ast_if(nt, p, nt_new_int(nt, k), nt_new_int(nt, -k)));
     int gt = fwd_new_call(nt, w, ">", nt_new_int(nt, 0));
     nt_node_set_int(nt, gt, "cn_branch_mark", 1);
     nt_node_set_ref(nt, cur, "predicate", gt);
@@ -68116,8 +68101,8 @@ static int cn_branch_record(NodeTable *nt, int s) {
     cur = nx;
   }
   /* (asked again: p1 ? 1 : (p2 ? 2 : -2)) */
-  int e = cn_ternary(nt, preds[np - 1], nt_new_int(nt, np), nt_new_int(nt, -np));
-  for (int k = np - 1; k >= 1; k--) e = cn_ternary(nt, preds[k - 1], nt_new_int(nt, k), e);
+  int e = ast_if(nt, preds[np - 1], nt_new_int(nt, np), nt_new_int(nt, -np));
+  for (int k = np - 1; k >= 1; k--) e = ast_if(nt, preds[k - 1], nt_new_int(nt, k), e);
   char msg[512];
   snprintf(msg, sizeof msg, "the classes one Class.new site makes share which branch of a conditional def ran "
            "(def %s): this evaluation takes another branch than the first", dn ? dn : "?");
@@ -71211,28 +71196,6 @@ static int cns_path(NodeTable *nt, int like, const char *qual, int root) {
   }
   return par;
 }
-static int cns_lvar(NodeTable *nt, int like, const char *name) {
-  int n = fwd_new_node_like(nt, like, "LocalVariableReadNode");
-  nt_node_set_str(nt, n, "name", name);
-  nt_node_set_int(nt, n, "depth", 0);
-  return n;
-}
-static int cns_call(NodeTable *nt, int like, int recv, const char *name, const int *argv, int argc) {
-  int call = fwd_new_node_like(nt, like, "CallNode");
-  nt_node_set_str(nt, call, "name", name);
-  if (recv >= 0) nt_node_set_ref(nt, call, "receiver", recv);
-  if (argc > 0) {
-    int args = fwd_new_node_like(nt, like, "ArgumentsNode");
-    nt_node_set_arr(nt, args, "arguments", argv, argc);
-    nt_node_set_ref(nt, call, "arguments", args);
-  }
-  return call;
-}
-static int cns_stmts(NodeTable *nt, int like, const int *body, int n) {
-  int st = fwd_new_node_like(nt, like, "StatementsNode");
-  nt_node_set_arr(nt, st, "body", body, n);
-  return st;
-}
 /* The arguments that hand a def's parameters on to the Proc: the names in
    their places, a splat for the rest, a keyword hash for the keywords.
    -1 where a parameter has no name to hand on (a destructured or
@@ -71248,7 +71211,7 @@ static int cns_forward_args(NodeTable *nt, int like, int params, int dblk, int *
     for (int i = 0; i < cnt; i++) {
       const char *nm = nt_str(nt, v[i], "name");
       if (!nm || !nm[0] || n >= cap) return -1;
-      argv[n++] = cns_lvar(nt, like, nm);
+      argv[n++] = ast_lvar_read_like(nt, like, nm, 0);
     }
     if (l == 0) {
       int rest = nt_ref(nt, params, "rest");
@@ -71256,7 +71219,7 @@ static int cns_forward_args(NodeTable *nt, int like, int params, int dblk, int *
         const char *nm = nt_str(nt, rest, "name");
         if (!nm || !nm[0] || n >= cap) return -1;
         int sp = fwd_new_node_like(nt, like, "SplatNode");
-        nt_node_set_ref(nt, sp, "expression", cns_lvar(nt, like, nm));
+        nt_node_set_ref(nt, sp, "expression", ast_lvar_read_like(nt, like, nm, 0));
         argv[n++] = sp;
       }
     }
@@ -71278,7 +71241,7 @@ static int cns_forward_args(NodeTable *nt, int like, int params, int dblk, int *
         int key = fwd_new_node_like(nt, like, "SymbolNode");
         nt_node_set_str(nt, key, "value", wn ? wn : nm);
         nt_node_set_ref(nt, as, "key", key);
-        nt_node_set_ref(nt, as, "value", cns_lvar(nt, like, nm));
+        nt_node_set_ref(nt, as, "value", ast_lvar_read_like(nt, like, nm, 0));
         elems[ne++] = as;
       }
     }
@@ -71293,7 +71256,7 @@ static int cns_forward_args(NodeTable *nt, int like, int params, int dblk, int *
         const char *nm = nt_str(nt, kwrest, "name");
         if (!nm || !nm[0] || ne >= 64) return -1;
         int as = fwd_new_node_like(nt, like, "AssocSplatNode");
-        nt_node_set_ref(nt, as, "value", cns_lvar(nt, like, nm));
+        nt_node_set_ref(nt, as, "value", ast_lvar_read_like(nt, like, nm, 0));
         elems[ne++] = as;
       }
     }
@@ -71344,41 +71307,41 @@ static int cns_env_def(NodeTable *nt, int like, const CnsStmt *s) {
   int kw = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
   nt_node_set_str(nt, kw, "name", "__spinel_cn_kk");
   nt_node_set_int(nt, kw, "depth", 0);
-  nt_node_set_ref(nt, kw, "value", cns_call(nt, like, self, "class", NULL, 0));
+  nt_node_set_ref(nt, kw, "value", ast_call_like(nt, like, self, "class", NULL, 0));
   /* while __spinel_cn_kk && !(__spinel_cn_e && __spinel_cn_e.key?(__spinel_cn_kk) &&
         __spinel_cn_e[__spinel_cn_kk].key?(:m)) */
   int sym = fwd_new_node_like(nt, like, "SymbolNode");
   nt_node_set_str(nt, sym, "value", s->mname);
-  int kk1 = cns_lvar(nt, like, "__spinel_cn_kk");
-  int key1 = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_e"), "key?", &kk1, 1);
-  int kk2 = cns_lvar(nt, like, "__spinel_cn_kk");
-  int idx = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_e"), "[]", &kk2, 1);
-  int key2 = cns_call(nt, like, idx, "key?", &sym, 1);
+  int kk1 = ast_lvar_read_like(nt, like, "__spinel_cn_kk", 0);
+  int key1 = ast_call_like(nt, like, ast_lvar_read_like(nt, like, "__spinel_cn_e", 0), "key?", &kk1, 1);
+  int kk2 = ast_lvar_read_like(nt, like, "__spinel_cn_kk", 0);
+  int idx = ast_call_like(nt, like, ast_lvar_read_like(nt, like, "__spinel_cn_e", 0), "[]", &kk2, 1);
+  int key2 = ast_call_like(nt, like, idx, "key?", &sym, 1);
   int both = fwd_new_node_like(nt, like, "AndNode");
-  nt_node_set_ref(nt, both, "left", cns_lvar(nt, like, "__spinel_cn_e"));
+  nt_node_set_ref(nt, both, "left", ast_lvar_read_like(nt, like, "__spinel_cn_e", 0));
   int both2 = fwd_new_node_like(nt, like, "AndNode");
   nt_node_set_ref(nt, both2, "left", key1);
   nt_node_set_ref(nt, both2, "right", key2);
   nt_node_set_ref(nt, both, "right", both2);
-  int notb = cns_call(nt, like, both, "!", NULL, 0);
+  int notb = ast_call_like(nt, like, both, "!", NULL, 0);
   int pred = fwd_new_node_like(nt, like, "AndNode");
-  nt_node_set_ref(nt, pred, "left", cns_lvar(nt, like, "__spinel_cn_kk"));
+  nt_node_set_ref(nt, pred, "left", ast_lvar_read_like(nt, like, "__spinel_cn_kk", 0));
   nt_node_set_ref(nt, pred, "right", notb);
-  int sup = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_kk"), "superclass", NULL, 0);
+  int sup = ast_call_like(nt, like, ast_lvar_read_like(nt, like, "__spinel_cn_kk", 0), "superclass", NULL, 0);
   int kw2 = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
   nt_node_set_str(nt, kw2, "name", "__spinel_cn_kk");
   nt_node_set_int(nt, kw2, "depth", 0);
   nt_node_set_ref(nt, kw2, "value", sup);
   int wh = fwd_new_node_like(nt, like, "WhileNode");
   nt_node_set_ref(nt, wh, "predicate", pred);
-  nt_node_set_ref(nt, wh, "statements", cns_stmts(nt, like, &kw2, 1));
+  nt_node_set_ref(nt, wh, "statements", ast_stmts_like(nt, like, &kw2, 1));
   /* instance_exec(args..., &__spinel_cn_e[__spinel_cn_kk][:m]) */
   int sym2 = fwd_new_node_like(nt, like, "SymbolNode");
   nt_node_set_str(nt, sym2, "value", s->mname);
-  int kk3 = cns_lvar(nt, like, "__spinel_cn_kk");
-  int idx2 = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_e"), "[]", &kk3, 1);
-  int proc = cns_call(nt, like, idx2, "[]", &sym2, 1);
-  int exec = cns_call(nt, like, -1, "instance_exec", argv, argc);
+  int kk3 = ast_lvar_read_like(nt, like, "__spinel_cn_kk", 0);
+  int idx2 = ast_call_like(nt, like, ast_lvar_read_like(nt, like, "__spinel_cn_e", 0), "[]", &kk3, 1);
+  int proc = ast_call_like(nt, like, idx2, "[]", &sym2, 1);
+  int exec = ast_call_like(nt, like, -1, "instance_exec", argv, argc);
   int ba = fwd_new_node_like(nt, like, "BlockArgumentNode");
   nt_node_set_ref(nt, ba, "expression", proc);
   nt_node_set_ref(nt, exec, "block", ba);
@@ -71391,7 +71354,7 @@ static int cns_env_def(NodeTable *nt, int like, const CnsStmt *s) {
   int def = fwd_new_node_like(nt, like, "DefNode");
   nt_node_set_str(nt, def, "name", s->mname);
   if (params >= 0) nt_node_set_ref(nt, def, "parameters", nt_clone_subtree(nt, params));
-  nt_node_set_ref(nt, def, "body", cns_stmts(nt, like, body_stmts, nb));
+  nt_node_set_ref(nt, def, "body", ast_stmts_like(nt, like, body_stmts, nb));
   return def;
 }
 typedef struct {
@@ -71442,7 +71405,7 @@ static int cns_arm_class_new(CnsSite *s, const char *qual, int combo, const int 
       else out[nout++] = nt_clone_subtree(nt, st->stmt);
     }
     if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
-      body = cns_stmts(nt, like, out, nout);
+      body = ast_stmts_like(nt, like, out, nout);
       nt_node_set_ref(nt, blk, "body", body);
     }
     else nt_node_set_arr(nt, body, "body", out, nout);
@@ -71456,7 +71419,7 @@ static int cns_arm_class_new(CnsSite *s, const char *qual, int combo, const int 
 static int cns_cond_clone(CnsSite *s, const CnsStmt *st) {
   int cond = nt_clone_subtree(s->nt, st->cond);
   cns_rewrite(s->nt, cond, 1, 0, s->caps, s->ncap);
-  if (st->neg) cond = cns_call(s->nt, s->site, cond, "!", NULL, 0);
+  if (st->neg) cond = ast_call_like(s->nt, s->site, cond, "!", NULL, 0);
   return cond;
 }
 /* The maker's statements after the class is made, in the block's order:
@@ -71479,38 +71442,38 @@ static int cns_after_stmts(CnsSite *s, int *out, int cap) {
       nt_node_set_ref(nt, envw, "value", hash);
       int un1 = fwd_new_node_like(nt, like, "UnlessNode");
       nt_node_set_ref(nt, un1, "predicate", env1);
-      nt_node_set_ref(nt, un1, "statements", cns_stmts(nt, like, &envw, 1));
+      nt_node_set_ref(nt, un1, "statements", ast_stmts_like(nt, like, &envw, 1));
       stmts[ns++] = un1;
       /* $__spinel_cn_env[__spinel_cn_k] = {} unless $__spinel_cn_env.key?(__spinel_cn_k) */
-      int k1 = cns_lvar(nt, like, "__spinel_cn_k");
+      int k1 = ast_lvar_read_like(nt, like, "__spinel_cn_k", 0);
       int env2 = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
       nt_node_set_str(nt, env2, "name", "$__spinel_cn_env");
-      int has = cns_call(nt, like, env2, "key?", &k1, 1);
+      int has = ast_call_like(nt, like, env2, "key?", &k1, 1);
       int env3 = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
       nt_node_set_str(nt, env3, "name", "$__spinel_cn_env");
-      int k2 = cns_lvar(nt, like, "__spinel_cn_k");
+      int k2 = ast_lvar_read_like(nt, like, "__spinel_cn_k", 0);
       int hash2 = fwd_new_node_like(nt, like, "HashNode");
       nt_node_set_arr(nt, hash2, "elements", NULL, 0);
       int set_args[2] = { k2, hash2 };
-      int set = cns_call(nt, like, env3, "[]=", set_args, 2);
+      int set = ast_call_like(nt, like, env3, "[]=", set_args, 2);
       int un2 = fwd_new_node_like(nt, like, "UnlessNode");
       nt_node_set_ref(nt, un2, "predicate", has);
-      nt_node_set_ref(nt, un2, "statements", cns_stmts(nt, like, &set, 1));
+      nt_node_set_ref(nt, un2, "statements", ast_stmts_like(nt, like, &set, 1));
       stmts[ns++] = un2;
       /* $__spinel_cn_env[__spinel_cn_k][:m] = proc { ... } */
       int env4 = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
       nt_node_set_str(nt, env4, "name", "$__spinel_cn_env");
-      int k3 = cns_lvar(nt, like, "__spinel_cn_k");
-      int slot = cns_call(nt, like, env4, "[]", &k3, 1);
+      int k3 = ast_lvar_read_like(nt, like, "__spinel_cn_k", 0);
+      int slot = ast_call_like(nt, like, env4, "[]", &k3, 1);
       int sym = fwd_new_node_like(nt, like, "SymbolNode");
       nt_node_set_str(nt, sym, "value", st->mname);
       int blk = nt_clone_subtree(nt, st->dblk);
       cns_rewrite(nt, nt_ref(nt, blk, "body"), 2, 1, s->caps, s->ncap);
-      int proc = cns_call(nt, like, -1, "proc", NULL, 0);
+      int proc = ast_call_like(nt, like, -1, "proc", NULL, 0);
       nt_mark_builtin_call(nt, proc);
       nt_node_set_ref(nt, proc, "block", blk);
       int set2_args[2] = { sym, proc };
-      stmts[ns++] = cns_call(nt, like, slot, "[]=", set2_args, 2);
+      stmts[ns++] = ast_call_like(nt, like, slot, "[]=", set2_args, 2);
     }
     else if (st->kind == 2) {
       const char *lname = nt_str(nt, st->eval_local, "name");
@@ -71522,18 +71485,18 @@ static int cns_after_stmts(CnsSite *s, int *out, int cap) {
         int msg = ast_str(nt, "spinel: class_eval with a block that defines methods on a class "
                               "made by Class.new(self) is not supported");
         int rargs[2] = { ex, msg };
-        run = cns_call(nt, like, -1, "raise", rargs, 2);
+        run = ast_call_like(nt, like, -1, "raise", rargs, 2);
       }
       else {
-        run = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_k"), "instance_eval", NULL, 0);
+        run = ast_call_like(nt, like, ast_lvar_read_like(nt, like, "__spinel_cn_k", 0), "instance_eval", NULL, 0);
         int ba = fwd_new_node_like(nt, like, "BlockArgumentNode");
-        nt_node_set_ref(nt, ba, "expression", cns_lvar(nt, like, s->caps[ci].renamed));
+        nt_node_set_ref(nt, ba, "expression", ast_lvar_read_like(nt, like, s->caps[ci].renamed, 0));
         nt_node_set_ref(nt, run, "block", ba);
       }
       if (st->eval_cond) {
         int ifn = fwd_new_node_like(nt, like, "IfNode");
-        nt_node_set_ref(nt, ifn, "predicate", cns_lvar(nt, like, s->caps[ci].renamed));
-        nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, like, &run, 1));
+        nt_node_set_ref(nt, ifn, "predicate", ast_lvar_read_like(nt, like, s->caps[ci].renamed, 0));
+        nt_node_set_ref(nt, ifn, "statements", ast_stmts_like(nt, like, &run, 1));
         run = ifn;
       }
       stmts[ns++] = run;
@@ -71542,7 +71505,7 @@ static int cns_after_stmts(CnsSite *s, int *out, int cap) {
     if (st->kind == 1 && st->cond >= 0) {
       int ifn = fwd_new_node_like(nt, like, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", cns_cond_clone(s, st));
-      nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, like, stmts, ns));
+      nt_node_set_ref(nt, ifn, "statements", ast_stmts_like(nt, like, stmts, ns));
       if (n >= cap) return -1;
       out[n++] = ifn;
     }
@@ -71588,7 +71551,7 @@ static int cns_make_maker(CnsSite *s, const char *qual, int dn, int is_assign, c
     int arm0 = cns_arm_class_new(s, qual, 0, cond_idx);
     if (arm0 < 0) return 0;
     int els = fwd_new_node_like(nt, like, "ElseNode");
-    nt_node_set_ref(nt, els, "statements", cns_stmts(nt, like, &arm0, 1));
+    nt_node_set_ref(nt, els, "statements", ast_stmts_like(nt, like, &arm0, 1));
     made = els;
     for (int combo = 1; combo < ncombo; combo++) {
       int arm = cns_arm_class_new(s, qual, combo, cond_idx);
@@ -71597,7 +71560,7 @@ static int cns_make_maker(CnsSite *s, const char *qual, int dn, int is_assign, c
       for (int i = 0; i < s->nstmts; i++) {
         if (cond_idx[i] < 0) continue;
         int term = cns_cond_clone(s, &s->stmts[i]);
-        if (!(combo & (1 << cond_idx[i]))) term = cns_call(nt, like, term, "!", NULL, 0);
+        if (!(combo & (1 << cond_idx[i]))) term = ast_call_like(nt, like, term, "!", NULL, 0);
         if (pred < 0) pred = term;
         else {
           int both = fwd_new_node_like(nt, like, "AndNode");
@@ -71608,7 +71571,7 @@ static int cns_make_maker(CnsSite *s, const char *qual, int dn, int is_assign, c
       }
       int ifn = fwd_new_node_like(nt, like, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", pred);
-      nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, like, &arm, 1));
+      nt_node_set_ref(nt, ifn, "statements", ast_stmts_like(nt, like, &arm, 1));
       nt_node_set_ref(nt, ifn, "subsequent", made);
       made = ifn;
     }
@@ -71624,7 +71587,7 @@ static int cns_make_maker(CnsSite *s, const char *qual, int dn, int is_assign, c
   int nb = 0;
   body_stmts[nb++] = kw;
   for (int i = 0; i < nafter; i++) body_stmts[nb++] = after[i];
-  body_stmts[nb++] = cns_lvar(nt, like, "__spinel_cn_k");
+  body_stmts[nb++] = ast_lvar_read_like(nt, like, "__spinel_cn_k", 0);
   int def = fwd_new_node_like(nt, like, "DefNode");
   nt_node_set_str(nt, def, "name", s->maker);
   if (in_body) {
@@ -71647,11 +71610,11 @@ static int cns_make_maker(CnsSite *s, const char *qual, int dn, int is_assign, c
     nt_node_set_ref(nt, params, "block", bp);
   }
   nt_node_set_ref(nt, def, "parameters", params);
-  nt_node_set_ref(nt, def, "body", cns_stmts(nt, like, body_stmts, nb));
+  nt_node_set_ref(nt, def, "body", ast_stmts_like(nt, like, body_stmts, nb));
   if (in_body) {
     int body = nt_ref(nt, dn, "body");
     if (body < 0) {
-      body = cns_stmts(nt, like, &def, 1);
+      body = ast_stmts_like(nt, like, &def, 1);
       nt_node_set_ref(nt, dn, "body", body);
     }
     else if (nt_kind(nt, body) == NK_StatementsNode) {
@@ -71661,7 +71624,7 @@ static int cns_make_maker(CnsSite *s, const char *qual, int dn, int is_assign, c
     }
     else {
       int two[2] = { body, def };
-      nt_node_set_ref(nt, dn, "body", cns_stmts(nt, like, two, 2));
+      nt_node_set_ref(nt, dn, "body", ast_stmts_like(nt, like, two, 2));
     }
   }
   else nt_arr_insert(nt, after_parent, "body", after_stmt + 1, def);
@@ -72113,15 +72076,15 @@ static int cns_transform_site(Compiler *c, const int *parent, int n0, int site, 
   int msg = ast_str(nt, "spinel: Class.new(self) where self is a class made at run time "
                         "is not supported");
   int rargs[2] = { ex, msg };
-  int raise = cns_call(nt, site, -1, "raise", rargs, 2);
+  int raise = ast_call_like(nt, site, -1, "raise", rargs, 2);
   int els = fwd_new_node_like(nt, site, "ElseNode");
-  nt_node_set_ref(nt, els, "statements", cns_stmts(nt, site, &raise, 1));
+  nt_node_set_ref(nt, els, "statements", ast_stmts_like(nt, site, &raise, 1));
   int chain = els;
   for (int i = ncand - 1; i >= 0; i--) {
     const char *qual = defs[cands[i]].qual;
     int path1 = cns_path(nt, site, qual, 1);
     int self = fwd_new_node_like(nt, site, "SelfNode");
-    int eq = cns_call(nt, site, self, "==", &path1, 1);
+    int eq = ast_call_like(nt, site, self, "==", &path1, 1);
     int path2 = cns_path(nt, site, qual, 1);
     int argv[32], argc = 0;
     for (int j = 0; j < ncap; j++) {
@@ -72131,7 +72094,7 @@ static int cns_transform_site(Compiler *c, const int *parent, int n0, int site, 
                       nt_int(nt, caps[j].read_node, "depth", 0) - caps[j].read_sub);
       argv[argc++] = rd;
     }
-    int call = cns_call(nt, site, path2, s.maker, argv, argc);
+    int call = ast_call_like(nt, site, path2, s.maker, argv, argc);
     if (s.block_cap >= 0) {
       int rd = nt_clone_subtree(nt, caps[s.block_cap].read_node);
       nt_node_set_int(nt, rd, "depth",
@@ -72142,7 +72105,7 @@ static int cns_transform_site(Compiler *c, const int *parent, int n0, int site, 
     }
     int ifn = fwd_new_node_like(nt, site, "IfNode");
     nt_node_set_ref(nt, ifn, "predicate", eq);
-    nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, site, &call, 1));
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts_like(nt, site, &call, 1));
     nt_node_set_ref(nt, ifn, "subsequent", chain);
     chain = ifn;
   }
@@ -76095,48 +76058,16 @@ static int kyo_program_defines(const NodeTable *nt, const char *name, int n0) {
  *     self
  *   end
  */
-static int rre_call(NodeTable *nt, int cls, int recv, const char *name, const int *args, int n) {
-  int call = fwd_new_node_like(nt, cls, "CallNode");
-  nt_node_set_str(nt, call, "name", name);
-  if (recv >= 0) nt_node_set_ref(nt, call, "receiver", recv);
-  if (n > 0) {
-    int a = fwd_new_node_like(nt, cls, "ArgumentsNode");
-    nt_node_set_arr(nt, a, "arguments", args, n);
-    nt_node_set_ref(nt, call, "arguments", a);
-  }
-  return call;
-}
-static int rre_const(NodeTable *nt, int cls, const char *name) {
-  int k = fwd_new_node_like(nt, cls, "ConstantReadNode");
-  nt_node_set_str(nt, k, "name", name);
-  return k;
-}
 static int rre_end(NodeTable *nt, int cls, const char *which) {
-  return rre_call(nt, cls, fwd_new_node_like(nt, cls, "SelfNode"), which, NULL, 0);
+  return ast_call_like(nt, cls, fwd_new_node_like(nt, cls, "SelfNode"), which, NULL, 0);
 }
 static int rre_is_int(NodeTable *nt, int cls, const char *which) {
-  int k = rre_const(nt, cls, "Integer");
-  return rre_call(nt, cls, rre_end(nt, cls, which), "is_a?", &k, 1);
-}
-static int rre_bool(NodeTable *nt, int cls, const char *kind, int l, int r) {
-  int n = fwd_new_node_like(nt, cls, kind);
-  nt_node_set_ref(nt, n, "left", l);
-  nt_node_set_ref(nt, n, "right", r);
-  return n;
-}
-static int rre_stmts(NodeTable *nt, int cls, const int *st, int n) {
-  int s = fwd_new_node_like(nt, cls, "StatementsNode");
-  nt_node_set_arr(nt, s, "body", st, n);
-  return s;
-}
-static int rre_blk_read(NodeTable *nt, int cls) {
-  int r = fwd_new_node_like(nt, cls, "LocalVariableReadNode");
-  nt_node_set_str(nt, r, "name", "__rre_b");
-  return r;
+  int k = ast_const_read_like(nt, cls, "Integer");
+  return ast_call_like(nt, cls, rre_end(nt, cls, which), "is_a?", &k, 1);
 }
 static int rre_blk_arg(NodeTable *nt, int cls) {
   int a = fwd_new_node_like(nt, cls, "BlockArgumentNode");
-  nt_node_set_ref(nt, a, "expression", rre_blk_read(nt, cls));
+  nt_node_set_ref(nt, a, "expression", ast_lvar_read_like(nt, cls, "__rre_b", -1));
   return a;
 }
 static int rre_return_if(NodeTable *nt, int cls, const char *kind, int pred, int value) {
@@ -76145,40 +76076,40 @@ static int rre_return_if(NodeTable *nt, int cls, const char *kind, int pred, int
   nt_node_set_arr(nt, args, "arguments", &value, 1);
   nt_node_set_ref(nt, ret, "arguments", args);
   nt_node_set_ref(nt, n, "predicate", pred);
-  nt_node_set_ref(nt, n, "statements", rre_stmts(nt, cls, &ret, 1));
+  nt_node_set_ref(nt, n, "statements", ast_stmts_like(nt, cls, &ret, 1));
   return n;
 }
 static void rre_add_def(NodeTable *nt, int cls) {
   int body = class_def_body(nt, cls), st[4];
-  int beg = rre_bool(nt, cls, "OrNode", rre_call(nt, cls, rre_end(nt, cls, "begin"), "nil?", NULL, 0), rre_is_int(nt, cls, "begin"));
-  int ints = rre_bool(nt, cls, "AndNode", rre_is_int(nt, cls, "end"), beg);
+  int beg = ast_binary_like(nt, cls, NK_OrNode, ast_call_like(nt, cls, rre_end(nt, cls, "begin"), "nil?", NULL, 0), rre_is_int(nt, cls, "begin"));
+  int ints = ast_binary_like(nt, cls, NK_AndNode, rre_is_int(nt, cls, "end"), beg);
   int sup = fwd_new_node_like(nt, cls, "SuperNode");
   nt_node_set_ref(nt, sup, "block", rre_blk_arg(nt, cls));
-  st[0] = rre_return_if(nt, cls, "IfNode", rre_bool(nt, cls, "OrNode", rre_call(nt, cls, rre_end(nt, cls, "end"), "nil?", NULL, 0), ints), sup);
+  st[0] = rre_return_if(nt, cls, "IfNode", ast_binary_like(nt, cls, NK_OrNode, ast_call_like(nt, cls, rre_end(nt, cls, "end"), "nil?", NULL, 0), ints), sup);
   int ra[3] = { rre_end(nt, cls, "begin"), rre_end(nt, cls, "end"), rre_end(nt, cls, "exclude_end?") };
-  int size = rre_call(nt, cls, rre_call(nt, cls, rre_const(nt, cls, "Range"), "new", ra, 3), "size", NULL, 0);
+  int size = ast_call_like(nt, cls, ast_call_like(nt, cls, ast_const_read_like(nt, cls, "Range"), "new", ra, 3), "size", NULL, 0);
   /* (asked of an Integer begin alone: --int-overflow=promote reads a Range of boxed ends as an Integer one) */
   int nosize = fwd_new_node_like(nt, cls, "NilNode"), other = fwd_new_node_like(nt, cls, "ElseNode"), pick = fwd_new_node_like(nt, cls, "IfNode");
-  nt_node_set_ref(nt, other, "statements", rre_stmts(nt, cls, &nosize, 1));
+  nt_node_set_ref(nt, other, "statements", ast_stmts_like(nt, cls, &nosize, 1));
   nt_node_set_ref(nt, pick, "predicate", rre_is_int(nt, cls, "begin"));
-  nt_node_set_ref(nt, pick, "statements", rre_stmts(nt, cls, &size, 1));
+  nt_node_set_ref(nt, pick, "statements", ast_stmts_like(nt, cls, &size, 1));
   nt_node_set_ref(nt, pick, "subsequent", other);
   int sym = fwd_new_node_like(nt, cls, "SymbolNode"), sb = fwd_new_node_like(nt, cls, "BlockNode");
   nt_node_set_str(nt, sym, "value", "reverse_each");
   int text = fwd_new_node_like(nt, cls, "StringNode"), succ = fwd_new_node_like(nt, cls, "SymbolNode");
   nt_node_set_str(nt, text, "content", "can't iterate from ");
   nt_node_set_str(nt, succ, "value", "succ");
-  int kind = rre_call(nt, cls, rre_call(nt, cls, rre_end(nt, cls, "end"), "class", NULL, 0), "to_s", NULL, 0);
-  int ea[2] = { rre_const(nt, cls, "TypeError"), rre_call(nt, cls, text, "+", &kind, 1) }, sz[2] = { -1, pick };
-  int fail = rre_call(nt, cls, -1, "raise", ea, 2);
+  int kind = ast_call_like(nt, cls, ast_call_like(nt, cls, rre_end(nt, cls, "end"), "class", NULL, 0), "to_s", NULL, 0);
+  int ea[2] = { ast_const_read_like(nt, cls, "TypeError"), ast_call_like(nt, cls, text, "+", &kind, 1) }, sz[2] = { -1, pick };
+  int fail = ast_call_like(nt, cls, -1, "raise", ea, 2);
   sz[0] = fwd_new_node_like(nt, cls, "UnlessNode");
-  nt_node_set_ref(nt, sz[0], "predicate", rre_call(nt, cls, rre_end(nt, cls, "begin"), "respond_to?", &succ, 1));
-  nt_node_set_ref(nt, sz[0], "statements", rre_stmts(nt, cls, &fail, 1));
-  nt_node_set_ref(nt, sb, "body", rre_stmts(nt, cls, sz, 2));
-  int enu = rre_call(nt, cls, -1, "enum_for", &sym, 1);
+  nt_node_set_ref(nt, sz[0], "predicate", ast_call_like(nt, cls, rre_end(nt, cls, "begin"), "respond_to?", &succ, 1));
+  nt_node_set_ref(nt, sz[0], "statements", ast_stmts_like(nt, cls, &fail, 1));
+  nt_node_set_ref(nt, sb, "body", ast_stmts_like(nt, cls, sz, 2));
+  int enu = ast_call_like(nt, cls, -1, "enum_for", &sym, 1);
   nt_node_set_ref(nt, enu, "block", sb);
-  st[1] = rre_return_if(nt, cls, "UnlessNode", rre_blk_read(nt, cls), enu);
-  st[2] = rre_call(nt, cls, rre_call(nt, cls, -1, "to_a", NULL, 0), "reverse_each", NULL, 0);
+  st[1] = rre_return_if(nt, cls, "UnlessNode", ast_lvar_read_like(nt, cls, "__rre_b", -1), enu);
+  st[2] = ast_call_like(nt, cls, ast_call_like(nt, cls, -1, "to_a", NULL, 0), "reverse_each", NULL, 0);
   nt_node_set_ref(nt, st[2], "block", rre_blk_arg(nt, cls));
   st[3] = fwd_new_node_like(nt, cls, "SelfNode");
   int d = fwd_new_node_like(nt, cls, "DefNode"), ps = fwd_new_node_like(nt, cls, "ParametersNode");
@@ -76187,7 +76118,7 @@ static void rre_add_def(NodeTable *nt, int cls) {
   nt_node_set_ref(nt, ps, "block", bp);
   nt_node_set_str(nt, d, "name", "reverse_each");
   nt_node_set_ref(nt, d, "parameters", ps);
-  nt_node_set_ref(nt, d, "body", rre_stmts(nt, cls, st, 4));
+  nt_node_set_ref(nt, d, "body", ast_stmts_like(nt, cls, st, 4));
   nt_node_set_int(nt, d, "kernel_standin", 2);   /* (no method a reflection lists; 2: nor a parameter of its) */
   int bn = 0;
   const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;

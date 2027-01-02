@@ -1438,14 +1438,6 @@ static int cx_test(NodeTable *nt, int recv, int num) {
   nt_mark_builtin_call(nt, t);
   return t;
 }
-static int cx_if(NodeTable *nt, int test, int yes, int no) {
-  int f = nt_new_node(nt, "IfNode"), e = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, f, "predicate", test);
-  nt_node_set_ref(nt, f, "statements", ast_stmts(nt, &yes, 1));
-  nt_node_set_ref(nt, e, "statements", ast_stmts(nt, &no, 1));
-  nt_node_set_ref(nt, f, "subsequent", e);
-  return f;
-}
 /* node `id` becomes `(pre; value)`, or the value alone in its parentheses */
 static void cx_become(NodeTable *nt, int id, int pre, int value) {
   int n = 0, m = 0;
@@ -1527,7 +1519,7 @@ static void cx_rewrite_site(Cx *x, const CxSite *s, int serial) {
     int sym = ast_sym(nt, an_literal_name(nt, name));
     int pass[2] = { sym, n > 1 ? nt_clone_subtree(nt, all) : all };
     int ask = ast_call(nt, nt_clone_subtree(nt, rd), s->callee, ast_args(nt, pass, 2));
-    yes = cx_if(nt, ask, nt_new_node(nt, "TrueNode"), nt_new_node(nt, "FalseNode"));
+    yes = ast_if(nt, ask, nt_new_node(nt, "TrueNode"), nt_new_node(nt, "FalseNode"));
     break;
   }
   default:
@@ -1544,7 +1536,7 @@ static void cx_rewrite_site(Cx *x, const CxSite *s, int serial) {
     nt_node_set_str(nt, yes, "name", s->callee);
     if (nt_safe_nav(nt, yes)) nt_node_set_int(nt, yes, "safe_nav", 0);   /* (a marked receiver is not nil) */
   }
-  cx_become(nt, id, wr, cx_if(nt, cx_test(nt, rd, s->num), yes, plain));
+  cx_become(nt, id, wr, ast_if(nt, cx_test(nt, rd, s->num), yes, plain));
   comp_stamp_nodes_from(x->c, at, id);
 }
 static int cx_depth(const Cx *x, int id) {

@@ -2017,15 +2017,6 @@ static int bam_raise(NodeTable *nt, const char *k, int msg) {
   int ra[2] = { ast_const_read(nt, k), msg };
   return ast_call_args(nt, -1, "raise", ra, 2);
 }
-/* `pred ? a : b` as a statement */
-static int bam_if(NodeTable *nt, int pred, int a, int b) {
-  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &b, 1));
-  nt_node_set_ref(nt, ifn, "predicate", pred);
-  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &a, 1));
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-  return ifn;
-}
 /* The body of the wrapper a Method of a builtin's private method calls (builtin_private_method, owner the
    class or module that defines it, cls the receiver's class): what CRuby's method does to the value it is
    bound to, which is already built. Array#initialize replaces the elements with what Array.new answers
@@ -2051,8 +2042,7 @@ static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, cons
     if (pn == 1) {
       int a0 = BAM_ARG0();
       int rep = ast_call_args(nt, bam_recv_read(nt, poly_self), "replace", &a0, 1);
-      st[ns++] = splat ? bam_if(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "empty?", -1),
-                                bam_recv_read(nt, poly_self), rep)
+      st[ns++] = splat ? ast_if(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "empty?", -1), bam_recv_read(nt, poly_self), rep)
                        : rep;
     }
     int ek = ast_sym(nt, "encoding");
@@ -2060,7 +2050,7 @@ static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, cons
     int ek2 = ast_sym(nt, "encoding");
     int ev = ast_call_args(nt, ast_lvar_read(nt, "__bam_k"), "[]", &ek2, 1);
     int fe = ast_call_args(nt, bam_recv_read(nt, poly_self), "force_encoding", &ev, 1);
-    st[ns++] = bam_if(nt, has, fe, bam_recv_read(nt, poly_self));
+    st[ns++] = ast_if(nt, has, fe, bam_recv_read(nt, poly_self));
     return ast_paren(nt, ast_stmts(nt, st, ns));
   }
   if (kw) stmt = -1;
@@ -2088,7 +2078,7 @@ static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, cons
           int lim = ast_int(nt, q);
           sz[q] = ast_call_args(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "size", -1), "==", &lim, 1);
         }
-        nw = ast_paren(nt, ast_stmts(nt, (int[]){ bam_if(nt, sz[0], arms[0], bam_if(nt, sz[1], arms[1], arms[2])) }, 1));
+        nw = ast_paren(nt, ast_stmts(nt, (int[]){ ast_if(nt, sz[0], arms[0], ast_if(nt, sz[1], arms[1], arms[2])) }, 1));
       }
       else {
         int nargs = cargs >= 0 ? nt_clone_subtree(nt, cargs) : -1;
@@ -2101,7 +2091,7 @@ static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, cons
       nt_node_set_ref(nt, sp, "expression", nw);
       mk[k] = ast_call_args(nt, ast_call(nt, bam_recv_read(nt, poly_self), "clear", -1), "push", &sp, 1);
     }
-    stmt = bam_if(nt, ast_lvar_read(nt, "__bam_b"), mk[0], mk[1]);
+    stmt = ast_if(nt, ast_lvar_read(nt, "__bam_b"), mk[0], mk[1]);
   }
   else if (sp_streq(sym, "initialize") && sp_streq(owner, "String")) {
     if (an == 0) stmt = bam_recv_read(nt, poly_self);
@@ -2109,8 +2099,7 @@ static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, cons
     else {
       int a0 = BAM_ARG0();
       int rep = ast_call_args(nt, bam_recv_read(nt, poly_self), "replace", &a0, 1);
-      stmt = splat ? bam_if(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "empty?", -1),
-                            bam_recv_read(nt, poly_self), rep)
+      stmt = splat ? ast_if(nt, ast_call(nt, nt_clone_subtree(nt, nt_ref(nt, ae[0], "expression")), "empty?", -1), bam_recv_read(nt, poly_self), rep)
                    : rep;
     }
   }
@@ -2122,7 +2111,7 @@ static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, cons
     int dv = an > 0 ? BAM_ARG0() : nt_new_node(nt, "NilNode");
     int w2 = ast_call_args(nt, bam_recv_read(nt, poly_self), "default=", &dv, 1);
     nt_set_attr_write(nt, w2, 1);
-    int st[2] = { bam_if(nt, ast_lvar_read(nt, "__bam_b"), w1, w2), bam_recv_read(nt, poly_self) };
+    int st[2] = { ast_if(nt, ast_lvar_read(nt, "__bam_b"), w1, w2), bam_recv_read(nt, poly_self) };
     return ast_paren(nt, ast_stmts(nt, st, 2));
   }
   else if (sp_streq(sym, "initialize") && (sp_streq(owner, "Range") || sp_streq(owner, "Regexp"))) {
@@ -2147,8 +2136,7 @@ static int bam_priv_stmt(NodeTable *nt, const char *owner, const char *cls, cons
     int c1 = ast_call(nt, bam_recv_read(nt, poly_self), "class", -1);
     int c2 = ast_call(nt, a0, "class", -1);
     int same = ast_call_args(nt, c1, "==", &c2, 1);
-    stmt = bam_if(nt, same, bam_recv_read(nt, poly_self),
-                  bam_raise(nt, "TypeError", ast_str(nt, "initialize_copy should take same class object")));
+    stmt = ast_if(nt, same, bam_recv_read(nt, poly_self), bam_raise(nt, "TypeError", ast_str(nt, "initialize_copy should take same class object")));
   }
   #undef BAM_ARG0
   if (stmt < 0)
@@ -2175,7 +2163,7 @@ static int bam_priv_body(NodeTable *nt, const char *owner, const char *cls, cons
     if (i == 6 && !sp_streq(sym, "initialize")) continue;
     int kc = ast_const_read(nt, ks[i]);
     int test = ast_call_args(nt, bam_recv_read(nt, poly_self), "is_a?", &kc, 1);
-    tail = bam_if(nt, test, arm, tail);
+    tail = ast_if(nt, test, arm, tail);
   }
   return ast_stmts(nt, &tail, 1);
 }
@@ -3474,7 +3462,7 @@ static int bam_list_body(NodeTable *nt, const char *sym, int nfwd, int kw) {
   if (nfwd == 0) return ast_stmts(nt, &all, 1);
   int no = nt_new_node(nt, "FalseNode"), own = ast_call(nt, bam_recv_read(nt, 1), sym, ast_args(nt, &no, 1));
   if (nfwd == 1) {
-    int one = bam_if(nt, ast_lvar_read(nt, "__bam_a"), all, own);
+    int one = ast_if(nt, ast_lvar_read(nt, "__bam_a"), all, own);
     return ast_stmts(nt, &one, 1);
   }
   if (nfwd != BAM_VARIADIC) {   /* (a fixed count over the one the list takes) */
@@ -3496,12 +3484,11 @@ static int bam_list_body(NodeTable *nt, const char *sym, int nfwd, int kw) {
   nt_node_set_ref(nt, pv[1], "statements", ast_stmts(nt, &given, 1));
   pv[2] = nt_new_str_like(nt, -1, ", expected 0..1)");
   nt_node_set_arr(nt, parts, "parts", pv, 3);
-  int st[3] = { -1, bam_if(nt, many, bam_raise(nt, "ArgumentError", parts), nt_new_node(nt, "NilNode")), bam_if(nt, orn, all, own) };
+  int st[3] = { -1, ast_if(nt, many, bam_raise(nt, "ArgumentError", parts), nt_new_node(nt, "NilNode")), ast_if(nt, orn, all, own) };
   if (!kw) return ast_stmts(nt, st + 1, 2);
   /* (the list takes no keywords: those written are one more argument, a hash) */
   int kh = ast_lvar_read(nt, "__bam_k");
-  st[0] = bam_if(nt, bam_builtin_call(nt, ast_lvar_read(nt, "__bam_k"), "empty?", -1), nt_new_node(nt, "NilNode"),
-                 bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "push", ast_args(nt, &kh, 1)));
+  st[0] = ast_if(nt, bam_builtin_call(nt, ast_lvar_read(nt, "__bam_k"), "empty?", -1), nt_new_node(nt, "NilNode"), bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "push", ast_args(nt, &kh, 1)));
   return ast_stmts(nt, st, 3);
 }
 

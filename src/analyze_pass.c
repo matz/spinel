@@ -34497,14 +34497,6 @@ static int struct_to_h_with_block(Compiler *c, int id) {
   return !call_answers(c, -1, ty_object_class(rt), nm, 0, NULL);
 }
 
-/* A CallNode at the source position of `like`. */
-static int once_new_call_like(NodeTable *nt, int like) {
-  int id = nt_new_node(nt, "CallNode");
-  if (id < 0) return -1;
-  nt_copy_loc(nt, id, like);
-  return id;
-}
-
 /* A `next` in a block that runs once where it is written leaves that block
    with its value, which is what `then` does with its own block:
 
@@ -34554,7 +34546,7 @@ static int desugar_once_block_next(Compiler *c) {
       /* the Hash's to_h runs its block in a loop, where a `next` hands in
          the pair for that member */
       int base = nt->count;
-      int h = once_new_call_like(nt, id);
+      int h = ast_node_like(nt, id, NK_CallNode);
       if (h < 0) continue;
       nt_node_set_ref(nt, h, "receiver", nt_ref(nt, id, "receiver"));
       nt_node_set_str(nt, h, "name", "to_h");
@@ -34578,7 +34570,7 @@ static int desugar_once_block_next(Compiler *c) {
     int base = nt->count;
     int inner = nt_new_node(nt, "BlockNode");
     int on = nt_new_node(nt, "TrueNode");
-    int call = once_new_call_like(nt, id);
+    int call = ast_node_like(nt, id, NK_CallNode);
     int outer = nt_new_node(nt, "StatementsNode");
     int ibody = nt_kind(nt, body) == NK_StatementsNode ? body : nt_new_node(nt, "StatementsNode");
     if (inner < 0 || on < 0 || call < 0 || outer < 0 || ibody < 0) continue;

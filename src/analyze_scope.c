@@ -1246,13 +1246,6 @@ static int dm_is_defined_var(NodeTable *nt, int ch, const char *nm) {
   return rn && sp_streq(rn, nm);
 }
 
-static int dm_make_local_var_str(NodeTable *nt) {
-  int s = nt_new_node(nt, "StringNode");
-  nt_node_set_str(nt, s, "content", "local-variable");
-  nt_node_set_int(nt, s, "fzl", 1);
-  return s;
-}
-
 /* Does node id read the unrolled loop's variable nm? A literal put in its
    place says so (dm_var): the loop of a method that is copied (`extend` of
    its module) is walked again, with the first element's literals in its block. */
@@ -1280,7 +1273,7 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
   if (k == NK_SingletonClassNode) {
     int expr = nt_ref(nt, node, "expression");
     if (expr >= 0) {
-      if (dm_is_defined_var(nt, expr, nm)) { nt_replace_child(nt, node, expr, dm_make_local_var_str(nt)); return; }
+      if (dm_is_defined_var(nt, expr, nm)) { nt_replace_child(nt, node, expr, ast_local_variable_str(nt)); return; }
       if (dm_reads_var(nt, expr, nm)) { nt_replace_child(nt, node, expr, dm_var_lit(nt, lit, nm)); return; }
       dm_subst_var(nt, expr, nm, lit);
     }
@@ -1292,7 +1285,7 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
     int ch = nt_ref_at(nt, node, j);
     if (ch < 0) continue;
     if (dm_is_defined_var(nt, ch, nm)) {
-      nt_replace_child(nt, node, ch, dm_make_local_var_str(nt));
+      nt_replace_child(nt, node, ch, ast_local_variable_str(nt));
       continue;
     }
     if (dm_reads_var(nt, ch, nm)) {
@@ -1312,7 +1305,7 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
       int ch = ids[m];
       if (ch < 0) continue;
       if (dm_is_defined_var(nt, ch, nm)) {
-        ids[m] = dm_make_local_var_str(nt);
+        ids[m] = ast_local_variable_str(nt);
         changed = 1;
         continue;
       }

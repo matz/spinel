@@ -2,6 +2,8 @@
 # Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`, part of `gate-props`).
 # Only lower these numbers; never raise them without explicit architectural justification.
 # Report-only indicators (not gated): cg_repr_as_ty, cg_view_push, cg_view_bind.
+an_step_calls           318  # calls to AN_STEP and AN_STEP_V across analysis, including macro bodies
+an_loop_rewrites        221  # passes that rewrite the tree inside the inference loop (FP_MUT, FP_MUT_N, FP_TREE)
 cg_infer_calls            0  # infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen
 cg_comp_ntype             0  # comp_ntype() reads in codegen bypassing Repr
 cg_settled               22  # comp_ntype_settled() reads in codegen

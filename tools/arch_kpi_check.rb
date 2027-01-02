@@ -136,6 +136,21 @@ end
 
 C_KEYWORDS = %w[if else while for switch return sizeof do case typedef struct enum union].freeze
 
+# Ignore the name being defined, but count calls in the replacement text
+# (AN_PASS_V and AN_PHASE both invoke AN_STEP_V). Lines are already spliced.
+def without_defined_names(stripped)
+  stripped.gsub(/^[ \t]*#[ \t]*define[ \t]+\w+/, "")
+end
+
+# Exclude wrappers whose entire body delegates to one lowering row.
+def count_loop_rewrites(stripped)
+  code = without_defined_names(stripped)
+  rows = code.scan(/\bint\s+(\w+)\s*\(\s*Compiler\s*\*\s*(\w+)\s*\)\s*\{
+                    \s*return\s+lower_row_once\s*\(\s*\2\s*,\s*\w+\s*\)\s*;\s*\}/x).map(&:first)
+  code.scan(/\bFP_(?:MUT|TREE)\s*\(\s*(\w+)|\bFP_MUT_N\s*\([^,]*,\s*(\w+)/)
+      .count { |fn, named| !rows.include?(fn || named) }
+end
+
 # Count C functions exceeding `limit` lines in a comment/string-stripped file,
 # matching Gate.functions (opening '{' through column-0 '}').
 def count_big_functions(stripped, limit = 1000)
@@ -183,6 +198,21 @@ def count_type_projections(src)
 end
 
 KPIS = [
+  # Count both step forms across phases, including the inference loop.
+  {
+    key: "an_step_calls",
+    group: "analysis",
+    scope: :all_c,
+    desc: "calls to AN_STEP and AN_STEP_V across analysis, including macro bodies",
+    fn: ->(stripped) { without_defined_names(stripped).scan(/\bAN_STEP(?:_V)?\s*\(/).size }
+  },
+  {
+    key: "an_loop_rewrites",
+    group: "analysis",
+    scope: :all_c,
+    desc: "passes that rewrite the tree inside the inference loop (FP_MUT, FP_MUT_N, FP_TREE)",
+    fn: ->(stripped) { count_loop_rewrites(stripped) }
+  },
   # #7100 Layer 1: Analysis decides, codegen prints
   {
     key: "cg_infer_calls",

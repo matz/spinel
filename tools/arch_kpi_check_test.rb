@@ -55,7 +55,7 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   end
 
   out, err, st = run_kpi("--root", dir)
-  ok(st.success? && out.include?("pass (17 KPIs within ceiling, 3 report-only)"), "passes when all gated KPIs match baseline (#{err})")
+  ok(st.success? && out.match?(/pass \(\d+ KPIs within ceiling, 3 report-only\)/), "passes when all gated KPIs match baseline (#{err})")
 
   # Regress cg_comp_ntype by adding one more call
   File.binwrite(File.join(dir, "src/codegen_sample.c"),
@@ -70,6 +70,40 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     _, err, st = run_kpi("--root", dir)
     ok(!st.success? && err.include?("cg_type_mut: 1 > ceiling 0"), "rejects #{helper}")
   end
+
+  # A pass beside the table of lowerings counts, and one that runs a row of it does not
+  passes = <<~'C'
+    #define AN_STEP(nm, call) (call)
+    # define AN_STEP_V(nm, call) do { call; } while (0)
+    #define AN_PHASE(nm, call) \
+      AN_STEP_V(nm, call)
+    #define  FP_MUT(fn, fl) { #fn, (fn), (fl) }
+    # define FP_TREE(fn) { #fn, (fn), TREE }
+    #define FP_MUT_N(nm, fn, fl) { (nm), (fn), (fl) }
+    static int fp_row(Compiler *compiler) { return lower_row_once(compiler, LW_ROW); }
+    static const AnFixpointPass an_fp_passes[] = {
+      FP_INF(infer_write_types, ANPF_NONE),
+      FP_MUT(desugar_one, ANPF_NONE),  /* FP_MUT(in_a_comment, ANPF_NONE) */
+      FP_TREE(desugar_two),
+      FP_MUT_N("desugar_row", fp_row, ANPF_NONE),
+    };
+    static void load_stage(Compiler *c) {
+      AN_STEP_V("desugar_four", desugar_four(c));
+      if (AN_STEP("desugar_five", desugar_five(c))) return;
+      lower_run(c, &lc, LW_ROW);
+    }
+  C
+  analyze_c = File.join(dir, "src/analyze.c")
+  File.binwrite(analyze_c, passes)
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("an_step_calls: 3 > ceiling 0") && err.include?("an_loop_rewrites: 2 > ceiling 0"),
+     "counts calls in macro bodies and excludes defined names and single-row wrappers (#{err})")
+  packed = passes.sub("FP_TREE(desugar_two),", 'FP_TREE(desugar_two), FP_MUT_N("third", desugar_three, ANPF_NONE),')
+  File.binwrite(analyze_c, packed)
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("an_loop_rewrites: 3 > ceiling 0"),
+     "counts a named rewrite beside another entry on the same line (#{err})")
+  File.delete(analyze_c)
 
   # These families were invisible to the direct type and setter counts.
   # A projection still reads the type when the caller also asks for kind.

@@ -135,9 +135,9 @@ already answers, or should:
 
 ## Measuring remaining emission work
 
-`make arch-kpi-check` runs in `gate-props` and enforces the 17 bypass and
+`make arch-kpi-check` runs in `gate-props` and enforces the 19 bypass and
 legacy ceilings in `tools/arch_kpi.baseline`. `make arch-kpi-report` shows
-all 20 source counts, their ceilings and the files with the most occurrences,
+all 22 source counts, their ceilings and the files with the most occurrences,
 including the three report-only indicators (`cg_repr_as_ty`, `cg_view_push`
 and `cg_view_bind`).
 The following counters cover `src/codegen*.c`.
@@ -150,6 +150,24 @@ The following counters cover `src/codegen*.c`.
 - `cg_node_create` counts calls that construct, clone or import nodes.
   `cg_node_mut` counts calls to node editing helpers, including both a
   swap and its restore. A shared unwind path can restore several swaps.
+
+Two counters cover the analysis.
+
+- `an_step_calls` counts calls to `AN_STEP` and `AN_STEP_V` throughout
+  analysis, including later phases and calls in macro bodies. It counts
+  each call site once, regardless of how often the pass runs. A load-stage
+  rewrite that is decided at one node, or from one fact about the whole
+  program, belongs in `lowerings` (`src/analyze_lower.c`) instead. A row
+  needs no loop of its own, runs over code a later step splices in, and
+  is checked by `SPINEL_LOWER_CHECK=1`.
+- `an_loop_rewrites` counts the `FP_MUT`, `FP_MUT_N` and `FP_TREE` entries of
+  `an_fp_passes`, which every inference round asks again. A rewrite that
+  reads no type usually belongs in the load stage. An entry that runs one row
+  (`lower_row_once`) is not counted.
+
+Before adding such a pass, look for the row or pass that lowers the
+neighbouring form and extend it. Where neither fits, raise the ceiling in
+the same pull request and say why a row could not do it.
 
 The counts measure occurrences in the source. A single occurrence can
 run many times or belong to an unused path.

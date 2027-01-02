@@ -1837,6 +1837,9 @@ int cplan_target_binds(Compiler *c, int id, int mi);
 /* Does a program's comparison operator `name` answer a box or an object, in whichever class? The builtin comparison of
    a boxed receiver then answers boxed too. */
 int cplan_cmp_answers_box(Compiler *c, int id, const char *name);
+/* May ordered comparison id of a boxed receiver, read for more than its truth, answer what a coerced pair's operator
+   does, where that is no bool: its operand may have a #coerce, and an operator of the program's answers another type? */
+int cplan_boxed_cmp_coerces(Compiler *c, int id, const char *name);
 /* Can method mi run with argc plain positional arguments (no keyword hash)?
    A def the program writes says (cplan_target_binds' judgement); anything
    else -- a define_method block, an accessor, a wrapper the compiler made --

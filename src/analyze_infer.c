@@ -7983,6 +7983,9 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
      (ruby-vips' Image#> builds an image) makes the boxed call's answer
      that value, not the builtin comparison's bool */
   if (is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) { *out = TY_POLY; return 1; }
+  /* so does a number in the box, compared with an operand whose #coerce names an object that has such an operator */
+  if (rt == TY_POLY && argc == 1 && is_cmp_op(name) && cplan_boxed_cmp_coerces(c, id, name))
+    { *out = TY_POLY; return 1; }
   /* a program's == answering anything but a bool (a Symbol, nil) answers
      it through the boxed call too, where the boxed-operator dispatch can
      call it (one positional, no rest): sp_poly_eq_value hands it back.

@@ -1746,6 +1746,17 @@ static void lr_refresh_call_block_kd(Compiler *c, LoadRecord *r, int call) {
        and the load-time spine r->st[0..nst) is unchanged.
    Returns 0 when any precondition fails (without mutating r), falling back
    to a full elab_points_walk. */
+/* Where the climb of new node p lands: the record's place of the first node
+   below the mark up its parents (-1: none reached it), or -1 when the chain
+   ends among the new nodes; -2 when the chain is too long or leaves the map. */
+static int lr_lands(const LoadRecord *r, const NodeTable *nt, const int *par, int start, int n, int p) {
+  for (int steps = 0; p >= 0; p = par[p]) {
+    if (p >= n || p >= nt->par_cap || ++steps > 256) return -2;
+    if (p < start) return p < r->n ? r->at[p] : -2;
+  }
+  return -1;
+}
+
 static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
@@ -1775,9 +1786,21 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   if (!pnref) return 0;
   enum { LR_DET_MAX = 512 };
   int det[LR_DET_MAX], ndet = 0;
+  unsigned char unr[NT_ELAB_MAX];   /* 1: a node no root reached, staying so */
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
+    unr[i] = 0;
     if (id < 0 || id >= start || id >= r->n || id >= r->nup || id >= nt->par_cap) return 0;
+    if (r->at[id] == -1) {
+      /* No root of the walk reached it, so no statement of the record is its;
+         edited where it stands (a pass moves a call out of a form nothing holds
+         any more as out of one that is held), it stays out of the record while
+         its parent does: nothing of the record is redone for it. */
+      if (pnref[id] > (par[id] >= 0 ? 1 : 0) || nt_int(nt, id, "struct_parent_node", -1) >= 0) return 0;
+      if (par[id] >= 0 && lr_lands(r, nt, par, start, n, par[id]) != -1) return 0;
+      unr[i] = 1;
+      continue;
+    }
     if (r->at[id] < 0 || !(r->bits[id] & LR_BODY) || pnref[id] > 1) return 0;
     if (nt_int(nt, id, "struct_parent_node", -1) >= 0) return 0;
     if (par[id] < 0) {
@@ -1813,7 +1836,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
     if (id >= nt->par_cap || pnref[id] > 1) return 0;
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
-    if (par[id] < 0 || lr_int_in(det, ndet, id)) continue;
+    if (unr[i] || par[id] < 0 || lr_int_in(det, ndet, id)) continue;
     if (pnref[id] != 1) return 0;
     int prev = id, a = par[id], steps = 0;
     while (a >= start && a < n && ++steps <= 256) {
@@ -1842,17 +1865,19 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   if (start < n) lr_climb(c, r, start);
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
-    if (r->at[id] >= 0) r->up[id] = par[id];
+    if (unr[i] || r->at[id] >= 0) r->up[id] = par[id];
   }
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
-    if (r->at[id] < 0) continue;
+    if (!unr[i] && r->at[id] < 0) continue;
     int p = r->up[id];
     if (p >= 0 && p < r->nup && p < r->n) {
       ElabPos pos = { .e = r->at[p], .kind = r->kd[p] >> 1, .defer = r->kd[p] & 1, .bits = r->bits[p] };
       pos = elab_child(c, p, id, &pos);
       r->kd[id] = (unsigned char)((pos.kind << 1) | pos.defer);
+      if (unr[i]) r->bits[id] = (unsigned char)pos.bits;   /* (as the walk's climb places a node under one it did not reach) */
     }
+    if (unr[i]) continue;
     /* Refresh any block directly owned by id (even if id was retyped away from
        NK_CallNode) and any enclosing CallNode whose receiver/arguments changed. */
     lr_refresh_call_block_kd(c, r, id);

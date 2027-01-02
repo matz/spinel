@@ -1,0 +1,49 @@
+LateSub copy
+LateSub dup
+LateSub copy
+LateSub clone
+Late dup
+LateSub copy
+LateSub dup
+LateSub copy
+LateSub clone
+Late dup
+LateSub copy
+LateSub dup
+Late clone
+LateSub copy
+LateSub clone
+Gone dup
+GoneSub copy
+GoneSub dup
+GoneSub copy
+GoneSub dup
+2
+11
+1
+LowA copy
+Mid dup
+Mid dup
+Mid dup
+Top dup
+LowA copy
+Mid dup
+Top dup
+Mid dup
+Top dup
+Mid dup
+KwSub copy
+KwSub clone nil
+KwSub copy
+KwSub clone false
+Kw clone false
+KwSub copy
+KwSub clone false
+wrong number of arguments (given 2, expected 1)
+Count dup 1
+wrong number of arguments (given 2, expected 1)
+KwCount dup 1
+"super"
+4
+"super"
+4

@@ -42641,20 +42641,24 @@ static void cr_add_missing(Compiler *c, int m, char ***out, int *n, int *cap, in
   if (mw >= 0 && (mq >= 0 || c->scopes[mw].is_cmethod) && called) cr_add_name(out, n, cap, c->scopes[mw].name);
 }
 
-static void cr_add_scope(int mi, char ***out, int *n, int *cap) {
+/* The mark of a method capture m may hold: an arm of a capture by a computed name only guesses at it, as at the name
+   (comp_scope_only_sent) */
+static char cr_capture_mark(Compiler *c, int m) { return m >= 0 && nt_int(c->nt, m, "dyn_of", -1) >= 0 ? '\x0b' : '\x01'; }
+/* Method mi, marked how: called ('\x01') or guessed at ('\x0b') */
+static void cr_add_scope(int mi, char how, char ***out, int *n, int *cap) {
   char mark[24];
-  snprintf(mark, sizeof mark, "\x01%d", mi);
+  snprintf(mark, sizeof mark, "%c%d", how, mi);
   cr_add_name(out, n, cap, mark);
 }
 
-static void cr_add_method_scopes(const int *targets, int count, char ***out, int *n, int *cap) {
-  for (int i = 0; i < count; i++) cr_add_scope(targets[i], out, n, cap);
+static void cr_add_method_scopes(const int *targets, int count, char how, char ***out, int *n, int *cap) {
+  for (int i = 0; i < count; i++) cr_add_scope(targets[i], how, out, n, cap);
 }
 
-static void cr_add_parent_arms(Compiler *c, int mi, char ***out, int *n, int *cap) {
+static void cr_add_parent_arms(Compiler *c, int mi, char how, char ***out, int *n, int *cap) {
   int *parents;
   int np = cplan_capture_parents(c, mi, &parents);
-  cr_add_method_scopes(parents, np, out, n, cap);
+  cr_add_method_scopes(parents, np, how, out, n, cap);
   free(parents);
 }
 
@@ -42663,6 +42667,7 @@ static void cr_add_parent_arms(Compiler *c, int mi, char ***out, int *n, int *ca
    reaches itself, and the one an else arm that calls method_missing
    stands for (cplan_method_arms), which it does not */
 static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *cap) {
+  char how = cr_capture_mark(c, m);
   int mi = method_obj_target_mi(c, m), to[2 * (VER_MAX_ARMS + 1)];
   /* A captured alias may name no scope of its own. Mark the functions
      the class switch can actually store, including the original body. */
@@ -42675,30 +42680,30 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
     if (direct) {
       for (int k = 0; k < c->nclasses; k++) {
         int s = class_value_bind_call_target(c, m, k, direct, NULL);
-        if (s >= 0 && c->scopes[s].attr_version) cr_add_scope(s, out, n, cap);
+        if (s >= 0 && c->scopes[s].attr_version) cr_add_scope(s, how, out, n, cap);
       }
       return;
     }
     int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
-    cr_add_method_scopes(targets, count, out, n, cap);
+    cr_add_method_scopes(targets, count, how, out, n, cap);
     free(targets);
     return;
   }
-  cr_add_parent_arms(c, mi, out, n, cap);
+  cr_add_parent_arms(c, mi, how, out, n, cap);
   if (mi >= 0 && bam_poly_wrapper(c, mi) && elab_reads_super_method(c)) {
     int na;
     CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
     for (int i = 0; i < na; i++) {
       /* The saved function is a dispatch key even if never invoked. */
       int nh = cplan_capture_arm_bodies(c, arms[i], m, to);
-      cr_add_method_scopes(to, nh, out, n, cap);
-      for (int j = 0; j < nh; j++) cr_add_parent_arms(c, to[j], out, n, cap);
+      cr_add_method_scopes(to, nh, how, out, n, cap);
+      for (int j = 0; j < nh; j++) cr_add_parent_arms(c, to[j], how, out, n, cap);
     }
     free(arms);
   }
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;
   int nh = cplan_method_held(c, mi, m, to);
-  cr_add_method_scopes(to, nh, out, n, cap);
+  cr_add_method_scopes(to, nh, how, out, n, cap);
 }
 
 /* The operands of a `method` call whose Method is only queried: the
@@ -42991,8 +42996,8 @@ static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned
     snprintf(mark, sizeof mark, "%c%d", cr_target_mark(c, id, mi, c->scopes[mi].entry == ENTRY_NONE ? cr_call_argc(c->nt, id) : -1), mi);
     cr_add_name(m->out, m->n, m->cap, mark);
   }
-  else if (mi >= 0) cr_add_scope(mi, m->out, m->n, m->cap);
-  if (w >= 0) cr_add_scope(w, m->out, m->n, m->cap);
+  else if (mi >= 0) cr_add_scope(mi, flags & CT_CAPTURE ? cr_capture_mark(c, id) : '\x01', m->out, m->n, m->cap);
+  if (w >= 0) cr_add_scope(w, '\x01', m->out, m->n, m->cap);
 }
 /* The marks of the methods call id binds to under its own name nm alone (cr_mark_version), not the names it reaches
    (a Method maker's target) */

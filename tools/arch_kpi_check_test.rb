@@ -73,6 +73,7 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
 
   # A pass beside the table of lowerings counts, and one that runs a row of it does not
   passes = <<~'C'
+    #define AN_STEP(nm, call) (call)
     # define AN_STEP_V(nm, call) do { call; } while (0)
     #define AN_PHASE(nm, call) \
       AN_STEP_V(nm, call)
@@ -88,13 +89,14 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     };
     static void load_stage(Compiler *c) {
       AN_STEP_V("desugar_four", desugar_four(c));
+      if (AN_STEP("desugar_five", desugar_five(c))) return;
       lower_run(c, &lc, LW_ROW);
     }
   C
   analyze_c = File.join(dir, "src/analyze.c")
   File.binwrite(analyze_c, passes)
   _, err, st = run_kpi("--root", dir)
-  ok(!st.success? && err.include?("an_load_steps: 2 > ceiling 0") && err.include?("an_loop_rewrites: 2 > ceiling 0"),
+  ok(!st.success? && err.include?("an_step_calls: 3 > ceiling 0") && err.include?("an_loop_rewrites: 2 > ceiling 0"),
      "counts calls in macro bodies and excludes defined names and single-row wrappers (#{err})")
   packed = passes.sub("FP_TREE(desugar_two),", 'FP_TREE(desugar_two), FP_MUT_N("third", desugar_three, ANPF_NONE),')
   File.binwrite(analyze_c, packed)

@@ -198,13 +198,13 @@ def count_type_projections(src)
 end
 
 KPIS = [
-  # Rewrites the analysis runs as passes of their own, not as rows of one table
+  # Count both step forms across phases, including the inference loop.
   {
-    key: "an_load_steps",
+    key: "an_step_calls",
     group: "analysis",
     scope: :all_c,
-    desc: "load-stage passes run by AN_STEP_V instead of as rows of analyze_lower.c",
-    fn: ->(stripped) { without_defined_names(stripped).scan(/\bAN_STEP_V\s*\(/).size }
+    desc: "calls to AN_STEP and AN_STEP_V across analysis, including macro bodies",
+    fn: ->(stripped) { without_defined_names(stripped).scan(/\bAN_STEP(?:_V)?\s*\(/).size }
   },
   {
     key: "an_loop_rewrites",

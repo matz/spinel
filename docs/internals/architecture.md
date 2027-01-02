@@ -153,7 +153,9 @@ The following counters cover `src/codegen*.c`.
 
 Two counters cover the analysis.
 
-- `an_load_steps` counts the load-stage passes run by `AN_STEP_V`. A
+- `an_step_calls` counts calls to `AN_STEP` and `AN_STEP_V` throughout
+  analysis, including later phases and calls in macro bodies. It counts
+  each call site once, regardless of how often the pass runs. A load-stage
   rewrite that is decided at one node, or from one fact about the whole
   program, belongs in `lowerings` (`src/analyze_lower.c`) instead. A row
   needs no loop of its own, runs over code a later step splices in, and

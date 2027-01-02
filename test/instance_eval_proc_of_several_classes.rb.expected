@@ -1,0 +1,6 @@
+2
+2
+[:draft, :pub]
+[{from: :a, to: :b}]
+[true]
+[:state, :state, :event, :event]

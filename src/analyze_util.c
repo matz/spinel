@@ -5675,6 +5675,16 @@ static unsigned yvt_sup_name_key(Compiler *c, Scope *cs) {
   if (!dn || !sp_streq(dn, comp_scope_user_name(cs)) || comp_super_shadow(c, comp_super_site(c, cs)) || yvt_name_is_alias(c, dn)) return 0;
   return yvt_name_key(dn);
 }
+/* The name of the method site cid calls where the plan pinned it to one of another name: a version entry's call of a
+   version that an alias keeps (`alias old two`, then a new `two`), which is named `old`. NULL for any other site. */
+static const char *yvt_pinned_name(Compiler *c, int cid) {
+  int mi = cplan_pin_scope(c, cid);
+  const char *cn = nt_str(c->nt, cid, "name"), *mn = mi >= 0 && mi < c->nscopes ? c->scopes[mi].name : NULL;
+  return cn && mn && !sp_streq(cn, mn) ? mn : NULL;
+}
+/* Is call site cid pinned for each class apart (bam_pin_class_arms)? It runs the method of its own name too, for a class
+   without a pin. */
+static int yvt_class_pins(const NodeTable *nt, int cid) { return nt_int(nt, cid, "bam_cls_pins", 0) != 0; }
 static void yvt_build(Compiler *c) {
   YvtIndex *y = c->yvt;
   const NodeTable *nt = c->nt;
@@ -5720,10 +5730,10 @@ static void yvt_build(Compiler *c) {
   if (y->alias_name)
     for (int ii = 0; ii < y->n; ii++) {
       const char *cn = nt_str(nt, y->ids[ii], "name");
-      y->alias_name[ii] = cn ? (unsigned char)yvt_name_is_alias(c, cn) : 1;
+      y->alias_name[ii] = cn ? (unsigned char)(yvt_name_is_alias(c, cn) || yvt_pinned_name(c, y->ids[ii]) || yvt_class_pins(nt, y->ids[ii])) : 1;
     }
   /* The entries by call name, each chain ascending, and the ones any method
-     may be reached by (no name, or an alias). A yielding method walked every
+     may be reached by (no name, an alias, or a pin for each class). A yielding method walked every
      entry to find those of its own name, per ask: (yielding methods x block
      calls), quadratic in a program of many same-shaped classes. */
   free(y->nm_head); free(y->nm_next); free(y->always);
@@ -5734,14 +5744,15 @@ static void yvt_build(Compiler *c) {
   y->always_n = 0;
   for (int b = 0; b < y->nb; b++) y->nm_head[b] = -1;
   for (int ii = y->n - 1; ii >= 0; ii--) {
-    const char *cn = nt_str(nt, y->ids[ii], "name");
+    const char *cn = nt_str(nt, y->ids[ii], "name"), *pn = yvt_pinned_name(c, y->ids[ii]);
     y->nm_next[ii] = -1;
-    if (!cn) continue;
+    if (pn) cn = pn;
+    if (!cn || yvt_class_pins(nt, y->ids[ii])) continue;
     int b = (int)(sp_strhash(cn) % (unsigned)y->nb);
     y->nm_next[ii] = y->nm_head[b]; y->nm_head[b] = ii;
   }
   for (int ii = 0; ii < y->n; ii++)
-    if (!nt_str(nt, y->ids[ii], "name")) y->always[y->always_n++] = ii;
+    if (!nt_str(nt, y->ids[ii], "name") || yvt_class_pins(nt, y->ids[ii])) y->always[y->always_n++] = ii;
   yvt_tg_build(c);
 }
 /* The alias-named entries, by the names their alias may stand for: the
@@ -6058,10 +6069,11 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
        call's. Asked of the binding alone, not whether the plan dispatches
        directly: the dispatch moves as the receiver's type does, which no
        owner of infer_type's memo follows, and a block value kept while it
-       was direct stood after it was not */
+       was direct stood after it was not. (A version entry hands the block
+       on to the methods its arms run.) */
     else if (cn) {
       const CallPlan p = cplan_user_fresh(c, cid);
-      if (p.mi >= 0 && p.via == UC_REOPEN && c->scopes[p.mi].yields) rmi = p.mi;
+      if (p.mi >= 0 && p.via == UC_REOPEN && (c->scopes[p.mi].yields || c->scopes[p.mi].entry != ENTRY_NONE)) rmi = p.mi;
       /* `self.class.m { block }` in a class nothing is below, and a class
          body's `self.m { block }`: the one class the plan answers it with */
       else if ((p.mi < 0 || p.via != UC_REOPEN) && yvt_self_class_ci(c, crecv) >= 0)
@@ -6521,6 +6533,9 @@ TyKind yield_value_type(Compiler *c, int mi) {
       }
       TyKind ft = (emi >= 0 && emi != mi) ? yvt_forwarded_value(c, emi) : TY_UNKNOWN;
       if (ft == TY_VOID) ft = TY_NIL;
+      /* (an entry hands a version that keeps its block in `&b` the blocks of its own sites alone; a call of the
+         version by its alias is no site of either) */
+      if (emi >= 0 && c->scopes[emi].entry != ENTRY_NONE && !c->scopes[mi].yields && ft != TY_UNKNOWN) ft = TY_POLY;
       /* (and a bound Method's wrapper, desugar_builtin_method_obj, whose
          `&__bam_b` is the block the Method's call is given: no site of its
          own types it either; and an override's that takes it as a proc may
@@ -6576,6 +6591,9 @@ TyKind yield_value_type(Compiler *c, int mi) {
      assigned from the yield (`found = yield(row)`) typed from its other writes
      alone: a nil, so the method returned nil and threw the value away. */
   if (result == TY_UNKNOWN && poly_site) result = TY_POLY;
+  /* (a builtin class's version entry is one function for its sites, typed and boxed: `x.two { 1 }` beside
+     `[x][0].two { |y| y.to_s }`) */
+  if (poly_site && c->scopes[mi].entry != ENTRY_NONE) result = TY_POLY;
   /* (the join of every site's block, yvt_poly_join: a boxed receiver's
      site hands a block of its own, whose value is known only at run time) */
   if (poly_site && c->an.yvt_poly_join && c->an.yvt_unify_all) result = TY_POLY;
@@ -8093,6 +8111,8 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
   int tl = block_given_tail_then_last(c, last);
   if (tl >= 0) last = tl;
   int is_yield = last >= 0 && nt_kind(c->nt, last) == NK_YieldNode;
+  /* (but an entry's call of a version is spliced with both arms, the entry's block being known only at run time) */
+  if (tl >= 0 && is_yield && c->scopes[mi].entry_yields && comp_scope_of(c, call_id)->entry != ENTRY_NONE) return TY_POLY;
   /* A force-lowered Enumerable #each returns self (its ret is pinned to the
      defining class), not the block's value -- the per-call-site block typing
      below is only for the value-carrying (self-recursive) lowering. */

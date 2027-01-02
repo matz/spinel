@@ -3777,11 +3777,12 @@ static int narrowed_local_other_writes_fit(Compiler *c, int s, const LocalVar *l
    block or lambda that binds it must be such a walk of the same class, and
    nothing else may write it.
 
-   An each, map or filter over a table of Integer, Float or String rows binds
-   a row the same way. Typed by the walk's binding alone, the parameter first
-   saw the table boxed (a parameter's table narrows a round later) and kept
-   that, and only the re-narrow after the fixpoint retyped it: the rewrites of
-   the rounds had already passed it by. `row.each(&h)` stayed in a form no
+   An each or map over a table of Integer, Float or String rows binds a row
+   the same way (a filter or a sort_by keeps the table boxed, the removes
+   bit). Typed by the walk's binding alone, the parameter first saw the
+   table boxed (a parameter's table narrows a round later) and kept that,
+   and only the re-narrow after the fixpoint retyped it: the rewrites of the
+   rounds had already passed it by. `row.each(&h)` stayed in a form no
    emitter takes for a typed row, and the `r.zip(c).sum { }` of a matrix
    product still built its pairs (desugar_zip_walk). */
 static int walk_row_kind(TyKind t) { return ty_is_prim_array(t); }

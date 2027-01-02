@@ -1,4 +1,4 @@
-# A map or a filter of a table a method's parameter holds binds each row to
+# A map of a table a method's parameter holds binds each row to
 # its block's parameter. The row takes its type while the types are still
 # being worked out, and gives it back where the table turns out to hold
 # something else.
@@ -47,7 +47,7 @@ p inner([[1, 2], [3]])
 def pair(a) = a.map { |x, y| [y, x] }
 p pair([[1, 2], [3]])
 
-# the filters
+# the filters, which keep the table boxed
 def large(a) = a.select { |r| r.sum > 3 }
 p large([[1, 2], [3, 4]])
 def small(a) = a.reject { |r| n = 0; h = proc { |x| n += x }; r.each(&h); n > 3 }

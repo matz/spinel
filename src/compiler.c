@@ -1048,6 +1048,7 @@ void comp_free(Compiler *c) {
   free(c->mih.arms);
   free_lv_vec(c->consts, c->nconsts);
   const_writes_free(c);
+  sp_strset_free_owned(&c->asked_names);
   free(c->toplevel_includes);
   free(c->toplevel_extends);
   free(c->ary_viewed);

@@ -43878,6 +43878,17 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
         cr_add_name(out, n, cap, cr_name_mark(&bare, bxn));
       }
     }
+    /* (the entry over NilClass's versions, which a receiver that may be nil runs beside the call's own target, and
+       over Numeric's, which a Rational or Complex one runs: a name marks no entry) */
+    const int roots[] = { CORE_NILCLASS, CORE_NUMERIC };
+    const char *nnm = bxn ? bxn : nm;
+    for (int r = 0; r < 2 && nnm && nt_ref(nt, id, "receiver") >= 0 && elab_method_late(c, nnm); r++) {
+      int nc = comp_core_class(c, roots[r]), ne = nc >= 0 ? call_target(c, id, nc, nnm, 0, NULL) : -1;
+      if (ne < 0 || c->scopes[ne].entry == ENTRY_NONE) continue;
+      char mark[24];
+      snprintf(mark, sizeof mark, "\x01%d", ne);
+      cr_add_name(out, n, cap, mark);
+    }
     /* `S[x]` on a record class, renamed `new`, reaches the class's own
        `def S.[]` the call plan answers for it (cplan_user_new), if any */
     int ixc = (int)nt_int(nt, id, "index_ctor", 0) - 1, ixm = ixc >= 0 ? cplan_user_new(c, id, ixc) : -1;

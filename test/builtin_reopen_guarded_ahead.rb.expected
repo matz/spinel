@@ -1,0 +1,54 @@
+put [1]
+put {a: 1}
+put "s"
+put nil
+put :y
+put 1..2
+put 2.5
+put 3
+put "t"
+"a"
+4
+[1]
+1
+"b"
+5
+4
+"s"
+"m"
+put [1]
+put {a: 1}
+put "s"
+put nil
+put :y
+put 1..2
+put 2.5
+put 3
+put "t"
+"a"
+4
+[1]
+1
+"b"
+5
+4
+"s"
+"m"
+Array#flush_it
+Hash#flush_it
+String#flush_it
+NilClass#flush_it
+Symbol#flush_it
+Range#flush_it
+Float#flush_it
+Integer#flush_it
+String#flush_it
+String#settle
+Numeric#settle
+Array#publish
+Float#weigh
+String#rest_it
+Integer#rest_it
+Integer#tidy_it
+String#tidy_s
+ArgumentError#tidy_e

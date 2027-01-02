@@ -15,6 +15,7 @@
 #include "types.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
+#include "sp_strtab.h"
 
 /* strict-require (defined in spinel_parse.c). sp_feature_enabled(name) is 1 when
    feature `name` may be provided: always when the gate is off (g_strict_require
@@ -2089,6 +2090,7 @@ typedef struct {
   char **gvar_alias_to;
   int ngvar_aliases;
 
+  SpStrSet asked_names;    /* the method names the program asks after, as it is written (note_asked_names) */
   int *toplevel_includes;  /* class indices of modules included at top level */
   int ntoplevel_includes;
   unsigned char *toplevel_extends;  /* per entry: 1 for `extend` (main alone), 0 for `include` */

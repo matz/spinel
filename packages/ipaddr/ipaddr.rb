@@ -144,6 +144,7 @@ class IPAddr
 
   # Returns a new ipaddr built by bitwise left shift.
   def <<(num)
+    return self >> -num if num < 0
     # (not `@addr << num`, which overflows for an address that fits an Integer: the bit past the mask is dropped with
     # the rest of what addr_mask cuts)
     return self.clone.set(addr_mask((@addr | (IN6MASK + 1)) << num))

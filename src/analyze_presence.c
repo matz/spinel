@@ -371,11 +371,6 @@ static int ivs_subtree_writes(const NodeTable *nt, int n, const char *ivn, int d
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (ivs_subtree_writes(nt, _ch, ivn, depth + 1)) return 1; }
   return 0;
 }
-/* Is class k one whose objects' slot `cid` describes, or whose methods can
-   write it: cid itself, an ancestor or a descendant? */
-static int ivs_related(Compiler *c, int k, int cid) {
-  return k == cid || is_descendant(c, k, cid) || is_descendant(c, cid, k);
-}
 /* A slot introduced only by reflection has no ordinary assignment emitter.
    Its setter can keep presence separately even when the assigned value is nil.
    Use the name across classes so inherited layouts agree on the extra field.
@@ -479,13 +474,13 @@ static int ivs_reflect_only(Compiler *c, int cid, const char *ivn) {
           (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
         int n = 0; const int *ks = poly_recv_classes(c, u, &n);
         if (!ks) scoped = 1;
-        for (int k = 0; ks && k < n && !scoped; k++) scoped = ivs_related(c, ks[k], cid);
+        for (int k = 0; ks && k < n && !scoped; k++) scoped = classes_share_slots(c, ks[k], cid);
       }
     }
   }
   if (!found) return 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (scoped && !ivs_related(c, k, cid)) continue;
+    if (scoped && !classes_share_slots(c, k, cid)) continue;
     ClassInfo *ci = &c->classes[k];
     if (comp_is_writer(ci, ivn + 1)) return 0;
     if (ci->is_struct) {
@@ -497,7 +492,7 @@ static int ivs_reflect_only(Compiler *c, int cid, const char *ivn) {
     NT_FOREACH_KIND(nt, IVS_WK[q], n) {
       if (!sp_streq(nt_str(nt, n, "name"), ivn)) continue;
       int owner = comp_ivar_owner(c, n);
-      if (!scoped || owner < 0 || ivs_related(c, owner, cid)) return 0;
+      if (!scoped || owner < 0 || classes_share_slots(c, owner, cid)) return 0;
     }
   return found;
 }
@@ -526,7 +521,7 @@ static int ivs_base_kind(Compiler *c, int cid, const char *ivn) {
       if (!ws || ws->is_cmethod) continue;
       /* a write whose owner this cannot name (a top-level method, an
          instance_eval body) may be this object's */
-      if (ws->class_id < 0 || !ivs_related(c, ws->class_id, cid)) {
+      if (ws->class_id < 0 || !classes_share_slots(c, ws->class_id, cid)) {
         if (ws->class_id < 0) kind = 2;
         continue;
       }

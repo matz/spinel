@@ -356,7 +356,6 @@ int an_const_read_finds(Compiler *c, int id, const char *name) {
 
 static int const_class_presence(Compiler *c, int id, int program);
 static int class_presence_at(Compiler *c, int id, int ci, int plain, int program);
-static const char *class_leaf(const char *full);
 static int qm_has_segment(const char *qm, const char *cl);
 static int class_first_header(Compiler *c, int ci);
 static void plain_headers_build(Compiler *c);
@@ -741,7 +740,7 @@ void an_const_presence(Compiler *c) {
        slot. For a qualified query the owner is the resolved prefix,
        not the receiver. As for a dynamic receiver, keep every slot of
        the requested leaf eligible for an early-read flag. */
-    const char *leaf = !lv && rn && cn && is_const_query_name(cn) ? class_leaf(rn) : NULL;
+    const char *leaf = !lv && rn && cn && is_const_query_name(cn) ? path_leaf(rn) : NULL;
     if (leaf && leaf == rn && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
       lv = const_defined_slot(c, const_get_recv_class(c, id, rv), rn);
       if (lv) leaf = NULL;
@@ -867,7 +866,7 @@ void an_const_presence(Compiler *c) {
       if (c->classes[ci].presence_read) continue;
       if (qm) {
         const char *rn = class_ruby_name(c, ci);
-        const char *cl = rn ? class_leaf(rn) : NULL;
+        const char *cl = rn ? path_leaf(rn) : NULL;
         if (!cl || !qm_has_segment(qm, cl)) continue;
       }
       int needs = an_class_needs_presence(c, ci);
@@ -958,7 +957,7 @@ static int const_value_never(Compiler *c, int v, const char *never, int depth) {
   if (!held) return 0;   /* (a name of none of the program's is a builtin's, or refused as what it is) */
   for (int i = 0; i < c->nclasses; i++) {
     const char *cn = class_ruby_name(c, i);
-    if (cn && sp_streq(class_leaf(cn), nm)) return 0;
+    if (cn && sp_streq(path_leaf(cn), nm)) return 0;
   }
   return 1;
 }
@@ -1118,10 +1117,6 @@ int an_class_needs_presence(Compiler *c, int ci) {
    pass over every header and constant write at once: per class, 1 + its
    first header, 0 for none seen, -1 for a class that does not qualify) */
 static int *plain_first, plain_nclasses;
-static const char *class_leaf(const char *full) {
-  const char *l = full ? strrchr(full, ':') : NULL;
-  return l ? l + 1 : full;
-}
 /* Does `qm` (either a bare name or a `::`-qualified path) contain segment `cl`? */
 static int qm_has_segment(const char *qm, const char *cl) {
   if (!qm || !cl) return 0;
@@ -1139,14 +1134,14 @@ static int qm_has_segment(const char *qm, const char *cl) {
 }
 static const Compiler *leaf_c;
 static int leaf_cmp(const void *a, const void *b) {
-  return strcmp(class_leaf(leaf_c->classes[*(const int *)a].name), class_leaf(leaf_c->classes[*(const int *)b].name));
+  return strcmp(path_leaf(leaf_c->classes[*(const int *)a].name), path_leaf(leaf_c->classes[*(const int *)b].name));
 }
 /* Disqualify each class whose leaf name is `leaf` (`by`: the class indices
    sorted by leaf) */
 static void plain_drop_leaf(Compiler *c, const int *by, int n, const char *leaf, int owner) {
   int a = 0, b = n;
-  while (a < b) { int m = (a + b) / 2; if (strcmp(class_leaf(c->classes[by[m]].name), leaf) < 0) a = m + 1; else b = m; }
-  for (; a < n && sp_streq(class_leaf(c->classes[by[a]].name), leaf); a++) {
+  while (a < b) { int m = (a + b) / 2; if (strcmp(path_leaf(c->classes[by[m]].name), leaf) < 0) a = m + 1; else b = m; }
+  for (; a < n && sp_streq(path_leaf(c->classes[by[a]].name), leaf); a++) {
     int ci = by[a];
     /* A write on another owner cannot establish this header's constant.
        Keep the conservative rule for unresolved paths. */
@@ -1178,7 +1173,7 @@ static void plain_headers_build(Compiler *c) {
   qsort(by, (size_t)nb, sizeof *by, leaf_cmp);
   NodeKind hk[] = { NK_ClassNode, NK_ModuleNode };
   for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, hk[k], id) {
-    const char *hl = class_leaf(class_def_name(nt, id));
+    const char *hl = path_leaf(class_def_name(nt, id));
     if (!hl) continue;
     int hc = elab_header_class(c, id, NULL, NULL);
     /* (a header the record maps to no class counts as one of each class

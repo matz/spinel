@@ -73,14 +73,6 @@ static int sm_node(NodeTable *nt, int like, const char *type) {
   nt_node_set_int(nt, n, "node_file", nt_int(nt, like, "node_file", 0));
   return n;
 }
-static int sm_is(const char *s, const char *const *set) {
-  for (int i = 0; s && set[i]; i++) if (sp_streq(s, set[i])) return 1;
-  return 0;
-}
-static const char *sm_leaf(const char *path) {
-  const char *l = strrchr(path, ':');
-  return l ? l + 1 : path;
-}
 /* The node kinds that write a constant other than a header */
 static int sm_const_write_kind(const NodeTable *nt, int id) {
   const char *t = nt_type(nt, id);
@@ -203,8 +195,8 @@ static void sm_index_scopes(const NodeTable *nt, SmIndex *ix) {
       if (class_def_super(nt, id) >= 0) sm_scope_add(nt, ix, id);
       continue;
     }
-    if ((k == NK_SymbolNode || k == NK_StringNode) && sm_is(an_literal_name(nt, id), mixes)) ix->inherits_any = 1;
-    if (k != NK_CallNode || !sm_is(nt_str(nt, id, "name"), mixes)) continue;
+    if ((k == NK_SymbolNode || k == NK_StringNode) && str_in(an_literal_name(nt, id), mixes)) ix->inherits_any = 1;
+    if (k != NK_CallNode || !str_in(nt_str(nt, id, "name"), mixes)) continue;
     int rv = nt_ref(nt, id, "receiver");
     if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
       const char *on = nt_str(nt, rv, "name");
@@ -260,7 +252,7 @@ static void sm_index_make(NodeTable *nt, SmIndex *ix) {
     char q[600], on[900];
     if (o >= 0 && def_qualified(nt, ix->par, o, q, sizeof q) && snprintf(on, sizeof on, "%s.%s", q, name) < (int)sizeof on)
       sm_name_add(&ix->owned, sp_xstrdup(on), id);
-    if (k != NK_CallNode || !sm_is(name, sets)) continue;
+    if (k != NK_CallNode || !str_in(name, sets)) continue;
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     for (int j = 0; j < an && j < 2; j++) {
       const char *l = an_literal_name(nt, av[j]);
@@ -283,7 +275,7 @@ static void sm_index_free(SmIndex *ix) {
    mixin, through which it finds a constant? */
 static int sm_scope_inherits(const Sm *s, const char *scope) {
   const SmIndex *ix = s->ix;
-  const char *leaf = sm_leaf(scope);
+  const char *leaf = path_leaf(scope);
   return ix->inherits_any || sm_name_at(&ix->scopes, sm_name_first(&ix->scopes, scope), scope) ||
          sm_name_at(&ix->leaves, sm_name_first(&ix->leaves, leaf), leaf);
 }
@@ -384,8 +376,8 @@ static int sm_vis_word(const Sm *s, int p, int id) {
   const NodeTable *nt = s->nt;
   const char *nm = nt_str(nt, id, "name");
   int an = 0; const int *av = nt_call_args(nt, id, &an);
-  if (an && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) return sm_is(an_literal_name(nt, av[0]), words);
-  return !an && sm_is(nm, words) && (p != s->list || sp_streq(nm, "module_function"));
+  if (an && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) return str_in(an_literal_name(nt, av[0]), words);
+  return !an && str_in(nm, words) && (p != s->list || sp_streq(nm, "module_function"));
 }
 
 /* Does call id mix a module into the class from a place in its block where
@@ -398,7 +390,7 @@ static int sm_mix_word(const Sm *s, int p, int id) {
   int an = 0, rv = nt_ref(nt, id, "receiver"); const int *av = nt_call_args(nt, id, &an);
   if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 0;
   if (an && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) nm = an_literal_name(nt, av[0]);
-  return sp_streq(nm, "using") || (p != s->list && sm_is(nm, words));
+  return sp_streq(nm, "using") || (p != s->list && str_in(nm, words));
 }
 
 /* Rewrites a copy of make's code below node p (a block body at level lv of
@@ -415,7 +407,7 @@ static int sm_child(Sm *s, int p, int id, int lv, int in_def, int in_dm, int at)
   if (nt_is_class_or_mod_kind(k) || sm_const_write_kind(nt, id) || !strncmp(t, "ClassVariable", 13)) return 0;
   /* (Module.nesting names the scopes of the block's own place; const_get on the class does not look in Base first) */
   static const char *const scoped[] = { "nesting", "const_get", "const_defined?", "const_source_location", NULL };
-  if (sm_is(k == NK_CallNode ? nt_str(nt, id, "name") : an_literal_name(nt, id), scoped)) return 0;
+  if (str_in(k == NK_CallNode ? nt_str(nt, id, "name") : an_literal_name(nt, id), scoped)) return 0;
   /* (defined? of a local says so, which its value written out would not) */
   if (k == NK_DefinedNode && !in_def && sm_reads_bind(s, id, lv)) return 0;
   if (nt_is_const_ref_kind(k)) {
@@ -456,13 +448,13 @@ static int sm_child(Sm *s, int p, int id, int lv, int in_def, int in_dm, int at)
     if (!in_dm && (k == NK_ReturnNode || k == NK_NextNode || k == NK_BreakNode || nt_is_super_kind(k))) return 0;
     static const char *const frame[] = { "block_given?", "binding", "__method__", "__callee__", "local_variables", "caller",
       "caller_locations", "eval", "instance_eval", "class_eval", "module_eval", "proc", "autoload", "private_constant", NULL };
-    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && sm_is(nt_str(nt, id, "name"), frame)) return 0;
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && str_in(nt_str(nt, id, "name"), frame)) return 0;
   }
   else if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_name_is(nt, id, SYM_BINDING)) return 0;
   if (k == NK_DefNode) return sm_rewrite(s, id, 0, 1, 1, at);
   if (nt_is_block_kind(k)) {
     static const char *const dm[] = { "define_method", "define_singleton_method", NULL };
-    int meth = nt_kind(nt, p) == NK_CallNode && sm_is(nt_str(nt, p, "name"), dm);
+    int meth = nt_kind(nt, p) == NK_CallNode && str_in(nt_str(nt, p, "name"), dm);
     int m = in_dm || k == NK_LambdaNode || meth || (nt_kind(nt, p) == NK_CallNode && sp_streq(nt_str(nt, p, "name"), "lambda"));
     int was = s->dmeth;
     s->dmeth |= meth;
@@ -542,7 +534,7 @@ static int sm_stmt(Sm *s, int st, int at) {
   const int *av = nt_call_args(nt, st, &an);
   int eval = sp_streq(m, "class_eval") || sp_streq(m, "module_eval"), dm = sp_streq(m, "define_method");
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return -1;
-  if (eval ? (blk >= 0) == (an == 1) || an > 1 : dm ? blk < 0 || an != 1 : !sm_is(m, words) || blk >= 0 || !an) return -1;
+  if (eval ? (blk >= 0) == (an == 1) || an > 1 : dm ? blk < 0 || an != 1 : !str_in(m, words) || blk >= 0 || !an) return -1;
   if (eval && an && (nt_kind(nt, av[0]) != NK_StringNode || !sm_text_ok(nt_str(nt, av[0], "content")))) return -1;
   int out[16];
   if (an > 16) return -1;
@@ -593,7 +585,7 @@ static int sm_is_empty_word(const NodeTable *nt, int st) {
   int rv = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
   if (nt_kind(nt, st) != NK_CallNode || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) return 0;
   nt_call_args(nt, st, &an);
-  return !an && sm_is(nt_str(nt, st, "name"), words);
+  return !an && str_in(nt_str(nt, st, "name"), words);
 }
 
 /* The class that Class.new call e builds, followed by statements rest[0..nr)
@@ -787,7 +779,7 @@ static unsigned char *sm_used(NodeTable *nt, const SmNames *makers) {
     int i = n && par[id] >= 0 ? sm_name_first(makers, n) : makers->n;
     if (!sm_name_at(makers, i, n) || used[i]) continue;
     int word = k != NK_CallNode && nt_kind(nt, par[id]) == NK_ArgumentsNode ? par[par[id]] : -1;
-    if (word < 0 || !sm_is(nt_str(nt, word, "name"), vis)) used[i] = 1;
+    if (word < 0 || !str_in(nt_str(nt, word, "name"), vis)) used[i] = 1;
   }
   return used;
 }
@@ -799,7 +791,7 @@ static int sm_declares_only(const NodeTable *nt, int blk) {
   const int *b = nt_arr(nt, body, "body", &n);
   for (int i = 0; i < n; i++)
     if (nt_kind(nt, b[i]) != NK_DefNode && nt_kind(nt, b[i]) != NK_AliasMethodNode &&
-        !(nt_kind(nt, b[i]) == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 && sm_is(nt_str(nt, b[i], "name"), words))) return 0;
+        !(nt_kind(nt, b[i]) == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 && str_in(nt_str(nt, b[i], "name"), words))) return 0;
   return nt_kind(nt, body) == NK_StatementsNode;
 }
 /* make's body runs no more once its calls are written out. Its Class.new

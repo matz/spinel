@@ -3560,25 +3560,20 @@ static int class_cref(Compiler *c, int cls, int cblock) {
   return cls >= 0 && cblock ? c->classes[cls].enclosing_class : cls;
 }
 
-/* The last segment of a constant's name */
-static const char *dsm_leaf(const char *n) {
-  const char *l = n ? strrchr(n, ':') : NULL;
-  return l ? l + 1 : n;
-}
 /* Is class cls, or a class up its chain, one named leaf? A class whose
    superclass the walk has not linked yet goes on by the one its header
    names (`class Sub < Base`) */
 static int dsm_chain_named(Compiler *c, int cls, const char *leaf) {
   for (int a = cls, h = 0; leaf && a >= 0 && a < c->nclasses && h <= c->nclasses; h++) {
-    const char *al = dsm_leaf(c->classes[a].name);
+    const char *al = path_leaf(c->classes[a].name);
     if (al && sp_streq(al, leaf)) return 1;
     int next = c->classes[a].parent;
     if (next < 0 && c->classes[a].def_node >= 0) {
       int sc = class_def_super(c->nt, c->classes[a].def_node);
-      const char *sl = sc >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, sc)) ? dsm_leaf(const_key_at(c, sc)) : NULL;
+      const char *sl = sc >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, sc)) ? path_leaf(const_key_at(c, sc)) : NULL;
       if (sl && sp_streq(sl, leaf)) return 1;
       for (int j = 0; sl && j < c->nclasses; j++) {
-        const char *jl = dsm_leaf(c->classes[j].name);
+        const char *jl = path_leaf(c->classes[j].name);
         if (j != a && jl && sp_streq(jl, sl)) { next = j; break; }
       }
     }
@@ -3599,9 +3594,9 @@ static int dsm_node_before(const NodeTable *nt, int a, int b) {
 static int dsm_names_related(Compiler *c, const char *leaf, int cls, int down) {
   if (!leaf || dsm_chain_named(c, cls, leaf)) return 1;
   if (!down) return 0;
-  const char *cl = dsm_leaf(c->classes[cls].name);
+  const char *cl = path_leaf(c->classes[cls].name);
   for (int a = 0; cl && a < c->nclasses; a++) {
-    const char *al = dsm_leaf(c->classes[a].name);
+    const char *al = path_leaf(c->classes[a].name);
     if (al && sp_streq(al, leaf) && dsm_chain_named(c, a, cl)) return 1;
   }
   return 0;
@@ -3632,12 +3627,12 @@ static int dsm_module_brings(Compiler *c, const int *par, const char *a, const c
            nt_kind(nt, h) != NK_SingletonClassNode && nt_kind(nt, h) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, h)))
       h = par[h];
     if (h < 0 || nt_kind(nt, h) != NK_ModuleNode) continue;
-    const char *hl = dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
+    const char *hl = path_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
     if (!hl || !sp_streq(hl, a)) continue;
     int an; const int *av = nt_call_args(nt, e, &an);
     for (int i = 0; i < an; i++) {
       if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 1;
-      const char *x = dsm_leaf(const_key_at(c, av[i]));
+      const char *x = path_leaf(const_key_at(c, av[i]));
       if (!x || sp_streq(x, a)) { if (!x) return 1; continue; }
       if (dsm_module_brings(c, par, x, leaf, depth + 1)) return 1;
     }
@@ -3657,7 +3652,7 @@ static int dsm_module_extended(Compiler *c, const char *leaf, int cls, int call)
     for (int i = 0; i < an && !names; i++) {
       if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) names = 1;
       else {
-        const char *al = dsm_leaf(const_key_at(c, av[i]));
+        const char *al = path_leaf(const_key_at(c, av[i]));
         if (dsm_module_brings(c, par, al, leaf, 0)) names = 1;
       }
     }
@@ -3665,7 +3660,7 @@ static int dsm_module_extended(Compiler *c, const char *leaf, int cls, int call)
     /* (the receiver: a constant's class, or self, the class whose body the call stands in) */
     int rv = nt_ref(nt, e, "receiver");
     if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
-      if (dsm_names_related(c, dsm_leaf(const_key_at(c, rv)), cls, call < 0)) return 1;
+      if (dsm_names_related(c, path_leaf(const_key_at(c, rv)), cls, call < 0)) return 1;
       continue;
     }
     if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 1;
@@ -3675,7 +3670,7 @@ static int dsm_module_extended(Compiler *c, const char *leaf, int cls, int call)
       h = par[h];
     if (h < 0) continue;   /* (main's own: no class's) */
     if (nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode) return 1;
-    if (dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, call < 0)) return 1;
+    if (dsm_names_related(c, path_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, call < 0)) return 1;
   }
   return 0;
 }
@@ -3724,20 +3719,20 @@ static int dsm_def_reaches_class(Compiler *c, const NodeTable *nt, const int *pa
   int rv = nt_ref(nt, d, "receiver");
   if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
     if (!nt_is_const_ref_kind(nt_kind(nt, rv))) return 1;
-    return dsm_names_related(c, dsm_leaf(const_key_at(c, rv)), cls, 1);
+    return dsm_names_related(c, path_leaf(const_key_at(c, rv)), cls, 1);
   }
   if (h < 0) return rv < 0;   /* (a top-level def, Object's; a `def self.` there is main's alone) */
   NodeKind hk = nt_kind(nt, h);
-  const char *hl = hk != NK_SingletonClassNode ? dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))) : NULL;
+  const char *hl = hk != NK_SingletonClassNode ? path_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))) : NULL;
   if (hk == NK_SingletonClassNode) {
     int ex = nt_ref(nt, h, "expression");
     if (ex >= 0 && nt_kind(nt, ex) == NK_SelfNode) {
       int g = par[h];
       while (g >= 0 && nt_kind(nt, g) != NK_ClassNode && nt_kind(nt, g) != NK_ModuleNode) g = par[g];
       if (g < 0) return 0;   /* (main's) */
-      return dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, g, "constant_path"))), cls, 1);
+      return dsm_names_related(c, path_leaf(const_key_at(c, nt_ref(nt, g, "constant_path"))), cls, 1);
     }
-    if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) return dsm_names_related(c, dsm_leaf(const_key_at(c, ex)), cls, 1);
+    if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) return dsm_names_related(c, path_leaf(const_key_at(c, ex)), cls, 1);
     return 1;
   }
   if (rv >= 0) return dsm_names_related(c, hl, cls, 1);   /* (`def self.` in a class or a module body) */
@@ -3785,13 +3780,13 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
     }
     const ClassInfo *ki = &c->classes[k];
     if (sc->is_cmethod) {
-      if (k == cls || dsm_names_related(c, dsm_leaf(ki->name), cls, !now)) return 1;
+      if (k == cls || dsm_names_related(c, path_leaf(ki->name), cls, !now)) return 1;
       continue;
     }
     if (is_module_const_name(ki->name) || is_class_const_name(ki->name) || is_object_base_name(ki->name) ||
         (ki->name && sp_streq(ki->name, "Kernel")))
       return 1;
-    if (comp_class_is_module(c, ki) && dsm_module_extended(c, dsm_leaf(ki->name), cls, now ? call : -1)) return 1;
+    if (comp_class_is_module(c, ki) && dsm_module_extended(c, path_leaf(ki->name), cls, now ? call : -1)) return 1;
   }
   return dsm_name_made_without_def(c, -1);
 }
@@ -3800,17 +3795,17 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
    written later is no class yet)? */
 static int dsm_answers_below(Compiler *c, const char *leaf, int cls) {
   const NodeTable *nt = c->nt;
-  const char *cl = dsm_leaf(c->classes[cls].name);
+  const char *cl = path_leaf(c->classes[cls].name);
   if (dsm_names_related(c, leaf, cls, 1)) return 1;
   for (int i = 0; leaf && i < 16; i++) {
     if (cl && sp_streq(leaf, cl)) return 1;
     const char *up = NULL;
     NT_FOREACH_KIND(nt, NK_ClassNode, k) {
       int sup = nt_ref(nt, k, "superclass");
-      const char *kl = dsm_leaf(const_key_at(c, nt_ref(nt, k, "constant_path")));
+      const char *kl = path_leaf(const_key_at(c, nt_ref(nt, k, "constant_path")));
       if (sup < 0 || !kl || !sp_streq(kl, leaf)) continue;
       if (!nt_is_const_ref_kind(nt_kind(nt, sup))) return 1;
-      up = dsm_leaf(const_key_at(c, sup));
+      up = path_leaf(const_key_at(c, sup));
       break;
     }
     leaf = up;
@@ -3840,7 +3835,7 @@ static int dsm_made_for_instance(Compiler *c, int n, int cls) {
   int mod = 0, rv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
   if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
     if (!nt_is_const_ref_kind(nt_kind(nt, rv))) return 1;
-    leaf = dsm_leaf(const_key_at(c, rv));
+    leaf = path_leaf(const_key_at(c, rv));
     mod = 1;   /* (a class or a module) */
   }
   else {
@@ -3849,7 +3844,7 @@ static int dsm_made_for_instance(Compiler *c, int n, int cls) {
            nt_kind(nt, h) != NK_DefNode && nt_kind(nt, h) != NK_BlockNode) h = par[h];
     if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) return dsm_singleton_in_def(nt, par, h);
     if (h < 0 || (nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode)) return 1;
-    leaf = dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
+    leaf = path_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
     mod = nt_kind(nt, h) == NK_ModuleNode;
   }
   if (!leaf || dsm_answers_below(c, leaf, cls)) return 1;
@@ -3860,18 +3855,18 @@ static int dsm_made_for_instance(Compiler *c, int n, int cls) {
     int an, brings = 0;
     const int *av = nt_call_args(nt, e, &an);
     for (int i = 0; i < an && !brings; i++)
-      brings = !nt_is_const_ref_kind(nt_kind(nt, av[i])) || dsm_module_brings(c, par, dsm_leaf(const_key_at(c, av[i])), leaf, 0);
+      brings = !nt_is_const_ref_kind(nt_kind(nt, av[i])) || dsm_module_brings(c, par, path_leaf(const_key_at(c, av[i])), leaf, 0);
     if (!brings) continue;
     int to = nt_ref(nt, e, "receiver"), h = par[e];
     if (to >= 0 && nt_kind(nt, to) != NK_SelfNode) {
-      if (!nt_is_const_ref_kind(nt_kind(nt, to)) || dsm_answers_below(c, dsm_leaf(const_key_at(c, to)), cls)) return 1;
+      if (!nt_is_const_ref_kind(nt_kind(nt, to)) || dsm_answers_below(c, path_leaf(const_key_at(c, to)), cls)) return 1;
       continue;
     }
     while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode &&
            nt_kind(nt, h) != NK_DefNode) h = par[h];
     if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode && !dsm_singleton_in_def(nt, par, h)) continue;
     if (h < 0 || nt_kind(nt, h) == NK_DefNode || nt_kind(nt, h) == NK_SingletonClassNode) return 1;
-    if (nt_kind(nt, h) == NK_ClassNode && dsm_answers_below(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls)) return 1;
+    if (nt_kind(nt, h) == NK_ClassNode && dsm_answers_below(c, path_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls)) return 1;
   }
   return 0;
 }
@@ -4304,9 +4299,6 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
   free(mname);
 }
 
-static int is_method_hook_name(const char *n) {
-  return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added"));
-}
 /* "<class> <name>" where node n, a def or an alias, gives the class's singleton method `name`, from the class and
    module headers around it; 0 where it gives none, or one of an object no header names */
 static int singleton_method_key(Compiler *c, const NodeTable *nt, const int *par, int n, const char *name, char *out, size_t cap) {
@@ -4352,7 +4344,7 @@ static void hook_defs_build(Compiler *c) {
   char key[512];
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     int to = nt_ref(nt, a, "new_name"), from = nt_ref(nt, a, "old_name");
-    const char *o = to >= 0 && from >= 0 && is_method_hook_name(nt_str(nt, to, "value")) ? nt_str(nt, from, "value") : NULL;
+    const char *o = to >= 0 && from >= 0 && is_method_added_hook(nt_str(nt, to, "value")) ? nt_str(nt, from, "value") : NULL;
     if (!o) continue;
     if (!par) par = comp_parent_map(c);
     if (singleton_method_key(c, nt, par, a, o, key, sizeof key)) sp_strint_put_copy(&hooks, key, 1, 64);
@@ -4373,7 +4365,7 @@ static int in_method_hook(Compiler *c, int sc) {
   if (sc <= 0) return 0;
   int d = c->scopes[sc].def_node, def = d >= 0 && nt_kind(c->nt, d) == NK_DefNode;
   if ((c->scopes[sc].is_cmethod || (def && nt_ref(c->nt, d, "receiver") >= 0)) &&
-      is_method_hook_name(def ? nt_str(c->nt, d, "name") : c->scopes[sc].name)) return 1;
+      is_method_added_hook(def ? nt_str(c->nt, d, "name") : c->scopes[sc].name)) return 1;
   if (!def) return 0;
   if (!c->hook_ndefs) hook_defs_build(c);
   return c->hook_defs && d < c->hook_ndefs && c->hook_defs[d];
@@ -6350,16 +6342,6 @@ static void rsl_alias_note_path(RslAliasCache *ac, const NodeTable *nt, const in
   for (int d = env.n; d >= 0; d--)
     rsl_alias_note_segs(ac, nt, parp, env.segs, d, lp.segs, lp.n, val);
 }
-static const char *rsl_alias_lit_name(const NodeTable *nt, int n) {
-  if (n < 0) return NULL;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_SymbolNode) return nt_str(nt, n, "value");
-  if (k == NK_StringNode) {
-    const char *u = nt_str(nt, n, "unescaped");
-    return u ? u : nt_str(nt, n, "content");
-  }
-  return NULL;
-}
 static void rsl_alias_sync(const NodeTable *nt) {
   RslAliasCache *ac = &g_rsl_alias;
   unsigned long edits = nt->edits - nt->int_edits;
@@ -6402,11 +6384,11 @@ static void rsl_alias_sync(const NodeTable *nt) {
     int arg0 = -1;
     if (sp_streq(cn, "const_set")) arg0 = 0;
     else if ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) && an >= 1) {
-      const char *sn = rsl_alias_lit_name(nt, av[0]);
+      const char *sn = sym_or_str_literal(nt, av[0]);
       if (sn && sp_streq(sn, "const_set")) arg0 = 1;
     }
     if (arg0 >= 0 && an > arg0) {
-      const char *lhs_nm = rsl_alias_lit_name(nt, av[arg0]);
+      const char *lhs_nm = sym_or_str_literal(nt, av[arg0]);
       if (lhs_nm) {
         int val = an > arg0 + 1 ? av[arg0 + 1] : -1;
         int rv = nt_ref(nt, id, "receiver");
@@ -6594,7 +6576,7 @@ static int rsl_own_method(const NodeTable *nt, const char *cls, const char *name
         if (rsl_is_const_or_alias(nt, &par, rv, cls, al, als, ambd, ambds, 0)) { found = 1; break; }
         if (rsl_is_const_or_alias(nt, &par, rv, cls, al, als, amb, ambs, 0)) {
           int an = 0; const int *av = nt_call_args(nt, k, &an);
-          const char *sn = an >= 1 ? rsl_alias_lit_name(nt, av[0]) : NULL;
+          const char *sn = an >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
           if (!sn || rsl_is_class_mutator(sn) || sp_streq(sn, "instance_eval") || sp_streq(sn, "instance_exec")) {
             found = 1;
             break;
@@ -11246,7 +11228,7 @@ static void ffi_resolve_struct_specs(Compiler *c) {
 /* Does module `mod` declare `name` as a function of C: a native_func, an
    ffi_func, or an accessor its ffi_buffer, ffi_read_*, ffi_write_* or
    ffi_struct makes? */
-static int module_declares_c_func(Compiler *c, const char *mod, const char *name) {
+static int ffi_module_binds(Compiler *c, const char *mod, const char *name) {
   int si, fi;
   return comp_native_find(c, mod, name) >= 0 || ffi_find_func(c, mod, name) >= 0 || ffi_find_buf(c, mod, name) >= 0 ||
          ffi_find_reader(c, mod, name) >= 0 || ffi_find_writer(c, mod, name) >= 0 ||
@@ -11269,7 +11251,7 @@ static void bare_c_func_calls(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     if (!sc || !sc->is_cmethod || sc->class_id < 0) continue;
     const char *mod = c->classes[sc->class_id].name;
-    if (!module_declares_c_func(c, mod, nm)) continue;
+    if (!ffi_module_binds(c, mod, nm)) continue;
     int mi = call_target(c, id, sc->class_id, nm, CT_CMETHOD, NULL);
     if (mi >= 0 && !comp_scope_native_twin(c, mi)) continue;
     int cr = nt_new_node(nt, "ConstantReadNode");
@@ -11978,14 +11960,6 @@ void register_ffi_decls(Compiler *c) {
   ffi_order_sources(c);
   ffi_resolve_struct_specs(c);
   bare_c_func_calls(c);
-}
-
-/* Does module `mod` bind `name` to C: a function, a buffer, or an accessor? */
-static int ffi_module_binds(Compiler *c, const char *mod, const char *name) {
-  int si, fi;
-  return comp_native_find(c, mod, name) >= 0 || ffi_find_func(c, mod, name) >= 0 || ffi_find_buf(c, mod, name) >= 0 ||
-         ffi_find_reader(c, mod, name) >= 0 || ffi_find_writer(c, mod, name) >= 0 ||
-         ffi_struct_method(c, mod, name, &si, &fi) != FFI_SM_NONE;
 }
 
 /* `D = C; D.strlen(p)`: a binding is found by the name of the module that
@@ -15198,10 +15172,6 @@ static void prepend_cell_seed(Compiler *c, int late, int cell);
    A module's reopening is guarded only then (include_late_stmt). Cached as a
    sorted rank list so repeated reopening checks are O(log N) instead of
    rebuilding prog_top_seq per reopening. */
-static int tcr_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 
 static int top_code_runs_between(Compiler *c, int lo, int hi) {
   if (lo + 1 >= hi) return 0;
@@ -15225,7 +15195,7 @@ static int top_code_runs_between(Compiler *c, int lo, int hi) {
       if (r >= 0) as->tcr.ranks[nr++] = r;
     }
     free(st);
-    if (nr > 1) qsort(as->tcr.ranks, (size_t)nr, sizeof(int), tcr_int_cmp);
+    if (nr > 1) qsort(as->tcr.ranks, (size_t)nr, sizeof(int), sp_int_cmp);
     as->tcr.valid = 1; as->tcr.ver = nt->version; as->tcr.builds = builds; as->tcr.n = nr;
   }
   int l = 0, r = as->tcr.n;
@@ -18585,13 +18555,6 @@ static int sn_next(Compiler *c, int mi, int id) {
   return -1;
 }
 
-/* A call on the class method's own self: bare, or `self.m` (these passes run
-   before the desugar that drops an explicit self receiver). */
-static int cm_call_on_self(const NodeTable *nt, int id) {
-  int r = nt_ref(nt, id, "receiver");
-  return r < 0 || nt_kind(nt, r) == NK_SelfNode;
-}
-
 /* Does call id take a method of the class method's own self as an object, by
    its name (`method(:tag)`)? What the object runs is found from the calling
    class, as a bare call of the name is, so the questions below read it as one.
@@ -18602,7 +18565,7 @@ static int cm_call_takes_method(Compiler *c, int id, int cls) {
   if (!nm || !(sp_streq(nm, "method") || sp_streq(nm, "public_method") || sp_streq(nm, "singleton_method"))) return 0;
   int an = 0;
   (void)nt_call_args(nt, id, &an);
-  return an == 1 && cm_call_on_self(nt, id) && call_target(c, id, cls, nm, CT_CMETHOD, NULL) < 0;
+  return an == 1 && nt_on_self(nt, id) && call_target(c, id, cls, nm, CT_CMETHOD, NULL) < 0;
 }
 
 /* Does the inherited cls method `mi` (defined on def_cls), run as a class method
@@ -18729,7 +18692,7 @@ static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_c
       continue;
     }
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (!cm_call_on_self(nt, id)) continue;
+    if (!nt_on_self(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || sp_streq(nm, "new")) continue;          /* direct `new` is the caller's has_new path */
     /* a send on self calls the method its name names: a literal one's like a bare call of it, and a computed
@@ -18838,7 +18801,7 @@ static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, un
   }
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (!cm_call_on_self(nt, id)) continue;
+    if (!nt_on_self(nt, id)) continue;
     int it = 0;
     for (const char *nm; (nm = cm_call_next_name(c, id, def_cls, &it, 1)); ) {
       if (sp_streq(nm, "new")) continue;
@@ -18897,7 +18860,7 @@ static int cmethod_calls_specialized_sibling(Compiler *c, int mi, int ci, int de
   const NodeTable *nt = c->nt;
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (!cm_call_on_self(nt, id)) continue;
+    if (!nt_on_self(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (cm_call_takes_method(c, id, def_cls)) nm = method_sym_arg(c, id);
     if (!nm || sp_streq(nm, "new")) continue;
@@ -18924,7 +18887,7 @@ static int cmethod_sends_to_own(Compiler *c, int mi, int ci, int def_cls) {
   const NodeTable *nt = c->nt;
   int sends = 0;
   for (int id = sn_next(c, mi, -1); id >= 0 && !sends; id = sn_next(c, mi, id)) {
-    if (nt_kind(nt, id) != NK_CallNode || !cm_call_on_self(nt, id)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || !nt_on_self(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
                  sp_streq(nm, "method") || sp_streq(nm, "public_method"))) continue;
@@ -18956,11 +18919,11 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
     /* A saved constructor needs its own receiver, but tells us nothing
        about the return type of a separate call to an overridden new. */
-    if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
+    if (c->has_cm_builtin_alias && nt_on_self(nt, id) &&
         cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) need = 1;
     /* `instance_method(:m)` on self finds the calling class's m: one ci defines apart from def_cls's needs ci's
        copy, whose capture is ci's (an extended module's method has no `_sp_cls` arms to pick it) */
-    if (!need && cm_call_on_self(nt, id) && nt_name_is(nt, id, SYM_INSTANCE_METHOD)) {
+    if (!need && nt_on_self(nt, id) && nt_name_is(nt, id, SYM_INSTANCE_METHOD)) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
       const char *sym = an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
       int own = sym ? call_target(c, id, ci, sym, CT_CAPTURE, NULL) : -1;
@@ -19007,7 +18970,7 @@ static int cmethod_copy_for_override_only_ask(Compiler *c, int mi, int ci, int d
     if (allocate_super_reaches_class(c, id)) return 0;
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (allocate_on_own_class(c, id) >= 0) return 0;
-    if (!cm_call_on_self(nt, id)) continue;
+    if (!nt_on_self(nt, id)) continue;
     if (c->has_cm_builtin_alias && cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) return 0;
     if (nt_name_is(nt, id, SYM_INSTANCE_METHOD)) return 0;
   }
@@ -19022,7 +18985,7 @@ static int cmethod_copy_for_new_only_d(Compiler *c, int mi, int ci, int def_cls,
   if (depth > 8) return 0;
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
     if (allocate_super_reaches_class(c, id)) return 0;
-    if (nt_kind(nt, id) != NK_CallNode || !cm_call_on_self(nt, id)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || !nt_on_self(nt, id)) continue;
     if (c->has_cm_builtin_alias && cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) return 0;
     if (nt_name_is(nt, id, SYM_INSTANCE_METHOD)) return 0;
     /* (a sibling that needs a copy too: for the same reason alone) */
@@ -19214,7 +19177,7 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
   for (int id = sn_next(c, mi, -1); id >= 0 && id < scan_n; id = sn_next(c, mi, id)) {
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode) continue;
-    if (!cm_call_on_self(nt, id)) continue;
+    if (!nt_on_self(nt, id)) continue;
     int it = 0;
     for (const char *nm; (nm = cm_call_next_name(c, id, ci, &it, 1)); ) {
       if (sp_streq(nm, "new")) continue;

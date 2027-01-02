@@ -1412,6 +1412,18 @@ int str_in(const char *s, const char *const *set) {
   for (int i = 0; set[i]; i++) if (sp_streq(s, set[i])) return 1;
   return 0;
 }
+int int_in(const int *v, int n, int x) {
+  for (int i = 0; i < n; i++) if (v[i] == x) return 1;
+  return 0;
+}
+const char *path_leaf(const char *path) {
+  const char *l = path ? strrchr(path, ':') : NULL;
+  return l ? l + 1 : path;
+}
+int uf_root(int *up, int k) {
+  while (up[k] != k) { up[k] = up[up[k]]; k = up[k]; }
+  return k;
+}
 
 /* A builtin value's type, which lays out no instance variables: a String,
    a number, true, false, nil, a Symbol, a Range (of any endpoints), a Random,

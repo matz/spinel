@@ -334,12 +334,12 @@ static int scg_held_nowhere(Compiler *c, const NodeTable *nt, const int *parent,
     if (nm && (sp_streq(nm, "const_set") || sp_streq(nm, "const_missing") || sp_streq(nm, "autoload"))) return 0;
     int scoped = 0;
     if (scg_is_const_path_write_kind(k)) {
-      nm = scg_const_name(nt, nt_ref(nt, m, "target"));
+      nm = nt_const_leaf(nt, nt_ref(nt, m, "target"));
       scoped = 1;
     }
     else if (nt_is_class_or_mod_kind(k)) {
       int cp = nt_ref(nt, m, "constant_path");
-      nm = cp >= 0 ? scg_const_name(nt, cp) : NULL;
+      nm = cp >= 0 ? nt_const_leaf(nt, cp) : NULL;
       scoped = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode;
     }
     else if (!scg_is_const_write_kind(k)) continue;
@@ -416,15 +416,6 @@ static int scg_stmts_privatize(const NodeTable *nt, int body, const char *cname,
     }
   }
   return 0;
-}
-
-/* The name a superclass or an included module is written with: the last
-   segment of a qualified one (`Outer::Parent`), as class bodies are matched
-   by name here. */
-const char *scg_const_name(const NodeTable *nt, int n) {
-  if (n < 0) return NULL;
-  NodeKind k = nt_kind(nt, n);
-  return nt_is_const_ref_kind(k) ? nt_str(nt, n, "name") : NULL;
 }
 
 /* The class and module bodies of the program, indexed once: each read of a
@@ -508,7 +499,7 @@ static int scg_named_lookup(const NodeTable *nt, const ScgIndex *ix, const char 
       if (!cn || !sp_streq(cn, "include")) continue;
       int an; const int *av = nt_call_args(nt, st[k], &an);
       for (int a = 0; a < an && !res; a++) {
-        const char *in = scg_const_name(nt, av[a]);
+        const char *in = nt_const_leaf(nt, av[a]);
         if (!in || sp_streq(in, nm)) continue;
         res = scg_named_lookup(nt, ix, in, cname, honor_private, seen);
       }
@@ -530,14 +521,14 @@ static int scg_any_privatizes(const NodeTable *nt, const char *cname, int n0) {
    definition is one the lookup reads, -1 when it is private to a scoped
    read, 0 when no ancestor defines the name. */
 static int scg_ancestor_lookup(const NodeTable *nt, const ScgIndex *ix, int cls, const char *cname, int honor_private) {
-  const char *nm = scg_const_name(nt, nt_ref(nt, cls, "constant_path"));
+  const char *nm = nt_const_leaf(nt, nt_ref(nt, cls, "constant_path"));
   ScgSeen seen = {{0}, 0};
   for (int depth = 0; nm && depth < 32; depth++) {
     int r = scg_named_lookup(nt, ix, nm, cname, honor_private, &seen);
     if (r) return r;
     const char *sup = NULL;
     for (int l = sp_strint_get(&ix->opens.head, nm, -1); l >= 0 && !sup; l = ix->opens.next[l])
-      if (class_def_is_class(nt, ix->opens.node[l])) sup = scg_const_name(nt, class_def_super(nt, ix->opens.node[l]));
+      if (class_def_is_class(nt, ix->opens.node[l])) sup = nt_const_leaf(nt, class_def_super(nt, ix->opens.node[l]));
     nm = sup;
   }
   return 0;
@@ -596,12 +587,6 @@ int scg_qual_resolve(const NodeTable *nt, const int *parent, const ScgQual *q, i
   return anh_find(&q->names, w);
 }
 
-/* (no receiver, or `self`: a body's own mixin) */
-static int scg_own_mix(const NodeTable *nt, int call) {
-  int rv = nt_ref(nt, call, "receiver");
-  return rv < 0 || nt_kind(nt, rv) == NK_SelfNode;
-}
-
 /* The include (and, with `prepends`, prepend) arguments of node `x`'s body,
    as they are searched (a later call first, the modules of one call as
    written), each resolved in x: the group of the i-th in out[i]. */
@@ -610,7 +595,7 @@ int scg_qual_includes(const NodeTable *nt, const int *parent, const ScgQual *q, 
   int body = class_def_body(nt, x), bn = 0, n = 0;
   const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
   for (int k = bn - 1; k >= 0; k--) {
-    const char *nm = nt_kind(nt, bs[k]) == NK_CallNode && scg_own_mix(nt, bs[k]) ? nt_str(nt, bs[k], "name") : NULL;
+    const char *nm = nt_kind(nt, bs[k]) == NK_CallNode && nt_on_self(nt, bs[k]) ? nt_str(nt, bs[k], "name") : NULL;
     if (!nm || (!sp_streq(nm, "include") && !(prepends && sp_streq(nm, "prepend")))) continue;
     int an; const int *av = nt_call_args(nt, bs[k], &an);
     for (int a = 0; a < an && n < cap; a++) out[n++] = scg_qual_resolve(nt, parent, q, x, av[q->as_written ? a : an - 1 - a]);
@@ -763,11 +748,11 @@ static int scg_unlisted_names(const NodeTable *nt, const int *parent, int n0, Sp
       int p = parent[id];
       if (p >= 0 && (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) &&
           nt_ref(nt, p, "constant_path") == id) continue;
-      sp_strset_add_ref(&named, scg_const_name(nt, id), 64);
+      sp_strset_add_ref(&named, nt_const_leaf(nt, id), 64);
     }
     else if (ty && strncmp(ty, "Constant", 8) == 0 && strstr(ty, "WriteNode")) {
       int v = nt_ref(nt, id, "value");
-      if (v >= 0) sp_strset_add_ref(&aliased, scg_const_name(nt, v), 64);
+      if (v >= 0) sp_strset_add_ref(&aliased, nt_const_leaf(nt, v), 64);
     }
   }
   int listed = hooked && !all;
@@ -777,7 +762,7 @@ static int scg_unlisted_names(const NodeTable *nt, const int *parent, int n0, Sp
     int body = -1;
     if (k == NK_ClassNode || k == NK_ModuleNode) {
       int cp = nt_ref(nt, id, "constant_path");
-      nm = scg_const_name(nt, cp);
+      nm = nt_const_leaf(nt, cp);
       if (nm && nt_kind(nt, cp) == NK_ConstantReadNode) body = scg_statement_of(nt, parent, id);
     }
     else if (!ty || strncmp(ty, "Constant", 8) != 0 || k == NK_ConstantReadNode || k == NK_ConstantPathNode) continue;
@@ -790,7 +775,7 @@ static int scg_unlisted_names(const NodeTable *nt, const int *parent, int n0, Sp
     else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) body = scg_statement_of(nt, parent, id);
     if (!nm) continue;
     if (body >= 0 && nt_kind(nt, body) != NK_ProgramNode) {
-      const char *hn = scg_const_name(nt, nt_ref(nt, body, "constant_path"));
+      const char *hn = nt_const_leaf(nt, nt_ref(nt, body, "constant_path"));
       if (!hn || sp_streq(hn, "Kernel") ||
           sp_strset_has(nt_kind(nt, body) == NK_ModuleNode ? &named : &aliased, hn)) body = -1;
     }
@@ -843,7 +828,7 @@ static void scg_index_build(const NodeTable *nt, const int *parent, int n0, ScgQ
   for (int m = n0 - 1; m >= 0; m--) {
     if (!class_def_opens_cref(nt, m)) continue;
     int g = q->grp[m];
-    const char *seg = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    const char *seg = nt_const_leaf(nt, nt_ref(nt, m, "constant_path"));
     if (seg) scg_lists_add(&f->ix.opens, seg, m);
     ANameHash names = {0};
     scg_stmts_define(nt, class_def_body(nt, m), NULL, 0, &names);
@@ -872,7 +857,7 @@ static int scg_last_include(const NodeTable *nt, const int *parent, ScgQual *q, 
     int body = class_def_body(nt, x), bn = 0;
     const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int k = 0; k < bn; k++) {
-      const char *nm = nt_kind(nt, bs[k]) == NK_CallNode && scg_own_mix(nt, bs[k]) ? nt_str(nt, bs[k], "name") : NULL;
+      const char *nm = nt_kind(nt, bs[k]) == NK_CallNode && nt_on_self(nt, bs[k]) ? nt_str(nt, bs[k], "name") : NULL;
       if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend")) && bs[k] > last) last = bs[k];
     }
     int inc[64];
@@ -1027,7 +1012,7 @@ static void scg_note_path_writes(NodeTable *nt, const int *parent, int n0, ScgQu
     if (len[g]) buf[g][len[g]++] = ' ';
     memcpy(buf[g] + len[g], x, xl + 1);
     len[g] += xl;
-    const char *seg = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    const char *seg = nt_const_leaf(nt, nt_ref(nt, m, "constant_path"));
     scg_lists_add(&f->ix.defs, x, m);
     if (seg) scg_pair_put(&f->ix.seg_def, seg, x, 1);
     scg_group_def_put(q, g, x, m + 1);
@@ -1219,7 +1204,7 @@ static int scg_body_defines_plainly(const NodeTable *nt, const int *parent, int 
   for (int i = 0; i < bn; i++) {
     NodeKind k = nt_kind(nt, bs[i]);
     const char *w = k == NK_ConstantWriteNode ? nt_str(nt, bs[i], "name") :
-                    k == NK_ClassNode || k == NK_ModuleNode ? scg_const_name(nt, nt_ref(nt, bs[i], "constant_path")) : NULL;
+                    k == NK_ClassNode || k == NK_ModuleNode ? nt_const_leaf(nt, nt_ref(nt, bs[i], "constant_path")) : NULL;
     if (w && sp_streq(w, cname)) return 1;
   }
   return 0;
@@ -1812,17 +1797,13 @@ static int scg_site_eligible(const NodeTable *nt, const int *parent, ScgQual *q,
 }
 
 /* Does class or module statement owner write its own `def self.const_get`, one that calls no super? */
-static NtWalkAction scg_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)depth; (void)ud;
-  return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
-}
 static int scg_defines_get(const NodeTable *nt, int owner) {
   int n = 0, b = class_def_body(nt, owner);
   const int *st = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
   for (int i = 0; i < n; i++)
     if (nt_kind(nt, st[i]) == NK_DefNode && sp_streq(nt_str(nt, st[i], "name"), "const_get") &&
         nt_kind(nt, nt_ref(nt, st[i], "receiver")) == NK_SelfNode)
-      return !nt_walk_preorder(nt, nt_ref(nt, st[i], "body"), scg_super_cb, NULL);
+      return !nt_subtree_has_super(nt, nt_ref(nt, st[i], "body"));
   return 0;
 }
 
@@ -1908,7 +1889,7 @@ static int scg_own_only_gets(NodeTable *nt) {
     }
     int owner = scg_enclosing_owner(nt, parent, id, -1);
     if (owner < 0) owner = scg_body_owner(nt, parent, id);
-    const char *on = owner >= 0 ? scg_const_name(nt, nt_ref(nt, owner, "constant_path")) : NULL;
+    const char *on = owner >= 0 ? nt_const_leaf(nt, nt_ref(nt, owner, "constant_path")) : NULL;
     if (!on || is_builtin_class_name(on) || is_builtin_module_name(on) || is_builtin_exception_name(on) ||
         scg_in_rebound_block(nt, parent, id)) continue;
     int name = av[0], flag = av[1];
@@ -1986,7 +1967,7 @@ int desugar_self_const_get(Compiler *c) {
     /* `scope::NAME` does not reach Object's constants through another scope: where the method is Object's, a
        class that finds the name nowhere else raises (const_get does reach them, so the path takes getters of
        its own) */
-    const char *on = scg_const_name(nt, nt_ref(nt, owner, "constant_path"));
+    const char *on = nt_const_leaf(nt, nt_ref(nt, owner, "constant_path"));
     int of_object = cpath && class_def_is_class(nt, owner) && on && sp_streq(on, "Object");
     if (of_object) snprintf(mname, sizeof mname, "__spinel_cgo_%s", cname);
     if (of_object && scg_held_nowhere(c, nt, parent, cname, n0)) {
@@ -2017,7 +1998,7 @@ int desugar_self_const_get(Compiler *c) {
       int m = facts.ix.defs.node[l];
       if (q.grp[m] >= 0 && facts.included[q.grp[m]]) in_included = 1;
       if (m == owner) continue;
-      const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+      const char *mn = nt_const_leaf(nt, nt_ref(nt, m, "constant_path"));
       ScgSeen mseen = {{0}, 0};
       int priv = honor && mn && scg_named_lookup(nt, &facts.ix, mn, cname, 1, &mseen) < 0;
       int nh = !priv && q.grp[m] >= 0 ? scg_holders(nt, parent, &q, q.grp[m], cname, seen, hold, sizeof hold) : 0;
@@ -2044,7 +2025,7 @@ int desugar_self_const_get(Compiler *c) {
       memset(seen, 0, (size_t)q.names.n);
       int r = scg_qual_lookup(nt, parent, &q, q.grp[m], cname, honor, seen, &dg);
       /* (`< Object` written out leads the lookup to Object's, which the path still does not reach) */
-      const char *dn = of_object && r != 0 ? scg_const_name(nt, nt_ref(nt, q.head[dg], "constant_path")) : NULL;
+      const char *dn = of_object && r != 0 ? nt_const_leaf(nt, nt_ref(nt, q.head[dg], "constant_path")) : NULL;
       if (dn && sp_streq(dn, "Object")) r = 0;
       int in_module = r != 0 && class_def_is_module(nt, q.head[dg]);
       if (r > 0 && in_module) {
@@ -2058,7 +2039,7 @@ int desugar_self_const_get(Compiler *c) {
       }
       if (!in_module && r != 0) continue;
       memset(seen, 0, (size_t)q.names.n);
-      const char *mc = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+      const char *mc = nt_const_leaf(nt, nt_ref(nt, m, "constant_path"));
       if (r == 0 && of_object ? mc && sp_streq(mc, "Object")
           : r == 0 && (og < 0 || !scg_qual_reaches(nt, parent, &q, q.grp[m], og, seen))) continue;
       /* (a const_set of the name, run on a class its text does not say --
@@ -2098,7 +2079,7 @@ int desugar_self_const_get(Compiler *c) {
     int found = scg_ancestor_lookup(nt, &facts.ix, owner, cname, honor);
     /* (a reopened builtin class's own constant, `self::EPSILON` in Float's: the builtin's, read by its path,
        where no class body of the program defines the name) */
-    const char *own = cpath == 1 && dnode < 0 && !others && found <= 0 ? scg_const_name(nt, nt_ref(nt, owner, "constant_path")) : NULL;
+    const char *own = cpath == 1 && dnode < 0 && !others && found <= 0 ? nt_const_leaf(nt, nt_ref(nt, owner, "constant_path")) : NULL;
     if (own && class_def_is_class(nt, owner) && is_builtin_class_name(own) &&
         builtin_scoped_const_type(c, -1, own, cname) != TY_UNKNOWN) {
       int root = fwd_new_node_like(nt, id, "ConstantPathNode");

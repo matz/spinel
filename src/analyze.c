@@ -227,6 +227,7 @@ int anh_find(const ANameHash *st, const char *nm) {
   return -1;
 }
 int anh_has(const ANameHash *st, const char *nm) { return anh_find(st, nm) >= 0; }
+void anh_put(ANameHash *st, const char *nm) { if (nm && !anh_has(st, nm)) anh_add(st, nm); }
 static void anh_grow(ANameHash *st) {
   int onb = st->nb; AnhSlot *ot = st->tab;
   int nnb = onb ? onb * 2 : 64;
@@ -1253,11 +1254,6 @@ static int gale_class_is(Compiler *c, int k, const char *ow, const char *an, con
   int f = prog_file_of_node(c->nt, ci->def_node);
   return f >= 0 && f < nf && mark[f];
 }
-/* the last name of a path as Ruby writes it */
-static const char *gale_last(const char *path) {
-  const char *l = strrchr(path, ':');
-  return l ? l + 1 : path;
-}
 /* Does constant node id, which names no class, name the constant `an` of module `ow`? */
 static int gale_const_is(Compiler *c, int id, const char *ow, const char *an) {
   const NodeTable *nt = c->nt;
@@ -1270,14 +1266,14 @@ static int gale_const_is(Compiler *c, int id, const char *ow, const char *an) {
     if (par < 0) return main_own;
     k = const_node_class_index(c, par);
     const char *pn = k >= 0 ? class_ruby_name(c, k) : nt_str(nt, par, "name");
-    return pn && sp_streq(gale_last(pn), ow);
+    return pn && sp_streq(path_leaf(pn), ow);
   }
   if (main_own) return 1;
   const Scope *s = comp_scope_of(c, id);
   k = s && s->class_id >= 0 ? s->class_id : id < c->node_cap ? c->node_cbody[id] : -1;
   for (; k >= 0; k = c->classes[k].enclosing_class) {
     const char *kn = class_ruby_name(c, k);
-    if (kn && sp_streq(gale_last(kn), ow)) return 1;
+    if (kn && sp_streq(path_leaf(kn), ow)) return 1;
   }
   return 0;
 }
@@ -1314,7 +1310,7 @@ static int gale_const_get_is(Compiler *c, int id, const char *ow, const char *an
   }
   else return 0;
   const char *kn = k >= 0 ? class_ruby_name(c, k) : r >= 0 ? nt_str(nt, r, "name") : "Object";
-  return kn && sp_streq(gale_last(kn), ow);
+  return kn && sp_streq(path_leaf(kn), ow);
 }
 static void guard_autoload_load_errors(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -30736,11 +30732,6 @@ int psb_may_be_hash(Compiler *c, int node) {
   return r;
 }
 
-/* The text of a Symbol or String literal; NULL for any other node */
-static const char *psb_literal_text(const NodeTable *nt, int n) {
-  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
-  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-}
 /* `Dir.glob(x)`, which the split of a boxed receiver's `[]` writes for Dir's: an Array of Strings */
 static int psb_dir_glob(const NodeTable *nt, int call) {
   int r = nt_ref(nt, call, "receiver");
@@ -30756,7 +30747,7 @@ static int psb_read_key_arm(const VpLeaf *leaf, void *ud) {
   const char *rd = leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_CallNode ? nt_str(nt, leaf->node, "name") : NULL;
   if (!rd || nt_ref(nt, leaf->node, "receiver") < 0 || (!sp_streq(rd, "[]") && !psb_dir_glob(nt, leaf->node))) return 1;
   const int *av = nt_call_args(nt, leaf->node, &an);
-  const char *key = an == 1 ? psb_literal_text(nt, av[0]) : NULL;
+  const char *key = an == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
   if (!key || (a->key && !sp_streq(a->key, key))) return 1;
   a->key = key;
   a->sym &= nt_kind(nt, av[0]) == NK_SymbolNode;
@@ -30808,7 +30799,7 @@ static int psb_writer_never_symbol(Compiler *c, const char *name, int depth) {
   static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
   for (int k = 0; k < 2; k++)
     NT_FOREACH_KIND(nt, lits[k], q) {
-      const char *t = psb_literal_text(nt, q);
+      const char *t = sym_or_str_literal(nt, q);
       if (t && strncmp(t, name, n) == 0 && strcmp(t + n, "=") == 0) return 0;
     }
   NT_FOREACH_KIND(nt, NK_CallNode, q) {
@@ -30986,7 +30977,7 @@ static int psb_pair_spells_symbol(Compiler *c, const int *par, int node, const c
     if (!(pk == NK_StatementsNode && gk == NK_BlockNode) && !(pk == NK_ArgumentsNode && gk == NK_NextNode)) return 0;
     key = els[0]; value = els[1];
   }
-  return key >= 0 && !psb_literal_text(nt, key) && infer_type(c, key) != TY_INT &&
+  return key >= 0 && !sym_or_str_literal(nt, key) && infer_type(c, key) != TY_INT &&
          (psb_spells_symbol(c, value, 0) || psb_made_key_stores(c, key, value, made, sym));
 }
 /* May node answer the text `key` made of pieces at run time: an interpolation whose written parts fit it, a String's
@@ -31047,7 +31038,7 @@ static int psb_makes_key(Compiler *c, int node, const char *key, int depth) {
     if (!str_in(nm, builds)) return 0;
     if (!sp_streq(nm, "+")) return 1;
     /* (`"c" + x`, whose written ends are an interpolation's) */
-    const char *h = psb_literal_text(nt, r), *t = an == 1 ? psb_literal_text(nt, av[0]) : NULL;
+    const char *h = sym_or_str_literal(nt, r), *t = an == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
     size_t kl = strlen(key), hl = h ? strlen(h) : 0, tl = t ? strlen(t) : 0;
     return hl + tl <= kl && (!h || strncmp(key, h, hl) == 0) && (!t || strcmp(key + kl - tl, t) == 0);
   }
@@ -31110,7 +31101,7 @@ static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, i
   static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
   for (int k = 0; k < 2 && n; k++)
     NT_FOREACH_KIND(nt, lits[k], q) {
-      const char *t = n ? psb_literal_text(nt, q) : NULL;
+      const char *t = n ? sym_or_str_literal(nt, q) : NULL;
       if (t && (sp_streq(t, key) ? psb_key_use_stores(c, par, q) : psb_key_writer_text(t, key))) n = 0;
     }
   if (n)
@@ -31141,7 +31132,7 @@ static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, i
         if ((an > 0 && (psb_spells_symbol(c, av[0], 0) || (!an2 && psb_may_be_symbol(c, av[0])))) || (blk >= 0 && psb_block_answers_symbol(c, blk))) n = 0;
       }
       /* (`h[k] = :name` for a key the run gives, one of h.keys; no Array's index is one) */
-      else if ((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2 && !psb_literal_text(nt, av[0]) &&
+      else if ((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2 && !sym_or_str_literal(nt, av[0]) &&
                infer_type(c, av[0]) != TY_INT &&
                (psb_spells_symbol(c, av[1], 0) || psb_made_key_stores(c, av[0], av[1], key, sym))) n = 0;
       else if (sp_streq(nm, "default_proc=") ? an != 1 || psb_default_proc_symbol(c, av[0]) :
@@ -34908,12 +34899,6 @@ static int tmcv_cands_taking(Compiler *c, const char *nm, int args) {
   }
   return fit;
 }
-/* A Time subclass that, or a class between it and Time, defines the maker
-   itself (`def self.at`): its own method answers the call, so it takes no
-   arm made of Time's and is left to the call as written */
-static int tmcv_sub_owns_maker(Compiler *c, int id, int k, const char *nm) {
-  return call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0;
-}
 /* Class k as a read of its own name: not its Ruby path rebuilt, whose leaf
    elab_prov_apply qualified where two modules nest one (two
    `Parser`s), which then resolves to no class */
@@ -35105,7 +35090,7 @@ static int rewrite_time_maker_class_value(Compiler *c) {
     /* each Time subclass's, ahead of Time's: its instance, made of Time's */
     for (int k = 0; k < c->nclasses; k++) {
       if (!comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time")) continue;
-      if (!self_new && tmcv_sub_owns_maker(c, id, k, nm)) continue;
+      if (!self_new && prog_class_answers(c, id, k, nm)) continue;
       const char *rn = class_ruby_name(c, k);
       if (!rn) continue;
       int kc = tmcv_class_read(c, id, k);
@@ -35193,7 +35178,8 @@ static void rewrite_time_maker_class_local(Compiler *c, int id) {
   int tail = orig;
   for (int k = 0; k < c->nclasses; k++) {
     if (!comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time")) continue;
-    if (tmcv_sub_owns_maker(c, id, k, nm)) continue;
+    /* (a class with a maker of its own, `def self.at`, answers the call itself: no arm made of Time's) */
+    if (prog_class_answers(c, id, k, nm)) continue;
     const char *rn = class_ruby_name(c, k);
     if (!rn) continue;
     int kc = tmcv_class_read(c, id, k);
@@ -43235,27 +43221,23 @@ static void an_presence_writes(Compiler *c, int id) {
 }
 /* presence_family: the classes linked by a parent or an included module,
    joined (union-find on the class indexes) */
-static int an_family_root(int *up, int k) {
-  while (up[k] != k) { up[k] = up[up[k]]; k = up[k]; }
-  return k;
-}
 static void an_presence_families(Compiler *c) {
   int n = c->nclasses;
   int *up = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   for (int k = 0; k < n; k++) up[k] = k;
   for (int k = 0; k < n; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (ci->parent >= 0 && ci->parent < n) up[an_family_root(up, k)] = an_family_root(up, ci->parent);
+    if (ci->parent >= 0 && ci->parent < n) up[uf_root(up, k)] = uf_root(up, ci->parent);
     for (int m = 0; m < ci->nincluded_mods; m++) {
       int md = ci->included_mods[m];
-      if (md >= 0 && md < n) up[an_family_root(up, k)] = an_family_root(up, md);
+      if (md >= 0 && md < n) up[uf_root(up, k)] = uf_root(up, md);
     }
   }
-  for (int k = 0; k < n; k++) c->classes[k].presence_family = an_family_root(up, k) + 1;
+  for (int k = 0; k < n; k++) c->classes[k].presence_family = uf_root(up, k) + 1;
   /* a family Object's layout is part of is every class's */
   for (int k = 0; k < n; k++) {
     if (!is_object_root(c->classes[k].name)) continue;
-    int r = an_family_root(up, k) + 1;
+    int r = uf_root(up, k) + 1;
     for (int j = 0; j < n; j++) if (c->classes[j].presence_family == r) c->classes[j].presence_family = 0;
   }
   free(up);

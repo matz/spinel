@@ -23812,7 +23812,7 @@ static int cplan_bare_settled(Compiler *c, int id, int self) {
       /* (an instance's chain holds its class's, its ancestors' and their modules' defs, and Object's) */
       if (self >= 0 && j >= 0 && j != self && !is_descendant(c, self, j) && j != comp_core_class(c, CORE_OBJECT)) {
         if (nmix < 0) nmix = class_mixin_set(c, self, &mix, &mcap);
-        if (!mixin_set_has(mix, nmix, j)) continue;
+        if (!int_in(mix, nmix, j)) continue;
       }
       /* (a class value's holds its own and its ancestors' class methods, main's none, and neither holds a program
          class's instance method: a module's may be extended onto it, and the core classes' are Object's or Class's) */
@@ -32780,11 +32780,10 @@ static int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int 
   return writes;
 }
 
-static int cpoly_name_in(const char *name, const char *const *list);
 /* See call_plan.h. */
 int cplan_poly_kwh_operand(const char *name, int argc) {
   static const char *const one[] = { "fetch", "include?", "member?", "key?", "has_key?", "cover?", "intersect?", "gcd", "lcm", NULL };
-  return (argc == 1 && cpoly_name_in(name, one)) || (argc == 2 && sp_streq(name, "fetch"));
+  return (argc == 1 && str_in(name, one)) || (argc == 2 && sp_streq(name, "fetch"));
 }
 
 int cplan_poly_callable_declines(Compiler *c, int id, const char *name, int is_aref0, int argc, const int *argv) {
@@ -33019,11 +33018,6 @@ static void cpoly_obj_default0(Compiler *c, int id, const char *name, TyKind ret
     cpoly_add(p, cap, PA_ARITY, PA_KEY_DEFAULT, obj_mi, TY_UNKNOWN, PC_VOID);
 }
 
-static int cpoly_name_in(const char *name, const char *const *list) {
-  for (int i = 0; list[i]; i++) if (sp_streq(name, list[i])) return 1;
-  return 0;
-}
-
 static void cpoly_family(PolyPlan *p, int *cap, int fam) {
   cpoly_add(p, cap, PA_BUILTIN, PA_KEY_BUILTIN + fam, -1, TY_UNKNOWN, PC_SAME);
 }
@@ -33083,11 +33077,11 @@ static void cpoly_prearms0(Compiler *c, int id, const char *name, const PolySpec
   if (ps->poly_to_a) cpoly_family(p, cap, PB_TO_A);
   if (ps->io_rewind) cpoly_family(p, cap, PB_IO_REWIND);
   if (blockless && sp_streq(name, "puts")) cpoly_family(p, cap, PB_IO_PUTS);
-  if (blockless && cpoly_name_in(name, ioz)) cpoly_family(p, cap, PB_IOZ);
-  if (blockless && cpoly_name_in(name, reduce)) cpoly_family(p, cap, PB_REDUCE);
+  if (blockless && str_in(name, ioz)) cpoly_family(p, cap, PB_IOZ);
+  if (blockless && str_in(name, reduce)) cpoly_family(p, cap, PB_REDUCE);
   int sci = comp_core_class(c, CORE_STRING);
   if (sci >= 0 && call_target(c, id, sci, name, 0, NULL) >= 0) return;
-  int fits = cpoly_name_in(name, strt_s) ? ret == TY_POLY || ret == TY_STRING
+  int fits = str_in(name, strt_s) ? ret == TY_POLY || ret == TY_STRING
            : sp_streq(name, "bytes") ? ret == TY_POLY || ret == TY_INT_ARRAY
            : sp_streq(name, "chars") ? ret == TY_POLY || ret == TY_STR_ARRAY : 0;
   if (fits && sp_streq(name, "chr")) cpoly_family(p, cap, PB_INT_CHR);
@@ -33181,10 +33175,10 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
   else if (exc_um_reentered(id) && (exc_um_only_acc(name) || exc_um_state_reader(id, name))) fam = PB_D_EXC_ACC;
   else if (sp_streq(name, "__to_enum#each") && (ret == TY_POLY || ret == TY_ENUMERATOR)) fam = PB_D_ENUM_EACH;
   else if (cplan_boxed_fallback_row(c, id, name, ret, NULL)) fam = PB_D_TO_S;
-  else if (cpoly_name_in(name, case_conv)) fam = PB_D_CASE_CONV;
-  else if (cpoly_name_in(name, num)) fam = PB_D_NUM;
+  else if (str_in(name, case_conv)) fam = PB_D_CASE_CONV;
+  else if (str_in(name, num)) fam = PB_D_NUM;
   else if (sp_streq(name, "digits")) fam = PB_D_DIGITS;
-  else if (cpoly_name_in(name, arr_t) && (ret == TY_POLY || ret == TY_POLY_ARRAY)) fam = PB_D_ARRAY_TRANSFORM;
+  else if (str_in(name, arr_t) && (ret == TY_POLY || ret == TY_POLY_ARRAY)) fam = PB_D_ARRAY_TRANSFORM;
   else if (ps->pred) fam = PB_D_PRED;
   else if (is_numeric_conversion(name)) fam = PB_D_TO_IF;
   else if (blockless && (sp_streq(name, "any?") || sp_streq(name, "none?"))) fam = PB_D_ANY_NONE;
@@ -33197,7 +33191,7 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
   if (sp_streq(name, "alive?")) cpoly_family(p, cap, PB_N_ALIVE);
   if (sp_streq(name, "kill")) cpoly_family(p, cap, PB_N_KILL);
   if (sp_streq(name, "status")) cpoly_family(p, cap, PB_N_STATUS);
-  if (cpoly_name_in(name, queue)) cpoly_family(p, cap, PB_N_QUEUE);
+  if (str_in(name, queue)) cpoly_family(p, cap, PB_N_QUEUE);
   if (sp_streq(name, "read") && (ret == TY_POLY || ret == TY_STRING)) cpoly_family(p, cap, PB_N_IO_READ);
   if (sp_streq(name, "flush")) cpoly_family(p, cap, PB_N_IO_FLUSH);
   if (sp_streq(name, "close")) cpoly_family(p, cap, PB_N_IO_CLOSE);
@@ -39583,9 +39577,6 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
    names in an entry shared by every call (shared: an open history's),
    which does not see the call's form; initialize's what Class#new finds
    past the versions (ver_init_else_kind) */
-static void ver_anh_add(ANameHash *h, const char *name) {
-  if (name && !anh_has(h, name)) anh_add(h, name);
-}
 static int ver_cmethod_core_mm_override(Compiler *c) {
   return cplan_core_chain_find(c, -1, k_core_class_chain, METHOD_MISSING_NAME, CT_REACH, 0, 0) >= 0;
 }
@@ -41060,18 +41051,18 @@ static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand) {
     NodeKind k = nt_kind(nt, id);
     const char *cn[CALL_NAMES_MAX];
     int nn = call_node_names(c, id, cn), ac = 0, sym = k == NK_AliasMethodNode ? nt_ref(nt, id, "old_name") : k == NK_BlockArgumentNode ? nt_ref(nt, id, "expression") : -1;
-    for (int i = 0; i < nn; i++) ver_anh_add(&rn, cn[i]);
+    for (int i = 0; i < nn; i++) anh_put(&rn, cn[i]);
     IcCall ib[16];
     int ni = 0;
     IcCall *ic = call_node_implied_names(c, id, ib, 16, &ni);
-    for (int i = 0; i < ni; i++) ver_anh_add(&rn, ic[i].name);
+    for (int i = 0; i < ni; i++) anh_put(&rn, ic[i].name);
     if (ic != ib) free(ic);
-    if (sym >= 0 && nt_kind(nt, sym) == NK_SymbolNode) ver_anh_add(&rn, nt_str(nt, sym, "value"));
+    if (sym >= 0 && nt_kind(nt, sym) == NK_SymbolNode) anh_put(&rn, nt_str(nt, sym, "value"));
     if (k != NK_CallNode || !nn || !cn[0]) continue;
-    if (nt_vcall(nt, id)) ver_anh_add(&vc, cn[0]);
+    if (nt_vcall(nt, id)) anh_put(&vc, cn[0]);
     const int *av = call_args(nt, id, &ac);
     for (int i = 0; i < ac && !is_define_method_name(cn[0]); i++)
-      ver_anh_add(&rn, nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") :
+      anh_put(&rn, nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") :
                        nt_kind(nt, av[i]) == NK_StringNode ? nt_str(nt, av[i], "content") : NULL);
   }
   *q = (VerNamedAsks){ c, NULL, 0, sup, c->nscopes, vc, rn, demand, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0 };

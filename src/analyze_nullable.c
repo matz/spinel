@@ -3126,11 +3126,6 @@ static int nn_ivar(const char *name) {
   return nn_nivars++;
 }
 
-static void nn_push(int **a, int *n, int *cap, int x) {
-  SP_VEC_ENSURE(*a, *cap, *n + 1, 4);
-  (*a)[(*n)++] = x;
-}
-
 /* An array slot an index read can name: a local (2k) or an ivar (2k + 1). */
 static int nn_slot_of(Compiler *c, int id) {
   if (id < 0) return -1;
@@ -3155,13 +3150,10 @@ static void nn_occur(Compiler *c, int id, int ctx) {
   NNVar *v = &nn_vars[k];
   if (!v->owner_set) { v->owner = ctx; v->owner_set = 1; }
   else v->owner = nn_lca(v->owner, ctx);
-  nn_push(&v->occ, &v->nocc, &v->cocc, id);
+  int_push(&v->occ, &v->nocc, &v->cocc, id);
 }
 
 static int nn_is_loop(NodeKind k) { return nt_is_loop_kind(k); }
-static int nn_is_local_node(NodeKind k) {
-  return nt_is_lvar_kind(k);
-}
 static int nn_is_ivar_node(NodeKind k) {
   return k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
          k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
@@ -3207,7 +3199,7 @@ static void nn_pre(Compiler *c, int id, int par, int ctx, int loopout, int dep) 
       if (nt_is_while_or_until_kind(pk)) { nn_jump[p] = 1; break; }
       if (pk == NK_ForNode || pk == NK_BlockNode || pk == NK_LambdaNode) break;
     }
-  if (nn_is_local_node(k)) nn_occur(c, id, ctx);
+  if (nt_is_lvar_kind(k)) nn_occur(c, id, ctx);
   if (nn_is_ivar_node(k)) (void)nn_ivar(nt_str(nt, id, "name"));
   if (nn_is_param_node(k)) {
     nn_occur(c, id, ctx);
@@ -4203,7 +4195,7 @@ static inline __attribute__((always_inline)) void nn_visit_call_rest(Compiler *c
   if (!nn_dry) {
     int s = nn_index_in_range(c, id, f);
     if (s) {
-      if (!nn_cand[id]) nn_push(&nn_fcand, &nn_nfcand, &nn_cfcand, id);
+      if (!nn_cand[id]) int_push(&nn_fcand, &nn_nfcand, &nn_cfcand, id);
       nn_cand[id] = s;
     }
     if (nn_diff_ordered(c, id, f)) nn_mark(id, NNB_SIGN);
@@ -4787,7 +4779,7 @@ static void nn_vars_facts(Compiler *c) {
       if (wk == NK_LocalVariableReadNode || nn_is_param_node(wk)) continue;
       int nullable = wk == NK_LocalVariableTargetNode ||
                      (wk != NK_LocalVariableOperatorWriteNode && !nn_nonnil_value(c, nt_ref(nt, w, "value")));
-      if (nullable) nn_push(&v->w, &v->nw, &v->cw, w);
+      if (nullable) int_push(&v->w, &v->nw, &v->cw, w);
     }
   }
   nn_corr(c);
@@ -4835,7 +4827,7 @@ static void nn_structure(Compiler *c) {
   unsigned char *done = sp_xcalloc(n, 1);
   nn_nroots = 0;
 #define NN_ROOT(b) do { int _b = (b); if (_b >= 0 && _b < nn_cap && !done[_b]) { done[_b] = 1; \
-    nn_push(&nn_roots, &nn_nroots, &nn_croots, _b); } } while (0)
+    int_push(&nn_roots, &nn_nroots, &nn_croots, _b); } } while (0)
   NT_FOREACH_KIND(nt, NK_ProgramNode, p) NN_ROOT(nt_ref(nt, p, "statements"));
   NT_FOREACH_KIND(nt, NK_ClassNode, p) NN_ROOT(nt_ref(nt, p, "body"));
   NT_FOREACH_KIND(nt, NK_ModuleNode, p) NN_ROOT(nt_ref(nt, p, "body"));
@@ -5048,7 +5040,6 @@ static int sg_civ_reader_call(Compiler *c, int v) {
   return ivi >= 0 && (ty_is_int_or_float(cls->ivar_types[ivi]));
 }
 
-static inline TyKind nn_node_type(Compiler *c, int id);
 typedef struct { Compiler *c; int root; } NilIntWalk;
 /* a value position of nullable_int_value: an absent arm is nil, a walk that
    gave up may be, and the left side of `||` only answers when truthy. */
@@ -5060,14 +5051,8 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
   /* (an arm that raises gives no value: cplan_diverges) */
   if (cplan_diverges(w->c, leaf->node, -1, -1)) return 0;
   if (leaf->parent >= 0 && nt_is_logical_op_kind(nt_kind(w->c->nt, leaf->parent)) &&
-      ty_is_nil_or_void(nn_node_type(w->c, leaf->node))) return 1;
+      ty_is_nil_or_void(settled_node_type(w->c, leaf->node))) return 1;
   return nullable_int_value(w->c, leaf->node);
-}
-/* Once repr_seal() has run, settled (and view-overridden) node types are
-   already in c->ntype / view stack, so nullable_int_value reads comp_ntype
-   directly instead of re-entering infer_type(). */
-static inline TyKind nn_node_type(Compiler *c, int id) {
-  return c->repr_sealed ? comp_ntype(c, id) : infer_type(c, id);
 }
 /* Under promote an Integer that may grow past 63 bits is boxed: `o.to_i` (or
    to_int) of a boxed o, where no class of the program defines the name, is
@@ -5078,7 +5063,7 @@ static int nn_promote_integer(Compiler *c, int v) {
       nt_ref(nt, v, "receiver") < 0 || nt_ref(nt, v, "block") >= 0 || nt_safe_nav(nt, v)) return 0;
   const char *nm = nt_str(nt, v, "name");
   if (!nm || !(sp_streq(nm, "to_i") || sp_streq(nm, "to_int")) || an_user_defines_method(c, nm)) return 0;
-  return nn_node_type(c, v) == TY_POLY;
+  return settled_node_type(c, v) == TY_POLY;
 }
 /* A MatchData offset can carry nil regardless of its selector's form. A
    boxed call reaches that builtin when its name and arity select this face
@@ -5202,7 +5187,7 @@ static int niv_cmp_call(Compiler *c, const NodeTable *nt, int v) {
   int cr = nt_ref(nt, v, "receiver"), can = 0;
   const int *cav = nt_call_args(nt, v, &can);
   if (cr >= 0 && cav && can == 1) {
-    TyKind lt = nn_node_type(c, cr), at = nn_node_type(c, cav[0]);
+    TyKind lt = settled_node_type(c, cr), at = settled_node_type(c, cav[0]);
     int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL || nn_promote_integer(c, cr);
     int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL || nn_promote_integer(c, cav[0]);
     int flo = lt == TY_FLOAT || at == TY_FLOAT;
@@ -5241,7 +5226,7 @@ static int niv_call_block_nullable(Compiler *c, const NodeTable *nt, int v,
                                    const char *cn, int rcv) {
   /* Array#fetch / Hash#fetch answers its default arg or block value on miss (#12223) */
   if (rcv >= 0 && cn && sp_streq(cn, "fetch") &&
-      (ty_is_array(nn_node_type(c, rcv)) || ty_is_hash(nn_node_type(c, rcv)))) {
+      (ty_is_array(settled_node_type(c, rcv)) || ty_is_hash(settled_node_type(c, rcv)))) {
     int fn; const int *fav = nt_call_args(nt, v, &fn);
     if (fn == 2 && nullable_int_value(c, fav[1])) return 1;
     int ft = call_block_tail(c, v);
@@ -5253,7 +5238,7 @@ static int niv_call_block_nullable(Compiler *c, const NodeTable *nt, int v,
     if (ft >= 0 && nullable_int_value(c, ft)) return 1;
   }
   if (cn && sp_streq(cn, "synchronize") && rcv >= 0 && nt_ref(nt, v, "arguments") < 0 &&
-      (nn_node_type(c, rcv) == TY_MUTEX || nn_node_type(c, rcv) == TY_POLY)) {
+      (settled_node_type(c, rcv) == TY_MUTEX || settled_node_type(c, rcv) == TY_POLY)) {
     int ft = call_block_tail(c, v);
     if (ft >= 0 && nullable_int_value(c, ft)) return 1;
   }
@@ -5292,7 +5277,7 @@ static int niv_call_target_nullable(Compiler *c, const NodeTable *nt, int v,
   int mi = !cn ? -1 : rcv < 0 ? comp_self_call_mi(c, v, cn) : cplan_reopen_binding(cplan_user_fresh(c, v));
   if (v == builtin_call || cplan_builtin_call(c, v)) return 0;
   if (mi < 0 && cn && rcv >= 0) {
-    TyKind rt = nn_node_type(c, rcv);
+    TyKind rt = settled_node_type(c, rcv);
     if (ty_is_object(rt)) {
       int ocid = ty_object_class(rt), matched_attr = 0;
       if (niv_attr_reader_nullable(c, v, ocid, cn, &matched_attr)) return 1;
@@ -5351,7 +5336,7 @@ static int niv_call_target_nullable(Compiler *c, const NodeTable *nt, int v,
     if (cs && cs->class_id >= 0 && niv_attr_reader_nullable(c, v, cs->class_id, cn, NULL)) return 1;
   }
   if (arm_passes_block_on(c, v)) return 1;
-  TyKind vt = nn_node_type(c, v);
+  TyKind vt = settled_node_type(c, v);
   if (vt != TY_INT && vt != TY_FLOAT && vt != TY_NIL) return 0;
   if (rcv < 0) {
     if (mi >= 0 && method_answers_nil(&c->scopes[mi])) return 1;
@@ -5360,7 +5345,7 @@ static int niv_call_target_nullable(Compiler *c, const NodeTable *nt, int v,
     return ss && ss->class_id >= 0 &&
            dispatch_answers_nil(c, v, ss->class_id, cn, ss->is_cmethod && mi >= 0 && c->scopes[mi].is_cmethod);
   }
-  TyKind rt = nn_node_type(c, rcv);
+  TyKind rt = settled_node_type(c, rcv);
   if (ty_is_object(rt)) return an_dispatch_hands_block_nil(c, v, ty_object_class(rt), mi, cn) || dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
   if (nt_is_const_ref_kind(nt_kind(nt, rcv)))
     return dispatch_answers_nil(c, v, const_node_class_index(c, rcv), cn, 1);
@@ -5381,7 +5366,7 @@ static int niv_call(Compiler *c, const NodeTable *nt, int v, int builtin_call) {
   /* `a[i] = v` answers v */
   if (cn && sp_streq(cn, "[]=") && argc >= 2 && rcv >= 0) {
     int sv2 = argv[argc - 1];
-    TyKind st2 = nn_node_type(c, sv2);
+    TyKind st2 = settled_node_type(c, sv2);
     return st2 == TY_POLY || st2 == TY_NIL || nullable_int_value(c, sv2);
   }
   /* a present entry of a typed Integer-valued Hash that may hold nil (D3b-ii) */
@@ -5390,8 +5375,8 @@ static int niv_call(Compiler *c, const NodeTable *nt, int v, int builtin_call) {
     return 1;
   /* Only [] can acquire NNB_INB. Asking on other calls can force a whole-program walk. */
   if (is_aref_name(cn) && nn_index_inbounds(c, v)) return 0;
-  if (ty_is_nil_or_void(nn_node_type(c, v))) return 1;
-  if (cn && is_bind_call(cn) && rcv >= 0 && nn_node_type(c, rcv) == TY_METHOD) {
+  if (ty_is_nil_or_void(settled_node_type(c, v))) return 1;
+  if (cn && is_bind_call(cn) && rcv >= 0 && settled_node_type(c, rcv) == TY_METHOD) {
     CallPlan bp = cplan_method_call(c, v);
     if (bp.dispatch != CP_SWITCH && bp.mi >= 0 && c->scopes[bp.mi].ret_nullable_int) return 1;
   }
@@ -5403,7 +5388,7 @@ static int niv_call(Compiler *c, const NodeTable *nt, int v, int builtin_call) {
     return 1;
   if (file_stat_nil_call(c, v)) return 1;
   if (rcv >= 0 && cn && nt_ref(nt, v, "arguments") < 0 && (sp_streq(cn, "begin") || sp_streq(cn, "end"))) {
-    TyKind brt = nn_node_type(c, rcv);
+    TyKind brt = settled_node_type(c, rcv);
     int lit = nt_paren_single(nt, rcv);
     int lo = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "left") : -1;
     int hi = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "right") : -1;
@@ -5413,7 +5398,7 @@ static int niv_call(Compiler *c, const NodeTable *nt, int v, int builtin_call) {
     if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
   }
   if (rcv >= 0 && cn && nt_ref(nt, v, "arguments") >= 0 &&
-      an_matchdata_opt_int(c, v, nn_node_type(c, rcv), cn, argc))
+      an_matchdata_opt_int(c, v, settled_node_type(c, rcv), cn, argc))
     return 1;
   if (nn_call_unboxes_nil(c, v) || sg_civ_reader_call(c, v)) return 1;
   if (call_is_setter_assign(nt, v) && argc == 1) return nullable_int_value(c, argv[0]);
@@ -5423,7 +5408,7 @@ static int niv_call(Compiler *c, const NodeTable *nt, int v, int builtin_call) {
       nt_ref(nt, v, "block") < 0 && cplan_reopen_binding(cplan_user_fresh(c, v)) < 0 &&
       nullable_int_value(c, rcv)) return 1;
   if (rcv >= 0 && cn && sp_streq(cn, "sum") && nt_ref(nt, v, "block") < 0 &&
-      argc == 1 && ty_is_num_array(nn_node_type(c, rcv)) && nullable_int_value(c, argv[0]))
+      argc == 1 && ty_is_num_array(settled_node_type(c, rcv)) && nullable_int_value(c, argv[0]))
     return 1;
   if (rcv >= 0 && cn && is_tap_name(cn) && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") >= 0 &&
       cplan_reopen_binding(cplan_user_fresh(c, v)) < 0 && nullable_int_value(c, rcv))

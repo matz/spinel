@@ -1020,12 +1020,6 @@ int str_mutator_str_args(const char *n, int argc, int *int_ok) {
   return argc;
 }
 
-static int builtin_name_in(const char *name, const char *const *names) {
-  for (int i = 0; names[i]; i++)
-    if (sp_streq(name, names[i])) return 1;
-  return 0;
-}
-
 /* The constants the runtime defines that are no class or module (the classes are is_builtin_class_name's): the
    standard streams, ARGV and the rest, DATA (which only a program with __END__ has), and every RUBY_ one.
    tools/runtime_gvar_check.rb holds the list against CRuby's Object.constants. */
@@ -3606,7 +3600,7 @@ int builtin_self_method_known(const char *name, int kind) {
       { "Object", "BasicObject", "Kernel", "Module", "Class", NULL } };
     n[kind] = 0;
     for (int i = 0; i < N; i++)
-      if (builtin_name_in(self_fact_rows[i].cls, owners[kind])) names[kind][n[kind]++] = self_fact_rows[i].m;
+      if (str_in(self_fact_rows[i].cls, owners[kind])) names[kind][n[kind]++] = self_fact_rows[i].m;
     qsort(names[kind], (size_t)n[kind], sizeof names[kind][0], sp_str_ptr_cmp);
   }
   return bsearch(&name, names[kind], (size_t)n[kind], sizeof names[kind][0], sp_str_ptr_cmp) != NULL;
@@ -4243,14 +4237,14 @@ int is_load_effect_call(const char *n) {
 /* private_constant public_constant deprecate_constant */
 int is_const_visibility_name(const char *n) {
   static const char *const names[] = { "private_constant", "public_constant", "deprecate_constant", NULL };
-  return n && builtin_name_in(n, names);
+  return n && str_in(n, names);
 }
 /* class_variable_get class_variable_set class_variable_defined?: the
    reflection on one class variable of self's class, by its name */
 int is_cvar_reflection_name(const char *n) {
   static const char *const names[] = { "class_variable_get", "class_variable_set", "class_variable_defined?",
                                        "remove_class_variable", NULL };
-  return n && builtin_name_in(n, names);
+  return n && str_in(n, names);
 }
 
 /* The globals whose write CRuby checks (a TypeError for a value of the wrong class: `$~ = 1`, `$/ = 1`, `$. = "x"`,
@@ -4340,10 +4334,10 @@ int builtin_interned_name(const char *n) {
   if (n && *n == '$') {
     /* Remaining IDs in CRuby's global_variables and the lone '$' ID. */
     static const char *const extra[] = { "$", "$&", "$'", "$`", "$+", "$=", "$-d", "$-v", "$-w", NULL };
-    return is_checked_gvar_name(n) || is_runtime_gvar_name(n + 1) || builtin_name_in(n, extra);
+    return is_checked_gvar_name(n) || is_runtime_gvar_name(n + 1) || str_in(n, extra);
   }
   return n && (bn_has(n, BN_TOPLEVEL_CONST_NAME) || core_method_name_any(n) ||
-               core_class_value_name_any(n) || builtin_name_in(n, syntax_ids));
+               core_class_value_name_any(n) || str_in(n, syntax_ids));
 }
 
 /* A builtin ancestor with no constants of its own (CRuby 4.0's

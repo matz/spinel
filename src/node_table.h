@@ -838,6 +838,7 @@ int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k);
 int nt_subtree_has_any_kind(const NodeTable *nt, int root, const NodeKind *ks, int nk);
 /* Does the subtree rooted at `root` contain node `target`? */
 int nt_subtree_contains(const NodeTable *nt, int root, int target);
+int nt_subtree_has_super(const NodeTable *nt, int root);   /* a super anywhere under root, nested defs included */
 /* Does any node under `root` carry the name `name` (a local, a parameter, a call)? */
 int nt_subtree_has_name(const NodeTable *nt, int root, const char *name);
 /* Set mark[id] for every node under `root`; one marked already is not entered */
@@ -1834,6 +1835,23 @@ int kw_key_again(const NodeTable *nt, const int *els, int at, int n);
 /* Does statement list `stmts` read local `nm` before unconditionally writing
    it (1), unconditionally write it first (0), or neither (-1)? */
 int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm);
+/* The name a constant reference is written with: the last segment of a
+   qualified one (`Outer::Parent`). NULL for another expression. */
+static inline const char *nt_const_leaf(const NodeTable *nt, int id) {
+  return nt_is_const_ref_kind(nt_kind(nt, id)) ? nt_str(nt, id, "name") : NULL;
+}
+/* Is call id on the body's own self: bare, or `self.m`? */
+static inline int nt_on_self(const NodeTable *nt, int id) {
+  int r = nt_ref(nt, id, "receiver");
+  return r < 0 || nt_kind(nt, r) == NK_SelfNode;
+}
+/* The last statement of a StatementsNode, which a body evaluates to; -1 for none. */
+static inline int nt_stmts_last(const NodeTable *nt, int stmts) {
+  int n = 0;
+  const int *b = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
+  return b && n > 0 ? b[n - 1] : -1;
+}
+
 /* The expression inside a run of parentheses that each hold exactly one
    statement: `((x))` is x. It answers the syntactic question, "is this one
    wrapped expression, and which?", so parentheses holding anything else

@@ -1833,6 +1833,11 @@ int desugar_dir_surface(Compiler *c);
 int kernel_open_as_file(Compiler *c, int id);
 int desugar_open_block_ensure(Compiler *c);
 int local_write_binds_value(NodeKind k);
+/* Is k cls, an ancestor or a descendant of it: a class whose methods reach cls's slots? */
+int classes_share_slots(Compiler *c, int k, int cls);
+/* Node id's type while inference runs, and the settled (and view-overridden) one once repr_seal() has. */
+TyKind settled_node_type(Compiler *c, int id);
+void int_push(int **v, int *n, int *cap, int x);
 int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_enum_method_aliases(Compiler *c);
@@ -2741,7 +2746,6 @@ typedef struct {
   char *has_inc;      /* per group: a body includes */
   int *last_inc;      /* per group: the last include or prepend among its ancestors, -2 before asked */
 } ScgQual;
-const char *scg_const_name(const NodeTable *nt, int n);
 void scg_qual_build(const NodeTable *nt, const int *parent, int n0, ScgQual *q);
 void scg_qual_free(ScgQual *q, int n0);
 int scg_qual_resolve(const NodeTable *nt, const int *parent, const ScgQual *q, int scope, int path);

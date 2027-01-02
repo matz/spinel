@@ -3334,6 +3334,14 @@ int nt_subtree_contains(const NodeTable *nt, int root, int target) {
   if (target < 0) return 0;
   return nt_walk_preorder(nt, root, nt_contains_cb, &target);
 }
+
+static NtWalkAction nt_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+int nt_subtree_has_super(const NodeTable *nt, int root) {
+  return nt_walk_preorder(nt, root, nt_super_cb, NULL);
+}
 int nt_subtree_has_name(const NodeTable *nt, int root, const char *name) {
   const char *nm = nt_str(nt, root, "name");
   if (nm && sp_streq(nm, name)) return 1;

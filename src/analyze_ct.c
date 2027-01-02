@@ -114,12 +114,6 @@ static int ct_lexical_path(const NodeTable *nt, const int *parent, int node, cha
   return 1;
 }
 
-/* the last name of a constant's full path */
-static const char *ct_leaf(const char *full) {
-  const char *l = strrchr(full, ':');
-  return l ? l + 1 : full;
-}
-
 /* Does a definition at `at`, spelled `path` (the constant path node, or -1
    with `leaf` for a plain name written in the body), give the constant
    `full` a value? A plain name or a rooted path names one constant; a
@@ -131,7 +125,7 @@ static int ct_defines(const NodeTable *nt, const int *parent, int at, int path, 
   if (path >= 0) {
     if (!nt_const_path_text(nt, path, seg, sizeof seg, 0, &rooted)) return 1;
     if (rooted) return ct_eq(seg, full);
-    if (strstr(seg, "::")) return ct_eq(nt_str(nt, path, "name"), ct_leaf(full));
+    if (strstr(seg, "::")) return ct_eq(nt_str(nt, path, "name"), path_leaf(full));
     leaf = seg;
   }
   if (!ct_lexical_path(nt, parent, at, outer, sizeof outer)) return 1;
@@ -181,14 +175,14 @@ static int ct_gives_const(const NodeTable *nt, const int *parent, int id, char *
     if (!leaf) return 1;
     /* on another receiver: any constant of that name */
     if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)
-      for (int i = 0; i < n; i++) if (ct_eq(ct_leaf(full[i]), leaf)) return 1;
+      for (int i = 0; i < n; i++) if (ct_eq(path_leaf(full[i]), leaf)) return 1;
     break;
   }
   default: break;
   }
   if (!leaf) return 0;
   for (int i = 0; i < n; i++)
-    if (ct_eq(ct_leaf(full[i]), leaf) && ct_defines(nt, parent, id, path, leaf, full[i])) return 1;
+    if (ct_eq(path_leaf(full[i]), leaf) && ct_defines(nt, parent, id, path, leaf, full[i])) return 1;
   return 0;
 }
 /* The constant nodes of the facts' map by their leaf names (CtConstIdx,
@@ -240,7 +234,7 @@ static int ct_const_given_elsewhere(const NodeTable *nt, const int *parent, int 
     /* only the nodes of the constants' leaves, and the const_sets the scan
        can't spell */
     for (int i = 0; i < n; i++) {
-      int m = 0; const int *ids = ct_const_idx_ids(x, ct_leaf(full[i]), &m);
+      int m = 0; const int *ids = ct_const_idx_ids(x, path_leaf(full[i]), &m);
       for (int k = 0; k < m; k++)
         if (!ct_runs_after(nt, parent, at, ids[k]) && ct_gives_const(nt, parent, ids[k], full, n, loop, own)) return 1;
     }
@@ -665,14 +659,11 @@ static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, Ct
    place (ct_param_can_be); one a block takes, or a multiple assignment or
    an operator write gives, is any name. Anything else -- a call's answer,
    a splat -- is any name. */
-static int ct_is_name_write(NodeKind w) {
-  return w == NK_LocalVariableWriteNode || w == NK_LocalVariableOrWriteNode || w == NK_LocalVariableAndWriteNode;
-}
 static void ct_names_build(const NodeTable *nt, const int *parent, int count, CtNames *x) {
   x->built = 1;
   for (int id = 0; id < count; id++) {
     NodeKind w = nt_kind(nt, id);
-    if (ct_is_name_write(w) || w == NK_LocalVariableOperatorWriteNode || w == NK_LocalVariableTargetNode ||
+    if (local_write_binds_value(w) || w == NK_LocalVariableOperatorWriteNode || w == NK_LocalVariableTargetNode ||
         w == NK_RequiredParameterNode || w == NK_OptionalParameterNode || w == NK_RestParameterNode ||
         w == NK_RequiredKeywordParameterNode || w == NK_OptionalKeywordParameterNode ||
         w == NK_KeywordRestParameterNode || w == NK_BlockParameterNode)
@@ -711,7 +702,7 @@ static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, CtN
   for (int l = vn ? ct_names_first(x, 'w', vn, frame) : 0; l; l = x->link[l - 1].next) {
     int id = x->link[l - 1].id;
     NodeKind w = nt_kind(nt, id);
-    int write = ct_is_name_write(w);
+    int write = local_write_binds_value(w);
     seen = 1;
     if (write) {
       if (ct_name_can_be(nt, parent, count, x, nt_ref(nt, id, "value"), meth, depth + 1)) return 1;
@@ -1242,7 +1233,7 @@ static int ct_def_on_other_class(const NodeTable *nt, const int *parent, const C
   int n = 0;
   const int *w = ct_const_idx_ids(at->idx, leaf, &n);
   for (int i = 0; i < n; i++) if (!nt_is_class_or_mod_kind(nt_kind(nt, w[i])) && !nt_is_const_ref_kind(nt_kind(nt, w[i]))) return 0;
-  for (int i = 0; i < sup->n; i++) { const char *q = class_ruby_name(at->c, sup->cls[i]); if (!q || ct_eq(ct_leaf(q), leaf)) return 0; }
+  for (int i = 0; i < sup->n; i++) { const char *q = class_ruby_name(at->c, sup->cls[i]); if (!q || ct_eq(path_leaf(q), leaf)) return 0; }
   for (int i = 0; i < sup->ncore; i++) if (builtin_class_below(core_class_name(sup->core[i]), leaf)) return 0;
   return 1;
 }
@@ -1584,7 +1575,7 @@ static int ct_hand_misses(const NodeTable *nt, const CtConstIdx *x, int id, cons
   if (x->own_get || !ct_eq(call_sent_name(nt, id, &used), "const_get")) return 0;
   const int *av = nt_call_args(nt, id, &ac);
   const char *w = ac > used ? an_literal_name(nt, av[used]) : NULL;
-  return w && !ct_eq(ct_leaf(w), name);
+  return w && !ct_eq(path_leaf(w), name);
 }
 static void ct_const_idx_free(CtConstIdx *x) {
   if (!x) return;
@@ -1825,7 +1816,7 @@ static const CtChain *ct_touch_chain(CtTouchWalk *w, int cls) {
   const char *full = class_ruby_name(w->c, cls);
   int nh = 0;
   const int *h = nt_nodes_of_kind(nt, NK_ClassNode, &nh);
-  ct_chain_add(c, full ? ct_leaf(full) : NULL);
+  ct_chain_add(c, full ? path_leaf(full) : NULL);
   for (int k = 0; k < c->n && !c->open; k++) {
     if (ct_touch_assigned(w, c->above[k])) { c->open = 1; return c; }   /* (Base = Class.new(Top)) */
     for (int i = 0; i < nh; i++) {
@@ -2733,7 +2724,7 @@ static int ct_in_body_of(const NodeTable *nt, const struct CtMacroFacts *f, int 
     NodeKind k = nt_kind(nt, u);
     if (k == NK_DefNode || k == NK_SingletonClassNode) return 0;
     if (!nt_is_class_or_mod_kind(k)) continue;
-    const char *l = scg_const_name(nt, nt_ref(nt, u, "constant_path"));
+    const char *l = nt_const_leaf(nt, nt_ref(nt, u, "constant_path"));
     return l && sp_streq(l, n);
   }
   return 0;
@@ -2746,7 +2737,7 @@ static int ct_core_class_says(const NodeTable *nt, const struct CtMacroFacts *f,
   unsigned t = nt_kind_traits(k);
   if (nt_is_class_or_mod_kind(k)) {
     int cp = nt_ref(nt, id, "constant_path");
-    const char *l = scg_const_name(nt, cp);
+    const char *l = nt_const_leaf(nt, cp);
     if (!l || !sp_streq(l, n)) return 0;
     /* (`class Symbol` at the top level reopens it, wherever the file does; one in a class or a module is another) */
     if (nt_kind(nt, cp) != NK_ConstantReadNode || id >= f->count) return 1;
@@ -5678,15 +5669,11 @@ static int ct_took_unknown(const CtEnv *e) {
 /* Did the run follow the class's own method of a word that changes the class: an attr_* that may call Module's (super),
    or one of a builtin class or of Object (core), or another word? What the run defines, nothing too, is what the call does:
    left as written, it would declare its arguments and run no method. */
-static NtWalkAction ct_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)depth; (void)ud;
-  return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
-}
 static int ct_ran_own_attr(const NodeTable *nt, const CtEnv *e, int core) {
   const char *nm = e->nframes ? nt_str(nt, e->frames[0].def, "name") : NULL;
   if (is_class_body_word_name(nm)) return 1;   /* (without a super too: the word would still be Module's) */
   return is_attr_name(nm) && (core ||
-         nt_walk_preorder(nt, nt_ref(nt, e->frames[0].def, "body"), ct_super_cb, NULL));
+         nt_subtree_has_super(nt, nt_ref(nt, e->frames[0].def, "body")));
 }
 
 /* Is class or module body frame's value thrown away? As an_value_dropped
@@ -5932,10 +5919,6 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   if (second < 0 && first == CT_LEFT_MACRO) second = ct_macro_form_as(c, call, list, j, 0, 0, 0);
   return second < 0 ? -1 : second;
 }
-static NtWalkAction ct_is_node_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)nt; (void)depth;
-  return id == *(const int *)ud ? NT_WALK_STOP : NT_WALK_CONTINUE;
-}
 /* Did the run leave as written a call that hands locals of the run's to a macro it went into, one that makes methods by
    names it computes, itself or in a loop's block (`names.each { |n| one(n) }`)? Where the call then stands, those locals
    tell the macro no names. */
@@ -5943,7 +5926,7 @@ static int ct_left_macro(const NodeTable *nt, const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++) {
     if (e->fx[f].k != CT_FX_RESIDUAL || nt_kind(nt, e->fx[f].site) != NK_CallNode) continue;
     for (int i = 1; i < e->nframes; i++)
-      if (nt_ref(nt, e->frames[i].call, "arguments") >= 0 && nt_walk_preorder(nt, e->fx[f].site, ct_is_node_cb, &e->frames[i].call) &&
+      if (nt_ref(nt, e->frames[i].call, "arguments") >= 0 && nt_subtree_contains(nt, e->fx[f].site, e->frames[i].call) &&
           ct_holds_dm_refusal(nt, nt_ref(nt, e->frames[i].def, "body")))
         return 1;
   }

@@ -10398,7 +10398,8 @@ static void iwcu_getter_apply_ivar(Compiler *c, const NodeTable *nt, IvarWriteIn
   if (ci2->ivar_types[iv2] == TY_POLY && st->is_push && !st->concat_scalar && push_widens_arrays(nt, id, st->vt))
     *changed |= widen_boxed_ivar_array_sources(c, ivw_ix, tcls, tiv, st->vt);
   if (ci2->ivar_types[iv2] == TY_POLY && st->is_idx_write && !st->is_push && !st->is_splice && st->kt != TY_UNKNOWN && st->vt != TY_UNKNOWN)
-    *changed |= widen_boxed_ivar_hash_sources(c, ivw_ix, tcls, tiv, st->kt, st->vt);
+    *changed |= widen_boxed_ivar_hash_sources(c, ivw_ix, tcls, tiv, st->kt, st->vt) |
+                widen_boxed_store_hash_sources(c, nt_ref(nt, id, "receiver"), st->kt, st->vt, 0);
   /* (the writes no ivar write shows, which the walk of the read follows, widen_boxed_slot_ways: an attribute
      writer's calls, and what a Struct's constructors hand its member) */
   if (ci2->ivar_types[iv2] == TY_POLY && !st->concat_scalar &&
@@ -10714,13 +10715,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (!ty_ref_valid(slot)) continue;
       st.vt = ivt;
       if (ty_ref_get(slot) == TY_POLY && st.is_push && push_widens_arrays(nt, id, st.vt) && !st.concat_scalar)
-        changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, st.vt);
+        changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, st.vt) | widen_boxed_array_sources(c, recv, st.vt, 0);
       if (ty_ref_get(slot) == TY_POLY && !st.is_push && st.is_idx_write && st.is_splice && !st.concat_scalar &&
           push_widens_arrays(nt, id, splice_store_elem(1, st.vt)))
         changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, splice_store_elem(1, st.vt));
       if (ty_ref_get(slot) == TY_POLY && st.is_idx_write && !st.is_push && !st.is_splice &&
           st.kt != TY_UNKNOWN && st.vt != TY_UNKNOWN)
-        changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, st.kt, st.vt);
+        changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, st.kt, st.vt) | widen_boxed_store_hash_sources(c, recv, st.kt, st.vt, 0);
       watch_nm = inm;
       watch_cls = ivar_cls_id;
     } else if ((st.is_push || st.is_idx_write) &&
@@ -21169,6 +21170,13 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
       if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) continue;
       ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, w, "value"), hk, hv, depth + 1);
     }
+    /* (a target of `a, h = [1], {b: 1}` takes its element) */
+    for (int t = comp_lvw_first_sc(c, si, nm); t >= 0; t = comp_lvw_next_sc(c, t)) {
+      int rhs, at, mw;
+      if (nt_kind(nt, t) != NK_LocalVariableTargetNode || comp_scope_of(c, t) != sc || !sp_streq(nt_str(nt, t, "name"), nm)) continue;
+      int tv = masgn_target_value(c, t, &rhs, &at, &mw);
+      if (tv >= 0) ch |= widen_boxed_store_hash_sources(c, tv, hk, hv, depth + 1);
+    }
   }
   wb_active_pop(pushed);
   if (!ch && own && wbhs_by_name_stops == stops) wbhs_local_note(lv, hk, hv, depth, lgen);
@@ -22733,7 +22741,7 @@ static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, i
     }
     BoxedNamedWalk x = { *bk, depth, 0 };
     slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
-    if (!bk->is_hash) attr_writer_calls(c, icls, ivn, boxed_attr_write, &x);
+    attr_writer_calls(c, icls, ivn, boxed_attr_write, &x);
     /* (a Struct member its own initialize sets through super: the value it hands, `super(x.bytes)`) */
     if (struct_member_set_by_super(c, icls, ivi)) struct_super_member_each(c, icls, ivi, boxed_super_value, &x);
     ch |= x.ch;

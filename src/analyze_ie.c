@@ -1568,6 +1568,13 @@ static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int
   return k[0];
 }
 static int ie_untraced_site(Compiler *c, int id);
+/* Does the self call id is written in, an object or a class or module itself (in its own body too), answer name? */
+static int ie_written_self_answers(Compiler *c, int id, const char *name) {
+  const Scope *s = comp_scope_of(c, id);
+  if (s && s->class_id >= 0) return call_answers(c, -1, s->class_id, name, s->is_cmethod ? CT_CMETHOD : 0, NULL);
+  int body = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
+  return body >= 0 && call_answers(c, -1, body, name, CT_CMETHOD, NULL);
+}
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out) {
   const char *nm = nt_str(c->nt, id, "name");
   int arg = nt_kind(c->nt, blk) == NK_BlockArgumentNode, cls = -1;
@@ -1627,9 +1634,13 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
   /* (a target whose own method_missing answers every name has none it misses) */
   int mm = cls >= 0 && call_target(c, id, cls, "method_missing", 0, NULL) >= 0;
   int nn = rt == TY_POLY && cls >= 0 && !mm ? ie_self_call_names(c, ie_block_body(c, blk), names, NULL, 0, 64) : 0;
-  for (int i = 0; i < nn; i++)
-    for (int k = 0; k < c->nclasses && !call_answers(c, -1, cls, names[i], 0, NULL) && call_target(c, id, -1, names[i], CT_TOP, NULL) < 0; k++)
+  for (int i = 0; i < nn; i++) {
+    if (call_answers(c, -1, cls, names[i], 0, NULL) || call_target(c, id, -1, names[i], CT_TOP, NULL) >= 0) continue;
+    /* (the self the block is written in may be a module, which has no objects) */
+    if (ie_written_self_answers(c, id, names[i])) return -1;
+    for (int k = 0; k < c->nclasses; k++)
       if (ie_poly_class_ok(c, k) && call_answers(c, -1, k, names[i], 0, NULL)) return -1;
+  }
   return cls < -1 && !arg && sp_streq(nm, "new") ? -1 : cls;
 }
 

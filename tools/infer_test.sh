@@ -1613,6 +1613,13 @@ part_3c() {
   grep -q 'if ((lv_w.v > 2LL))' "$tmp/nnr.c" && grep -q 'if ((lv_v > lv_k))' "$tmp/nnr.c" || { echo "infer-test: FAIL (a read a guard or an in-bounds index proves non-nil still tests for nil)"; ok=0; };
   grep -q '_t[0-9]*_r = lv_best.v; _t[0-9]* > _t[0-9]*_r; })' "$tmp/nnr.c" && grep -q '_t[0-9]*_r = lv_lo.v; _t[0-9]* < _t[0-9]*_r; })' "$tmp/nnr.c" || { echo "infer-test: FAIL (a narrowed read of a nilable local does not keep the other operand's half of the test)"; ok=0; };
   grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_gv, ">"), _t[0-9]*_r = 0LL;' "$tmp/nnr.c" || { echo "infer-test: FAIL (an in-bounds read of an array a write past the end can leave a nil in lost its test)"; ok=0; };
+  compile_c test/infer/fetch_block_raise_keeps_element.rb fbr.c || return 1
+  for m in 'sp_int sp_At_hash_at(' 'sp_int sp_At_array_at(' 'sp_String \* sp_At_name_at(' 'sp_int sp_At_or_zero(' 'sp_String \* sp_At_env_at('; do
+    grep -q "$m" "$tmp/fbr.c" || { echo "infer-test: FAIL (the block of \`fetch(k) { raise ... }\`, which gives no value, boxed the element: $m)"; ok=0; };
+  done;
+  for m in 'sp_RbVal sp_At_next_at(' 'sp_RbVal sp_At_break_at(' 'sp_RbVal sp_Own_own_at('; do
+    grep -q "$m" "$tmp/fbr.c" || { echo "infer-test: FAIL (a fetch whose block gives a value of another kind was typed as the element: $m)"; ok=0; };
+  done;
   compile_c test/infer/nil_narrowing_operands.rb nno.c
   grep -q 'lv_s = (lv_a.v > 1LL);' "$tmp/nno.c" || { echo "infer-test: FAIL (a local an Integer operator took still tests for nil)"; ok=0; };
   grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_b, ">"), _t[0-9]*_r = 1LL;' "$tmp/nno.c" || { echo "infer-test: FAIL (a local after == lost its nil test)"; ok=0; };

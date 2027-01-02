@@ -244,6 +244,7 @@ void sp_exc_ctx_save(void *p);
 void sp_exc_ctx_load(void *p);
 void sp_exc_ctx_keep_cext(void *p);
 void *sp_re_slot_new(void);   /* sp_re.c: a fiber's own `$~` */
+int sp_re_slot_needed(void);  /* sp_re.c: do the registers hold a match to keep */
 void sp_re_slot_free(void *p);
 void sp_re_slot_save(void *p);
 void sp_re_slot_load(const void *p);
@@ -1626,11 +1627,16 @@ static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter){
   if(enter&&to->re_shared&&(to->re_shared==1||!to->re_owner)&&to!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
   sp_Fiber*et=sp_fiber_re_eff(to);
   if(ef==et)return;
-  if(!ef->re_slot)ef->re_slot=sp_re_slot_new();
-  /* (the slot is ef's, whose scan marks its strings: remembered, as ef may
-     be neither of the two whose roots the switch saves) */
-  sp_gc_wb((void*)ef);
-  sp_re_slot_save(ef->re_slot);
+  /* A fiber that has no slot and no match leaves it NULL: loading NULL is
+     loading no match. Made at every first switch, it was a 512-byte calloc
+     per fiber in a program that never matched a regexp. */
+  if(ef->re_slot||sp_re_slot_needed()){
+    if(!ef->re_slot)ef->re_slot=sp_re_slot_new();
+    /* (the slot is ef's, whose scan marks its strings: remembered, as ef may
+       be neither of the two whose roots the switch saves) */
+    sp_gc_wb((void*)ef);
+    sp_re_slot_save(ef->re_slot);
+  }
   sp_re_slot_load(et->re_slot);
 }
 /* A fiber belongs to the thread that made it (CRuby's rule). */

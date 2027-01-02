@@ -706,11 +706,11 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       buf_printf(b, "\") && !strcmp(sp_poly_class_name(_t%d), \"%s\")) ? 0 : ", tv, ki->name);
     }
   }
-  /* a later def of an object that has one already, which its class id does not tell: the table lists the name from the
-     first def on */
+  /* a later def of an object that has one already, which its class id does not tell, and any a method gives its own
+     object (ClassInfo.sg_self): the table lists the name from the first def on */
   for (int k = 0; !literal && k < c->nclasses; k++) {
     int of = c->classes[k].is_singleton_of - 1;
-    if (of < 0 || c->classes[k].ary_root > 0 || !sg_def_bits(c, k)) continue;
+    if (of < 0 || c->classes[k].ary_root > 0 || (c->classes[k].sg_self != 2 && !sg_def_bits(c, k))) continue;
     ANameHash seen = {0};
     for (int q = k; q >= 0 && c->classes[q].is_singleton_of; q = c->classes[q].parent)
       for (int si = 1; si < c->nscopes; si++) {

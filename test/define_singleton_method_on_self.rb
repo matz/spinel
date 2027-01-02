@@ -1,5 +1,6 @@
 # spinel: not-cruby -- an object has no method table of its own: the call raises NotImplementedError where CRuby defines the method
-# define_singleton_method on the self of an object raises where it runs.
+# define_singleton_method on the self of an object raises where it runs, in the forms that give the object no method:
+# a name another such call of the class defines too (:q), one only the run tells, a body that is no block. :size is given.
 class Box
   attr_accessor :size
   def initialize = @size = 5

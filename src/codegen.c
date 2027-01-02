@@ -10920,7 +10920,9 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
          above, or as the override from the start where nothing here can
          give Object's answer (`instance_of?`). */
       buf_printf(b, "  if (%s) { sp_raise_nomethod(sp_nomethod_msg(", off.p);
-      emit_str_literal(b, s->name);
+      char rbn[256];
+      snprintf(rbn, sizeof rbn, "%.*s", (int)strcspn(s->name, "#"), s->name);   /* (a proc form's `m#pf`) */
+      emit_str_literal(b, rbn);
       buf_printf(b, ", sp_box_obj((void *)self, %d)));", sg_par);
       if (method_is_void(s)) buf_puts(b, " return; }\n");
       else buf_printf(b, " return %s; }\n", method_ret_zero(c, s) ? method_ret_zero(c, s) : "0");

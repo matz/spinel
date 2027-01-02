@@ -1,6 +1,5 @@
 # `class << self` inside an instance method opens the singleton class of
-# the one instance that runs it, whose defs a compiled class cannot hold:
-# refused where the method's body is emitted (#11157).
+# the one instance that runs it, whose defs are that object's alone (#11157).
 class Box
   def initialize(v)
     @v = v

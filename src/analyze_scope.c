@@ -8439,6 +8439,13 @@ static int sg_self_class_ok(Compiler *c, int k) {
   return ci->name && !ci->is_struct && !ci->is_data && !ci->is_native_class && ci->core_slot < 0 && !ci->is_builtin_const &&
          !is_builtin_reopen(ci->name) && !comp_class_is_module(c, ci) && !class_is_exc_subclass(c, k);
 }
+/* The instance variables a method an object gives itself names: the object's, in the struct of its class (ud) */
+static NtWalkAction sg_ivar_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  const char *nm = nt_kind_traits(nt_kind(nt, id)) & NTK_IVAR ? nt_str(nt, id, "name") : NULL;
+  if (nm) comp_ivar_intern(ud, nm, IVS_INST);
+  return NT_WALK_CONTINUE;
+}
 /* `class << self; attr_accessor :x; end` in an instance method (desugar_self_accessors): the object that runs it may be
    of the method's class or of any below it. Each has one singleton class for all such statements, which holds a copy of
    the accessors; a statement gives the object the one of its class and its own bit of _sp_sgdefs, which each accessor's
@@ -8451,9 +8458,13 @@ static void register_self_accessors(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     int bit = nt_kind(nt, id) == NK_SingletonClassNode ? (int)nt_int(nt, id, "sg_self_attrs", 0) : 0;
     int sc = bit && id < c->node_cap ? c->nscope[id] : -1, k = sc >= 0 ? c->scopes[sc].class_id : -1, first = -1;
-    if (k < 0 || k >= nk || c->scopes[sc].is_cmethod || !sg_self_class_ok(c, k)) continue;
-    int body = nt_ref(nt, id, "body"), bn = 0;
-    const int *bb = nt_arr(nt, body, "body", &bn);
+    int body = bit ? nt_ref(nt, id, "body") : -1, bn = 0;
+    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (k < 0 || k >= nk || c->scopes[sc].is_cmethod || !sg_self_class_ok(c, k)) {
+      /* (a def there reaches no object: a call that would run it is refused, refuse_self_singleton_calls) */
+      for (int i = 0; i < bn; i++) if (nt_int(nt, bb[i], "sg_self_def", 0)) nt_node_set_int(nt, bb[i], "sg_self_in_method", 1);
+      continue;
+    }
     int mis[64], vis[64], n = 0;
     for (int i = 0; i < bn && n < 64; i++) {
       int d = bb[i], an = 0;
@@ -8500,7 +8511,8 @@ static void register_self_accessors(Compiler *c) {
         size_t nl = strlen(nm);
         char iv[256];
         snprintf(iv, sizeof iv, "@%.*s", (int)(nl - (nm[nl - 1] == '=')), nm);
-        comp_ivar_intern(&c->classes[k], iv, IVS_INST);
+        if (!nt_int(nt, c->scopes[mi].def_node, "sg_self_def", 0)) comp_ivar_intern(&c->classes[k], iv, IVS_INST);
+        else nt_walk_preorder(nt, c->scopes[mi].def_node, sg_ivar_cb, &c->classes[k]);
         comp_method_vis_set(&c->classes[of[q]], nm, vis[i]);
         comp_class_shape_changed();
       }

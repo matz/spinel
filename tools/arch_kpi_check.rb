@@ -136,6 +136,14 @@ end
 
 C_KEYWORDS = %w[if else while for switch return sizeof do case typedef struct enum union].freeze
 
+# Passes of the inference loop (an_fp_passes) that rewrite the tree, but for a
+# wrapper that runs one row of `lowerings` (lower_row_once).
+def count_loop_rewrites(stripped)
+  rows = stripped.scan(/\bint\s+(\w+)\s*\(\s*Compiler\s*\*\s*c\s*\)\s*\{\s*return\s+lower_row_once\s*\(/).flatten
+  stripped.scan(/^[ \t]*FP_(?:MUT|TREE)\s*\(\s*(\w+)|^[ \t]*FP_MUT_N\s*\([^,]*,\s*(\w+)/)
+          .count { |fn, named| !rows.include?(fn || named) }
+end
+
 # Count C functions exceeding `limit` lines in a comment/string-stripped file,
 # matching Gate.functions (opening '{' through column-0 '}').
 def count_big_functions(stripped, limit = 1000)
@@ -183,6 +191,21 @@ def count_type_projections(src)
 end
 
 KPIS = [
+  # Rewrites the analysis runs as passes of their own, not as rows of one table
+  {
+    key: "an_load_steps",
+    group: "analysis",
+    scope: :all_c,
+    desc: "load-stage passes run by AN_STEP_V instead of as rows of analyze_lower.c",
+    rx: /(?<!#define )\bAN_STEP_V\s*\(/
+  },
+  {
+    key: "an_loop_rewrites",
+    group: "analysis",
+    scope: :all_c,
+    desc: "passes that rewrite the tree inside the inference loop (FP_MUT, FP_TREE)",
+    fn: ->(stripped) { count_loop_rewrites(stripped) }
+  },
   # #7100 Layer 1: Analysis decides, codegen prints
   {
     key: "cg_infer_calls",

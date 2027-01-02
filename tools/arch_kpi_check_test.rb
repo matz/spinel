@@ -55,7 +55,7 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   end
 
   out, err, st = run_kpi("--root", dir)
-  ok(st.success? && out.include?("pass (17 KPIs within ceiling, 3 report-only)"), "passes when all gated KPIs match baseline (#{err})")
+  ok(st.success? && out.match?(/pass \(\d+ KPIs within ceiling, 3 report-only\)/), "passes when all gated KPIs match baseline (#{err})")
 
   # Regress cg_comp_ntype by adding one more call
   File.binwrite(File.join(dir, "src/codegen_sample.c"),
@@ -70,6 +70,28 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     _, err, st = run_kpi("--root", dir)
     ok(!st.success? && err.include?("cg_type_mut: 1 > ceiling 0"), "rejects #{helper}")
   end
+
+  # A pass beside the table of lowerings counts, and one that runs a row of it does not
+  passes = <<~'C'
+    #define AN_STEP_V(nm, call) do { call; } while (0)
+    static int fp_row(Compiler *c) { return lower_row_once(c, LW_ROW); }
+    static const AnFixpointPass an_fp_passes[] = {
+      FP_INF(infer_write_types, ANPF_NONE),
+      FP_MUT(desugar_one, ANPF_NONE),  /* FP_MUT(in_a_comment, ANPF_NONE) */
+      FP_TREE(desugar_two),
+      FP_MUT_N("desugar_row", fp_row, ANPF_NONE),
+    };
+    static void load_stage(Compiler *c) {
+      AN_STEP_V("desugar_three", desugar_three(c));
+      lower_run(c, &lc, LW_ROW);
+    }
+  C
+  analyze_c = File.join(dir, "src/analyze.c")
+  File.binwrite(analyze_c, passes)
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("an_load_steps: 1 > ceiling 0") && err.include?("an_loop_rewrites: 2 > ceiling 0"),
+     "counts load-stage steps and inference-loop rewrites, not rows or the macro (#{err})")
+  File.delete(analyze_c)
 
   # These families were invisible to the direct type and setter counts.
   # A projection still reads the type when the caller also asks for kind.

@@ -73,3 +73,12 @@ Fiber.current.storage = Hash.new(false)
 p Fiber[:missing]
 Fiber.current.storage = {}
 p Fiber[:missing]
+
+# A subclass of Hash with a default keeps its class and its instance variables.
+class TaggedStorage < Hash
+  attr_accessor :tag
+end
+tagged = TaggedStorage.new(7)
+tagged[:a] = 1
+tagged.tag = :kept
+p Fiber.new(storage: tagged) { s = Fiber.current.storage; [s.class, s.tag, s[:a], Fiber[:none]] }.resume

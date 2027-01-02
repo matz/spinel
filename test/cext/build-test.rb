@@ -386,6 +386,23 @@ File.write(source, <<~C)
 C
 operator = CextBuild.build(recipe, cache: cache)
 raise 'threaded operator ID lost' unless File.read(File.join(operator.fetch('directory'), 'declarations.rb')).include?('__cext_operator_ids()')
+# a listing only the threaded variant asks for keeps its stub
+File.write(source, <<~C)
+  #include <ruby.h>
+  static VALUE names(VALUE self, VALUE obj) {
+  #ifdef SP_THREADS
+    return rb_obj_instance_variables(obj);
+  #else
+    return Qnil;
+  #endif
+  }
+  void Init_sample(void) {
+    VALUE m = rb_define_module("BuildSample");
+    rb_define_module_function(m, "names", names, 1);
+  }
+C
+listing = CextBuild.build(recipe, cache: cache)
+raise 'threaded ivar listing lost' unless File.read(File.join(listing.fetch('directory'), 'declarations.rb')).include?('__cext_stub(10, "instance_variables", 0)')
   File.write(source, <<~C)
     #include <ruby.h>
     void Init_sample(void) {

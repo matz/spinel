@@ -11003,6 +11003,13 @@ static int lr_dm_loop_names(Compiler *c, int dm, int v, const char **out, int ca
   }
   return en;
 }
+/* Does a partial statement (a begin body with rescue clauses holds it) include Comparable or Enumerable for sure: no
+   statement ahead of it may raise and skip it, no condition holds it, and the blocks around it run it? */
+static int lr_core_include_runs(Compiler *c, LrMixKind kind, int ref, int mod, const LrStmt *s, int may) {
+  const char *bn = kind == LR_INCLUDE && mod < 0 ? lr_unreopened_builtin_mixin_ref(c, ref) : NULL;
+  return bn && !may && (sp_streq(bn, "Comparable") || sp_streq(bn, "Enumerable")) && s && s->region >= 0 && s->fpartial &&
+         !s->fmay && !s->may && !s->skip && !s->unsure;
+}
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -11278,7 +11285,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       /* (an unplaced body's mixin under a branch of its own: lr_body_stmt_forms) */
       int ucond = !stmt && x->unplaced && may == 1;
       k->mix[k->nmix++] = (LrMixin){ node, kind, mod, av[i], .cond = ucond || (stmt && (stmt->fmay || conditional_reopen)),
-                                     .applied = !ucond && !conditional_reopen && lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1, .open = fnode,
+                                     .applied = !ucond && !conditional_reopen && (lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1 || lr_core_include_runs(x->c, kind, av[i], mod, stmt, may)), .open = fnode,
                                      .unplaced = x->unplaced != 0, .may = may == LR_MAY_IN };
       if (kind == LR_EXTEND) k->has_extend = 1;
       lr_chain_invalidate(x->r, cls, elab_mix_on_singleton(kind));
@@ -14938,10 +14945,11 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
   if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
     if (is_initialize_name(x->name) && lr_hist_unsure_version(h)) return 1;
-    /* (what a super in a subclass's initialize or initialize_copy reaches: with no version run, BasicObject's or
-       Kernel's, which the entry's else arm answers, ver_named_kind's VK_INIT and VK_NOOP. A new, a dup and a clone ask
-       for themselves, new_hook_meets_none) */
-    if ((is_initialize_name(x->name) || is_initialize_copy_name(x->name)) && lr_class_plain_for(c, h->a, x->name)) {
+    /* (what a super in a subclass's initialize or copy hook reaches: with no version run, BasicObject's or
+       Kernel's, which the entry's else arm answers, ver_named_kind's VK_INIT, VK_NOOP and VK_COPY. A new, a dup and a
+       clone ask for themselves, new_hook_meets_none) */
+    if ((is_initialize_name(x->name) || is_initialize_copy_name(x->name) || is_initialize_copy_hook(x->name)) &&
+        lr_class_plain_for(c, h->a, x->name)) {
       *maker = LR_ASK_SUPER;
       return 1;
     }
@@ -15080,7 +15088,7 @@ static int lr_super_may_reach(Compiler *c, const Scope *site, const LrHist *y) {
   }
   return 0;
 }
-/* Can the version cells tell which def of hook x (initialize, initialize_copy) is live on the chains that hold class
+/* Can the version cells tell which def of hook x (initialize or a copy hook) is live on the chains that hold class
    cls's: is none of them a module's or one the record does not place? A module's behind a class's history leaves the
    entry no else arm (ver_init_else_kind's VK_KEEP), and an unplaced def writes no cell. A body's def of a barred kin
    name (initialize_copy: lr_name_held) is in no history: none in the program may be so, whichever class it is for

@@ -2978,6 +2978,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
 extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
 const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   SP_STACK_ASK(2048);
+  sp_flush_std_streams();
   int via_shell = sp_cmdline_shell_p(cmd);
   char **words = NULL;
   if (!via_shell) {
@@ -2988,7 +2989,6 @@ const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   const char *prog = words ? (words[0] ? words[0] : "") : "/bin/sh";
   int fds[2];
   if (sp_io_make_pipe(fds) != 0) { free(words); sp_last_status = -1; return sp_str_empty; }
-  sp_flush_std_streams();
   int exec_errno = 0;
   int pid = sp_system_start(words ? NULL : cmd, prog, words, NULL, fds[1], fds[0], &exec_errno);
   if (pid <= 0) {
@@ -8621,6 +8621,9 @@ void sp_sig_run_pending(void) {
     /* (nothing to run: a delivery recorded since the exchange is re-signalled) */
     if (!p) { sp_sig_proc_left(no); continue; }
     sp_sig_run_one(no, p);
+    /* a signal its proc sent, this one again or a lower one, runs before what follows, as CRuby looks for the
+       lowest one recorded after each proc */
+    no = 0;
   }
 }
 /* Block SIGINT and SIGTERM during the take. A jump out of a handler
@@ -10353,13 +10356,18 @@ sp_bool sp_srange_include(sp_StrRange r, const char *x) {
     sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
   if (!x) return 0;
   const char *first = sp_srange_first(r), *last = sp_srange_last(r);
+  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
+  /* For single ASCII bytes membership checks both bounds directly.
+     A Symbol range still follows succession. */
+  if (!r.sym && sl == 1 && el == 1 && xl == 1 && (unsigned char)*first < 128 &&
+      (unsigned char)*last < 128 && (unsigned char)*x < 128)
+    return sp_srange_cover(r, x);
   /* Two all-digit ends of at most 18 digits: sp_str_upto_each walks the
      numbers between, each zero-padded to the begin's width, so x is one of
      them when it is all digits, its number lies between the ends, and its
      length is that width or its number's own, the longer. Answered from x
      alone, where the walk built every string up to it
      (('1'..'200000').include?('199999') built 199,999 of them). */
-  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
   int digits = sl > 0 && el > 0 && sl <= 18 && el <= 18;
   for (size_t i = 0; digits && i < sl; i++) if (first[i] < '0' || first[i] > '9') digits = 0;
   for (size_t i = 0; digits && i < el; i++) if (last[i] < '0' || last[i] > '9') digits = 0;
@@ -11259,10 +11267,10 @@ sp_PolyArray *sp_str_lines_poly(const char *s) {SP_GC_ROOT_STR(s);
    unlike Regexp#match?(str, pos) which uses byte offset. Convert the
    codepoint index to a byte offset before dispatching to spinel_re_exec. */
 sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cpos) {SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
   sp_int cl = sp_str_length(str);
   if (cpos < 0) cpos += cl;
   if (cpos < 0 || cpos > cl) return FALSE;
+  sp_re_check_subject(pat, str);
   size_t boff = sp_utf8_byte_offset(str, cpos);
   /* the subject's own length and mode, as sp_re_match_p reads them: strlen
      stopped at an embedded NUL, and a binary subject matched as UTF-8 */
@@ -11367,8 +11375,15 @@ const char *sp_StrArray_sum_str(sp_StrArray *a, const char *init) {SP_GC_ROOT(a)
   }
   char *r = sp_str_alloc(n); size_t o = 0;
   if (init) { o = sp_str_byte_len(init); memcpy(r, init, o); }
-  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) { size_t l = sp_str_byte_len((a->data[i]->data)); memcpy(r + o, (a->data[i]->data), l); o += l; }
-  r[o] = 0; sp_str_set_len(r, o); return r;
+  int st = init ? sp_str_encoding_mode_of(init) : SP_STR_UTF8;
+  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) {
+    const char *e = a->data[i]->data;
+    size_t l = sp_str_byte_len(e);
+    st = sp_str_enc_step(st, r, o, e, l, sp_str_encoding_mode_of(e));
+    memcpy(r + o, e, l); o += l;
+  }
+  r[o] = 0; sp_str_set_len(r, o);
+  return st == SP_STR_UTF8 ? r : sp_str_apply_encoding(r, st);
 }
 sp_RbVal sp_StrArray_uniq_bangq(sp_StrArray *a) {SP_GC_ROOT(a);
   if (!a) return sp_box_nil();
@@ -12188,6 +12203,7 @@ void sp_sleep(sp_float s) {
 #else
   /* a trap delivered meanwhile runs, and the sleep goes on, as CRuby's does */
   extern void sp_sleep_plain(double seconds, int raise_in_sleep, void (*on_eintr)(void));   /* lib/sp_sched.c */
+  sp_sig_after_wait();   /* (one recorded since the last safe point does not wait for the sleep's end) */
   sp_sleep_plain((double)s, 1, sp_sig_after_wait);
 #endif
 }
@@ -12513,7 +12529,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * matched substring is dropped (CRuby returns "", not the match).
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   /* (a nil pattern raises before the scratch below is taken: the raise
      would jump past its free) */
   if (!pat) sp_re_nil_pattern();
@@ -12627,7 +12643,7 @@ const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Po
 /* Issue #910: sub(regex, hash) -- same lookup semantics as
    sp_re_gsub_str_str_hash but only the first match. */
 static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int ncaps = sp_re_ncaps(pat);
   SP_RE_CAPS(caps, ncaps);

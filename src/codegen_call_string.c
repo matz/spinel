@@ -823,8 +823,8 @@ static int emit_str_lit_match_arms(Compiler *c, int id, const NodeTable *nt, con
       buf_printf(&mb, "sp_int _t%d = ", tp); emit_int_expr(c, argv[1], &mb);
       buf_puts(&mb, "; ");
       if (!recv_never_nil(c, recv)) { nil_recv_check(name, tr, &mb); buf_puts(&mb, " "); }
-      buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0), _t%d, _t%d); })",
-                 mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, tr, tp);
+      buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), sp_re_union_str_flag(_t%d)), _t%d, _t%d); })",
+                 mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, ts, tr, tp);
       if (mp && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, mb.p, b);
       else if (mp) buf_puts(b, mb.p);
       else emit_matchdata_as_call(c, id, mb.p, b);
@@ -842,8 +842,8 @@ static int emit_str_lit_match_arms(Compiler *c, int id, const NodeTable *nt, con
       buf_printf(b, "({ const char *_t%d = ", ts); emit_str_expr(c, argv[0], b);
       buf_puts(b, "; ");
       if (tr) { nil_recv_check(mp ? "match?" : "match", tr, b); buf_puts(b, " "); }
-      buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0); ",
-                 ts, ts, ts);
+      buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), sp_re_union_str_flag(_t%d)); ",
+                 ts, ts, ts, ts);
       buf_printf(b, "%s(_t%dp, ", fn, ts);
       if (tr) buf_printf(b, "_t%d); }); })", tr);
       else { emit_expr(c, recv, b); buf_puts(b, "); })"); }
@@ -1705,8 +1705,8 @@ static void emit_string_prepend_ordered(Compiler *c, int recv_tmp, int argc,
   for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
   buf_printf(b, "_t%d", temps[0]);
   for (int j = 1; j < argc; j++) buf_printf(b, ", _t%d)", temps[j]);
-  buf_printf(b, ", sp_String_cstr(_t%d)); sp_String_set_bin(_t%d, _t%d);",
-             recv_tmp, recv_tmp, result);
+  buf_printf(b, ", sp_String_cstr(_t%d)); sp_String_set_bin%s(_t%d, _t%d);",
+             recv_tmp, prepend_enc(c), recv_tmp, result);
   free(temps);
 }
 
@@ -1755,7 +1755,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
             for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
             emit_str_expr(c, argv[0], b);
             for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }
-            buf_printf(b, ", sp_String_cstr(_t%d)); sp_String_set_bin(_t%d, _t%d);", tb2, tb2, tp3);
+            buf_printf(b, ", sp_String_cstr(_t%d)); sp_String_set_bin%s(_t%d, _t%d);", tb2, prepend_enc(c), tb2, tp3);
           }
         }
         else if (is_concat_name(name) && argc >= 2) {

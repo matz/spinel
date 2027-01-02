@@ -1,0 +1,4 @@
+private method 'send' called for an instance of Hidden
+protected method 'send' called for an instance of Guarded
+[:own, [:greet]]
+[:own, [:greet]]

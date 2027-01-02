@@ -3677,9 +3677,11 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int argc; const int *argv = call_args(nt, id, &argc);
-  /* (a statement has no reader for the value: emit_stmt marks it) */
-  if (g_arm.effect_id == id || id == g_cg.fn.setter_stmt_id || argc != 1 || !name || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id))
+  /* (a statement has no reader for the value: emit_stmt marks it. A `&.` tests its class first, and the call in that
+     test's arm has the assignment's type even in a statement) */
+  if (g_arm.effect_id == id || (id == g_cg.fn.setter_stmt_id && g_cg.arm.sn_skip != id) || argc != 1 || !name ||
+      nt_ref(nt, id, "block") >= 0 || nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id) ||
+      sn_guard_pending(c, id))
     return 0;
   const CallPlan pl = cplan_user(c, id);
   if (pl.mi < 0 || pl.via != UC_CMETH || !c->scopes[pl.mi].is_cmethod) return 0;
@@ -4053,6 +4055,8 @@ static void emit_ffi_fixed_arg(Compiler *c, int fi, const char *rcmod, int ai, i
     buf_puts(&B->call, "))");
   }
   int hold = hold_strs && ffi_str_arg_fresh(c, fi, ai, argv, fixed_argc, is_vararg);
+  /* (a borrowed String stays in the call: read there, after the temps of the operands that run code) */
+  if (use_temps && ai < fixed_argc && ffi_spec_is_str(spec) && c->ffi_str_raw[argv[ai]] && !hold) return;
   if (use_temps)
     ffi_arg_to_temp(&B->call, arg_at, &B->pre, as ? as_ctype : ffi_c_type(spec), tb, ai,
                     hold || (root_strs && ffi_spec_is_str(spec) && ffi_str_arg_collectable(c, argv[ai])));
@@ -4123,7 +4127,15 @@ static int emit_ffi_func_call(Compiler *c, int id, const char *rcmod, const char
       root_strs = (ai < fixed_argc ? ffi_spec_is_str(c->ffi_funcs[fi].args[ai])
                                    : is_vararg && repr_as_ty(c, argv[ai]) == TY_STRING) &&
                   ffi_str_arg_collectable(c, argv[ai]);
-  int use_temps = blocking || iob_temps || nstr_args >= 2 || root_strs;
+  /* (a borrowed String beside an operand that runs code is read last: the others go to temps ahead of the call) */
+  int raw_late = 0;
+  for (int ai = 0; ai < argc && ai < fixed_argc && !raw_late; ai++)
+    if (ffi_spec_is_str(c->ffi_funcs[fi].args[ai]) && c->ffi_str_raw[argv[ai]])
+      for (int aj = 0; aj < argc && !raw_late; aj++) {
+        NodeKind kj = nt_kind(c->nt, argv[aj]);
+        if (aj != ai && !c->ffi_str_raw[argv[aj]] && !(nt_is_read_or_lit_kind(kj) && kj != NK_ClassVariableReadNode && kj != NK_ConstantPathNode)) raw_late = 1;
+      }
+  int use_temps = blocking || iob_temps || nstr_args >= 2 || root_strs || raw_late;
   int hold_strs = !root_strs && ffi_str_arg_beside_alloc(c, fi, argc, argv, fixed_argc, is_vararg);
   FfiCallBufs B = {0};
   int tb = use_temps || hold_strs ? ++g_tmp : 0;
@@ -4149,7 +4161,8 @@ static int emit_ffi_func_call(Compiler *c, int id, const char *rcmod, const char
         free(B.call.p); free(B.pre.p); free(B.base.p); free(B.hold.p); free(B.rel.p);
         unsupported(c, argv[ai], "ffi variadic argument (needs a concrete int/float/str type)");
       }
-      if (root_strs)
+      /* (beside a borrowed String read last, a variadic operand runs ahead of the call too) */
+      if (root_strs || raw_late)
         ffi_arg_to_temp(&B.call, arg_at, &B.pre,
                         at == TY_STRING ? "const char *" : at == TY_FLOAT ? "double" : at == TY_POLY ? "long long" : "sp_int",
                         tb, ai, at == TY_STRING && ffi_str_arg_collectable(c, argv[ai]));

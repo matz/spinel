@@ -16,3 +16,14 @@ p h.size
 rescue ArgumentError => e
   puts e.message
 end
+
+# Count compares a single argument to each [key, value] pair.
+p h.count([:b, 2]), h.count([:b, 3]), h.count(2), h.count(Array), {}.count([:b, 2])
+p h.count([:b, 2]) { raise "unexpected yield" }
+p h.count, h.count { |_, value| value.odd? }
+p({nil => false}.freeze.count([nil, false]))
+begin
+  h.count([:b, 2], [:a, 1])
+rescue ArgumentError => e
+  puts e.message
+end

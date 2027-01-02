@@ -14347,13 +14347,23 @@ static int cpx_plain_class(Compiler *c, int k) {
   return class_builtin_superclass(c, r) == -116;
 }
 /* Can no to_c of the program's reach a builtin value? Every def of to_c, and every reader or member of the name, is
-   a plain class's (cpx_plain_class), and the program defines no method_missing */
+   a plain class's instance method (cpx_plain_class), the program defines no method_missing, and no Symbol or String
+   names to_c (an alias, alias_method, define_method, define_singleton_method, a send: each may give the name to
+   another class, a builtin's too) */
 static int cpx_to_c_plain_only(Compiler *c) {
   if (an_user_defines_method(c, "method_missing")) return 0;
   for (int s = 1; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (!sc->name || sc->is_cmethod || !sp_streq(sc->name, "to_c")) continue;
-    if (!cpx_plain_class(c, sc->class_id)) return 0;
+    if (!sc->name || !sp_streq(sc->name, "to_c")) continue;
+    if (sc->is_cmethod || !cpx_plain_class(c, sc->class_id)) return 0;
+  }
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if ((k == NK_SymbolNode && sp_streq(nt_str(nt, id, "value"), "to_c")) ||
+        (k == NK_StringNode && sp_streq(nt_str(nt, id, "content"), "to_c")) ||
+        (k == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 && sp_streq(nt_str(nt, id, "name"), "to_c")))
+      return 0;
   }
   for (int k = 0; k < c->nclasses; k++)
     for (int r = 0; r < c->classes[k].nreaders; r++)

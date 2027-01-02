@@ -1383,7 +1383,7 @@ bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/tom
 # The builds, gate driver, non-corpus verifiers and OpenSSL prefix probes need
 # no corpus scan. gate-legs and any mixed invocation with a test goal still load
 # mk/test.mk.
-SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_NO_RBS) \
+SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) compiler-boundary-check all deps regexp $(SPINEL) $(SPINEL_NO_RBS) \
     $(SPINEL_WORK) $(SPINEL_TRACE) $(SPINEL_SAN) $(SPINEL_TIMEOUT) $(RBS_EXTRACT_BIN) rbs_extract \
     tools bin/spin $(TOOL_BINS) bundled-cext pgo dist install fluxpinel \
     gate gate-full gate-nightly check openssl-prefix-show \

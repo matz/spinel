@@ -346,7 +346,7 @@ gate-test:
 # under the gate's job server (they took 181 s one after another, the
 # longest of the gate's legs; spin-check alone is 72 s).
 gate-props:
-	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test run-test traits-check-test ty-setter-check node-fields-check route-audit entry-names-check arch-kpi-check frontend-include-check frontend-link-check imemo-shadow-test bop-arity-check-test bop-features-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
+	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test run-test traits-check-test ty-setter-check node-fields-check route-audit entry-names-check arch-kpi-check imemo-shadow-test bop-arity-check-test bop-features-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
 .PHONY: process-clock-test
 process-clock-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@CC="$(CC)" REF_RUBY="$(REF_RUBY)" ruby tools/process_clock_test.rb $(SPINEL)
@@ -415,6 +415,11 @@ arch-kpi-check:
 
 arch-kpi-report:
 	@ruby tools/arch_kpi_check.rb --report
+
+# Reuse the compiler just built by the POSIX job, before the corpus changes OPT.
+.PHONY: compiler-boundary-check
+gate-props: compiler-boundary-check
+compiler-boundary-check: frontend-include-check frontend-link-check
 
 # Frontend -> codegen include boundary (#20000): non-codegen sources under src/
 # must not include codegen*.h unless tracked in tools/frontend_include.allow.

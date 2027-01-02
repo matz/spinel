@@ -120,8 +120,8 @@ module CextRecord
     "::Object === r && ::Kernel.instance_method(:singleton_methods).bind_call(r).include?(a0)\nrescue ::NoMethodError\nfalse" => 1,
     "::Object === r && ::Kernel.instance_method(:respond_to?).bind_call(r, a0, a1)" => 2,
     "::Module.instance_method(:method_defined?).bind_call(r, a0, a1) || ::Module.instance_method(:private_method_defined?).bind_call(r, a0, a1)" => 2,
-    "::Module.instance_method(:ancestors).bind_call(r)" => 0,
-    "r.method(:respond_to?).arity" => 0,
+    "__cext_respond_arity(r)" => 0,
+    "__cext_respond_hooks(r)" => 0,
   }.freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):

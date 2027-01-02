@@ -377,7 +377,11 @@ module FFI
     if name.is_a?(Type) then name
     elsif name.is_a?(Symbol)
       t = type_map ? type_map[name] : nil
-      t ||= TYPEDEFS[name]
+      unless t
+        Native.lock
+        t = TYPEDEFS[name]
+        Native.unlock
+      end
       t ||= BUILTIN_TYPES[name]
       raise ::TypeError, "unable to resolve type '#{name}'" unless t
       t
@@ -399,7 +403,11 @@ module FFI
   def self.type_size(t) = find_type(t).size
 
   def self.typedef(old, add)
-    TYPEDEFS[add] = find_type(old)
+    t = find_type(old)
+    Native.lock
+    TYPEDEFS[add] = t
+    Native.unlock
+    t
   end
 
   def self.add_typedef(old, add) = typedef(old, add)
@@ -1718,7 +1726,9 @@ module FFI
             find_type(old)
           end
       @ffi_typedefs[add] = t
+      FFI::Native.lock
       FFI::TYPEDEFS[add] = t
+      FFI::Native.unlock
       t
     end
 
@@ -1755,7 +1765,9 @@ module FFI
       if name
         @ffi_typedefs ||= {}
         @ffi_typedefs[name] = en
+        FFI::Native.lock
         FFI::TYPEDEFS[name] = en
+        FFI::Native.unlock
       end
       en
     end
@@ -1924,13 +1936,19 @@ module FFI__Registry
   FUNCTIONS = {}
 
   def self.__add(mod, name, fn)
-    (FUNCTIONS[mod.name.to_s.to_sym] ||= {})[name] = fn
+    owner = mod.name.to_s.to_sym
+    FFI::Native.lock
+    (FUNCTIONS[owner] ||= {})[name] = fn
+    FFI::Native.unlock
+    fn
   end
 
   def self.__ffi_dispatch(owners, name, args, receiver = nil, blk = nil, &b)
     owners.each do |o|
+      FFI::Native.lock
       fns = FUNCTIONS[o]
       fn = fns ? fns[name] : nil
+      FFI::Native.unlock
       return fn.__ffi_invoke(args, blk || b, receiver) if fn
     end
     raise NoMethodError, "undefined method '#{name}' for main"

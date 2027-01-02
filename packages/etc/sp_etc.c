@@ -149,12 +149,14 @@ const char *sp_etc_getlogin(void) {
 #else
   const char *l = getlogin();
 #endif
-  if (!l || !*l) l = getenv("USER");
-  if (!l || !*l) return NULL;
+  char *own = !l || !*l ? sp_env_dup("USER") : NULL;
+  if (own) l = own;
+  if (!l || !*l) { free(own); return NULL; }
   size_t n = strlen(l);
   char *r = sp_str_alloc_raw(n + 1);
   memcpy(r, l, n + 1);
   sp_str_set_len(r, n);
+  free(own);
   return r;
 }
 

@@ -16322,13 +16322,13 @@ sp_StrStrHash *sp_env_update_v(sp_RbVal hv, int replace) {
     if (!sp_rbval_is_string(k)) sp_raise_no_str_conversion(k);
     if (!sp_rbval_is_string(v) && v.tag != SP_TAG_NIL) sp_raise_no_str_conversion(v);
     sp_env_chk(sp_rbval_string_bytes(k), 0);
-    if (sp_rbval_is_string(v)) setenv(sp_rbval_string_bytes(k), sp_env_chk(sp_rbval_string_bytes(v), 1), 1); else unsetenv(sp_rbval_string_bytes(k));
+    sp_env_put(sp_rbval_string_bytes(k), sp_rbval_is_string(v) ? sp_env_chk(sp_rbval_string_bytes(v), 1) : NULL);
   }
   sp_StrStrHash *env = sp_env_to_h();
   if (replace) {
     SP_GC_ROOT(env);
     for (sp_int i = 0; i < SP_HLEN(env); i++)
-      if (!sp_PolyPolyHash_has_key(h, sp_box_str_new(env->order[i]))) unsetenv(env->order[i]);
+      if (!sp_PolyPolyHash_has_key(h, sp_box_str_new(env->order[i]))) sp_env_put(env->order[i], NULL);
     env = sp_env_to_h();
   }
   return env;
@@ -16343,10 +16343,8 @@ sp_StrStrHash *sp_env_update_v_blk(sp_RbVal hv, sp_Proc *p) {
     sp_RbVal k = h->keys[h->order[i]], v = h->vals[h->order[i]];
     SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
     if (!sp_rbval_is_string(k)) sp_raise_no_str_conversion(k);
-    const char *ov = getenv(sp_env_chk(sp_rbval_string_bytes(k), 0));
-    if (ov && p) {
-      const char *ovh = sp_str_dup_external(ov);  /* environ may move */
-      ((unsigned char *)ovh)[-1] = SP_STR_MARKER_HEAP_FROZEN;
+    const char *ovh = sp_env_get(sp_env_chk(sp_rbval_string_bytes(k), 0));
+    if (ovh && p) {
       SP_GC_ROOT_STR(ovh);
       sp_RbVal old = sp_box_str_new(ovh); SP_GC_ROOT_RBVAL(old);
       _sp_proc_poly_args[0] = k;
@@ -16361,7 +16359,7 @@ sp_StrStrHash *sp_env_update_v_blk(sp_RbVal hv, sp_Proc *p) {
     }
 
     if (!sp_rbval_is_string(v) && v.tag != SP_TAG_NIL) sp_raise_no_str_conversion(v);
-    if (sp_rbval_is_string(v)) setenv(sp_rbval_string_bytes(k), sp_env_chk(sp_rbval_string_bytes(v), 1), 1); else unsetenv(sp_rbval_string_bytes(k));
+    sp_env_put(sp_rbval_string_bytes(k), sp_rbval_is_string(v) ? sp_env_chk(sp_rbval_string_bytes(v), 1) : NULL);
   }
   return sp_env_to_h();
 }
@@ -16886,8 +16884,8 @@ sp_PolyArray *sp_env_values_at(sp_PolyArray *keys) {
   for (sp_int i = 0; i < keys->len; i++) {
     sp_RbVal name = sp_env_store_arg(keys->data[i]);
     SP_GC_ROOT_RBVAL(name);
-    const char *value = getenv(sp_env_chk(sp_strface_b_box(name), 0));
-    sp_PolyArray_set(keys, i, sp_box_nullable_str_new(sp_env_str(value)));
+    const char *value = sp_env_get(sp_env_chk(sp_strface_b_box(name), 0));
+    sp_PolyArray_set(keys, i, sp_box_nullable_str_new(value));
   }
   return keys;
 }
@@ -16900,11 +16898,11 @@ sp_RbVal sp_env_aset(sp_RbVal key, sp_RbVal value, int assignment) {
   sp_RbVal text = value.tag == SP_TAG_NIL ? value : sp_env_store_arg(value);
   const char *bytes = sp_env_chk(sp_strface_b_box(name), 0);
   if (text.tag == SP_TAG_NIL) {
-    unsetenv(bytes);
+    sp_env_put(bytes, NULL);
     return text;
   }
   const char *stored = sp_env_chk(sp_strface_b_box(text), 1);
-  if (setenv(bytes, stored, 1) != 0) {
+  if (sp_env_put(bytes, stored) != 0) {
     int err = errno;
     sp_raise_cls(sp_errno_class_name(err), sp_sprintf("%s - setenv(%s)", strerror(err), bytes));
   }
@@ -29643,7 +29641,7 @@ sp_int sp_env_filter_core(sp_Proc *p, int keep) { SP_GC_ROOT(p);
     sp_int r = sp_proc_call(p, 2, slots);
     int truthy = (_sp_proc_poly_ret.tag != SP_TAG_NIL)
                    ? sp_poly_truthy(_sp_proc_poly_ret) : (r != 0);
-    if ((truthy != 0) != (keep != 0)) { unsetenv(k); removed++; }
+    if ((truthy != 0) != (keep != 0)) { sp_env_put(k, NULL); removed++; }
   }
   return removed;
 }
@@ -29654,10 +29652,8 @@ sp_StrStrHash *sp_env_update_h_blk(sp_StrStrHash *h, sp_Proc *p) { SP_GC_ROOT(p)
     for (sp_int i = 0; i < SP_HLEN(h); i++) {
       const char *k = h->order[i];
       const char *nv = sp_StrStrHash_get(h, k);
-      const char *ov = getenv(sp_env_chk(k, 0));
-      if (ov && p) {
-        const char *ovh = sp_str_dup_external(ov);  /* environ may move */
-        ((unsigned char *)ovh)[-1] = SP_STR_MARKER_HEAP_FROZEN;
+      const char *ovh = sp_env_get(sp_env_chk(k, 0));
+      if (ovh && p) {
         SP_GC_ROOT_STR(ovh);
         _sp_proc_poly_args[0] = sp_box_str_new(k);
         _sp_proc_poly_args[1] = sp_box_str_new(ovh);
@@ -29668,10 +29664,9 @@ sp_StrStrHash *sp_env_update_h_blk(sp_StrStrHash *h, sp_Proc *p) { SP_GC_ROOT(p)
         sp_int r = sp_proc_call(p, 3, slots);
         const char *rv = (_sp_proc_poly_ret.tag != SP_TAG_NIL)
                            ? sp_poly_to_s(_sp_proc_poly_ret) : (const char *)(uintptr_t)r;
-        if (rv) setenv(k, sp_env_chk(rv, 1), 1); else unsetenv(k);
+        sp_env_put(k, rv ? sp_env_chk(rv, 1) : NULL);
       }
-      else if (nv) setenv(k, sp_env_chk(nv, 1), 1);
-      else unsetenv(k);
+      else sp_env_put(k, nv ? sp_env_chk(nv, 1) : NULL);
     }
   }
   return sp_env_to_h();

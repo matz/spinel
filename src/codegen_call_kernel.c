@@ -2535,9 +2535,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             int key_new = !key_handle && operand_allocates_beside(c, eav[0]);
             buf_printf(b, "({ const char *_t%d = ", t1); emit_env_str(c, eav[0], 0, b);
             if (key_handle || key_new) buf_printf(b, "; SP_GC_ROOT(_t%d)", t1);
-            buf_printf(b, "; const char *_t%d = getenv(_t%d);"
-                          " _t%d = _t%d ? sp_env_str(_t%d) : NULL;"
-                          " unsetenv(_t%d); ", t2, t1, t2, t2, t2, t1);
+            buf_printf(b, "; const char *_t%d = sp_env_delete(_t%d); ", t2, t1);
             if (dhandle) buf_printf(b, "sp_String *_t%d = sp_String_new_shared(_t%d); ", result, t2);
             else if (dpoly) buf_printf(b, "sp_RbVal _t%d = sp_box_str_new(_t%d); ", result, t2);
             if (dblk >= 0) {
@@ -2601,7 +2599,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     case ENV_OP_AREF:
       /* ENV[key] -> getenv */
       if (argc == 1) {
-        buf_puts(b, "sp_env_str(getenv("); emit_env_str(c, argv[0], 0, b); buf_puts(b, "))");
+        buf_puts(b, "sp_env_get("); emit_env_str(c, argv[0], 0, b); buf_puts(b, ")");
         return 1;
       }
       break;
@@ -2615,7 +2613,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     case ENV_OP_KEY_P:
       /* ENV.key?/has_key?/include?/member?(key) -> getenv presence test */
       if (argc == 1) {
-        buf_puts(b, "(getenv("); emit_env_str(c, argv[0], 0, b); buf_puts(b, ") != NULL)");
+        buf_puts(b, "(sp_env_has("); emit_env_str(c, argv[0], 0, b); buf_puts(b, ") != 0)");
         return 1;
       }
       break;
@@ -2643,13 +2641,13 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (fhandle) buf_printf(b, "; SP_GC_ROOT(_t%d)", td);
         }
         /* the name is checked after the default evaluates, as CRuby does */
-        buf_printf(b, "; const char *_t%d = getenv(%s_t%d%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
+        buf_printf(b, "; const char *_t%d = sp_env_get(%s_t%d%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
                    tky, env_str_checked(c, argv[0]) ? ", 0)" : "");
         emit_repr_ctype(c, repr_rendered(c, fpoly ? TY_POLY : TY_STRING, fhandle), b);
         buf_printf(b, " _t%d = _t%d ? ", tv, tk);
-        if (fhandle) buf_printf(b, "sp_String_new_shared(sp_env_str(_t%d)) : ", tk);
-        else if (fpoly) buf_printf(b, "sp_box_str_new(sp_env_str(_t%d)) : ", tk);
-        else buf_printf(b, "sp_env_str(_t%d) : ", tk);
+        if (fhandle) buf_printf(b, "sp_String_new_shared(_t%d) : ", tk);
+        else if (fpoly) buf_printf(b, "sp_box_str_new(_t%d) : ", tk);
+        else buf_printf(b, "_t%d : ", tk);
         if (argc >= 2) buf_printf(b, "_t%d", td);
         else
           /* no default: CRuby raises KeyError naming the key. Route it through

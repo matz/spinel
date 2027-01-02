@@ -35,7 +35,8 @@ VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);
     X(rb_cRange, "Range", 0) \
     X(rb_cProc, "Proc", 0) \
     X(rb_cStruct, "Struct", 0) \
-    X(rb_cThread, "Thread", 0)
+    X(rb_cThread, "Thread", 0) \
+    X(rb_cEncoding, "Encoding", 0)
 #define SP_CEXT_DECLARE(var, name, module) extern VALUE var;
 SP_CEXT_BUILTINS(SP_CEXT_DECLARE)
 #undef SP_CEXT_DECLARE
@@ -97,6 +98,12 @@ static inline VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE superclas
 static inline VALUE rb_define_module_id_under(VALUE outer, ID id) {
     return rb_define_module_under(outer, rb_id2name(id));
 }
+int rb_is_const_id(ID);
+int rb_is_global_id(ID);
+int rb_is_instance_id(ID);
+int rb_is_class_id(ID);
+int rb_is_local_id(ID);
+int rb_is_attrset_id(ID);
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);
 #define rb_str_new2 rb_str_new_cstr
@@ -109,6 +116,8 @@ VALUE rb_funcall(VALUE, ID, int, ...);
 VALUE rb_check_funcall(VALUE, ID, int, const VALUE *);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
+/* rb_funcallv with the running C method's block */
+VALUE rb_funcall_passing_block(VALUE, ID, int, const VALUE *);
 /* a send whose argument count is the Array's, known only when it runs */
 VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_proc_call(proc, args) rb_apply((proc), rb_intern("call"), (args))
@@ -118,6 +127,13 @@ VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_struct_aref(s, key) rb_funcall((s), rb_intern("[]"), 1, (key))
 #define rb_struct_aset(s, key, v) rb_funcall((s), rb_intern("[]="), 2, (key), (v))
 #define rb_struct_getmember(s, id) rb_struct_aref((s), ID2SYM(id))
+/* initialize, sent as CRuby's rb_obj_call_init sends it: with the C
+   method's block (nokogiri's Node.new { ... }), its value dropped */
+#define rb_obj_call_init(obj, argc, argv) ((void)rb_funcall_passing_block((obj), rb_intern("initialize"), (argc), (argv)))
+/* Thread.current and its fiber-local values */
+#define rb_thread_current() rb_funcall(rb_cThread, rb_intern("current"), 0)
+#define rb_thread_local_aref(thread, id) rb_funcall((thread), rb_intern("[]"), 1, ID2SYM(id))
+#define rb_thread_local_aset(thread, id, value) rb_funcall((thread), rb_intern("[]="), 2, ID2SYM(id), (value))
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
 static inline VALUE rb_define_class_id(ID id, VALUE super) {

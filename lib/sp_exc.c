@@ -1970,6 +1970,7 @@ void sp_exc_ctx_mark(void *p) {            /* GC: mark a suspended fiber's carri
      carry an in-flight return value; mark each so it survives a GC during yield. */
   for (sp_proc_home *h = x->prhead; h; h = h->prev) sp_mark_rbval(h->val);
   for (int i = 0; i < x->bn; i++) sp_mark_rbval(x->bf[i].val);   /* carried break scopes */
+  for (int i = 0; i < x->cn; i++) sp_mark_rbval(x->cf[i].val);   /* and catch values */
   for (int i = 0; i < x->rn; i++) if (x->shand[i]) sp_gc_mark(x->shand[i]);  /* handled excs */
   if (x->icause) sp_gc_mark(x->icause);   /* the one a suspended ensure body runs for */
 }
@@ -3169,6 +3170,7 @@ sp_unwind_state sp_unwind_pause(void) {
   };
   if (state.kind == SP_UNWIND_BREAK) state.value = sp_brk_val[state.target];
   if (state.kind == SP_UNWIND_PROCRET) state.value = state.home->val;
+  if (state.kind == SP_UNWIND_WALK) state.value = sp_fiber_current->thrown;
   sp_unwind_kind = SP_UNWIND_NONE;
   return state;
 }
@@ -3180,6 +3182,7 @@ void sp_unwind_restore(const sp_unwind_state *state) {
   sp_unwind_home = state->home;
   if (state->kind == SP_UNWIND_BREAK) sp_brk_val[state->target] = state->value;
   if (state->kind == SP_UNWIND_PROCRET) state->home->val = state->value;
+  if (state->kind == SP_UNWIND_WALK) { sp_gc_wb(sp_fiber_current); sp_fiber_current->thrown = state->value; }
   /* A throw delivers the most recent value written to its catch slot, even
      if that later throw was canceled before reaching the catch. */
 }
@@ -3249,6 +3252,33 @@ SP_NORETURN void sp_throw_boxed(sp_RbVal tagv, sp_RbVal val) {
   sp_throw(tag, kind, val);
 }
 
+/* Whether a throw that no catch of the running fiber takes has its catch in
+   a fiber that walks an Enumerator through this one. CRuby runs each, map or
+   to_a in the caller's fiber; #next has a fiber of its own, which a throw
+   does not leave. */
+static int sp_throw_past_walk(const char *tag, int kind) {
+  for (sp_Fiber *f = sp_fiber_current; f && f->walk && f->resumer; f = f->resumer) {
+    const sp_exc_ctx_t *x = (const sp_exc_ctx_t *)f->resumer->exc_ctx;
+    for (int i = x ? x->cn - 1 : -1; i >= 0; i--) {
+      const char *t = x->cf[i].tag;
+      int k = x->cf[i].tag_kind;
+      if (k == 3 && t && sp_String_of_literal(((const sp_String *)(const void *)t)->data)) {
+        t = ((const sp_String *)(const void *)t)->data;
+        k = 2;
+      }
+      if (k == kind && (kind ? t == tag : strcmp(t, tag) == 0)) return 1;
+    }
+  }
+  return 0;
+}
+/* Whether a throw ended the walk's fiber: the kind of its tag + 1, else 0 */
+int sp_throw_left_walk(void) {
+  if (sp_unwind_kind != SP_UNWIND_WALK) return 0;
+  sp_unwind_kind = SP_UNWIND_NONE;
+  sp_gc_wb(sp_fiber_current);
+  sp_fiber_current->thrown_tag = (const char *)sp_unwind_home;
+  return sp_unwind_target + 1;
+}
 SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
   if (kind == 3 && tag && sp_String_of_literal(((sp_String *)tag)->data)) {
     tag = ((sp_String *)tag)->data;
@@ -3275,6 +3305,14 @@ SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
       longjmp(sp_catch_stack[i], 1);
     }
     i--;
+  }
+  /* the fiber runs its ensures and ends, and its resumer throws again */
+  if (sp_throw_past_walk(tag, kind)) {
+    sp_gc_wb(sp_fiber_current);
+    sp_fiber_current->thrown = val;
+    sp_unwind_kind = SP_UNWIND_WALK; sp_unwind_target = kind; sp_unwind_exc_top = 0;
+    sp_unwind_home = (sp_proc_home *)(uintptr_t)tag;   /* kept with the kind across an ensure */
+    sp_unwind_resume();
   }
   /* a String tag (kind 2, 3) is UncaughtThrowError#tag as a String, and
      the message inspects it as CRuby's does */
@@ -3605,7 +3643,7 @@ SP_NORETURN void sp_exc_replay(const sp_exc_guard_state *st) {
 }
 void sp_sched_trap_enter(void);   /* lib/sp_sched.c: Mutex#lock raises inside a trap proc */
 void sp_sched_trap_leave(void);
-void sp_sig_proc_left(int no);   /* lib/sp_cold.c: a delivery that waited for the proc runs next */
+void sp_sig_proc_done(int no);   /* lib/sp_cold.c: unblocks the signal; a delivery that waited for the proc runs next */
 void sp_sig_claims_drop(void);   /* lib/sp_cold.c */
 /* The depth check of sp_trap_call, for sp_sig_run_pending to make before it
    claims the signal, and whether it would pass, for sp_sig_hold_end_run
@@ -3639,8 +3677,7 @@ void sp_trap_call(sp_Proc *p, int no) {
   SP_GC_ROOT_RBVAL(state.value);
   /* out of line on purpose: glibc marks sigprocmask __leaf__, and GCC would
      keep the unwind state in registers across a direct call */
-  sp_sig_unblock(no, 0);
-  sp_sig_proc_left(no);
+  sp_sig_proc_done(no);
   sp_sig_claims_drop();
   sp_unwind_restore(&state);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();

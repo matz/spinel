@@ -1,0 +1,38 @@
+[1, 2, 3, 5]
+2
+true
+[1, 2, 3, 5]
+4
+2
+[1, 2, 3, 5]
+2
+true
+[1, 2, 3, 5]
+4
+2
+2
+1
+1
+1
+9
+1
+no implicit conversion of Integer into Proc
+[1, 2]
+2
+2
+3
+TypeError: no implicit conversion of Integer into Proc
+to_int
+1
+TypeError: no implicit conversion of Integer into Proc
+NoMethodError: private method 'rand' called for an instance of String
+no implicit conversion of Integer into Proc
+to_int
+1
+TypeError: no implicit conversion of Integer into Proc
+NoMethodError: private method 'rand' called for an instance of String
+2
+no implicit conversion of Integer into Proc
+no implicit conversion from nil to integer
+no implicit conversion of Integer into Proc
+1

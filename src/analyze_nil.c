@@ -98,7 +98,7 @@ typedef struct {
   short *pl_owner;
   unsigned char *pl_disp;
   int *yield_nil;         /* per method scope: a value its yields may answer is nil */
-  int *byname; int nbyname; /* the instance methods, sorted by name */
+  int *byname; int nbyname; /* the classes' methods, of both sides, sorted by name */
   NFReader *rdname; int nrdname; /* the attr readers, sorted by name */
   int nil_methods;        /* the program defines a method in NilClass */
   int *kid_head, *kid_next, *kid_to; /* per class: the classes right below it
@@ -204,6 +204,13 @@ static int nf_class_reaches(Compiler *c, int y, int x) {
   return 0;
 }
 
+/* May a switch whose plan names method mi and class owner (nf_plan) run k, a method of the same name? */
+#define NF_ANY_OWNER (-2)   /* a boxed receiver: an object of any class, or any class value */
+static int nf_switch_reaches(Compiler *c, int mi, int k, int owner) {
+  if (owner == NF_ANY_OWNER) return 1;
+  return owner >= 0 && c->scopes[k].is_cmethod == c->scopes[mi].is_cmethod && nf_class_reaches(c, c->scopes[k].class_id, owner);
+}
+
 static int nf_expr(NF *f, int v);
 static int nf_elem_tracked(TyKind t);
 static int nf_elem(NF *f, int v, int depth);
@@ -228,7 +235,8 @@ static int nf_plan(NF *f, int id, int *owner, int *dispatch) {
   if (f->pl_mi[id] == -2) {
     const CallPlan p = cplan_user_fresh(f->c, id);
     f->pl_mi[id] = p.dispatch == CP_REFUSE ? -1 : p.mi;
-    f->pl_owner[id] = p.owner_ci;
+    /* (a boxed receiver's switch names its first candidate's class alone) */
+    f->pl_owner[id] = p.via == UC_POLY ? NF_ANY_OWNER : p.owner_ci;
     f->pl_disp[id] = p.dispatch;
   }
   if (owner) *owner = f->pl_owner[id];
@@ -963,11 +971,11 @@ static int nf_method_value(NF *f, int mi, int owner, int dispatch, const char *n
   Compiler *c = f->c;
   if (mi < 0 || mi >= c->nscopes) return NFW_OPAQUE;
   int r = nf_slot_why(f, &c->scopes[mi].ret_obj_may_nil);
-  if ((dispatch == CP_SWITCH || dispatch == CP_PER_ARM) && name && owner >= 0)
+  if ((dispatch == CP_SWITCH || dispatch == CP_PER_ARM) && name && owner != -1)
     for (int j = nf_byname_first(f, name); j < f->nbyname; j++) {
       Scope *s = &c->scopes[f->byname[j]];
       if (!sp_streq(s->name, name)) break;
-      if (nf_class_reaches(c, s->class_id, owner)) r = nf_or(r, nf_slot_why(f, &s->ret_obj_may_nil));
+      if (nf_switch_reaches(c, mi, f->byname[j], owner)) r = nf_or(r, nf_slot_why(f, &s->ret_obj_may_nil));
     }
   return r;
 }
@@ -1961,12 +1969,13 @@ static void nf_bind_params(NF *f, int id, int mi, const int *av, int an) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   Scope *m = &c->scopes[mi];
-  /* only an object parameter not yet known to take nil, or an Array one
-     not yet known to hold one, can learn anything */
+  /* only an object or boxed parameter not yet known to take nil, or an
+     Array one not yet known to hold one, can learn anything (a boxed one
+     hands its nil on: `def w(x) = f(x)` with w(nil) the only call) */
   int open = 0;
   for (int k = 0; k < m->nparams && !open; k++) {
     LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
-    open = p && ((nf_open(p->obj_may_nil) && nf_tracked(f->c, p->type)) || nf_elem_tracked(p->type) ||
+    open = p && ((nf_open(p->obj_may_nil) && (nf_tracked(f->c, p->type) || p->type == TY_POLY)) || nf_elem_tracked(p->type) ||
                  (p->type == TY_POLY && (p->obj_elem_may_nil & NF_EL_STORED)));
   }
   if (!open) return;
@@ -1988,7 +1997,7 @@ static void nf_bind_params(NF *f, int id, int mi, const int *av, int an) {
         nf_elem_add(f, &p->obj_elem_may_nil, NF_EL_HOLDS);
       if (a >= 0 && (p->obj_elem_may_nil & NF_EL_STORED)) nf_elem_mark_back(f, a, 0);
     }
-    if (!nf_open(p->obj_may_nil) || !nf_tracked(f->c, p->type)) continue;
+    if (!nf_open(p->obj_may_nil) || !(nf_tracked(f->c, p->type) || p->type == TY_POLY)) continue;
     int why;
     if (from == ARG_NODE) {
       int a = layout_plain_arg(c, m, av, &L, k);
@@ -2149,7 +2158,8 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
         int n = 0; const int *ps = nt_arr(nt, pn, other[o], &n);
         for (int i = 0; i < n; i++) {
           LocalVar *lv = nf_local_of(f, ps[i], nt_str(nt, ps[i], "name"));
-          if (lv && nf_open(lv->obj_may_nil) && nf_tracked(f->c, lv->type)) nf_set(f, &lv->obj_may_nil, NFW_OPAQUE);
+          if (lv && nf_open(lv->obj_may_nil) && (nf_tracked(f->c, lv->type) || lv->type == TY_POLY))
+            nf_set(f, &lv->obj_may_nil, NFW_OPAQUE);
         }
       }
     }
@@ -2305,15 +2315,15 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
     if (mi >= 0) {
       nf_bind_params(f, id, mi, av, an);
       /* each override a switch may take instead */
-      if ((dispatch == CP_SWITCH || dispatch == CP_PER_ARM) && owner >= 0)
+      if ((dispatch == CP_SWITCH || dispatch == CP_PER_ARM) && owner != -1)
         for (int j = nf_byname_first(f, cn); j < f->nbyname; j++) {
           int k = f->byname[j];
           if (!sp_streq(c->scopes[k].name, cn)) break;
-          if (k != mi && nf_class_reaches(c, c->scopes[k].class_id, owner)) nf_bind_params(f, id, k, av, an);
+          if (k != mi && nf_switch_reaches(c, mi, k, owner)) nf_bind_params(f, id, k, av, an);
         }
     }
     else if (r >= 0 && comp_ntype(c, r) == TY_POLY && an > 0) {
-      /* a boxed receiver: every instance method of the name */
+      /* a boxed receiver: every method of the name */
       for (int j = nf_byname_first(f, cn); j < f->nbyname; j++) {
         int k = f->byname[j];
         if (!sp_streq(c->scopes[k].name, cn)) break;
@@ -2489,7 +2499,7 @@ void an_nil_facts(Compiler *c) {
   f.yield_nil = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.yield_nil);
   f.byname = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
   for (int k = 1; k < c->nscopes; k++)
-    if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
+    if (c->scopes[k].name && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
   nf_sort_c = c;
   qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
   int nrd = 0;
@@ -2566,7 +2576,7 @@ void an_nil_facts(Compiler *c) {
     for (int k = 0; k < m->nlocals; k++) m->locals[k].obj_may_nil = m->locals[k].obj_elem_may_nil = 0;
     for (int k = 0; k < m->nlocals; k++) {
       LocalVar *lv = &m->locals[k];
-      if (!nf_tracked(c, lv->type)) continue;
+      if (!nf_tracked(c, lv->type) && !(lv->is_param && lv->type == TY_POLY)) continue;
       /* the Array a *rest gathers and the Hash a **kwrest does are never nil, whoever calls */
       int gathers = lv->is_param && lv->name &&
                     ((m->rest_idx >= 0 && m->pnames[m->rest_idx] && sp_streq(lv->name, m->pnames[m->rest_idx])) ||

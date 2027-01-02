@@ -55,6 +55,8 @@ void emit_bm_self_arg(const char *sct, const char *bm, Buf *b) {
 static int g_pp_hash_node = -1;
 /* ...and whether that face boxes the call's value itself (its hbox) */
 static int g_pp_hash_boxes = 0;
+/* See codegen_internal.h. */
+int pp_hash_face_boxes(int id) { return g_pp_hash_node == id && g_pp_hash_boxes; }
 /* Recursion guard for the boxed-handle face re-entry, the same shape as
    g_pp_hash_node: the re-emission asks the inference again, and a type cache
    is not a recursion guard. */
@@ -1387,7 +1389,7 @@ static int np_block_node = -1;
 /* Does reading n run nothing a program can see, so a check may go ahead
    of it: a local, an instance variable, self, a constant or a literal, an
    Array literal, an Array's element read (`a[0]`, the splat arms'
-   reads), a splat of one? */
+   reads), a splat of one, keywords of such values? */
 static int np_operand_pure(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
@@ -1401,6 +1403,17 @@ static int np_operand_pure(Compiler *c, int n) {
   case NK_ArrayNode: {
     int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
     for (int i = 0; i < en; i++) if (!np_operand_pure(c, ev[i])) return 0;
+    return 1;
+  }
+  case NK_KeywordHashNode: {
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      int v = nt_ref(nt, ev[i], "value");
+      /* (a `**v` of a Hash: any other converts by its to_hash) */
+      if (nt_kind(nt, ev[i]) == NK_AssocSplatNode ? v < 0 || !ty_is_hash(repr_as_ty(c, v))
+                                                  : !np_operand_pure(c, nt_ref(nt, ev[i], "key"))) return 0;
+      if (!np_operand_pure(c, v)) return 0;
+    }
     return 1;
   }
   case NK_CallNode: {
@@ -1485,12 +1498,23 @@ int np_check_ahead_ok(Compiler *c, int id, int fe) {
 static int np_unused_boxed_conv(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-  const char *name = nt_str(nt, id, "name");
-  if (blk < 0 || recv < 0 || !name || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  if (blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk, "expression");
   if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || repr_of(c, fe).kind != RK_BOXED || nt_held_block_conv(nt, fe)) return 0;
-  if (repr_of(c, recv).kind != RK_BOXED || !builtin_ignores_block_at(c, id, name)) return 0;
-  return !comp_name_answered(c, name, 0) && call_block_reaches_no_method_missing(c, id);
+  return repr_of(c, recv).kind == RK_BOXED && call_block_unused(c, id);
+}
+/* Call id, its `&` argument checked already, emitted into b. One every
+   receiver of which leaves the block unused goes out without it: the arms of
+   a boxed receiver's numeric methods with arguments (`x.round(1, &b)`, pow,
+   fdiv, digits) take the call only where no block is written. */
+static void np_emit_checked_call(Compiler *c, int id, Buf *b) {
+  int sv = np_block_node;
+  int recv = nt_ref(c->nt, id, "receiver");
+  int nb = recv >= 0 && repr_of(c, recv).kind == RK_BOXED && call_block_unused(c, id) ? view_push_ref(c, id, "block", -1) : -1;
+  np_block_node = id;
+  emit_call(c, id, b);
+  np_block_node = sv;
+  if (nb >= 0) view_pop(c, nb);
 }
 /* Does the check of call id's `&` argument, where it cannot go ahead of the call (np_check_ahead_ok), go between
    the operands, run into temps, and the call? A builtin that leaves the block unused converts it nowhere else, and
@@ -1512,6 +1536,28 @@ static int np_check_held(Compiler *c, int id, int fe) {
          !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
          (cplan_builtin_call(c, id) || (!comp_name_answered(c, nm, 0) && call_block_reaches_no_method_missing(c, id)));
 }
+/* An emitter of a builtin that leaves its block unused, which holds its operands in temps itself: can it take the
+   block of call id (none, a block written there, nil, a Symbol, a local), whose check, where the run has one to make,
+   emit_unused_block_held_check writes behind those temps? */
+int unused_block_held_ok(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || np_block_node == id) return 1;
+  int fe = nt_ref(nt, blk, "expression");
+  if (fe < 0 || nt_kind(nt, fe) == NK_NilNode || nt_kind(nt, fe) == NK_SymbolNode) return 1;
+  const char *cn;
+  return nt_kind(nt, fe) == NK_LocalVariableReadNode && cplan_block_arg(c, id, &cn) != CB_RAISE;
+}
+void emit_unused_block_held_check(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && np_block_node != id ? nt_ref(nt, blk, "expression") : -1;
+  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || nt_held_block_conv(nt, fe)) return;
+  const char *cn = NULL;
+  int cb = cplan_block_arg(c, id, &cn);
+  if (cb == CB_BINDS && repr_of(c, fe).kind != RK_BOXED) return;
+  buf_puts(b, "(void)"); emit_block_arg_check(c, fe, cb == CB_BINDS ? NULL : cn, b); buf_puts(b, "; ");
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
@@ -1531,7 +1577,7 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
      arguments and fe run nothing. */
   if (!np_check_ahead_ok(c, id, fe)) {
     if (!np_check_held(c, id, fe)) return 0;
-    int sv_argov = g_argov.n, sv_np = np_block_node;
+    int sv_argov = g_argov.n;
     emit_args_before_range_ends(c, &recv, 1, g_pre);
     emit_args_off_self_raising(c, av, an, g_pre);
     emit_indent(g_pre, g_indent);
@@ -1539,17 +1585,12 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
     emit_block_arg_check(c, fe, cn, &cb1);
     buf_printf(g_pre, "(void)%s;\n", cb1.p);
     free(cb1.p);
-    np_block_node = id;
-    emit_call(c, id, b);
-    np_block_node = sv_np;
+    np_emit_checked_call(c, id, b);
     view_unbind(sv_argov);
     return 1;
   }
-  int sv = np_block_node;
   Buf call = {0};
-  np_block_node = id;
-  emit_call(c, id, &call);
-  np_block_node = sv;
+  np_emit_checked_call(c, id, &call);
   /* (a call that only raises stays one that text_diverges sees, for the slot or the arm it stands in) */
   int raises = text_diverges(call.p ? call.p : "");
   buf_puts(b, raises ? "({ (void)" : "((void)");
@@ -3945,6 +3986,7 @@ CodegenCallCaches *cg_call_caches(Compiler *c) {
     cc->pvr_nclasses = -1;
     cc->eval_count = -1;
     c->cg_call_caches = cc;
+    comp_register_cleanup(codegen_call_caches_free);
   }
   return c->cg_call_caches;
 }
@@ -5370,7 +5412,7 @@ static void emit_dsend_miss_args(Compiler *c, int call, const int *av, int ac, B
 
 static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b);
 /* The NoMethodError of a computed send whose lookup fails, naming its arguments (NoMethodError#args) where they are
-   plain positionals, each boxed once in order; else the operands that act or raise (emit_dsend_miss_args) and the
+   plain positionals or gathered from a splat; else the operands that act or raise (emit_dsend_miss_args) and the
    error with no list. trv holds the boxed receiver. With kernel, Kernel's too-few check between them. */
 static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, int t, int trv, int args, int kernel, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -5380,6 +5422,17 @@ static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, 
   if (plain) {
     g_tmp += ac;
     for (int k = 0; k < ac; k++) emit_root_boxed_node(c, av[k], t0 + k, " ", b);
+  }
+  else if (args && ac > 0 && nt_argv_has(nt, av, ac, NT_ARG_SPLAT) &&
+           !nt_argv_has(nt, av, ac, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+    /* Forwarders (including aliases of send) carry their positionals
+       as a splat. Gather once, including any nonempty keyword hash. */
+    int ta = ++g_tmp;
+    emit_gather_call_args(c, av, ac, ta, b);
+    if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
+    buf_printf(b, "sp_raise_nomethod(sp_send_miss_msg_args(_t%d, _t%d, %d, _t%d->len, _t%d->data)); ",
+               t, trv, !nt_name_is(nt, call, SYM_PUBLIC_SEND), ta, ta);
+    return;
   }
   else if (args) emit_dsend_miss_args(c, call, av, ac, b);
   if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
@@ -8157,13 +8210,13 @@ static void emit_splat_class_aref(Compiler *c, int id, int argc, const int *argv
   const char *names[] = { "Array", "Hash", "Dir" };
   for (int i = 0; i < 3; i++) {
     int k = comp_builtin_class_named(c, names[i]);
-    if (k >= 0 && call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    if (k >= 0 && cplan_cmethod_target(c, id, k, "[]", 0) >= 0) continue;
     buf_printf(b, "case %d: ", k >= 0 ? k : builtin_class_id(names[i]));
     if (test) buf_printf(b, "_t%d = TRUE; break; ", res);
     else buf_printf(b, "_t%d = sp_builtin_class_aref('%c', _args->len, _args->data); break; ", res, names[i][0]);
   }
   for (int k = next_aref_subclass(c, 0); k >= 0; k = next_aref_subclass(c, k + 1)) {
-    if (!cls_value_reaches(c, argv[0], k) || call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    if (!cls_value_reaches(c, argv[0], k) || cplan_cmethod_target(c, id, k, "[]", 0) >= 0) continue;
     if (test) buf_printf(b, "case %d: _t%d = TRUE; break; ", k, res);
     else {
       buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', _args->len, _args->data); ",
@@ -8229,6 +8282,15 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       emit_str_literal(b, nt_str(nt, argv[2], "value"));
       if (ta) buf_printf(b, ", 1, _t%d); })", ta);
       else buf_puts(b, ", 0, sp_box_nil()); })");
+      return 1;
+    }
+    if (sp_streq(name, "__enum_sized") && argc == 2) {
+      int boxed = repr_of(c, argv[0]).kind == RK_BOXED, te = ++g_tmp, ts = ++g_tmp;
+      if (!boxed && repr_as_ty(c, argv[0]) != TY_ENUMERATOR) { emit_expr(c, argv[0], b); return 1; }
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], te, " ", b);
+      emit_root_boxed_node(c, argv[1], ts, " ", b);
+      if (boxed) buf_printf(b, "sp_poly_enum_sized(_t%d, _t%d); })", te, ts);
+      else buf_printf(b, "sp_enum_sized((sp_Enumerator *)_t%d.v.p, _t%d); })", te, ts);
       return 1;
     }
     if (sp_streq(name, "__enum_sizeless") && argc == 3) {
@@ -14925,8 +14987,7 @@ static void emit_checked_range_bounds(Compiler *c, int range, int lo, int hi, Bu
   buf_printf(b, "sp_range_poly_check(_t%d, _t%d); ", lo, hi);
 }
 
-/* A FloatRange would round an Integer endpoint above 2^53. Keep the
-   literal bounds in their own types until Comparable picks a value. */
+/* A literal clamp needs no materialized Range. */
 int emit_float_range_clamp(Compiler *c, int arg, int recv, Buf *b) {
   int range = nt_paren_single(c->nt, arg);
   if (range < 0 || nt_kind(c->nt, range) != NK_RangeNode || repr_as_ty(c, arg) != TY_FLOAT_RANGE) return 0;
@@ -16006,7 +16067,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     }
     /* ...unless the dispatch's Hash face is emitting it and boxes the
        call's value itself (g_pp_hash_boxes) */
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;
@@ -16020,7 +16081,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int th = ++g_tmp;
     buf_puts(&eb, "({ "); emit_root_boxed_node(c, recv, th, " ", &eb);
     buf_printf(&eb, "sp_enum_hash_side_enum(_t%d, %d); })", th, sp_streq(name, "each_key") ? 1 : 0);
-    if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+    if (repr_of(c, id).kind == RK_BOXED && !pp_hash_face_boxes(id)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
     return 1;
@@ -19382,8 +19443,13 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
 static int emit_boxed_sets_or_store(Compiler *c, int id, int recv, const char *name, int argc,
                                      const int *argv, Repr rr, Buf *b) {
   if (!name || !argv || argc < 1 || argc > 8) return 0;
-  int op = sp_streq(name, "count") ? 0 : is_delete_name(name) ? 1 : sp_streq(name, "squeeze") ? 2 : -1;
-  if (op < 0 ? !(argc == 2 && sp_streq(name, "store")) : (argc == 1 && op != 2)) return 0;
+  static const CallArmRow k_set_arms[] = {
+    { "count", 0, 2, 8, NULL, 0 }, { "delete", 1, 2, 8, NULL, 0 }, { "squeeze", 2, 1, 8, NULL, 0 },
+    { "strip", 3, 1, 8, NULL, 0 }, { "lstrip", 4, 1, 8, NULL, 0 }, { "rstrip", 5, 1, 8, NULL, 0 },
+  };
+  const CallArmRow *arm = CALL_ARM_FIND(k_set_arms, name, argc);
+  int op = arm ? arm->op : -1;
+  if (op < 0 && !(argc == 2 && sp_streq(name, "store"))) return 0;
   /* (a store takes no block: a `&` operand that runs nothing, whose conversion the call's check ahead made
      (emit_call_non_proc_block), is passed over, `x.store(k, v, &fs[1])`) */
   int blk = nt_ref(c->nt, id, "block");
@@ -20973,6 +21039,8 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
   int last = -1;
   for (int i = literal ? 0 : first_arg; i < u; i++) {
     if (nt_kind_is_constant(nt_kind(nt, operand[i])) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
+    /* (a literal's elements are hoisted, ahead of an operand that runs code) */
+    if (literal && order_runs_code(c, operand[i])) { last = i; continue; }
     if (!literal && nt_kind(nt, operand[i]) != NK_LocalVariableReadNode) continue;
     for (int j = u; j < nop && last < i; j++)
       if (operand_local_rebound_by(c, operand[i], operand[j])) last = i;
@@ -21116,6 +21184,18 @@ static int string_group_at(Compiler *c, int id, const int *operand, int nop, uns
 static int operand_binds_as_value(NodeKind k) {
   return k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode && k != NK_SplatNode &&
          k != NK_AssocSplatNode && k != NK_BlockArgumentNode && k != NK_RangeNode && k != NK_LambdaNode;
+}
+
+/* Is an operand of kind k a value built of other nodes, where it is no read, literal or block itself? */
+static int operand_built_of_reads(NodeKind k) {
+  return k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode || k == NK_CallNode || k == NK_ParenthesesNode ||
+         k == NK_InterpolatedStringNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_AndNode || k == NK_OrNode;
+}
+/* Can an operand after the i-th change what the i-th reads (read_rebound_by)? */
+static int operand_rebound_later(Compiler *c, const int *operand, int nop, int i) {
+  for (int j = i + 1; j < nop; j++)
+    if (subtree_has_side_effect(c, operand[j]) && read_rebound_by(c, operand[i], operand[j])) return 1;
+  return 0;
 }
 
 /* is operand v the message of the `raise` or `fail` call id
@@ -21628,6 +21708,11 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       for (int j = i + 1; j < nop && !later_effect; j++) later_effect = subtree_has_side_effect(c, operand[j]);
       if (later_effect) { if (unb < 0) unb = i; unb_lit = 1; obs[i] = 2; continue; }
     }
+    /* a value built of reads (`[v]`, `"#{v}"`, `v + 1`) that a later operand changes is taken in its place too */
+    if (!held[i] && !state_read && !local_read && at[i] == OPA_INLINE && !str_slot_hold &&
+        operand_built_of_reads(k) && (k != NK_RangeNode || nrecv == 0 || !ty_runs_no_code(repr_as_ty(c, operand[0]))) &&
+        !subtree_has_side_effect(c, opnd) && operand_rebound_later(c, operand, nop, i))
+      local_read = 1;
     if (!held[i] && !state_read && !local_read && at[i] != OPA_AHEAD &&
         !subtree_has_side_effect(c, opnd)) {
       cand[i] = (at[i] == OPA_HOLD || str_slot_hold) && or_.kind != RK_BOXED;

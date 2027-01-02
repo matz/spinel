@@ -66,9 +66,10 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
     return;
   }
   emit_block_lead(c, body, bn - 1, b, 0);
-  /* a block that ends in `return` leaves the method there: the return is
-     a statement, and the value after it is never read */
-  if (bn > 0 && nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode) {
+  /* a block that ends in `return` leaves the method there, and one that
+     only raises gives no value of the slot's type: the tail is a statement,
+     and the value after it is never read */
+  if (bn > 0 && (nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode || (vt != TY_POLY && miss_block_gives_no_value(c, blk)))) {
     emit_stmt(c, bb[bn - 1], b, 0);
     buf_printf(b, "%s; })", empty);
     return;
@@ -622,12 +623,13 @@ static void emit_values_at_boxed(const char *an, const char *pe, const char *vg,
   int k = ++g_tmp;
   buf_printf(b, "{ sp_RbVal _v%d = %s; SP_GC_ROOT_RBVAL(_v%d); sp_RbVal _e%d = sp_poly_frange_ix(_v%d); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
                 " sp_Range _r%d = sp_range_ix(*(sp_Range *)_e%d.v.p); sp_int _n%d = sp_%sArray_length(_t%d);"
-                " sp_int _f%d = _r%d.first == INTPTR_MIN ? 0 : (_r%d.first < 0 ? _r%d.first + _n%d : _r%d.first);",
-             k, val, k, k, k, k, k, k, k, k, an, tr, k, k, k, k, k, k);
-  buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));"
-                " sp_int _l%d = _r%d.last == INTPTR_MAX ? _n%d - 1 : ((_r%d.last < 0 ? _r%d.last + _n%d : _r%d.last) - (_r%d.excl ? 1 : 0));",
-             k, k, k, k, k, k, k, k, k, k);
-  buf_printf(b, " for (sp_int _k%d = _f%d; _k%d <= _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
+                " sp_int _f%d, _l%d;",
+             k, val, k, k, k, k, k, k, k, k, an, tr, k, k);
+  buf_printf(b, " if (!sp_range_values_at_span(_r%d, _n%d, &_f%d, &_l%d))"
+                " sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));",
+             k, k, k, k, k);
+  buf_printf(b, " sp_ary_values_at_chk(sp_%sArray_length(_t%d), _f%d, _l%d);", an, to, k, k);
+  buf_printf(b, " for (sp_int _k%d = _f%d; _k%d < _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
                 " else %s(_t%d, sp_%sArray_%s(_t%d, sp_poly_arg_int_chk(_e%d))); } ",
              k, k, k, k, k, pe, to, an, vg, tr, k, pe, to, an, vg, tr, k);
 }
@@ -4742,15 +4744,11 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "{ sp_Range _t%d = ", traw); emit_expr(c, argv[a], b);
       buf_printf(b, "; sp_Range _t%d = sp_range_ix(_t%d)", trng, traw);
       buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tlen, an, tr);
-      buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
-                    " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
-                 tlo, trng, trng, trng, tlen, trng);
-      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
-                 tlo, traw);
-      buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
-                    " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
-                 thi, trng, tlen, trng, trng, tlen, trng, trng);
-      buf_printf(b, " for (sp_int _t%d = _t%d; _t%d <= _t%d; _t%d++)"
+      buf_printf(b, " sp_int _t%d, _t%d; if (!sp_range_values_at_span(_t%d, _t%d, &_t%d, &_t%d))"
+                    " sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
+                 tlo, thi, trng, tlen, tlo, thi, traw);
+      buf_printf(b, " sp_ary_values_at_chk(sp_%sArray_length(_t%d), _t%d, _t%d);", an, to, tlo, thi);
+      buf_printf(b, " for (sp_int _t%d = _t%d; _t%d < _t%d; _t%d++)"
                     " %s(_t%d, sp_%sArray_%s(_t%d, _t%d)); } ",
                  ti, tlo, ti, thi, ti, pe.p, to, an, vg, tr, ti);
     }
@@ -6892,8 +6890,9 @@ static void emit_blk_value_as(Compiler *c, int blk, TyKind vt, int want_h, Buf *
   Buf *saved_pre = g_pre; g_pre = b;
   emit_block_lead(c, bbody, bn - 1, b, 0);
   /* a block that ends in `return` leaves the method there (the inlined
-     body's own return): a statement, after which no value is read */
-  if (bval >= 0 && nt_kind(nt, bval) == NK_ReturnNode) {
+     body's own return), and one that only raises gives no value of the
+     slot's type: a statement, after which no value is read */
+  if (bval >= 0 && (nt_kind(nt, bval) == NK_ReturnNode || (vt != TY_POLY && miss_block_gives_no_value(c, blk)))) {
     emit_stmt(c, bval, b, 0);
     g_pre = saved_pre;
     buf_printf(b, "%s; })", want_h ? "(sp_String *)NULL" : vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt));
@@ -6953,7 +6952,9 @@ static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", ++g_tmp);
   buf_printf(b, "({ %s %s = %s;\n", oint_ctype(vt), dest, oint_nil(vt));
   CgPre saved = cg_pre_enter(b, g_indent);
-  emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
+  /* (one that gives no value is run for its raise, its exit or its return: an arm's own type is no value's) */
+  if (miss_block_gives_no_value(c, blk)) emit_stmts(c, nt_ref(c->nt, blk, "body"), b, g_indent);
+  else emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
   cg_pre_leave(saved);
   buf_printf(b, " %s; })", dest);
 }
@@ -8069,7 +8070,7 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
      box both arms so the ternary produces a consistent sp_RbVal --
      and so for the caller's literal an inlined `&blk` stands for,
      which the call's type (boxed) was given without reading */
-  int mismatch = vt != TY_POLY && (bvt != vt || repr_of(c, id).kind == RK_BOXED);
+  int mismatch = vt != TY_POLY && ((bvt != vt && !miss_block_gives_no_value(c, blk)) || repr_of(c, id).kind == RK_BOXED);
   /* a hash whose values may be nil answers an oint (the node's form) */
   int fvo = !mismatch && oint_kind(vt) && repr_opt_producer(c, id);
   int fvo_tail = fvo && bval >= 0 && repr_of(c, bval).kind == RK_OPT && !iter_step_needs_frame(c, blk);
@@ -8556,6 +8557,12 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
 }
 /* a pattern that is an object taken as a String: a String subclass's instance, or one with a to_str */
 int pattern_is_str_obj(Compiler *c, int node) { return obj_tree_has_to_str(c, node, repr_as_ty(c, node)); }
+/* Is a String's index (`s[x]`, slice, slice!) text to look for: a String or a String subclass's instance? (One that
+   only has a to_str is read as a number, as CRuby reads it.) */
+int str_index_is_text(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  return ty_is_string(t) || (ty_is_object(t) && class_is_string_sub(c, ty_object_class(t)));
+}
 void emit_scan_begin(int t, int th, Buf *b) {
   buf_printf(b, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d); SP_GC_ROOT_STR(_t%d.snap);", t, t, th, t);
 }
@@ -9092,7 +9099,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     else buf_printf(b, "sp_str_sub_range(%s, %s, %s)", r, ab[0].p ? ab[0].p : "0", ab[1].p ? ab[1].p : "0");
     for (int i = 0; i < 2; i++) { free(hp[i].p); free(ab[i].p); }
   }
-  else if (ty_is_string(index)) {
+  else if (is_slice_alias(name) && argc == 1 && str_index_is_text(c, argv[0])) {
     /* s["sub"] -> the substring if present, else nil */
     int tsub = ++g_tmp;
     buf_printf(b, "({ const char *_t%d = ", tsub); emit_str_expr(c, argv[0], b);
@@ -11923,7 +11930,8 @@ static void emit_struct_values_at(Compiler *c, ClassInfo *sc, int recv,
       int rl4 = nt_ref(nt, argv[a4], "left"), rr4 = nt_ref(nt, argv[a4], "right");
       if ((rl4 >= 0 && nt_kind(nt, rl4) != NK_IntegerNode) ||
           (rr4 >= 0 && nt_kind(nt, rr4) != NK_IntegerNode) ||
-          (rl4 >= 0 && nt_int(nt, rl4, "value", 0) + sc->nmembers < 0)) { ok4 = 0; break; }
+          (rl4 >= 0 && nt_int(nt, rl4, "value", 0) < -sc->nmembers) ||
+          (rr4 >= 0 && nt_int(nt, rr4, "value", 0) >= INTPTR_MAX)) { ok4 = 0; break; }
       long long lo4 = rl4 >= 0 && nt_kind(nt, rl4) == NK_IntegerNode
                         ? nt_int(nt, rl4, "value", 0) : 0;
       long long hi4 = rr4 >= 0 && nt_kind(nt, rr4) == NK_IntegerNode
@@ -14966,7 +14974,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       if (!sp_streq(name, rd[i][0])) continue;
       int mm = i == 6;
       if (mm ? repr_as_ty(c, id) != TY_POLY_ARRAY || !an_frange_minmax_poly(c, recv)
-             : repr_of(c, id).kind != RK_BOXED || !an_frange_may_int(c, recv)) break;
+             : repr_of(c, id).kind != RK_BOXED) break;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
       buf_printf(b, "; %s(_t%d); })", rd[i][1], tr);
       return 1;
@@ -14995,8 +15003,8 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       int as_int2 = repr_as_ty(c, id) == TY_INT;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
       /* an omitted end: #end is nil and #last the RangeError, as CRuby */
-      if (as_int2 && repr_opt_producer(c, id)) buf_printf(b, "; sp_oint_of((sp_int)_t%d.last); })", tr);
-      else if (as_int2) buf_printf(b, "; (sp_int)_t%d.last; })", tr);
+      if (as_int2 && repr_opt_producer(c, id)) buf_printf(b, "; sp_oint_of(_t%d.int_last); })", tr);
+      else if (as_int2) buf_printf(b, "; _t%d.int_last; })", tr);
       else {
         /* #end answers the endpoint with its nil (an endless range);
            #last the plain endpoint (an endless range raises) */
@@ -15018,8 +15026,8 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       buf_puts(b, "; ");
       /* an Integer end: its nil (an empty range) kept where the consumer takes the oint */
       if (as_int && repr_opt_producer(c, id))
-        buf_printf(b, "sp_ofloat _m%d = sp_frange_max_v(_t%d); _m%d.nil ? sp_oint_nil() : sp_oint_of((sp_int)_m%d.v); })", tr, tr, tr, tr);
-      else if (as_int) buf_printf(b, "(sp_int)sp_ofloat_arg(sp_frange_max_v(_t%d)); })", tr);
+        buf_printf(b, "sp_unbox_oint(sp_frange_max_box(_t%d)); })", tr);
+      else if (as_int) buf_printf(b, "sp_oint_arg(sp_unbox_oint(sp_frange_max_box(_t%d))); })", tr);
       else { oint_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_frange_max_v(_t%d)", tr); oint_close(c, id, b); buf_puts(b, "; })"); }
       return 1;
     }
@@ -21630,7 +21638,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
   /* a boxed replacement (`value.to_s` where some class's to_s answers a
      non-String) is converted where it is passed, raising TypeError for
      a non-String as CRuby does; it fell to NoMethodError naming String */
-  if (rt == TY_POLY && nt_ref(nt, id, "block") < 0 && !user_defines_or_reads(c, name) && is_substitution(name) && argc == 2 && repr_of(c, argv[0]).as_ty == TY_STRING &&
+  if (rt == TY_POLY && !user_defines_or_reads(c, name) && is_substitution(name) && argc == 2 && !boxed_row_has_block(c, id, name) && repr_of(c, argv[0]).as_ty == TY_STRING &&
       (repr_of(c, argv[1]).as_ty == TY_STRING || repr_of(c, argv[1]).as_ty == TY_POLY)) {
     emit_poly_str_transform_answer(c, id, recv, argc, argv, name, name, b);
     return 1;

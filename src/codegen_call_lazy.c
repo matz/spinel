@@ -795,14 +795,21 @@ static int lazy_pipe_classify_src(LazyPipeCtx *P) {
   return 1;
 }
 
+/* May the Array the chain reads be nil (`c ? [] : nil`), a NULL of its C type? */
+static int lazy_src_may_nil(LazyPipeCtx *P) {
+  const Repr r = repr_of(P->c, P->lazy_src);
+  return r.kind != RK_BOXED && ty_is_array(r.as_ty) && r.may_nil;
+}
 /* Read the source ahead of the stages, as Ruby does: its expressions run
    before any count is read or checked. A literal range reads its start,
    then its end. An Enumerator source is made here; its walk starts at the
    loop head. */
 static void lazy_pipe_read_intarr(LazyPipeCtx *P) {
+  const int may_nil = lazy_src_may_nil(P);
   Buf sb = expr_buf(P->c, P->lazy_src);
   P->tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
   emit_root_ptr(g_pre, "sp_IntArray", P->tsrc, sb.p ? sb.p : "0", "\n"); free(sb.p);
+  if (may_nil) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"lazy\");\n", P->tsrc); }
 }
 /* Can a source call's receiver be held in a temp the call then reads? Not a
    literal, whose emitters read its own nodes (`(1..3).each_slice(2)`). */
@@ -870,6 +877,10 @@ static void lazy_pipe_emit_src_reads(LazyPipeCtx *P) {
     else emit_boxed(c, P->lazy_src, &sb);
     P->tesrc = ++g_tmp; emit_indent(g_pre, g_indent);
     emit_root_rbvalf(g_pre, P->tesrc, "\n", "%s", sb.p ? sb.p : "sp_box_nil()"); free(sb.p);
+    if (arr_value && lazy_src_may_nil(P)) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (SP_UNLIKELY(_t%d.tag == SP_TAG_NIL)) sp_nil_recv_raise(\"lazy\");\n", P->tesrc);
+    }
   }
   else if (P->src_is_intarr && !made_copy) lazy_pipe_read_intarr(P);
   else if (!P->src_is_range && !P->src_is_arr && !P->src_is_intarr) {

@@ -610,6 +610,50 @@ int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int
   }
   return -1;
 }
+/* Does statement n stand where nothing can skip it: in class and module bodies at the program's top level, each past
+   its start (a `throw` ahead of it, a condition, a block or a rescue may) */
+static int lr_stands_at_top(const NodeTable *nt, const int *par, int n) {
+  for (int v = n, p; (p = par[v]) >= 0; v = p) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return 1;
+    if (k == NK_StatementsNode) {
+      /* (one in the program's own list ends the program) */
+      if (par[p] >= 0 && nt_kind(nt, par[p]) == NK_ProgramNode) return 1;
+      int m = 0;
+      const int *st = nt_arr(nt, p, "body", &m);
+      for (int i = 0; i < m && st[i] != v; i++) if (lr_jumps(nt, st[i])) return 0;
+    }
+    else if (k != NK_ParenthesesNode && k != NK_ArgumentsNode && k != NK_CallNode && !nt_is_class_or_mod_kind(k)) return 0;
+  }
+  return 0;
+}
+/* See analyze_internal.h. */
+int elab_body_words_sure(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c && c->lrec && c->lrec->recorded ? c->lrec : NULL;
+  const LrHist *h = r && cls >= 0 && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  for (int i = 0; h && i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (v->absent || (v->kind != LR_VIS && v->kind != LR_UNDEF)) continue;
+    if (v->node < 0 || v->node >= r->n || v->may || v->unplaced || v->body ||
+        !lr_stands_at_top(c->nt, comp_parent_map(c), v->node)) return 0;
+  }
+  return 1;
+}
+/* See analyze_internal.h. */
+int elab_vis_words_all_after(Compiler *c, int cls, const char *name, LoadPoint p) {
+  LoadRecord *r = c && c->lrec && c->lrec->recorded ? c->lrec : NULL;
+  const LrHist *h = r && cls >= 0 && name && p.region >= 0 ? lr_hist(r, cls, 0, name, 0) : NULL;
+  int n = 0;
+  for (int i = 0; h && i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (v->absent || v->kind != LR_VIS) continue;
+    if (v->unplaced || v->body) return 0;
+    LoadPoint vp = elab_point_of(c, v->node);
+    if (vp.region < 0 || elab_cmp(vp, p) != PROG_AFTER) return 0;
+    n++;
+  }
+  return n > 0;
+}
 /* Own-table-only query (`inherit == false`), matching CRuby: excludes included/
    prepended modules and superclasses, while honoring own ZSUPER visibility
    overrides (LR_VIS) and own reopened core methods. */

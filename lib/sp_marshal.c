@@ -476,8 +476,8 @@ static void sp_mar_w_range_as(sp_mar_buf *b, sp_RbVal v, const char *nm) {
   }
   else if (v.cls_id == SP_BUILTIN_FLOAT_RANGE) {
     sp_FloatRange *f = (sp_FloatRange *)v.v.p;
-    if (!(f->omitted & 1)) bg = (f->omitted & SP_FRANGE_INT_BEGIN) ? mk_int((sp_int)f->first) : mk_float(f->first);
-    if (!(f->omitted & 2)) ed = (f->omitted & SP_FRANGE_INT_END) ? mk_int((sp_int)f->last) : mk_float(f->last);
+    if (!(f->omitted & 1)) bg = (f->omitted & SP_FRANGE_INT_BEGIN) ? mk_int(f->int_first) : mk_float(f->first);
+    if (!(f->omitted & 2)) ed = (f->omitted & SP_FRANGE_INT_END) ? mk_int(f->int_last) : mk_float(f->last);
     excl = f->excl != 0;
   }
   else {
@@ -1226,9 +1226,7 @@ static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl) {
     return sp_box_trange(sp_trange_new(bt ? (sp_Time *)bg.v.p : NULL, et ? (sp_Time *)ed.v.p : NULL, excl));
   if (bi && ef) return sp_box_range(sp_range_new_fend(bg.v.i, ed.v.f, excl));
   if ((bf || ef) && (bf || bi || bn) && (ef || ei || en)) {
-    int om = (bn ? 1 : bi ? SP_FRANGE_INT_BEGIN : 0) | (en ? 2 : ei ? SP_FRANGE_INT_END : 0);
-    return sp_box_frange(sp_frange_new_o(bf ? bg.v.f : bi ? (sp_float)bg.v.i : -HUGE_VAL,
-                                         ef ? ed.v.f : ei ? (sp_float)ed.v.i : HUGE_VAL, excl, om));
+    return sp_box_frange(sp_frange_new_box(bg, ed, excl));
   }
   if ((bi || bn) && (ei || en))
     return sp_box_range(sp_range_new_o(bi ? sp_oint_of(bg.v.i) : sp_oint_nil(), ei ? sp_oint_of(ed.v.i) : sp_oint_nil(), excl));

@@ -2093,6 +2093,8 @@ int desugar_match_last_line(Compiler *c);
 int desugar_print_last_line(Compiler *c);
 int desugar_enum_no_each_call(Compiler *c);
 int an_range_size_args(NodeTable *nt, int recv);
+/* Has call id, one of Integer() and its kin, no block, or only the method's own `&b`, which it does not call? */
+int conv_block_unused(Compiler *c, int id);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);

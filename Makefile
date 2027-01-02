@@ -450,6 +450,7 @@ SPINEL_MEMBERS = \
 	analyze_desugar_engine \
 	analyze_desugar_masgn \
 	analyze_desugar_md_guard \
+	analyze_desugar_mm \
 	analyze_desugar_op_write \
 	analyze_desugar_rescue_eqq \
 	analyze_desugar_respond_to \

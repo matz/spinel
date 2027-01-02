@@ -35658,6 +35658,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
   AN_STEP_V("desugar_flip_flop", desugar_flip_flop(c));   /* x if a..b -> a local of the method holds whether it is on */
+  AN_STEP_V("desugar_attr_flag", desugar_attr_flag(c));   /* attr :x, true -> attr_accessor :x */
   desugar_missing_to_hash(c);            /* a to_hash only method_missing answers gets its def */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("desugar_method_singleton_define", desugar_method_singleton_define(c));   /* singleton_class.send(:define_method, n) { } in a method -> singleton_class.define_method(n) { } */

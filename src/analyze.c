@@ -671,14 +671,26 @@ static int spawn_opts_name(const NodeTable *nt, int n) {
 }
 /* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
    attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
-   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
-static int spawn_opts_methods_touched(const NodeTable *nt) {
+   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own. A def of a class that is
+   neither a Hash nor an Array, `each` of a collection or `[]` of a Set, is no method of the options.) */
+static int spawn_opts_class_apart(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  const ClassInfo *ci = &c->classes[k];
+  /* (the program's own reopening of Hash may stand between) */
+  for (int p = ci->parent, d = 0; p >= 0 && p < c->nclasses && d < c->nclasses; p = c->classes[p].parent, d++)
+    if (class_is_builtin_reopen(c, p) && (sp_streq(c->classes[p].name, "Hash") || sp_streq(c->classes[p].name, "Array"))) return 0;
+  int base = class_builtin_superclass(c, class_chain_root(c, k));
+  return ci->name && !ci->is_singleton_of && !comp_class_is_module(c, ci) && !is_builtin_reopen_name(ci->name) &&
+         !sp_streq(ci->name, "Object") && !sp_streq(ci->name, "BasicObject") &&
+         base != builtin_class_id("Hash") && base != builtin_class_id("Array");
+}
+static int spawn_opts_touched_past(const NodeTable *nt, const char *apart) {
   for (int id = 0; id < nt->count; id++) {
     if (nt_int(nt, id, "node_bi", 0)) continue;
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode) {
       const char *n = nt_str(nt, id, "name");
-      if (n && !nt_str(nt, id, "synth") && spawn_opts_listed(n)) return 1;
+      if (n && !apart[id] && !nt_str(nt, id, "synth") && spawn_opts_listed(n)) return 1;
     }
     else if (k == NK_UndefNode) {
       int argc = 0;
@@ -714,13 +726,29 @@ static int spawn_opts_methods_touched(const NodeTable *nt) {
   }
   return 0;
 }
+static int spawn_opts_methods_touched(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  char *apart = sp_xcalloc((size_t)nt->count + 1, 1);
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->def_node >= 0 && s->def_node < nt->count && spawn_opts_class_apart(c, s->class_id)) apart[s->def_node] = 1;
+  }
+  /* (a module's def is the one of each class it is copied to: a Hash among them has it) */
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->def_node >= 0 && s->def_node < nt->count && !spawn_opts_class_apart(c, s->class_id)) apart[s->def_node] = 0;
+  }
+  int touched = spawn_opts_touched_past(nt, apart);
+  free(apart);
+  return touched;
+}
 
 int an_spawn_check_keys(Compiler *c) {
   const NodeTable *nt = c->nt;
   AnMainCaches *am = an_main_get(c);
   if (am->spawn_opts.nt != nt || am->spawn_opts.count != nt->count ||
       am->spawn_opts.version != nt->version || am->spawn_opts.edits != nt->edits) {
-    am->spawn_opts.check = !spawn_opts_methods_touched(nt);
+    am->spawn_opts.check = !spawn_opts_methods_touched(c);
     am->spawn_opts.nt = nt;
     am->spawn_opts.count = nt->count;
     am->spawn_opts.version = nt->version;

@@ -38712,8 +38712,14 @@ static int lr_accessor_inherited(Compiler *c, const LrHist *h) {
   LoadRecord *r = c->lrec;
   if (h->b || h->a < 0) return 0;
   int depth = 0, owners[64], no = -2;
-  for (int k = h->a; k >= 0; k = lr_super(c, k))
-    if (++depth > lr_chain_bound(c) || c->classes[k].is_struct || c->classes[k].is_data) return 1;
+  const char *wr = setter_base(h->name);
+  for (int k = h->a; k >= 0; k = lr_super(c, k)) {
+    const ClassInfo *ci = &c->classes[k];
+    if (++depth > lr_chain_bound(c)) return 1;
+    if (!ci->is_struct && (!ci->is_data || wr)) continue;
+    for (int j = 0; j < ci->nmembers; j++)
+      if (ci->ivars[j] && sp_streq(ci->ivars[j] + 1, wr ? wr : h->name)) return 1;
+  }
   const LrVers *x = lr_vers(r, h->name);
   for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
     const LrHist *o = &r->hist[i];

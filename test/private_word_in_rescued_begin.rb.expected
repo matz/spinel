@@ -33,3 +33,6 @@ true
 true
 true
 true
+false
+true
+private method 'hidden' called for an instance of NoMember

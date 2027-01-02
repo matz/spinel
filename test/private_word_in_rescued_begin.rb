@@ -118,3 +118,18 @@ class SkipsMember < Struct.new(:m)
   end
 end
 p SkipsMember.new(1).respond_to?(:m), SkipsMember.public_method_defined?(:m)
+# ...while a method of a Struct's that is no member is private where it is defined
+class NoMember < Struct.new(:m)
+  begin
+    Integer("3")
+    private
+    def hidden = 7
+  rescue ArgumentError
+  end
+end
+p NoMember.new(1).respond_to?(:hidden), NoMember.new(1).respond_to?(:m)
+begin
+  NoMember.new(1).hidden
+rescue NoMethodError => e
+  puts e.message
+end

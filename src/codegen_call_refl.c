@@ -9,45 +9,8 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 
-/* ReflNames: codegen_call_arms.h */
+/* ReflNames / refl_find / refl_note / refl_free live in call_plan.{h,c}. */
 
-int refl_find(const ReflNames *r, const char *m) {
-  if (!r->nslot) {
-    for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return i;
-    return -1;
-  }
-  unsigned mask = (unsigned)r->nslot - 1, mh = sp_strhash(m);
-  for (unsigned h = mh & mask; r->slot[h] >= 0; h = (h + 1) & mask)
-    if (r->hash[r->slot[h]] == mh && sp_streq(r->v[r->slot[h]], m)) return r->slot[h];
-  return -1;
-}
-static void refl_index(ReflNames *r, int i) {
-  unsigned mask = (unsigned)r->nslot - 1, h = r->hash[i] & mask;
-  while (r->slot[h] >= 0) h = (h + 1) & mask;
-  r->slot[h] = i;
-}
-/* (1 where m is new to r) */
-int refl_note(ReflNames *r, const char *m, int show) {
-  if (refl_find(r, m) >= 0) return 0;
-  if (r->n >= r->cap) {
-    r->cap = r->cap ? r->cap * 2 : 32;
-    r->v = sp_xrealloc(r->v, sizeof(char *) * (size_t)r->cap);
-    r->hash = sp_xrealloc(r->hash, sizeof(unsigned) * (size_t)r->cap);
-    r->show = sp_xrealloc(r->show, (size_t)r->cap);
-  }
-  r->v[r->n] = sp_xstrdup(m);
-  r->hash[r->n] = sp_strhash(m);
-  r->show[r->n] = (unsigned char)(show ? REFL_SHOWN : 0);
-  r->n++;
-  if (r->n > 16 && r->n * 2 > r->nslot) {
-    r->nslot = r->nslot ? r->nslot * 2 : 64;
-    r->slot = sp_xrealloc(r->slot, sizeof(int) * (size_t)r->nslot);
-    for (int i = 0; i < r->nslot; i++) r->slot[i] = -1;
-    for (int i = 0; i < r->n; i++) refl_index(r, i);
-  }
-  else if (r->nslot) refl_index(r, r->n - 1);
-  return 1;
-}
 /* ...a builtin row's name, which the row answers (REFL_ROW). A name the
    program's methods noted first, shown, is the row's too: the builtin's
    method answers it from the start, ahead of the program's def of the
@@ -65,11 +28,6 @@ void refl_at(ReflNames *r, int id, int cls, unsigned side) {
   r->at = id + 1;
   r->at_cls = cls;
   r->at_side = side;
-}
-
-void refl_free(ReflNames *r) {
-  for (int i = 0; i < r->n; i++) free(r->v[i]);
-  free(r->v); free(r->show); free(r->hash); free(r->slot);
 }
 
 static int refl_vis_wanted(int v, int pub, int prot, int priv) {

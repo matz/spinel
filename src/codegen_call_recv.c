@@ -16927,6 +16927,8 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
         TyKind own = cplan_arm_enum_own_type(c, id);
         if (!ty_is_unknown_or_void(own)) got = own;
       }
+      /* (without its block the call only raises, written as the Enumerator its block form answers) */
+      if (an_blockless_chunk_raises(c, id)) got = TY_ENUMERATOR;
       /* (a method with no value, a program's own that only raises, keeps its type: it is run and answers nil) */
       if (got == TY_POLY || got == TY_UNKNOWN) emit_boxed(c, id, &out);
       else {
@@ -21892,7 +21894,8 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
          but Integer converted at run time (sp_poly_cycle_arg). A class of the
          program's own with a method or a class method of the name wins via poly
          dispatch, and a cycle on Object, which answers for every receiver the
-         dispatch does not, keeps its universal fallback. */
+         dispatch does not, keeps its universal fallback (but for the values
+         that dispatch gave it ahead of this call, root_split). */
       if (rt != TY_POLY || nt_ref(nt, id, "block") >= 0) break;
       int boxed_cycle = 0;
       if (!argc) {
@@ -21903,7 +21906,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
         if (type != TY_ENUMERATOR && !boxed_cycle) break;
       }
       else if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) break;
-      if (cplan_core_method(c, id, CORE_OBJECT, name) >= 0 ||
+      if ((g_arm.root_split != id + 1 && cplan_core_method(c, id, CORE_OBJECT, name) >= 0) ||
           (!g_arm.builtin_arm && cplan_poly_user_answer(c, id, name, argc))) break;
       if (!argc) {
         Buf cb = {0};

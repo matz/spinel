@@ -98,7 +98,11 @@ struct PevCtx {
      `File.expand_path` and `freeze` are known only then (NULL: they are not) */
   const char *dir;
   void (*expand)(char *path);   /* collapses the "." and ".." of what `File.expand_path` answers (NULL: kept) */
+  const char *home;       /* the home directory, which `File.expand_path` reads for `~` (NULL: `~` is read as a name) */
   int null_byte;          /* 1: a String with a null byte, which CRuby takes for no path, is not known; 2 once one was met */
+  /* the program's own answer for builtin method `name` of class `cls` ("File." for File's own methods): 1 and *out (NULL: not asked) */
+  int (*own)(const PevCtx *c, const char *cls, const pm_constant_t *name, Mv *out);
+  int raises;             /* a nil the program's own method answered reached a call that raises for it */
   void *user;             /* caller state for hooks */
   int depth;              /* recursion guard (max 64) */
   int borrow_str;         /* borrow PM_STRING_NODE bytes (s + slen) without malloc */

@@ -624,11 +624,11 @@ static void sp_lower_rows_note(const pm_node_t *node, int id);   /* SPINEL_LOWER
 static int sp_load_call(const pm_call_node_t *n);
 /* Each `load` of the program: a load that runs at most once, of a file no
    other call loads, is a LoadNode as a require is; `why` says why not. */
-typedef struct { const pm_node_t *call; const char *why; char *path, **roots; int nroots, f, edge, deferred, at; } SpLoadOnce;   /* at: the sites of its file ahead of it */
+typedef struct { const pm_node_t *call; const char *why; char *path, **roots; int nroots, f, edge, deferred, at; char *name, *found; } SpLoadOnce;   /* at: the sites of its file ahead of it; name: the path, and found: the file it gave */
 /* path: a file found, not in the graph yet; roots: the load path at the call, which the file starts with.
-   A directory the program puts on $LOAD_PATH: NULL for one the compiler does not know. f and at are the file and the
+   A directory the program puts on $LOAD_PATH: NULL for one the compiler does not know, "" for one that is not there. f and at are the file and the
    statement that puts it there, f -1 for a write the compiler does not follow (under a condition, in a method). */
-typedef struct { char *dir; const uint8_t *at; int f; } SpLoadDir;
+typedef struct { char *dir, *home; const uint8_t *at, *call, *arg; int f, first; } SpLoadDir;   /* home: a directory under `~`; call, arg: where the write's call ends and the argument starts; first: added at the front */
 static struct { SpLoadOnce *v; int n, cap, own, au; SpLoadDir *d; int nd, dcap; } g_lo;
 #define SP_ROOT_UNKNOWN "\1"   /* the place of such a directory in sp_feature_roots: no file is found there */
 static const char sp_load_dir_why[] = "the program changes $LOAD_PATH where the compiler does not follow it: after the load, "
@@ -4029,8 +4029,9 @@ static void sp_note_load_site(pm_node_type_t t, const pm_node_t *node) {
 
 /* Does the evaluator know the load-path argument `arg` of the file in `dir`
    (a path)? 0 for a splat or a computed value. *real: the real directory it
-   names, NULL when there is none. */
-static int sp_load_dir_arg(const pm_parser_t *pp, const pm_node_t *arg, const char *dir, char **real) {
+   names, NULL when there is none; *home, where asked, the directory under `~` that `File.expand_path("~/x", dir)` names, "" for
+   the home of a user it names (`~user/x`), which is not looked up. */
+static int sp_load_dir_arg(const pm_parser_t *pp, const pm_node_t *arg, const char *dir, char **real, char **home) {
   PevCtx ev;
   memset(&ev, 0, sizeof ev);
   ev.parser = pp;
@@ -4041,6 +4042,12 @@ static int sp_load_dir_arg(const pm_parser_t *pp, const pm_node_t *arg, const ch
   struct stat st;
   *real = ok ? realpath(v.s, NULL) : NULL;
   if (*real && !(stat(*real, &st) == 0 && S_ISDIR(st.st_mode))) { free(*real); *real = NULL; }
+  ev.home = ok && home ? getenv("HOME") : NULL;
+  if (ev.home && ev.home[0] == '/') {
+    Mv u;
+    if (!pev_eval(&ev, (pm_node_t *)arg, &u) || u.k != MV_STR) *home = sp_xstrdup("");
+    else if (!sp_streq(u.s, v.s)) *home = realpath(u.s, NULL);
+  }
   return ok;
 }
 
@@ -4118,7 +4125,7 @@ static int sp_load_path_stmt(const pm_parser_t *pp, const pm_node_t *stmt, const
       for (size_t k = 0; k < ((const pm_array_node_t *)arg)->elements.size; k++)
         nodes[n++] = ((const pm_array_node_t *)arg)->elements.nodes[k];
   }
-  for (size_t i = 0; known && i < n; i++) known = sp_load_dir_arg(pp, nodes[i], dir, &real[i]);
+  for (size_t i = 0; known && i < n; i++) known = sp_load_dir_arg(pp, nodes[i], dir, &real[i], NULL);
   /* unshift(a, b) leaves [a, b, *old]: the last argument goes in first */
   for (size_t i = 0; apply && known && i < n; i++) {
     const char *d = real[first ? n - 1 - i : i];
@@ -7655,9 +7662,9 @@ static int sp_load_of_program(SpLoadGraph *g, int f) {
   int tier = sp_load_tier(g, f);
   return tier != SP_LIB_LIB && tier != SP_LIB_PACKAGE;
 }
-static void sp_load_dir_add(char *dir, const pm_node_t *at, int f) {
+static void sp_load_dir_add(char *dir, char *home, const pm_node_t *at, const pm_node_t *call, const pm_node_t *arg, int f, int first) {
   SP_VEC_ENSURE(g_lo.d, g_lo.dcap, g_lo.nd + 1, 8);
-  g_lo.d[g_lo.nd++] = (SpLoadDir){ dir, at->location.start, f };
+  g_lo.d[g_lo.nd++] = (SpLoadDir){ dir, home, at->location.start, call->location.end, arg->location.start, f, first };
 }
 /* What `node` of the walk puts on the load path: the directories of a write, and one that is not known for a use of
    the path's global that may change it. */
@@ -7676,7 +7683,7 @@ static void sp_load_dir_note(SpSiteWalk *w, const pm_node_t *node) {
     if (PM_NODE_TYPE(up) == PM_CALL_NODE && ((const pm_call_node_t *)up)->receiver == node && !((const pm_call_node_t *)up)->block)
       for (size_t i = 0; i < sizeof reads / sizeof *reads; i++)
         if (sp_pm_name_is(g_parser, ((const pm_call_node_t *)up)->name, reads[i])) return;
-    sp_load_dir_add(NULL, node, -1);
+    sp_load_dir_add(NULL, NULL, node, node, node, -1, 0);
     return;
   }
   if (!sp_load_path_write(g_parser, node)) return;
@@ -7684,25 +7691,59 @@ static void sp_load_dir_note(SpSiteWalk *w, const pm_node_t *node) {
   const pm_node_t *top = w->top;   /* (a statement of the top level, or a link of its chain) */
   while (top != node && sp_load_path_write(g_parser, top)) top = ((const pm_call_node_t *)top)->receiver;
   int f = top == node ? w->f : -1;
+  char name[16];
+  int first = sp_name_buf(g_parser, c->name, name, sizeof name) && is_prepend_alias(name);   /* (this link's own) */
   char *dir = sp_req_dir(w->g, w->f);
   for (size_t i = 0; c->arguments && i < c->arguments->arguments.size; i++) {
     const pm_node_t *arg = c->arguments->arguments.nodes[i];
     const pm_node_list_t one = { 1, 1, (pm_node_t **)&arg };
     const pm_node_list_t *l = PM_NODE_TYPE(arg) == PM_ARRAY_NODE ? &((const pm_array_node_t *)arg)->elements : &one;
     for (size_t k = 0; k < l->size; k++) {
-      char *real;
-      if (!sp_load_dir_arg(g_parser, l->nodes[k], dir, &real)) sp_load_dir_add(NULL, w->top, f);
-      else if (real) sp_load_dir_add(real, w->top, f);
+      char *real, *home = NULL;
+      int known = sp_load_dir_arg(g_parser, l->nodes[k], dir, &real, &home);
+      if (!known || real || home) sp_load_dir_add(known && !real ? sp_xstrdup("") : real, home, w->top, node, l->nodes[k], f, first);
     }
   }
   free(dir);
+}
+static int sp_load_in_dir(const char *dir, const char *name) {
+  char full[4096];
+  return (size_t)snprintf(full, sizeof full, "%s/%s", dir, name) < sizeof full && sp_lib_file(full);
+}
+/* Is the file `name` in directory `dir` the one at `found` (NULL: none), by its own path or by a link? */
+static int sp_load_same_file(const char *dir, const char *name, const char *found) {
+  char full[4096];
+  struct stat a, b;
+  return found && (size_t)snprintf(full, sizeof full, "%s/%s", dir, name) < sizeof full && stat(full, &a) == 0 && stat(found, &b) == 0 &&
+         a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+/* Does load `o` take another file than the one it has here from the home directory `h`: it has one, and no directory ahead
+   of it on the path has? A later write at the front goes ahead, the arguments of one write stand in their order, and the
+   roots from -I are between what is added at the front and at the end. */
+static int sp_load_home_first(const SpLoadGraph *g, const SpLoadOnce *o, const SpLoadDir *h) {
+  const uint8_t *load = o->call->location.start;
+  const char *nm = o->name;
+  if (!h->home || !*h->home || !nm || nm[0] == '/' || !strncmp(nm, "./", 2) || !strncmp(nm, "../", 3) || h->f != o->f || h->at >= load || !sp_load_in_dir(h->home, nm) ||
+      sp_load_same_file(h->home, nm, o->found)) return 0;
+  for (int i = 0; !h->first && i < g->niroots; i++) if (sp_load_in_dir(g->iroots[i], nm)) return 0;
+  for (int i = 0; i < g_lo.nd; i++) {
+    const SpLoadDir *d = &g_lo.d[i];
+    const char *dir = d->home ? d->home : d->dir;
+    if (d == h || !dir || d->f != o->f || d->at >= load) continue;
+    if (d->home && !*d->home) return 0;   /* (an unknown user's raises ahead of the load) */
+    if (!*dir) continue;
+    int ahead = d->first != h->first ? d->first : d->call == h->call ? d->arg < h->arg : d->first ? d->call > h->call : d->call < h->call;
+    if (ahead && sp_load_in_dir(dir, nm)) return 0;
+  }
+  return 1;
 }
 /* Is the load path at load `o`, for the search and for the file it loads, another than the one it has here? A known
    directory that a statement ahead of `o` adds is on it, and one that the file itself adds comes after it. */
 static int sp_load_dir_hides(const SpLoadGraph *g, const SpLoadOnce *o) {
   for (int i = 0; i < g_lo.nd; i++) {
     const SpLoadDir *d = &g_lo.d[i];
-    if (!d->dir || d->f < 0 || !(d->f == o->f ? d->at < o->call->location.start : d->f == g->edge[o->edge].to)) return 1;
+    if (!d->dir || (*d->dir && (d->f < 0 || !(d->f == o->f ? d->at < o->call->location.start : d->f == g->edge[o->edge].to)))) return 1;
+    if (sp_load_home_first(g, o, d)) return 1;
   }
   return 0;
 }
@@ -7726,6 +7767,105 @@ static int sp_load_file_once(SpLoadGraph *g, int f) {
   return 0;
 }
 static void sp_roots_set(const SpLoadGraph *g, char *const *dirs, int n);
+/* The class whose methods statement `n` of the top level defines, and *l its defs: a class that makes paths, or Object for
+   a def of main ("File." for File's own methods, in `def File.x`, `def self.x` or `class << self`). NULL when the
+   statement is, or has, anything but such defs. */
+static const char *sp_load_def_class(const pm_node_t *n, const pm_node_list_t *in, pm_node_list_t *l) {
+  static const char *const of[] = { "String", "Array", "Symbol", "Integer", "Object", "File" };
+  *l = *in;
+  if (PM_NODE_TYPE(n) == PM_DEF_NODE) {
+    const pm_def_node_t *d = (const pm_def_node_t *)n;
+    return !d->receiver ? "Object" : sp_pm_const_is(g_parser, d->receiver, "File") ? "File." : NULL;
+  }
+  const pm_class_node_t *c = (const pm_class_node_t *)n;
+  if (PM_NODE_TYPE(n) != PM_CLASS_NODE || c->superclass || !c->body || PM_NODE_TYPE(c->body) != PM_STATEMENTS_NODE) return NULL;
+  const char *cls = NULL;
+  for (size_t i = 0; i < sizeof of / sizeof *of; i++) if (sp_pm_const_is(g_parser, c->constant_path, of[i])) cls = of[i];
+  *l = ((const pm_statements_node_t *)c->body)->body;
+  int self = 0, file = cls && sp_streq(cls, "File");
+  if (file && l->size == 1 && PM_NODE_TYPE(l->nodes[0]) == PM_SINGLETON_CLASS_NODE) {
+    const pm_singleton_class_node_t *s = (const pm_singleton_class_node_t *)l->nodes[0];
+    if (PM_NODE_TYPE(s->expression) != PM_SELF_NODE || !s->body || PM_NODE_TYPE(s->body) != PM_STATEMENTS_NODE) return NULL;
+    *l = ((const pm_statements_node_t *)s->body)->body;
+    self = 1;
+  }
+  for (size_t i = 0; cls && i < l->size; i++) {
+    const pm_def_node_t *d = (const pm_def_node_t *)l->nodes[i];
+    if (PM_NODE_TYPE(l->nodes[i]) != PM_DEF_NODE || (file && !self ? !d->receiver || PM_NODE_TYPE(d->receiver) != PM_SELF_NODE : d->receiver != NULL)) return NULL;
+  }
+  return file ? "File." : cls;
+}
+/* A String with nothing computed in it but, where *data is 2, `__dir__`? *data is cleared for another node. */
+static bool sp_load_plain_visit(const pm_node_t *n, void *data) {
+  int t = PM_NODE_TYPE(n);
+  if (t == PM_CALL_NODE && (*(int *)data < 2 || ((const pm_call_node_t *)n)->receiver || sp_pm_path_call(g_parser, (const pm_call_node_t *)n) != SP_PM_PATH_DIR)) *(int *)data = 0;
+  if (t != PM_CALL_NODE && t != PM_STRING_NODE && t != PM_INTERPOLATED_STRING_NODE && t != PM_EMBEDDED_STATEMENTS_NODE && t != PM_STATEMENTS_NODE) *(int *)data = 0;
+  return true;
+}
+/* The answer of the program's own method at a load that only defs are ahead of (PevCtx.own): the last def's, where its
+   body is empty, nil or a plain String. *unknown is set for another one. */
+typedef struct { const pm_node_list_t *ahead; size_t n; int unknown; } SpLoadAhead;
+static int sp_load_own_answer(const PevCtx *c, const char *cls, const pm_constant_t *name, Mv *out) {
+  SpLoadAhead *a = c->user;
+  const pm_def_node_t *d = NULL;
+  int dir = 0;   /* (a `__dir__` of the program's, which a body would call) */
+  for (size_t i = 0; i < a->n; i++) {
+    const pm_node_list_t one = { 1, 1, &a->ahead->nodes[i] };
+    pm_node_list_t l;
+    const char *of = sp_load_def_class(a->ahead->nodes[i], &one, &l);
+    for (size_t k = 0; k < l.size; k++) {
+      const pm_def_node_t *q = (const pm_def_node_t *)l.nodes[k];
+      const pm_constant_t *nm = sp_pm_constant(c->parser, q->name);
+      dir |= sp_pm_name_is(c->parser, q->name, "__dir__");
+      if (sp_streq(of, cls) && nm->length == name->length && !memcmp(nm->start, name->start, name->length)) d = q;
+    }
+  }
+  if (!d) return 0;
+  const pm_node_t *b = d->body && PM_NODE_TYPE(d->body) == PM_STATEMENTS_NODE && ((const pm_statements_node_t *)d->body)->body.size == 1 ? ((const pm_statements_node_t *)d->body)->body.nodes[0] : NULL;
+  int plain = d->parameters && (d->parameters->optionals.size || d->parameters->keywords.size) ? 0 : dir ? 1 : 2;
+  *out = mv_nil();
+  if (d->body && !(b && PM_NODE_TYPE(b) == PM_NIL_NODE)) {
+    if (b) pm_visit_node(b, sp_load_plain_visit, &plain);
+    PevCtx ev = *c;
+    ev.own = NULL;
+    plain = plain && b && pev_eval(&ev, (pm_node_t *)b, out) && out->k == MV_STR;
+  }
+  a->unknown |= !plain;
+  return 1;
+}
+static bool sp_load_begin_visit(const pm_node_t *n, void *data) {
+  if (PM_NODE_TYPE(n) == PM_PRE_EXECUTION_NODE) *(int *)data = 1;
+  return true;
+}
+/* Does load `n`, whose path is `o->name`, surely name another file with the program's own methods than with the builtin
+   ones? Asked of a statement of the entry file that only defs are ahead of: they surely run, and nothing else does. */
+static int sp_load_own_path(const SpSiteWalk *w, const pm_call_node_t *n, const SpLoadOnce *o, const PevCtx *known) {
+  static const char *const hooks[] = { "method_added", "singleton_method_added", "method_missing", "to_s", "to_str", "to_path", "inspect", "freeze", "dirname" };
+  if (w->f || w->top != (const pm_node_t *)n || w->depth < 1 || PM_NODE_TYPE(w->stack[0]) != PM_PROGRAM_NODE || !w->stmt) return 0;
+  const pm_node_list_t *l = &((const pm_program_node_t *)w->stack[0])->statements->body;
+  SpLoadAhead a = { l, (size_t)w->stmt, 0 };
+  for (size_t i = 0; i < a.n; i++) {
+    const pm_node_list_t one = { 1, 1, &l->nodes[i] };
+    pm_node_list_t defs;
+    if (!sp_load_def_class(l->nodes[i], &one, &defs)) return 0;
+    for (size_t k = 0; k < defs.size; k++)
+      for (size_t h = 0; h < sizeof hooks / sizeof *hooks; h++)
+        if (sp_pm_name_is(g_parser, ((const pm_def_node_t *)defs.nodes[k])->name, hooks[h])) return 0;
+  }
+  int begin = 0;
+  pm_visit_node(w->stack[0], sp_load_begin_visit, &begin);
+  PevCtx ev = *known;
+  ev.own = sp_load_own_answer;
+  ev.user = &a;
+  Mv v;
+  int ok = !begin && pev_eval(&ev, n->arguments->arguments.nodes[0], &v);
+  if (begin || a.unknown) return 0;
+  if (ok ? v.k == MV_NIL : ev.raises) return 1;   /* (TypeError, or NoMethodError, in place of a load) */
+  if (!ok || v.k != MV_STR) return 0;
+  struct stat to, was;
+  int there = v.s[0] == '/' && stat(v.s, &to) == 0, had = o->found && stat(o->found, &was) == 0;
+  return v.s[0] == '/' && (there != had || (there && (to.st_dev != was.st_dev || to.st_ino != was.st_ino)));   /* (a relative path may be the current directory's) */
+}
 /* A `load` call of the walk: may it run again, and which file does CRuby
    load for its path? */
 static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
@@ -7733,7 +7873,7 @@ static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
   for (int i = 0; i < g_lo.n; i++) if (g_lo.v[i].call == node) return;
   SP_VEC_ENSURE(g_lo.v, g_lo.cap, g_lo.n + 1, 8);
   SpLoadOnce *o = &g_lo.v[g_lo.n++];
-  *o = (SpLoadOnce){ node, NULL, NULL, NULL, 0, w->f, -1, 0, sp_graph_rec(w->g, w->f)->nsite };
+  *o = (SpLoadOnce){ node, NULL, NULL, NULL, 0, w->f, -1, 0, sp_graph_rec(w->g, w->f)->nsite, NULL, NULL };
   for (int i = 0; i < w->depth; i++) {
     int t = PM_NODE_TYPE(w->stack[i]), again = 0;
     if (t == PM_BEGIN_NODE && ((const pm_begin_node_t *)w->stack[i])->rescue_clause)
@@ -7754,15 +7894,14 @@ static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
   ev.null_byte = 1;
   Mv v;
   int known = pev_eval(&ev, n->arguments->arguments.nodes[0], &v) && v.k == MV_STR;
-  free(dir);
-  if (ev.null_byte == 2) { o->why = "a path with a null byte is not compiled"; return; }
-  if (!known) { o->why = "the compiler cannot tell the path, which may be computed when the program runs"; return; }
+  if (ev.null_byte == 2) { free(dir); o->why = "a path with a null byte is not compiled"; return; }
+  if (!known) { free(dir); o->why = "the compiler cannot tell the path, which may be computed when the program runs"; return; }
   /* (CRuby adds no ".rb": the path, or a load path directory and the path) */
   char full[8192];   /* (longer than a path the system opens) */
   snprintf(full, sizeof full, "%s", v.s);
   int dotted = !strncmp(v.s, "./", 2) || !strncmp(v.s, "../", 3), found = v.s[0] == '/' && sp_lib_file(full);
   for (int i = 0; i < sp_feature_roots_n && !found && !dotted && v.s[0] != '/'; i++) {
-    if (strcmp(sp_feature_roots[i], SP_ROOT_UNKNOWN) == 0) { o->why = sp_load_dir_why; return; }
+    if (strcmp(sp_feature_roots[i], SP_ROOT_UNKNOWN) == 0) { free(dir); o->why = sp_load_dir_why; return; }
     snprintf(full, sizeof full, "%s/%s", sp_feature_roots[i], v.s);
     found = sp_lib_file(full);
   }
@@ -7775,7 +7914,8 @@ static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
     snprintf(lib, sizeof lib, "%.*s", (int)len - 3, v.s);
     if (sp_lib_lookup(w->g->lib_dir, lib, full, sizeof full, 1)) o->why = "loading a library of the compiler's is not compiled";
   }
-  if (o->why) return;
+  if (o->why) { free(dir); return; }
+  o->name = sp_xstrdup(v.s);
   char cwd[1024];
   if (found && full[0] != '/' && getcwd(cwd, sizeof cwd)) {   /* (a root of `-Ilib` is the current directory's, not the file's) */
     o->path = malloc(strlen(cwd) + strlen(full) + 2);
@@ -7783,8 +7923,12 @@ static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
   }
   else if (found) o->path = strdup(full);
   if (found && !o->path) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  if (found && strlen(o->path) >= 1024) {   /* (sp_load_target's) */
-    o->why = "a path of 1,024 bytes or more is not compiled";
+  if (o->path) o->found = sp_xstrdup(o->path);
+  int own = sp_load_own_path(w, n, o, &ev);
+  free(dir);
+  if (own || (found && strlen(o->path) >= 1024)) {   /* (sp_load_target's) */
+    o->why = own ? "the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__"
+                 : "a path of 1,024 bytes or more is not compiled";
     free(o->path);
     o->path = NULL;
     return;
@@ -7820,6 +7964,14 @@ static int sp_load_once_next(SpLoadGraph *g) {
     return 1;
   }
   return 0;
+}
+static void sp_load_once_reset(void) {
+  for (int i = 0; i < g_lo.n; i++) {
+    for (int k = 0; k < g_lo.v[i].nroots; k++) free(g_lo.v[i].roots[k]);
+    free(g_lo.v[i].path); free(g_lo.v[i].roots); free(g_lo.v[i].name); free(g_lo.v[i].found);
+  }
+  for (int i = 0; i < g_lo.nd; i++) { free(g_lo.d[i].dir); free(g_lo.d[i].home); }
+  g_lo.n = g_lo.own = g_lo.au = g_lo.nd = 0;
 }
 /* Once every file is read: a `load` of a file another call loads or
    requires would run it again, and stays a call. */
@@ -10740,12 +10892,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   sp_defer_paths_reset();
   sp_other_encoding = 0;
   sp_gem_own = 0;
-  for (int i = 0; i < g_lo.n; i++) {
-    for (int k = 0; k < g_lo.v[i].nroots; k++) free(g_lo.v[i].roots[k]);
-    free(g_lo.v[i].path); free(g_lo.v[i].roots);
-  }
-  for (int i = 0; i < g_lo.nd; i++) free(g_lo.d[i].dir);
-  g_lo.n = g_lo.own = g_lo.au = g_lo.nd = 0;
+  sp_load_once_reset();
   sp_inline_rbs_failed = 0;
   sp_parse_reported = 0;
   g_require_unread = 0;
@@ -10854,6 +11001,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   }
   sp_roots_set(&g, NULL, 0);
   sp_load_graph_free(&g);
+  sp_load_once_reset();   /* (a call parsed later may stand where one of the graph's stood) */
   sp_au_reset();
   sp_au_place_reset();
   return nt;

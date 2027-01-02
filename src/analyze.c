@@ -24055,6 +24055,8 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
        empty splat is the plain call, any other is the arity error */
     { "size", 0, 0, 0 }, { "length", 0, 0, 0 }, { "empty?", 0, 0, 0 },
     { "keys", 0, 0, 0 }, { "values", 0, 0, 0 }, { "to_a", 0, 0, 0 },
+    /* (one with a class to build is the call as written) */
+    { "to_set", 0, 0, 2 },
     { NULL, 0, 0, 0 }
   };
   for (int i = 0; tab[i].name; i++)
@@ -29057,6 +29059,108 @@ static void desugar_hash_new_read_proc(Compiler *c) {
     if (sc) scope_local_intern(sc, tn);
   }
   free(calls);
+}
+
+/* Is call id one of the method's own block: `yield`, or `b.call`, `b.()`, `b[]`, `b.yield` and `b === x` of its `&b`? */
+static int own_block_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) == NK_YieldNode) return 1;
+  int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, id, "name"), *bn = comp_scope_of(c, id)->blk_param;
+  return nm && bn && sp_streq(nt_str(nt, r, "name"), bn) &&
+         (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "yield") || sp_streq(nm, "==="));
+}
+/* The places in `node` that may run the method's own block: a call of it, or the block passed on, by `&b`, `&`, `...`
+   or a super */
+static int runs_own_block(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
+  if (k == NK_NONE || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  int runs = own_block_call(c, node) || k == NK_ForwardingArgumentsNode || (nt_is_super_kind(k) && nt_ref(nt, node, "block") < 0);
+  if (k == NK_BlockArgumentNode) {
+    int x = nt_ref(nt, node, "expression");
+    const char *bn = comp_scope_of(c, node)->blk_param;
+    if (x < 0 || (bn && nt_kind(nt, x) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, x, "name"), bn))) return 1;
+  }
+  for (int j = 0, nr = nt_num_refs(nt, node); j < nr; j++) runs += runs_own_block(c, nt_ref_at(nt, node, j));
+  for (int j = 0, na = nt_num_arrs(nt, node); j < na; j++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, node, j, &n);
+    for (int i = 0; i < n; i++) runs += runs_own_block(c, v[i]);
+  }
+  return runs;
+}
+/* `yield(1, yield(2, 3))` -> `(t = yield(2, 3); yield(1, t))`: a spliced block has one set of parameters, and the
+   operand that runs the block wrote over those bound ahead of it. The yield around such a one is held too, as its
+   operands are read in order past the statements. `b&.call(...)` holds them only where b is not nil. A yield that is
+   a statement has the writes ahead of it in its list, and stays the method's tail: a call then answers the value of
+   its own block (method_call_ret). */
+static void desugar_nested_yield(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  /* (`defined?` reads the call's own shape, at any depth inside it) */
+  char *defd = sp_xcalloc((size_t)n0 + 1, 1);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int ns = 0, *sub = nt_subtree_ids(nt, &d, 1, &ns);
+    for (int i = 0; i < ns; i++) if (sub[i] < n0) defd[sub[i]] = 1;
+    free(sub);
+  }
+  int *in = sp_xmalloc(sizeof(int) * ((size_t)n0 + 1));   /* (the list a node is a statement of, or -1) */
+  for (int id = 0; id < n0; id++) in[id] = -1;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    int n = 0;
+    const int *v = nt_arr(nt, st, "body", &n);
+    for (int i = 0; i < n; i++) if (v[i] >= 0 && v[i] < n0) in[v[i]] = st;
+  }
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (defd[id] || (k != NK_YieldNode && k != NK_CallNode) || !own_block_call(c, id)) continue;
+    int n = 0, held = 0, en = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    for (int i = 0; i < n && !held; i++) {
+      if (n > 1) held = runs_own_block(c, av[i]) > !i;
+      else if (nt_kind(nt, av[0]) == NK_KeywordHashNode) {
+        const int *el = nt_arr(nt, av[0], "elements", &en);
+        for (int j = 0; j < en && en > 1 && !held; j++) held = runs_own_block(c, el[j]) > !j;
+      }
+    }
+    if (!held) continue;
+    int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
+    int safe = k == NK_CallNode && nt_safe_nav(nt, id);
+    if (np > 0 && in[id] >= 0 && !safe) {
+      int bn = 0, m = 0;
+      const int *v = nt_arr(nt, in[id], "body", &bn);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + np));
+      for (int i = 0; i < bn; i++) {
+        if (v[i] == id) for (int j = 0; j < np; j++) nb[m++] = pre[j];
+        nb[m++] = v[i];
+      }
+      nt_node_set_arr(nt, in[id], "body", nb, m);
+      free(nb);
+      comp_stamp_nodes_from(c, base, id);
+    }
+    else if (np > 0) {
+      pre[np] = nt_clone_node(nt, id);
+      int body = ast_stmts(nt, pre, np + 1);
+      if (safe) {
+        int b = nt_ref(nt, id, "receiver"), nil = nt_new_node(nt, "NilNode"), none = ast_stmts(nt, &nil, 1), other = nt_new_node(nt, "ElseNode");
+        nt_set_safe_nav(nt, pre[np], 0);
+        nt_node_set_ref(nt, other, "statements", body);
+        int is = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, is, "predicate", sd_bcall(nt, "nil?", nt_clone_subtree(nt, b), NULL, 0));
+        nt_node_set_ref(nt, is, "statements", none);
+        nt_node_set_ref(nt, is, "subsequent", other);
+        body = ast_stmts(nt, &is, 1);
+      }
+      sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
+      nt_node_set_ref(nt, id, "body", body);
+      comp_stamp_nodes_from(c, base, id);
+    }
+    free(pre);
+  }
+  free(in);
+  free(defd);
 }
 
 /* `recv.upcase(*a)` and the other case mappings: the receiver is taken once, ahead of the splat, which may
@@ -36486,7 +36590,9 @@ static void an_phase_desugar_register(Compiler *c) {
   prog_settle_files(c);                  /* (a file no live require reaches is dropped; one a nested require places is placed) */
   lower_run(c, &lc, LW_SINGLETON_CLASS_DEFINE_METHOD); /* singleton_class.define_method -> define_singleton_method */
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 1));   /* class A; x; rescue; end -> class A; begin; x; rescue; end; end */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG);     /* define_method(:m, -> { }) -> define_method(:m) { } */
+  AN_STEP_V("class_body_begins", class_body_begins(c, 0));
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG_EVAL); /* the same in a `K.class_eval do .. end` */
   AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* ...and the blocks the two rows above made */
   /* (and its dead rescue LoadError dropped once here, ahead of the scope walk: a module_function of a method one
@@ -36584,6 +36690,7 @@ static void an_phase_desugar_register(Compiler *c) {
      raise NameError until its header runs, so presence must be known
      before moving a block expression across its receiver or arguments. */
   AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c, 0, c->nt->count));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
+  an_work_step(c, "desugar_nested_yield", desugar_nested_yield);   /* yield(1, yield(2, 3)) -> (t = yield(2, 3); yield(1, t)) */
   an_work_step(c, "desugar_hash_new_read_proc", desugar_hash_new_read_proc);   /* Hash.new { } where a default_proc is read */
   AN_STEP_V("desugar_case_splat_recv", desugar_case_splat_recv(c));   /* recv.upcase(*a): the receiver first */
   an_work_step(c, "build_node_class_map", comp_build_node_class_map);
@@ -45840,7 +45947,9 @@ static int upl_kernel_warn(Compiler *c, int id) {
 }
 /* A builtin iterator that runs its block before it returns, as one frame
    of its own, by its receiver's class: Array#each, #map and #select,
-   Integer#times and #upto, Hash#each and #fetch, and Kernel#loop.
+   Integer#times and #upto, Hash#each, and Kernel#loop, and the fetch and
+   delete of an Array, a Hash, ENV and a boxed value, whichever of them it
+   is.
    Enumerable's methods (each_slice, Hash#map, Range#map, sort_by)
    call #each, a third frame, and are not counted; neither is a call the
    plan binds to a method of the program (a reopening, or a class of its
@@ -45851,8 +45960,13 @@ static int upl_builtin_iterator(Compiler *c, int call) {
   int recv = nt_ref(c->nt, call, "receiver");
   if (recv < 0) return sp_streq(nm, "loop");
   TyKind t = comp_ntype(c, recv);
+  /* (the block a missing key runs: a frame of the builtin's alike. A boxed receiver whose dispatch has an arm of the
+     program's own has a target of the plan, above) */
+  if (ty_is_array(t) || ty_is_hash(t) || t == TY_ENV || t == TY_POLY) {
+    if (sp_streq(nm, "fetch") || sp_streq(nm, "delete")) return 1;
+  }
   if (ty_is_array(t)) return sp_streq(nm, "each") || sp_streq(nm, "map") || sp_streq(nm, "select");
-  if (ty_is_hash(t)) return sp_streq(nm, "each") || sp_streq(nm, "fetch");
+  if (ty_is_hash(t)) return sp_streq(nm, "each");
   if (t == TY_INT) return sp_streq(nm, "times") || sp_streq(nm, "upto");
   return 0;
 }

@@ -23042,33 +23042,31 @@ static int defined_protected_ask(Compiler *c, int ask, const char *tname, int re
    constant. The ask is put to a method the same receivers have and no pass rewrites: itself for Kernel's sends,
    __id__ for BasicObject's __send__, name for Class's and Module's new. A call inside the operand (`x.send(:a).b`) is
    made, and stays. */
-int desugar_defined_sends(Compiler *c) {
+int desugar_defined_sends_at(Compiler *c, LowerCtx *lc, int d) {
+  (void)lc;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
-    int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
-    /* (`defined?((M)::A)` asks what `defined?(M::A)` does: the parentheses go before the path's names are bound) */
-    for (int q = v; nt_kind(nt, q) == NK_ConstantPathNode && nt_ref(nt, q, "parent") >= 0; q = nt_ref(nt, q, "parent")) {
-      int up = nt_ref(nt, q, "parent"), in = nt_paren_single(nt, up);
-      if (in < 0 || in == up) continue;
-      nt_node_set_ref(nt, q, "parent", in);
-      changed = 1;
-    }
-    const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-    int recv = nt_ref(nt, v, "receiver"), an = 0;
-    nt_call_args(nt, v, &an);
-    const char *to = NULL;
-    if (!nm) continue;
-    if (sp_streq(nm, "new")) {
-      const char *k = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-      if (k && (sp_streq(k, "Class") || sp_streq(k, "Module")) && nt_ref(nt, v, "block") < 0) to = "name";
-    }
-    else if (an > 0 && is_send_family(nm)) to = sp_streq(nm, "__send__") ? "__id__" : "itself";
-    if (!to || ct_method_defined(nt, nm) || ct_method_defined(nt, to)) continue;
-    nt_node_set_str(nt, v, "name", to);
+  int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+  /* (`defined?((M)::A)` asks what `defined?(M::A)` does: the parentheses go before the path's names are bound) */
+  for (int q = v; nt_kind(nt, q) == NK_ConstantPathNode && nt_ref(nt, q, "parent") >= 0; q = nt_ref(nt, q, "parent")) {
+    int up = nt_ref(nt, q, "parent"), in = nt_paren_single(nt, up);
+    if (in < 0 || in == up) continue;
+    nt_node_set_ref(nt, q, "parent", in);
     changed = 1;
   }
-  return changed;
+  const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  int recv = nt_ref(nt, v, "receiver"), an = 0;
+  nt_call_args(nt, v, &an);
+  const char *to = NULL;
+  if (!nm) return changed;
+  if (sp_streq(nm, "new")) {
+    const char *k = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+    if (k && (sp_streq(k, "Class") || sp_streq(k, "Module")) && nt_ref(nt, v, "block") < 0) to = "name";
+  }
+  else if (an > 0 && is_send_family(nm)) to = sp_streq(nm, "__send__") ? "__id__" : "itself";
+  if (!to || ct_method_defined(nt, nm) || ct_method_defined(nt, to)) return changed;
+  nt_node_set_str(nt, v, "name", to);
+  return 1;
 }
 /* `defined?(r.m(a))`: CRuby checks that r and a are defined, evaluates r,
    and answers "method" when its value has a public m. Each level of a chain
@@ -35610,27 +35608,31 @@ static int body_self_is_module(const NodeTable *nt, const int *par, int id) {
 }
 /* `attr :x, true`, attr's old form with a flag: attr_accessor :x, and with false attr_reader :x, which make the same
    methods and answer the same names. Not where the program gives a class one of the three itself. */
-void desugar_attr_flag(Compiler *c) {
+static int attr_flag_shape(const NodeTable *nt, int id) {
+  if (!nt_str_is(nt, id, "name", "attr") || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  NodeKind k = an == 2 ? nt_kind(nt, av[1]) : NK_NONE;
+  return (k == NK_TrueNode || k == NK_FalseNode) && nt_kind(nt, av[0]) != NK_SplatNode;
+}
+static int attr_flag_own(NodeTable *nt) {
+  static const char *const own[] = { "attr", "attr_accessor", "attr_reader", NULL };
+  for (int q = 0; own[q]; q++) if (name_made_by_call(nt, nt->count, own[q], 1)) return 1;
+  if (eval_text_defines(nt, own)) return 1;
+  const int *par = nt_parents(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (str_in(nt_str(nt, d, "name"), own) && def_may_answer_class_body(nt, par, d)) return 1;
+  return 0;
+}
+int desugar_attr_flag_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = NULL;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (!nt_str_is(nt, id, "name", "attr") || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
-    int an = 0; const int *av = nt_call_args(nt, id, &an);
-    NodeKind k = an == 2 ? nt_kind(nt, av[1]) : NK_NONE;
-    if ((k != NK_TrueNode && k != NK_FalseNode) || nt_kind(nt, av[0]) == NK_SplatNode) continue;
-    if (!par) {
-      static const char *const own[] = { "attr", "attr_accessor", "attr_reader", NULL };
-      for (int q = 0; own[q]; q++) if (name_made_by_call(nt, nt->count, own[q], 1)) return;
-      if (eval_text_defines(nt, own)) return;
-      par = nt_parents(nt);
-      NT_FOREACH_KIND(nt, NK_DefNode, d)
-        if (str_in(nt_str(nt, d, "name"), own) && def_may_answer_class_body(nt, par, d)) return;
-    }
-    if (!body_self_is_module(nt, par, id)) continue;
-    int name = av[0];
-    nt_node_set_str(nt, id, "name", k == NK_TrueNode ? "attr_accessor" : "attr_reader");
-    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &name, 1);
-  }
+  if (!attr_flag_shape(nt, id)) return 0;
+  if (lc->prog_memo[0] < 0) lc->prog_memo[0] = attr_flag_own(nt);
+  if (lc->prog_memo[0] || !body_self_is_module(nt, nt_parents(nt), id)) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  int name = av[0], writer = nt_kind(nt, av[1]) == NK_TrueNode;
+  nt_node_set_str(nt, id, "name", writer ? "attr_accessor" : "attr_reader");
+  nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &name, 1);
+  return 1;
 }
 
 /* `include Math` in a class or module body makes Math's module functions
@@ -39220,60 +39222,53 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written) {
   }
   return how;
 }
-/* A define_method or define_singleton_method block that takes `_1` .. `_9` or `it` is the method's body, and
-   its numbered parameters are the method's: write them out as required parameters, which every pass that
-   makes a method of the block reads. `it`'s parameter has no name to Method#parameters. */
 /* `$@` is the backtrace of `$!`, nil while no exception is being handled:
    its read becomes `$!&.backtrace`, which every later pass knows. (A write
    of `$@`, which sets that backtrace, is left as it is.) */
-int desugar_errpos_gvar(Compiler *c) {
+int desugar_errpos_gvar_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  return nt_str_is(c->nt, id, "name", "$@");
+}
+int desugar_errpos_gvar_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int cnt = 0;
-  const int *ids0 = nt_nodes_of_kind(nt, NK_GlobalVariableReadNode, &cnt);
-  int *ids = cnt > 0 ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
-  if (cnt > 0) memcpy(ids, ids0, sizeof(int) * (size_t)cnt);
-  int changed = 0;
-  for (int i = 0; i < cnt; i++) {
-    int id = ids[i];
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "$@")) continue;
-    int base = nt->count;
-    int r = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
-    if (r < 0) continue;
-    nt_node_set_str(nt, r, "name", "$!");
-    nt_node_reset_keep_loc(nt, id, "CallNode");
-    nt_node_set_ref(nt, id, "receiver", r);
-    nt_node_set_str(nt, id, "name", "backtrace");
-    nt_node_set_ref(nt, id, "arguments", -1);
-    nt_node_set_ref(nt, id, "block", -1);
-    nt_set_safe_nav(nt, id, 1);
-    comp_stamp_scope_from(c, base, id);
-    changed = 1;
-  }
-  free(ids);
-  return changed;
+  if (!desugar_errpos_gvar_left(c, lc, id)) return 0;
+  int base = nt->count, r = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+  if (r < 0) return 0;
+  nt_node_set_str(nt, r, "name", "$!");
+  nt_node_reset_keep_loc(nt, id, "CallNode");
+  nt_node_set_ref(nt, id, "receiver", r);
+  nt_node_set_str(nt, id, "name", "backtrace");
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  nt_set_safe_nav(nt, id, 1);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
 }
 
-int desugar_define_method_numbered_params(Compiler *c) {
+/* A define_method or define_singleton_method block that takes `_1` .. `_9` or `it` is the method's body, and
+   its numbered parameters are the method's: write them out as required parameters, which every pass that
+   makes a method of the block reads. `it`'s parameter has no name to Method#parameters. */
+int desugar_define_method_numbered_params_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int np = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  if (np < 0 || nt_kind(nt, np) != NK_NumberedParametersNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (name && an > 0 && is_send_family(name)) name = sym_or_str_literal(nt, av[0]);
+  if (!is_define_method_name(name) && !is_define_singleton_method_name(name)) return 0;
+  int n = (int)nt_int(nt, np, "maximum", 0);
+  return n >= 1 && n <= 9;
+}
+int desugar_define_method_numbered_params_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, count = nt->count;
-  for (int id = 0; id < count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    int blk = nt_ref(nt, id, "block");
-    int np = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
-    if (np < 0 || nt_kind(nt, np) != NK_NumberedParametersNode) continue;
-    const char *name = nt_str(nt, id, "name");
-    int an = 0;
-    const int *av = nt_call_args(nt, id, &an);
-    if (name && an > 0 && (sp_streq(name, "send") || sp_streq(name, "public_send") || sp_streq(name, "__send__")))
-      name = sym_or_str_literal(nt, av[0]);
-    if (!is_define_method_name(name) && !is_define_singleton_method_name(name)) continue;
-    int n = (int)nt_int(nt, np, "maximum", 0), it = (int)nt_int(nt, np, "implicit_it", 0);
-    if (n < 1 || n > 9) continue;
-    nt_node_set_ref(nt, blk, "parameters", numbered_block_params(c, np, blk, n, it));
-    changed = 1;
-  }
-  return changed;
+  if (!desugar_define_method_numbered_params_left(c, lc, id)) return 0;
+  int blk = nt_ref(nt, id, "block"), np = nt_ref(nt, blk, "parameters");
+  nt_node_set_ref(nt, blk, "parameters", numbered_block_params(c, np, blk, (int)nt_int(nt, np, "maximum", 0),
+                                                               (int)nt_int(nt, np, "implicit_it", 0)));
+  return 1;
 }
 
 /* Keep reflection separate from binding order. A destructuring group
@@ -45089,26 +45084,23 @@ static int def_call_arg(Compiler *c, int call, int *args) {
 }
 /* `memo def m ... end` as a statement of a class or module body -> `def m ... end; memo :m`: Ruby runs the def first and
    passes its name. The steps after this read a body's defs among its statements, and the call's argument is a literal. */
-int desugar_def_call_args(Compiler *c) {
+int desugar_def_call_args_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  int args;
+  return def_call_arg(c, id, &args) >= 0;
+}
+int desugar_def_call_args_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int m = 0; m < n0; m++) {
-    if (!class_def_opens_frame(nt, m)) continue;
-    int body = class_def_body(nt, m), bn = 0;
-    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int i = 0; i < bn; i++) {
-      int args = -1, d = def_call_arg(c, b[i], &args);
-      if (d < 0) continue;
-      int sym = fwd_new_node_like(nt, d, "SymbolNode");
-      nt_node_set_str(nt, sym, "value", nt_str(nt, d, "name"));
-      nt_replace_child(nt, args, d, sym);
-      nt_arr_insert(nt, body, "body", i, d);
-      b = nt_arr(nt, body, "body", &bn);   /* (the call again next: it may hold another def) */
-      changed = 1;
-    }
+  int args = -1, n = 0;
+  for (int d; (d = def_call_arg(c, id, &args)) >= 0; n++) {   /* (the call may hold another def) */
+    int at = lower_stmt_at(nt, lc, id);
+    if (at < 0) break;
+    int sym = fwd_new_node_like(nt, d, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", nt_str(nt, d, "name"));
+    nt_replace_child(nt, args, d, sym);
+    nt_arr_insert(nt, lc->body, "body", at, d);
   }
-  if (changed) comp_grow_node_arrays(c);
-  return changed;
+  return n;
 }
 static int def_at_top_level(const NodeTable *nt, int n0, int def);
 /* Does a statement of a class body define an instance method of this name? */
@@ -62607,39 +62599,38 @@ static void mixin_ternary_calls(NodeTable *nt, int t, int call) {
     nt_node_set_arr(nt, arm[a], "body", &made, 1);
   }
 }
-int desugar_mixin_ternary_arg(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (!nt_is_module_body_kind(nt_kind(nt, id))) continue;
-    int body = nt_ref(nt, id, "body");
-    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    for (int i = 0; ; i++) {
-      int bn = 0;
-      const int *bb = nt_arr(nt, body, "body", &bn);
-      if (i >= bn) break;
-      int st = bb[i];
-      if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) continue;
-      const char *nm = nt_str(nt, st, "name");
-      if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend"))) continue;
-      int ac = 0;
-      const int *av = nt_call_args(nt, st, &ac);
-      int t = ac == 1 ? av[0] : -1, holder = nt_ref(nt, st, "arguments");
-      const char *key = "arguments";
-      while (t >= 0 && nt_kind(nt, t) == NK_ParenthesesNode) {
-        holder = nt_ref(nt, t, "body");
-        key = "body";
-        t = mixin_ternary_arm(nt, holder);
-      }
-      if (t < 0 || nt_kind(nt, t) != NK_IfNode || !mixin_ternary_constants(nt, t, 0)) continue;
-      mixin_ternary_calls(nt, t, st);
-      nt_node_set_arr(nt, holder, key, NULL, 0);   /* (the parent map keeps a node under its first holder) */
-      nt_arr_replace(nt, body, "body", i, t);
-      changed = 1;
-    }
+/* The if/else statement st's one argument is, each branch a constant, with the list it stands in (*holder's *key),
+   or -1 */
+static int mixin_ternary_of(const NodeTable *nt, int st, int *holder, const char **key) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode ? nt_str(nt, st, "name") : NULL;
+  if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend")) || nt_ref(nt, st, "receiver") >= 0 ||
+      nt_ref(nt, st, "block") >= 0) return -1;
+  int ac = 0;
+  const int *av = nt_call_args(nt, st, &ac);
+  int t = ac == 1 ? av[0] : -1;
+  *holder = nt_ref(nt, st, "arguments");
+  *key = "arguments";
+  while (t >= 0 && nt_kind(nt, t) == NK_ParenthesesNode) {
+    *holder = nt_ref(nt, t, "body");
+    *key = "body";
+    t = mixin_ternary_arm(nt, *holder);
   }
-  if (changed) comp_grow_node_arrays(c);
-  return changed;
+  return t >= 0 && nt_kind(nt, t) == NK_IfNode && mixin_ternary_constants(nt, t, 0) ? t : -1;
+}
+int desugar_mixin_ternary_arg_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  int holder; const char *key;
+  return mixin_ternary_of(c->nt, id, &holder, &key) >= 0;
+}
+int desugar_mixin_ternary_arg_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int holder; const char *key;
+  int at = lower_stmt_at(nt, lc, id), t = at < 0 ? -1 : mixin_ternary_of(nt, id, &holder, &key);
+  if (t < 0) return 0;
+  mixin_ternary_calls(nt, t, id);
+  nt_node_set_arr(nt, holder, key, NULL, 0);   /* (the parent map keeps a node under its first holder) */
+  nt_arr_replace(nt, lc->body, "body", at, t);
+  return 1;
 }
 
 /* A top-level `include M` that may not run (under a condition, in a loop, a rescue clause or the block of an
@@ -91575,24 +91566,17 @@ static int imm_stmt(NodeTable *nt, int st, int depth) {
   return changed;
 }
 /* `self.extend M` as a statement of a class or module body is `extend M`: self there is the class or module */
-int desugar_self_extend_stmts(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    int rv = nt_ref(nt, id, "receiver");
-    if (!nm || !sp_streq(nm, "extend") || rv < 0 || nt_kind(nt, rv) != NK_SelfNode || nt_ref(nt, id, "block") >= 0 ||
-        nt_ref(nt, id, "arguments") < 0)
-      continue;
-    int *par = (int *)comp_parent_map(c);
-    int st = par ? par[id] : -1, own = st >= 0 ? par[st] : -1;
-    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || own < 0 ||
-        (nt_kind(nt, own) != NK_ClassNode && nt_kind(nt, own) != NK_ModuleNode))
-      continue;
-    nt_node_set_ref(nt, id, "receiver", -1);
-    changed = 1;
-  }
-  return changed;
+int desugar_self_extend_stmts_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, id, "receiver");
+  return nt_kind(nt, id) == NK_CallNode && nt_str_is(nt, id, "name", "extend") && rv >= 0 && nt_kind(nt, rv) == NK_SelfNode &&
+         nt_ref(nt, id, "block") < 0 && nt_ref(nt, id, "arguments") >= 0;
+}
+int desugar_self_extend_stmts_at(Compiler *c, LowerCtx *lc, int id) {
+  if (!desugar_self_extend_stmts_left(c, lc, id)) return 0;
+  nt_node_set_ref((NodeTable *)c->nt, id, "receiver", -1);
+  return 1;
 }
 
 int desugar_instance_method_mixins(Compiler *c) {

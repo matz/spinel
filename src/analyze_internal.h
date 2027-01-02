@@ -227,7 +227,6 @@ int desugar_exc_reopen_bare_calls(Compiler *c);
 const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap);
 int desugar_time_singleton_bare_ctor(Compiler *c);
 int desugar_instance_method_mixins(Compiler *c);
-int desugar_self_extend_stmts(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
 /* class_ruby_name, class_builtin_superclass_name are declared in compiler.h. */
 int builtin_object_method_known(const char *m);
@@ -988,7 +987,6 @@ int capture_cells_shape(const NodeTable *nt, int id);
    methods', on self too where self is one class a class body or a class_eval block runs on, or a class method of a
    class (list_cmethod_class); 0 for any other */
 int list_cells_shape(Compiler *c, int id);
-void desugar_attr_flag(Compiler *c);
 /* The class whose own instance methods list id names (shape 2 of list_cells_shape): the class its receiver names, or
    for a receiverless list the class self is in a class body or a class_eval block; -1 for none (and for one in a
    class method, list_cmethod_class) */
@@ -1452,8 +1450,6 @@ int desugar_table_loop_const_sets(Compiler *c);
 int args_seen_copies(Compiler *c, int args, int **out);
 int desugar_builtin_class_alias_reads(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
-int desugar_define_method_numbered_params(Compiler *c);
-int desugar_errpos_gvar(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int attr_splat_may_name(Compiler *c, int call, int splat, const char *name);
 int desugar_alias_runtime_names(Compiler *c);
@@ -1497,16 +1493,17 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* not
 
 /* the rows, in the order the stage runs them */
 enum {
-  LW_DEFINE_METHOD_ZSUPER, LW_SEQ_OPERAND, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_INTERP_UNDEF_ALIAS_NAMES, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_CONST_SET_WRITE, LW_TOP_CONST_PATH_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_KERNEL_GEM, LW_RANDOM_DRAWS, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
+  LW_ATTR_FLAG, LW_ERRPOS_GVAR, LW_MIXIN_TERNARY_ARG,
+  LW_DEFINE_METHOD_ZSUPER, LW_SEQ_OPERAND, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_INTERP_UNDEF_ALIAS_NAMES, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_DEFINED_SENDS, LW_CONST_SET_WRITE, LW_TOP_CONST_PATH_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_KERNEL_GEM, LW_RANDOM_DRAWS, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
   LW_USER_BACKTICK, LW_LITERAL_UNDEF_METHOD, LW_EXPLICIT_INITIALIZE_CALLS, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS,
   LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_DEF_SEND_DECL, LW_BODY_MIXIN_EACH, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_RESCUE_NONLOCAL_REF, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
   LW_REFUSE_SUPERCLASS_EXPRS, LW_RESCUE_BLOCK_BODIES, LW_BIND_MEMBER_HELPERS,
-  LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_PAREN_DEF_BODY, LW_MARK_MATCH_RANGES,
+  LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_SELF_EXTEND_STMTS, LW_PAREN_DEF_BODY, LW_DEF_CALL_ARGS, LW_MARK_MATCH_RANGES,
   LW_MARK_RANGE_LOCALS, LW_DUPLICATE_UNDERSCORE_PARAMS, LW_ENCODING_QUERIES, LW_ALIAS_METHOD_STRING_NAMES, LW_ALIAS_METHOD_SELF,
   LW_ALIAS_METHOD_VALUES, LW_BODY_INHERITED_ALIAS, LW_REASSIGNED_BLOCK_PARAMS, LW_BODY_SINGLETON_CLASS_META, LW_CLASS_BODY_VALUES,
   LW_BODY_SELF_IVAR_ACCESS, LW_CONST_IVAR_CALL, LW_BLK_PARAM_WRITES, LW_REST_PARAM_WRITES, LW_YIELD_IN_CLOSURE,
-  LW_SAFE_NAV_ATTR_WRITE, LW_CONST_ATTR_OP_ASSIGN, LW_STORED_ENUM_EACH,
-  LW_SINGLETON_CLASS_DEFINE_METHOD, LW_EMPTY_HASH_COMPARE_BY_IDENTITY, LW_DEFINE_METHOD_PROC_ARG, LW_DEFINE_METHOD_PROC_ARG_EVAL,
+  LW_SAFE_NAV_ATTR_WRITE, LW_CONST_ATTR_OP_ASSIGN, LW_STORED_ENUM_EACH, LW_CONST_OP_WRITE_VALUE,
+  LW_SINGLETON_CLASS_DEFINE_METHOD, LW_EMPTY_HASH_COMPARE_BY_IDENTITY, LW_DEFINE_METHOD_PROC_ARG, LW_DEFINE_METHOD_PROC_ARG_EVAL, LW_DEFINE_METHOD_NUMBERED_PARAMS,
   LW_DEFINE_METHOD_CAPTURES, LW_DEFINE_METHOD_KEYWORDS, LW_NAME_ANON_BLOCK_KWREST,
   LW_SYM_TO_PROC_CALL, LW_SYM_TO_PROC_LAMBDA, LW_ENUM_CHAIN_SHAPES, LW_BUILTIN_KWSPLAT, LW_RIGHTWARD_PATTERN, LW_MATCH_PREDICATE,
   LW_SORT_BY_WITH_INDEX, LW_FORWARDING_TO_REST_CALLEE, LW_ANON_BLOCK_PARAM, LW_BLOCK_IMPLICIT_REST,
@@ -1545,6 +1542,7 @@ typedef struct LowerCtx {
   unsigned char span_gate[LW__COUNT];   /* its gate in this step's spans: 0 not asked yet, 1 no, 2 yes */
   int *span_ids[LW__COUNT];         /* the ids that ask collected (ids), for the step */
   int span_nids[LW__COUNT];
+  int span_memo[LW__COUNT][6];      /* its prog_memo in this step's spans: each row's questions are its own */
   struct LowerSpan *span;   /* the span being lowered, or NULL: the program */
   int span_step;            /* spans were lowered since the last lower_settle */
   int span_now;             /* ... and they are the walk's, lowered one splice at a time as it makes them */
@@ -1695,6 +1693,12 @@ int program_makes_method(const NodeTable *nt, int n0, const char *name);   /* an
 int own_enum_rewrite(NodeTable *nt, int id, const char *mname, int walked, int size);   /* recv.to_enum(:m) -> Enumerator.new; analyze_desugar.c */
 int own_enum_block_exits(const NodeTable *nt, int id);   /* a return or a break under id; analyze_desugar.c */
 LowerFn desugar_literal_undef_method_at, desugar_literal_undef_method_left;
+LowerFn desugar_attr_flag_at, desugar_errpos_gvar_at, desugar_errpos_gvar_left;   /* analyze_desugar.c, and the next four lines */
+LowerFn desugar_define_method_numbered_params_at, desugar_define_method_numbered_params_left;
+LowerFn desugar_mixin_ternary_arg_at, desugar_mixin_ternary_arg_left, desugar_defined_sends_at;
+LowerFn desugar_self_extend_stmts_at, desugar_self_extend_stmts_left;
+LowerFn desugar_def_call_args_at, desugar_def_call_args_left;
+LowerFn desugar_const_op_write_value_at;   /* analyze_desugar_op_write.c */
 /* May undef_method call st be answered by a method of the program's own, which the class-body macro's run and the load walk
    follow as a call? */
 int undef_method_own(const NodeTable *nt, int st);
@@ -1909,7 +1913,6 @@ void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
-int desugar_def_call_args(Compiler *c);
 int desugar_root_instance_method(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
 int desugar_singleton_behinds(Compiler *c);
@@ -2043,7 +2046,6 @@ int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instan
 int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
-int desugar_mixin_ternary_arg(Compiler *c);
 int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an anonymous superclass */
 int desugar_toplevel_cond_include(Compiler *c);
 int desugar_toplevel_cond_extend(Compiler *c);
@@ -2066,7 +2068,6 @@ int an_step_answers_aseq(Compiler *c, int id);
 int desugar_arith_seq_step(Compiler *c);
 int desugar_nil_count_arg(Compiler *c);
 int desugar_defined_method_call(Compiler *c);
-int desugar_defined_sends(Compiler *c);
 int desugar_respond_to_flag(Compiler *c);
 int desugar_respond_to_missing(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);
@@ -2085,7 +2086,6 @@ int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
-int desugar_const_op_write_value(Compiler *c);
 int desugar_rescue_eqq(Compiler *c);
 int desugar_array_at(Compiler *c);
 void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);

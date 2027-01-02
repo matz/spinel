@@ -1058,29 +1058,24 @@ static int cov_assigned_before(const NodeTable *nt, const int *par, int id) {
    spells, `p(X = X + 1)`. Only where its own body has given X a literal
    already: a write that reads an inherited or an outer X, or that may have
    none to read, stays as it was. */
-int desugar_const_op_write_value(Compiler *c) {
+int desugar_const_op_write_value_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = NULL;
-  int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_ConstantOperatorWriteNode) continue;
-    if (!par) { if (cov_removes_const(nt)) return 0; par = comp_parent_map(c); }
-    int v = nt_ref(nt, id, "value");
-    const char *bop = nt_str(nt, id, "binary_operator");
-    if (!bop || v < 0 || ct_value_discarded(nt, par, id) || !cov_assigned_before(nt, par, id) || cov_other_write(nt, id) ||
-        cov_operand_odd(nt, v)) continue;
-    char op[8]; snprintf(op, sizeof op, "%s", bop);
-    int rd = nt_new_node(nt, "ConstantReadNode");
-    if (rd < 0) continue;
-    nt_node_set_str(nt, rd, "name", nt_str(nt, id, "name"));
-    int call = ca_attr_call(nt, rd, op, v, 0);
-    if (call < 0) continue;
-    nt_node_set_type(nt, id, "ConstantWriteNode");
-    nt_node_set_ref(nt, id, "value", call);
-    par = comp_parent_map(c);
-    changed = 1;
-  }
-  return changed;
+  if (lc->prog_memo[0] < 0) lc->prog_memo[0] = cov_removes_const(nt);
+  if (lc->prog_memo[0]) return 0;
+  const int *par = nt_parents(nt);
+  int v = nt_ref(nt, id, "value");
+  const char *bop = nt_str(nt, id, "binary_operator");
+  if (!bop || v < 0 || ct_value_discarded(nt, par, id) || !cov_assigned_before(nt, par, id) || cov_other_write(nt, id) ||
+      cov_operand_odd(nt, v)) return 0;
+  char op[8]; snprintf(op, sizeof op, "%s", bop);
+  int rd = nt_new_node(nt, "ConstantReadNode");
+  if (rd < 0) return 0;
+  nt_node_set_str(nt, rd, "name", nt_str(nt, id, "name"));
+  int call = ca_attr_call(nt, rd, op, v, 0);
+  if (call < 0) return 0;
+  nt_node_set_type(nt, id, "ConstantWriteNode");
+  nt_node_set_ref(nt, id, "value", call);
+  return 1;
 }
 
 int desugar_reopened_op_write(Compiler *c) {

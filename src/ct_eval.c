@@ -1970,6 +1970,11 @@ static int ct_self_new(const NodeTable *nt, CtEnv *e, int v) {
   const char *nm = nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "block") < 0 ? nt_str(nt, v, "name") : NULL;
   return e->self_macro && nm && !strcmp(nm, "new") && ct_self_core(nt, e, v, nm);
 }
+/* Is s a name of a method: a word, or an operator? */
+static int ct_method_word(const char *s) {
+  return mv_sym_plain(s) || str_in(s, (const char *const[]){ "==", "!=", "===", "=~", "!~", "<=>", "<", "<=", ">", ">=", "+", "-", "*",
+                                                             "/", "%", "**", "<<", ">>", "&", "|", "^", "~", "!", "[]", "[]=", "+@", "-@", "`", NULL });
+}
 /* Is node v `instance_method(name)` on self, Module's, with a name the run knows (*name)? */
 static int ct_self_instance_method(const NodeTable *nt, CtEnv *e, int v, Mv *name) {
   int argc = 0;
@@ -1977,7 +1982,7 @@ static int ct_self_instance_method(const NodeTable *nt, CtEnv *e, int v, Mv *nam
   const char *nm = nt_str(nt, v, "name");
   const int *av = ct_args(nt, v, &argc);
   return nm && !strcmp(nm, "instance_method") && argc == 1 && ct_self_core(nt, e, v, nm) && ct_value(nt, e, av[0], name) &&
-         (name->k == MV_SYM || name->k == MV_STR) && name->s[0] && mv_sym_plain(name->s);
+         (name->k == MV_SYM || name->k == MV_STR) && ct_method_word(name->s);
 }
 
 /* Is node v a lambda or a proc made of a block written there: `->(x) { }`, `lambda { }`, `proc { }`? */

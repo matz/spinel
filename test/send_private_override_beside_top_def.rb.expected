@@ -1,0 +1,24 @@
+typed: Books check
+typed computed: Books check
+base: Books gate
+Books relay check: Books check
+Books twin check: Books check
+Books twin_public check: NoMethodError: private method 'check' called for an instance of Books
+Books hooks check: Books check
+Books own_hooks check: Books check
+Books relay gate: Books gate
+Books twin gate: Books gate
+Books twin_public gate: NoMethodError: private method 'gate' called for an instance of Books
+Books hooks gate: Books gate
+Books own_hooks gate: Books gate
+Plain relay check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain twin check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain twin_public check: NoMethodError: private method 'check' called for an instance of Plain
+Plain hooks check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain own_hooks check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain relay gate: top gate
+Plain twin gate: top gate
+Plain twin_public gate: NoMethodError: private method 'gate' called for an instance of Plain
+Plain hooks gate: top gate
+Plain own_hooks gate: top gate
+top check direct

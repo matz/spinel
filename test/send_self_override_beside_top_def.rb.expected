@@ -1,0 +1,26 @@
+Books send show: Books show
+Books __send__ show: Books show
+Books public_send show: Books show
+Books method show: Books show
+Books run_on show: Books show
+Books send check: Books check
+Books __send__ check: Books check
+Books public_send check: NoMethodError: private method 'check' called for an instance of Books
+Books method check: Books check
+Books run_on check: Books check
+Books only_top: only top
+Books args: ArgumentError: wrong number of arguments (given 1, expected 0)
+Plain send show: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain __send__ show: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain public_send show: NoMethodError: private method 'show' called for an instance of Plain
+Plain method show: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain run_on show: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain send check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain __send__ check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain public_send check: NoMethodError: private method 'check' called for an instance of Plain
+Plain method check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain run_on check: ArgumentError: wrong number of arguments (given 0, expected 1)
+Plain only_top: only top
+Plain args: top show 1
+top show direct
+top check direct

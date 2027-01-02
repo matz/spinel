@@ -14,6 +14,21 @@
 #include <limits.h>
 #include <unistd.h>   /* getcwd: an_file_in_package */
 
+/* Does a block or lambda under node write the local name? */
+static int closure_writes_local_walk(const NodeTable *nt, int node, const char *name, int inner) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (inner && nt_is_lvar_write_kind(k) && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), name) &&
+      nt_int(nt, node, "depth", 0) > 0) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!nt_is_class_mod_def_kind(nt_kind(nt, ch)) && closure_writes_local_walk(nt, ch, name, inner || nt_is_block_kind(k))) return 1;
+  return 0;
+}
+int an_closure_writes_local(const NodeTable *nt, int node, const char *name) {
+  return closure_writes_local_walk(nt, node, name, 0);
+}
+
 /* The per-compile StopIteration facts (loop_may_stop). */
 typedef struct {
   const Compiler *c; int nscopes, count;

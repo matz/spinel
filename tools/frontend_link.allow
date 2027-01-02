@@ -7,7 +7,6 @@
 # in codegen*.o. Remove entries as #20000 severs each remaining reverse edge.
 analyze.o                    proc_param_name                      codegen.o
 analyze.o                    scope_creates_returning_proc         codegen.o
-analyze_desugar.o            emit_c_escaped                       codegen_util.o
 analyze_infer.o              builtin_arity_violation              codegen_call.o
 analyze_infer.o              builtin_count_refused_boxed          codegen_call.o
 analyze_nullable.o           proc_param_name                      codegen.o

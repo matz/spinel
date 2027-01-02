@@ -215,3 +215,19 @@ void buf_printf(Buf *b, const char *fmt, ...) {
   buf_vappendf(b, fmt, ap);
   va_end(ap);
 }
+void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)s[i];
+    if (ch == '\\' || ch == '"') buf_printf(b, "\\%c", ch);
+    /* (`??-` is a trigraph, another character, in strict ISO C) */
+    else if (ch == '?' && b->len && b->p[b->len - 1] == '?') buf_puts(b, "\\?");
+    else if (ch == '\n') buf_puts(b, "\\n");
+    else if (ch == '\t') buf_puts(b, "\\t");
+    else if (ch == '\r') buf_puts(b, "\\r");
+    else if (ch >= 0x20 && ch < 0x7f) buf_printf(b, "%c", ch);
+    else buf_printf(b, "\\%03o", ch);
+  }
+}
+void emit_c_escaped(Buf *b, const char *s) {
+  if (s) emit_c_escaped_n(b, s, strlen(s));
+}

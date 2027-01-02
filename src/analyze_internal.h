@@ -141,6 +141,7 @@ int an_value_dropped(Compiler *c, const int *parent, int node);
 /* A runtime protocol name: the emitted program can call the method with
    no CallNode of its own (`puts obj` calls to_s). analyze.c */
 int method_name_implicitly_invoked(const char *nm);
+int an_closure_writes_local(const NodeTable *nt, int node, const char *name);
 int local_all_writes_empty_hash(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name);
@@ -1689,7 +1690,7 @@ LowerFn desugar_body_self_ivar_access_at, desugar_body_singleton_class_meta_at, 
 int iua_prog_has_const_write(const NodeTable *nt, const char *cname);   /* analyze_desugar.c */
 LowerFn desugar_const_set_write_at, desugar_const_set_write_left;            /* analyze.c */
 LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;  /* analyze_desugar.c */
-LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar.c */
+LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar_reopen.c */
 LowerFn desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left;   /* analyze_body_desugar.c */
 LowerFn refuse_superclass_exprs_at;
 LowerFn desugar_sym_to_proc_call_at, desugar_sym_to_proc_lambda_at, desugar_builtin_kwsplat_at;   /* analyze.c */
@@ -2767,6 +2768,7 @@ int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
            char **names, int nn, const char *mod, const char *rbn, int plain);
 int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
 int fwd_new_node_like(NodeTable *nt, int like, const char *ty);
+const char *mo_guard_class(const char *cn);
 char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper);
 int inh_scope_of(const NodeTable *nt, const int *parent, int id);
 const char *sym_or_str_literal(const NodeTable *nt, int node);

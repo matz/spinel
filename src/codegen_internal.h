@@ -3876,6 +3876,7 @@ void emit_tail_recv_value(Compiler *c, int id, int rr, Buf *b);
 const char *op_assign_int_conv(TyKind slot, const char *op);
 void emit_cond(Compiler *c, int id, Buf *b);
 int static_isa_cond(Compiler *c, int pred);
+int if_expr_arm_known(Compiler *c, int pred, int paired);
 int call_on_builtin_class_missing(Compiler *c, int id);
 int static_block_given_cond(Compiler *c, int pred);
 void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail);

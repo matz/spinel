@@ -50124,7 +50124,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
         /* (2: no method of the program's is counted. A call with no keywords counts them still: a def of the name that
            takes a rest lets a list past the cap reach the builtin, whose ArgumentError it is) */
-        nt_node_set_int(nt, id, "spl_recv_typed", wt == TY_POLY || (any && wkw < 0) ? 1 : 2);
+        /* (nor is one for a name splat_builtin_arity does not list, whose count beside such a def is refused) */
+        int unlisted = wait == SPL_WAIT_REST_OWNER && splat_builtin_arity(nm) < 0;
+        nt_node_set_int(nt, id, "spl_recv_typed", wt == TY_POLY || (any && !unlisted && wkw < 0) ? 1 : 2);
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
         continue;

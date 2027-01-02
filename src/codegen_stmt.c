@@ -15082,10 +15082,12 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
   /* (and a tap or then on a receiver that never answers, a method with a
      throw or an exit at its end: the receiver runs as a statement, and
      nothing after it does) */
-  if (g_cg.fn.ret_type != TY_UNKNOWN && nt_kind(c->nt, node) == NK_CallNode &&
-      repr_of(c, node).as_ty == TY_UNKNOWN &&
-      (call_names_only_void_methods(c, node) || call_misses_self_method(c, node) || call_misses_enum_each(c, node) ||
-       tap_recv_answers_no_value(c, node))) {
+  /* (and a super whose target can only raise, `return super` into it) */
+  if (g_cg.fn.ret_type != TY_UNKNOWN && repr_of(c, node).as_ty == TY_UNKNOWN &&
+      ((nt_kind(c->nt, node) == NK_CallNode &&
+        (call_names_only_void_methods(c, node) || call_misses_self_method(c, node) || call_misses_enum_each(c, node) ||
+         tap_recv_answers_no_value(c, node))) ||
+       (nt_is_super_kind(nt_kind(c->nt, node)) && call_answers_no_value(c, node)))) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
     emit_ret_nil(c, g_cg.fn.ret_type, b); buf_puts(b, ")");
     return;

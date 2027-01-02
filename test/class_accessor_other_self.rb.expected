@@ -1,0 +1,17 @@
+{"lobby" => true}
+"app"
+NameError: undefined local variable or method 'title' for an instance of Item
+NameError: undefined local variable or method 'title' for an instance of Integer
+NameError: undefined local variable or method 'title' for an instance of String
+NameError: undefined local variable or method 'title' for nil
+"app"
+NoMethodError: undefined method 'title' for an instance of Item
+NoMethodError: undefined method 'title' for an instance of Integer
+NoMethodError: undefined method 'title' for an instance of String
+NoMethodError: undefined method 'title' for nil
+:written
+NoMethodError: undefined method 'flags=' for an instance of Item
+NoMethodError: undefined method 'flags=' for an instance of Integer
+NoMethodError: undefined method 'flags=' for an instance of String
+NoMethodError: undefined method 'flags=' for nil
+{"lobby" => false}

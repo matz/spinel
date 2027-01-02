@@ -4330,10 +4330,12 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (emit_ffi_func_call(c, id, cmod, name, argc, argv, b)) return 1;
     if (emit_ffi_module_accessor(c, id, cmod, name, argc, argv, b)) return 1;
   }
+  /* (a self that is no Class at run time, the other side of a class value's arms, has no class's slot) */
+  int no_class = g_cg.fn.cls_tag_skip == id && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode;
   /* Module.field = val / Module.field -> singleton accessor sg_Mod_field */
   if (recv >= 0) {
     NodeKind rk = nt_kind(nt, recv);
-    int sci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
+    int sci = rk == NK_SelfNode && !no_class ? class_body_self_ci(c, recv) : -1;
     if (sci >= 0 && c->classes[sci].name && emit_sg_accessor(c, id, sci, c->classes[sci].name, name, argc, argv, b)) return 1;
     if (nt_is_const_ref_kind(rk)) {
       int ci = const_node_class_index(c, recv);
@@ -4341,7 +4343,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     }
   }
   /* self.field = val / self.field inside a class method or module body (or receiverless via extend) */
-  if ((recv >= 0 && nt_kind(nt, recv) == NK_SelfNode) ||
+  if ((recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !no_class) ||
       (recv < 0 && argc == 0 && nt_ref(nt, id, "block") < 0)) {
     Scope *sgencl = comp_scope_of(c, id);
     int sg_cid = (sgencl && sgencl->is_cmethod && sgencl->class_id >= 0)

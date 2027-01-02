@@ -1,0 +1,8 @@
+Lang::I18n::Missing
+"no such key"
+StandardError
+"hi a"
+String
+StandardError
+Lang::StandardError
+true

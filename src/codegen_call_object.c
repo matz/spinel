@@ -2948,7 +2948,7 @@ static void emit_sn_boxed_guard(Compiler *c, int id, const NodeTable *nt,
     g_cg.arm.sn_skip = sv_skip;
     view_unbind(g_argov.n - 1);
   }
-  else emit_expr(c, recv, &vb2);  /* override table full: degrade to unguarded */
+  else unsupported_feature(c, id, "`&.` calls nested this deep");   /* override table full: no slot for the receiver */
   g_pre = sv_pre;
   char nilc[40], okc[40];
   snprintf(nilc, sizeof nilc, "_t%d.tag == SP_TAG_NIL", tsn);

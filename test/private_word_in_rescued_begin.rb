@@ -98,3 +98,23 @@ class Args
   end
 end
 p Args.new.given
+# ...nor of one that a class above gives by an attr_* or a Struct member, which a skipped def leaves in place
+class WithReader; attr_reader :m; def initialize = @m = 5; end
+class Skips < WithReader
+  begin
+    Integer("bad")
+    private
+    def m = 99
+  rescue ArgumentError
+  end
+end
+p Skips.new.respond_to?(:m), Skips.public_method_defined?(:m)
+class SkipsMember < Struct.new(:m)
+  begin
+    Integer("bad")
+    private
+    def m = 99
+  rescue ArgumentError
+  end
+end
+p SkipsMember.new(1).respond_to?(:m), SkipsMember.public_method_defined?(:m)

@@ -38706,6 +38706,26 @@ static int lr_def_is_word_arg(Compiler *c, int node) {
   const int *par = nt_parents((NodeTable *)c->nt);
   return node >= 0 && nt_kind(c->nt, node) == NK_DefNode && par[node] >= 0 && nt_kind(c->nt, par[node]) != NK_StatementsNode;
 }
+/* May a class above history h's give its name by an attr_* or as a Struct or Data member? Where a raise skips the def, a
+   call reaches that one, with the visibility it has. */
+static int lr_accessor_inherited(Compiler *c, const LrHist *h) {
+  LoadRecord *r = c->lrec;
+  if (h->b || h->a < 0) return 0;
+  int depth = 0, owners[64], no = -2;
+  for (int k = h->a; k >= 0; k = lr_super(c, k))
+    if (++depth > lr_chain_bound(c) || c->classes[k].is_struct || c->classes[k].is_data) return 1;
+  const LrVers *x = lr_vers(r, h->name);
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *o = &r->hist[i];
+    int acc = 0;
+    for (int j = 0; j < o->n && !acc; j++) acc = o->v[j].kind == LR_READER || o->v[j].kind == LR_WRITER;
+    if (!acc || o->b || o->a == h->a) continue;
+    if (no == -2) no = lr_ancestry_owners(c, h->a, owners, 64, 0);
+    if (no < 0) return 1;
+    for (int k = 0; k < no; k++) if (owners[k] == o->a) return 1;
+  }
+  return 0;
+}
 int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
   *s = (ElabSurface){ h->name, NULL, -1, -1, -1, 0, 0, 0, 0 };
   int body = -1, bvis = -1, part = -1, pvis = -1;
@@ -38732,7 +38752,7 @@ int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
     s->vis = (signed char)bvis, s->first = body;
     if (s->node < 0) s->node = body;
   }
-  if (s->vis < 0 && part >= 0 && pvis > SP_VIS_PUBLIC) {
+  if (s->vis < 0 && part >= 0 && pvis > SP_VIS_PUBLIC && !lr_accessor_inherited(c, h)) {
     s->vis = (signed char)pvis, s->first = part;
     if (s->node < 0) s->node = part;
   }

@@ -437,12 +437,11 @@ static int oa_boxed_param(Compiler *c, int node) {
   LocalVar *lv = nm && s >= 0 && s < c->nscopes ? scope_local(&c->scopes[s], nm) : NULL;
   return lv && (lv->is_param || lv->is_block_param);
 }
-/* A boxed value a send by a run-time name may answer: an OpenStruct or one of several classes of the program's by its
-   facts, which no more rule out a row. It makes an Array no one class's, and is no row of another kind. */
-static int oa_open_box(Compiler *c, int node) {
-  if (node < 0 || infer_type(c, node) != TY_POLY) return 0;
-  const ClsSet *s = cls_fact_node(c, node);
-  return s && !s->all && s->os && s->n > 1;
+/* A boxed value, or the general Array a value other than a literal has: nothing says it is a row of the kind the other
+   rows are, and nothing that it is of another. The Array it is put in stays boxed, which holds and reads any row. */
+static int oa_untold_row(Compiler *c, int node) {
+  TyKind t = node >= 0 ? infer_type(c, node) : TY_UNKNOWN;
+  return t == TY_POLY || (t == TY_POLY_ARRAY && nt_kind(c->nt, node) != NK_ArrayNode);
 }
 /* Is call node an element read of slot S (`t[i]`, `t.first`)? (Not a
    removal: a table of rows has no typed one, and a removed row a local holds
@@ -505,7 +504,7 @@ static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *re
   else ec = oa_obj_class_of(c, node);
   /* (a call a pass split into a sequence, a method_missing's among them, keeps its class facts on the sequence) */
   if (ec == -1 && boxed && whole != node && oa_boxed_class_of(c, whole) == -2) ec = -2;
-  if (ec == -2 && boxed && oa_open_box(c, whole)) { sl[S].alive = 0; return -1; }
+  if (ec == -2 && oa_untold_row(c, node)) { sl[S].alive = 0; return -1; }
   if (ec == -1 && node >= 0 && nt_kind(c->nt, node) == NK_CallNode) {
     int A = oa_elem_recv_slot(c, node, read_slot, comp_parent_map(c), c->nt->count, NULL, 0);
     if (A >= 0 && A != S && ty_is_obj_array(sl[A].old_pin)) {
@@ -4290,7 +4289,6 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
       if (is_empty_array_literal(nt, el[e], c->node_cap) && !OA_CLS_IS_NESTED(ec)) continue;
       /* (a boxed row ends nothing: a foreign row after it is still the conflict) */
       if (ec == -1 && (oa_boxed_row(c, el[e]) || oa_boxed_param(c, el[e]))) continue;
-      if (ec == -1 && oa_open_box(c, el[e])) { sl[S].alive = 0; continue; }
       /* a foreign row is the conflict the seed check reports, whatever rows came before it */
       if (ec < 0 && !OA_CLS_IS_ROW(ec)) { if (ec == -2 && ek != NK_SplatNode) sl[S].cls = -2; sl[S].alive = 0; break; }
       sl[S].cls = oa_cls_join(c, sl[S].cls, ec);

@@ -14346,25 +14346,28 @@ static int cpx_plain_class(Compiler *c, int k) {
   }
   return class_builtin_superclass(c, r) == -116;
 }
-/* Has class k a to_c of its own (a def or a reader)? */
-static int cpx_class_has_to_c(Compiler *c, int k) {
-  for (int s = 1; s < c->nscopes; s++)
-    if (c->scopes[s].class_id == k && c->scopes[s].name && sp_streq(c->scopes[s].name, "to_c")) return 1;
-  for (int r = 0; r < c->classes[k].nreaders; r++)
-    if (c->classes[k].readers[r] && sp_streq(c->classes[k].readers[r], "to_c")) return 1;
-  return 0;
-}
 /* Can no to_c of the program's reach a builtin value? Every def of to_c, and every reader or member of the name, is
    a plain class's instance method (cpx_plain_class), the program defines no method_missing, and no Symbol or String
    names to_c (an alias, alias_method, define_method, define_singleton_method, a send: each may give the name to
    another class, a builtin's too) */
-static int cpx_to_c_plain_only(Compiler *c) {
+static int cpx_to_c_plain_only_scan(Compiler *c) {
   if (an_user_defines_method(c, "method_missing")) return 0;
   for (int s = 1; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || !sp_streq(sc->name, "to_c")) continue;
     if (sc->is_cmethod || !cpx_plain_class(c, sc->class_id)) return 0;
   }
+  /* (the classes with a to_c of their own, found once for the constant writes below) */
+  int nto = 0, *to = calloc((size_t)c->nclasses + 1, sizeof(int));
+  for (int s = 1; s < c->nscopes; s++) {
+    int k = c->scopes[s].class_id;
+    if (k >= 0 && k < c->nclasses && c->scopes[s].name && sp_streq(c->scopes[s].name, "to_c")) to[k] = 1;
+  }
+  for (int q = 0; q < c->nclasses; q++)
+    for (int r = 0; r < c->classes[q].nreaders; r++)
+      if (c->classes[q].readers[r] && sp_streq(c->classes[q].readers[r], "to_c")) to[q] = 1;
+  for (int q = 0; q < c->nclasses; q++)
+    if (to[q]) to[nto++] = q;
   const NodeTable *nt = c->nt;
   /* (the calls that give a class a method by a name, or call one by a name, with a name other than a plain Symbol
      literal: one the run builds, `:"to_#{x}"` or `"to_" "c"`, may be to_c) */
@@ -14383,12 +14386,12 @@ static int cpx_to_c_plain_only(Compiler *c) {
         /* (the names: both of alias_method's, each of an attr word's, the first of the others') */
         int nn = sp_streq(cn, "alias_method") ? 2 : strncmp(cn, "attr", 4) == 0 || sp_streq(cn, "define_attribute_methods") ? an : 1;
         for (int i = 0; i < an && i < nn; i++)
-          if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
+          if (nt_kind(nt, av[i]) != NK_SymbolNode) { free(to); return 0; }
       }
     }
     if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
-      if (nn < 0 || nt_kind(nt, nn) != NK_SymbolNode) return 0;
+      if (nn < 0 || nt_kind(nt, nn) != NK_SymbolNode) { free(to); return 0; }
     }
     /* (a class whose constant a write sets, `A = [].class`, may be a builtin: `class A` reopens it) */
     /* (every form of a constant write: `A ||= Array`, `A += x`, `M::A = ...`, a target of `A, B = ...` or `for A in`) */
@@ -14400,18 +14403,34 @@ static int cpx_to_c_plain_only(Compiler *c) {
       const char *wn = plain_w || k == NK_ConstantPathTargetNode ? nt_str(nt, id, "name") : NULL;
       int tg = path_w && k != NK_ConstantPathTargetNode ? nt_ref(nt, id, "target") : -1;
       if (!wn && tg >= 0) wn = nt_str(nt, tg, "name");
-      for (int q = 0; wn && q < c->nclasses; q++)
-        if (c->classes[q].name && sp_streq(c->classes[q].name, wn) && cpx_class_has_to_c(c, q)) return 0;
+      for (int q = 0; wn && q < nto; q++)
+        if (c->classes[to[q]].name && sp_streq(c->classes[to[q]].name, wn)) { free(to); return 0; }
     }
     if ((k == NK_SymbolNode && sp_streq(nt_str(nt, id, "value"), "to_c")) ||
         (k == NK_StringNode && sp_streq(nt_str(nt, id, "content"), "to_c")) ||
         (k == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 && sp_streq(nt_str(nt, id, "name"), "to_c")))
-      return 0;
+      { free(to); return 0; }
   }
+  free(to);
   for (int k = 0; k < c->nclasses; k++)
     for (int r = 0; r < c->classes[k].nreaders; r++)
       if (c->classes[k].readers[r] && sp_streq(c->classes[k].readers[r], "to_c") && !cpx_plain_class(c, k)) return 0;
   return 1;
+}
+/* cpx_to_c_plain_only_scan, kept while the program stays the same: the nodes, the scopes, the classes and their
+   readers, and the method tables (each Complex operand asks, in inference and in the emitter) */
+static int cpx_to_c_plain_only(Compiler *c) {
+  static const Compiler *mc;
+  static int mnodes = -1, mscopes, mclasses, mreaders, mans;
+  static unsigned mgen;
+  int nr = 0;
+  for (int k = 0; k < c->nclasses; k++) nr += c->classes[k].nreaders;
+  if (mc == c && mnodes == c->nt->count && mscopes == c->nscopes && mclasses == c->nclasses && mreaders == nr &&
+      mgen == comp_table_gen)
+    return mans;
+  mans = cpx_to_c_plain_only_scan(c);
+  mc = c, mnodes = c->nt->count, mscopes = c->nscopes, mclasses = c->nclasses, mreaders = nr, mgen = comp_table_gen;
+  return mans;
 }
 int an_complex_operand_other_builtin(Compiler *c, TyKind t) {
   return !ty_is_untyped(t) && !ty_is_nil_or_void(t) && t != TY_BOOL && !ty_is_numeric(t) && t != TY_STRING &&

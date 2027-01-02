@@ -100,3 +100,27 @@ end
 rescue TypeError => e
   puts e.class
 end
+
+# An argument put back is part of the program again: a bare name no method answers is a NameError.
+module Reasons
+  extend Concern
+
+  module ClassMethods
+    def add_reason(name, meth)
+      define_method(meth) { self.class.public_send(name, missing_arg) }
+    end
+  end
+end
+
+class Reason
+  def self.take(a) = a
+  include Reasons
+  def method_missing(n, *a) = super
+  add_reason :take, :reason
+end
+
+begin
+  Reason.new.reason
+rescue NameError => e
+  puts e.class
+end

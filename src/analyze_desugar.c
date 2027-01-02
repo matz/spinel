@@ -99469,7 +99469,14 @@ static int feat_ck_unwrap_literal(Compiler *c, int id, int args) {
     if (!an || strncmp(an, "__featg", 7)) continue;
     for (int i = 1; i < n - 2; i++)
       if (sp_streq(nt_str(nt, st[i], "name"), an)) {
-        nt_replace_child(nt, args, argv[a], nt_ref(nt, st[i], "value"));
+        /* (the write left behind lets go of it: a later pass finds a node's parent by who holds it) */
+        int rd = argv[a], write = st[i], val = nt_ref(nt, write, "value"), nil = nt_new_node(nt, "NilNode");
+        if (nil < 0) break;
+        comp_grow_node_arrays(c);
+        comp_stamp_nodes_from(c, nil, id);
+        nt_node_set_ref(nt, write, "value", nil);
+        nt_replace_child(nt, args, rd, val);
+        st = nt_arr(nt, body, "body", &n);   /* (a new node may move the lists) */
         break;
       }
   }

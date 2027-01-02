@@ -1741,6 +1741,17 @@ static void lr_refresh_call_block_kd(Compiler *c, LoadRecord *r, int call) {
        and the load-time spine r->st[0..nst) is unchanged.
    Returns 0 when any precondition fails (without mutating r), falling back
    to a full elab_points_walk. */
+/* Where the climb of new node p lands: the record's place of the first node
+   below the mark up its parents (-1: none reached it), or -1 when the chain
+   ends among the new nodes; -2 when the chain is too long or leaves the map. */
+static int lr_lands(const LoadRecord *r, const NodeTable *nt, const int *par, int start, int n, int p) {
+  for (int steps = 0; p >= 0; p = par[p]) {
+    if (p >= n || p >= nt->par_cap || ++steps > 256) return -2;
+    if (p < start) return p < r->n ? r->at[p] : -2;
+  }
+  return -1;
+}
+
 static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
@@ -1770,9 +1781,25 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   if (!pnref) return 0;
   enum { LR_DET_MAX = 512 };
   int det[LR_DET_MAX], ndet = 0;
+  unsigned char unr[NT_ELAB_MAX];   /* 1: a node no root reached, staying so */
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
+    unr[i] = 0;
     if (id < 0 || id >= start || id >= r->n || id >= r->nup || id >= nt->par_cap) return 0;
+    if (r->at[id] == -1) {
+      /* No root of the walk reached it, so no statement of the record is its;
+         edited where it stands (a pass moves a call out of a form nothing holds
+         any more as out of one that is held), it stays out of the record while
+         its parent does: nothing of the record is redone for it. */
+      if (pnref[id] > (par[id] >= 0 ? 1 : 0) || nt_int(nt, id, "struct_parent_node", -1) >= 0) return 0;
+      if (par[id] >= 0 && lr_lands(r, nt, par, start, n, par[id]) != -1) return 0;
+      /* (the parent constant a Struct header keeps in struct_parent_node is linked
+         to the header, not to a tree parent: the walk makes that link) */
+      if (par[id] < 0 && r->up[id] >= 0 && r->up[id] < n &&
+          nt_int(nt, r->up[id], "struct_parent_node", -1) == id) return 0;
+      unr[i] = 1;
+      continue;
+    }
     if (r->at[id] < 0 || !(r->bits[id] & LR_BODY) || pnref[id] > 1) return 0;
     if (nt_int(nt, id, "struct_parent_node", -1) >= 0) return 0;
     if (par[id] < 0) {
@@ -1808,7 +1835,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
     if (id >= nt->par_cap || pnref[id] > 1) return 0;
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
-    if (par[id] < 0 || int_in(det, ndet, id)) continue;
+    if (unr[i] || par[id] < 0 || int_in(det, ndet, id)) continue;
     if (pnref[id] != 1) return 0;
     int prev = id, a = par[id], steps = 0;
     while (a >= start && a < n && ++steps <= 256) {
@@ -1837,17 +1864,19 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   if (start < n) lr_climb(c, r, start);
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
-    if (r->at[id] >= 0) r->up[id] = par[id];
+    if (unr[i] || r->at[id] >= 0) r->up[id] = par[id];
   }
   for (int i = 0; i < nelab; i++) {
     int id = nt->elab_ids[i];
-    if (r->at[id] < 0) continue;
+    if (!unr[i] && r->at[id] < 0) continue;
     int p = r->up[id];
     if (p >= 0 && p < r->nup && p < r->n) {
       ElabPos pos = { .e = r->at[p], .kind = r->kd[p] >> 1, .defer = r->kd[p] & 1, .bits = r->bits[p] };
       pos = elab_child(c, p, id, &pos);
       r->kd[id] = (unsigned char)((pos.kind << 1) | pos.defer);
+      if (unr[i]) r->bits[id] = (unsigned char)pos.bits;   /* (as the walk's climb places a node under one it did not reach) */
     }
+    if (unr[i]) continue;
     /* Refresh any block directly owned by id (even if id was retyped away from
        NK_CallNode) and any enclosing CallNode whose receiver/arguments changed. */
     lr_refresh_call_block_kd(c, r, id);
@@ -10994,6 +11023,13 @@ static int lr_dm_loop_names(Compiler *c, int dm, int v, const char **out, int ca
   }
   return en;
 }
+/* Does a partial statement (a begin body with rescue clauses holds it) include Comparable or Enumerable for sure: no
+   statement ahead of it may raise and skip it, no condition holds it, and the blocks around it run it? */
+static int lr_core_include_runs(Compiler *c, LrMixKind kind, int ref, int mod, const LrStmt *s, int may) {
+  const char *bn = kind == LR_INCLUDE && mod < 0 ? lr_unreopened_builtin_mixin_ref(c, ref) : NULL;
+  return bn && !may && (sp_streq(bn, "Comparable") || sp_streq(bn, "Enumerable")) && s && s->region >= 0 && s->fpartial &&
+         !s->fmay && !s->may && !s->skip && !s->unsure;
+}
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -11269,7 +11305,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       /* (an unplaced body's mixin under a branch of its own: lr_body_stmt_forms) */
       int ucond = !stmt && x->unplaced && may == 1;
       k->mix[k->nmix++] = (LrMixin){ node, kind, mod, av[i], .cond = ucond || (stmt && (stmt->fmay || conditional_reopen)),
-                                     .applied = !ucond && !conditional_reopen && lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1, .open = fnode,
+                                     .applied = !ucond && !conditional_reopen && (lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1 || lr_core_include_runs(x->c, kind, av[i], mod, stmt, may)), .open = fnode,
                                      .unplaced = x->unplaced != 0, .may = may == LR_MAY_IN };
       if (kind == LR_EXTEND) k->has_extend = 1;
       lr_chain_invalidate(x->r, cls, elab_mix_on_singleton(kind));
@@ -14929,10 +14965,11 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
   if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
     if (is_initialize_name(x->name) && lr_hist_unsure_version(h)) return 1;
-    /* (what a super in a subclass's initialize or initialize_copy reaches: with no version run, BasicObject's or
-       Kernel's, which the entry's else arm answers, ver_named_kind's VK_INIT and VK_NOOP. A new, a dup and a clone ask
-       for themselves, new_hook_meets_none) */
-    if ((is_initialize_name(x->name) || is_initialize_copy_name(x->name)) && lr_class_plain_for(c, h->a, x->name)) {
+    /* (what a super in a subclass's initialize or copy hook reaches: with no version run, BasicObject's or
+       Kernel's, which the entry's else arm answers, ver_named_kind's VK_INIT, VK_NOOP and VK_COPY. A new, a dup and a
+       clone ask for themselves, new_hook_meets_none) */
+    if ((is_initialize_name(x->name) || is_initialize_copy_name(x->name) || is_initialize_copy_hook(x->name)) &&
+        lr_class_plain_for(c, h->a, x->name)) {
       *maker = LR_ASK_SUPER;
       return 1;
     }
@@ -15071,7 +15108,7 @@ static int lr_super_may_reach(Compiler *c, const Scope *site, const LrHist *y) {
   }
   return 0;
 }
-/* Can the version cells tell which def of hook x (initialize, initialize_copy) is live on the chains that hold class
+/* Can the version cells tell which def of hook x (initialize or a copy hook) is live on the chains that hold class
    cls's: is none of them a module's or one the record does not place? A module's behind a class's history leaves the
    entry no else arm (ver_init_else_kind's VK_KEEP), and an unplaced def writes no cell. A body's def of a barred kin
    name (initialize_copy: lr_name_held) is in no history: none in the program may be so, whichever class it is for
@@ -15601,6 +15638,27 @@ int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int i
     if (inherited_only && sg && !h->b && h->a >= 0 && h->a < c->nclasses && !comp_class_is_module(c, &c->classes[h->a]) &&
         !is_builtin_class_name(c->classes[h->a].name)) continue;
     if (no < 0 || !h->b != !sg) return 1;
+    for (int k = 0; k < no; k++) if (owners[k] == h->a) return 1;
+  }
+  return 0;
+}
+/* See analyze.h. */
+int elab_inherited_closed(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return 1;
+  const LrVers *x = lr_vers(r, name);
+  int owners[64], no = -2;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    int word = 0, own = 0;
+    for (int j = 0; j < h->n && !word; j++) {
+      const LrDef *v = &h->v[j];
+      if (v->kind == LR_VIS) word = !own && v->vis != SP_VIS_PUBLIC;
+      else if (lr_is_version(v)) own = v->kind != LR_REMOVE && (own || (!v->may && !v->body));
+    }
+    if (!word || h->b) continue;
+    if (no == -2) no = lr_ancestry_owners(c, cls, owners, 64, 0);
+    if (no < 0) return 1;
     for (int k = 0; k < no; k++) if (owners[k] == h->a) return 1;
   }
   return 0;
@@ -18346,6 +18404,7 @@ typedef struct {
   ElabCaptureIncludes *includes;
   LrMixinPath *path;
   ElabVersion **dyn;
+  int ahead;   /* how many stand ahead of a core superclass's own method of the name (-1: none on the chain) */
 } LrVers_;
 static void lr_vv_forward(LrVers_ *v, int cls) {
   ElabCaptureIncludes *g = v->includes;
@@ -18521,9 +18580,14 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
   v->n = -1;
   return LR_W_STOP;
 }
-/* (the versions end at a reopened builtin's own singleton method of the name: lr_builtin_singleton_ends) */
+/* (the versions end at a reopened builtin's own singleton method of the name: lr_builtin_singleton_ends; those of a
+   class below a core class pass that class's own instance method here) */
 static int lr_vv_builtin(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
+  if (!sg && v->ahead < 0 && cls >= 0 && v->c->classes[cls].parent < 0) {
+    const char *root = comp_super_builtin_root(v->c, cls, NULL);
+    if (root && builtin_answers_ahead_of(root, v->name, "Object")) v->ahead = v->n;
+  }
   return lr_builtin_singleton_ends(v->c, cls, sg, v->name) ? LR_W_STOP : 0;
 }
 /* Object's private top-level def wins over an include that runs later.
@@ -18544,8 +18608,8 @@ static int lr_vv_hidden_include(void *ud, int cls, const LrMixin *m) {
   return lr_main_def_hides_include(v->c, cls, v->name, m);
 }
 static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap,
-                               const LoadPoint *capture, ElabCaptureIncludes *includes, ElabVersion **dyn) {
-  LrVers_ v = { c, name, out, 0, cap, 0, capture, includes, NULL, dyn };
+                               const LoadPoint *capture, ElabCaptureIncludes *includes, ElabVersion **dyn, int *ahead) {
+  LrVers_ v = { c, name, out, 0, cap, 0, capture, includes, NULL, dyn, .ahead = ahead ? -1 : 0 };   /* (asked for alone: every walk of a name comes here) */
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .path = capture ? &v.path : NULL,
                  .phase = capture && includes && includes->placed ? lr_capture_future : NULL,
@@ -18558,10 +18622,12 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
     return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;
   }
   v.from_class = 1;
-  return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
+  int r = lr_walk(c, &w, &v, cls, sg, 0);
+  if (ahead) *ahead = v.ahead;
+  return r < 0 || v.n < 0 ? -1 : v.n;
 }
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
-  return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL, NULL);
+  return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL, NULL, NULL);
 }
 /* Check the target's owner and visibility while building the record. For
    repeated defs the choice of body waits until run points are available. */
@@ -19635,11 +19701,15 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
 }
+int elab_versions_ahead_of_core(Compiler *c, int cls, const char *name, ElabVersion *out, int cap) {
+  int ahead = -1;
+  return c->lrec && c->lrec->recorded && cls >= 0 && lr_collect_versions(c, cls, 0, name, out, cap, NULL, NULL, NULL, &ahead) >= 0 ? ahead : -1;
+}
 int elab_chain_versions_all(Compiler *c, int cls, int sg, const char *name, ElabVersion **out) {
   LoadRecord *r = c->lrec;
   *out = NULL;
   if (!r || !r->recorded || !name || cls < LR_MAIN) return -1;
-  int n = lr_collect_versions(c, cls, sg, name, NULL, 0, NULL, NULL, out);
+  int n = lr_collect_versions(c, cls, sg, name, NULL, 0, NULL, NULL, out, NULL);
   if (n <= 0) { free(*out); *out = NULL; }
   return n;
 }
@@ -19679,7 +19749,7 @@ int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes) {
   LoadRecord *r = c->lrec;
-  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from, includes, NULL) : -1;
+  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from, includes, NULL, NULL) : -1;
 }
 
 /* Can the record answer at p: once it is made, and while the walk records

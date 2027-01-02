@@ -1,0 +1,6 @@
+[["self", "https", ""], ["data"], ["blob", "x"]]
+[["none"], ["data"], ["blob", "x"]]
+"NONE"
+[["none"], ["blob", "x"]]
+[1, 2]
+["none", "late"]

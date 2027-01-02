@@ -207,7 +207,6 @@ int builtin_method_names(const char *cls, const char **out, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
-int poly_splat_keyed(const char *name);
 int an_bi_generic_splat(Compiler *c, int id);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi);
@@ -673,7 +672,6 @@ int ivd_node(int rec);
 int ivd_next(int rec);
 int ivw_shared_node(int rec);
 int ivw_shared_next(int rec);
-int ivar_never_set_in(Compiler *c, const char *name, int cls);   /* every read of the ivar in cls's methods is nil */
 /* A read of an ivar no object of its class can have set (ivar_never_set_in)
    is a written nil: it always answers nil and reads nothing that runs, so
    every rule a literal nil takes applies to it. Run once the class tables,
@@ -806,6 +804,7 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
 int struct_member_names(Compiler *c, int val, const char **out, int cap);   /* a record call's member names, as registered */
 int struct_member_accessor(Compiler *c, int val, const char *name);
 void register_structs(Compiler *c);
+int desugar_object_extends(Compiler *c);
 void register_singleton_defs(Compiler *c);
 void register_attr_versions(Compiler *c);
 void register_attrs(Compiler *c);
@@ -914,6 +913,7 @@ void seed_unsupplied_nil_defaults(Compiler *c);
 int infer_container_flow(Compiler *c);
 void an_cls_facts(Compiler *c);   /* analyze_cls.c (#8530) */
 int an_builtin_only_p(void);
+int an_reads_behind_root(int id);   /* is the call read for its builtin answer, Object's method left out? */
 /* Is the builtin-only re-derivation (an_builtin_answer) asking about the call whose receiver is recv: the answer of
    a dispatch's default arm, which takes the receivers no class's method of the name answers? */
 int an_builtin_reading(int recv);
@@ -1686,6 +1686,7 @@ LowerFn desugar_body_mixin_each_at, desugar_body_mixin_each_left;
 LowerFn desugar_body_class_exec_args_at, desugar_body_class_exec_args_left;
 LowerFn desugar_builtin_reopen_self_calls_at, desugar_builtin_ivars_at;      /* analyze_desugar.c */
 LowerFn desugar_body_self_ivar_access_at, desugar_body_singleton_class_meta_at, desugar_body_inherited_alias_at, desugar_const_ivar_call_at;
+int iua_prog_has_const_write(const NodeTable *nt, const char *cname);   /* analyze_desugar.c */
 LowerFn desugar_const_set_write_at, desugar_const_set_write_left;            /* analyze.c */
 LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;  /* analyze_desugar.c */
 LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar.c */
@@ -1791,6 +1792,7 @@ int desugar_masgn_class_setters(Compiler *c);
 int widen_shared_cmp_params(Compiler *c);
 int widen_dig_walk_params(Compiler *c);
 int widen_default_cmp_eq_params(Compiler *c);
+int widen_pattern_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int ie_call_unknown(Compiler *c, int n);
@@ -2011,12 +2013,14 @@ int disp_builtin_params(NodeTable *nt, const char *owner, const char *name);
    send, which lists none of the three (dsend_candidates) (analyze_desugar.c) */
 int disp_send_behind_body(NodeTable *nt, int sup);
 int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords);
+int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy);
 int disp_raise_arity(Compiler *c, int given, int arity);
 int disp_raise_arity_text(Compiler *c, int given, const char *count);
 int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash);
 const char *an_builtin_one_keyword(const char *name, const char **default_kind);
 int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els);
 int disp_cell_and(NodeTable *nt, int pred, const char *sel, int val);
+int disp_is_nil(NodeTable *nt, int operand);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_super_call(NodeTable *nt, int ar, int blk);
 /* Why a call runs method_missing, the reason BasicObject#method_missing tells its error by (sp_exc_mm_why,
@@ -2065,6 +2069,7 @@ int desugar_kernel_kwsplat(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
 int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);
+int class_body_begins(Compiler *c, int on);
 int desugar_object_kernel_def_supers(Compiler *c);
 int desugar_cond_mixin_chain(Compiler *c);
 int desugar_mixin_above(Compiler *c);
@@ -2085,6 +2090,9 @@ int desugar_respond_to_missing(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);
 int desugar_call_op_write(Compiler *c, int settled);
 int desugar_program_name_op_write(Compiler *c);
+/* Make the node a rewrite puts in call id's place, top, the arm of a send by a run-time name that id is: the send finds
+   its arms by dyn_name, and one without it has no arm of the name (a NoMethodError, or an arm made again each round). */
+void dyn_arm_carry(NodeTable *nt, int id, int top);
 int desugar_gets_sets_lastline(Compiler *c);
 int desugar_lastline_frame_local(Compiler *c);
 int desugar_argv_global(Compiler *c);
@@ -2095,6 +2103,8 @@ int desugar_match_last_line(Compiler *c);
 int desugar_print_last_line(Compiler *c);
 int desugar_enum_no_each_call(Compiler *c);
 int an_range_size_args(NodeTable *nt, int recv);
+/* Has call id, one of Integer() and its kin, no block, or only the method's own `&b`, which it does not call? */
+int conv_block_unused(Compiler *c, int id);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
@@ -2437,7 +2447,6 @@ int class_includes_module(Compiler *c, int cid, int mod);
    `name` across cid's subtree. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
 /* scope_proc_form_of is declared in compiler.h. */
-int reopen_yields_known_container(Compiler *c, Scope *m);
 /* Defined in codegen_fold.c; the parameter a keyword hash binds as one more
    positional argument after `pos_argc` others, or -1. */
 int kwh_arg_param(Compiler *c, Scope *m, int pos_argc);
@@ -2706,6 +2715,8 @@ AnMainCaches *an_main_get(Compiler *c);
 int an_prog_string_name(const char *nm);
 int an_prog_symbol_name(const char *nm);
 int prog_defines_method_named(const NodeTable *nt, const char *nm);
+int lit_name_is(const NodeTable *nt, int n, const char *nm);
+int dyn_def_binds_name(const NodeTable *nt, int call, const char *nm);   /* an alias_method or define_method of nm, or of a name not written out */
 int qc_written_before(const NodeTable *nt, int a, int b);
 
 /* analyze_obj_array.c */

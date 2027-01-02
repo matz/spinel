@@ -9,15 +9,26 @@ void codegen_view_init(void) {
   view_set_codegen_hooks(unsupported_feature, one_face_is);
 }
 
+/* Is node in the body of method m, and not under the call being spliced? */
+static int node_in_spliced_body(Compiler *c, const Scope *m, int call, int node) {
+  const int *par = node >= 0 ? codegen_node_parents(c, node) : NULL;
+  for (int p = node; par && p >= 0 && p < c->nt->count && p != call; p = par[p])
+    if (p == m->def_node || p == m->body) return 1;
+  return 0;
+}
+
 int view_bind_park(Compiler *c, const Scope *m, int call) {
   int n = 0;
   for (int i = 0; i < g_argov.n; i++) {
-    int node = g_argov.node[i], in = 0;
-    const int *par = node >= 0 ? codegen_node_parents(c, node) : NULL;
-    for (int p = node; par && p >= 0 && p < c->nt->count && p != call && !in; p = par[p])
-      in = p == m->def_node || p == m->body;
-    if (!in) continue;
+    int node = g_argov.node[i];
+    if (!node_in_spliced_body(c, m, call, node)) continue;
     view_park_slot(i, node);
+    n++;
+  }
+  for (int i = 0, open = view_open_count(); i < open; i++) {
+    int read = view_const_read_at(i);
+    if (read < 0 || !node_in_spliced_body(c, m, call, read)) continue;
+    view_hide_const_read(read);
     n++;
   }
   return n;

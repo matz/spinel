@@ -1,0 +1,44 @@
+8
+1
+false
+true
+own proc
+own caller
+8
+"the lambda method requires a literal block"
+false
+true
+own at_exit
+own at_exit
+true
+false
+[false, true]
+"called without a block"
+[6, 10, true]
+own self.proc
+4
+5
+6
+6
+"tried to create Proc object without a block"
+3
+"wrong number of arguments (given 2, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+arg
+arg
+"wrong number of arguments (given 3, expected 0)"
+"wrong number of arguments (given 3, expected 0)"
+3
+self arg
+"wrong number of arguments (given 2, expected 0)"
+"in an argument"
+"in an argument"
+ArgumentError: tried to create Proc object without a block
+4
+ArgumentError: tried to create Proc object without a block
+"1"
+"2"
+:again
+"3"
+exit Own
+exit Base

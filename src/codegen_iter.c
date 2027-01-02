@@ -2088,6 +2088,24 @@ static void gathered_element(char *out, size_t size, TyKind at, int array, int i
            typed_elem_store_sfx(at), array, index);
 }
 
+/* Element k of temp `_t<t>`, an Integer or Float Array: read with its nil, which `data` holds as 0, for the
+   parameter `lv` that holds a nil or is boxed. 0 where the parameter or the Array is another. */
+static int emit_elem_with_nil(Compiler *c, TyKind at, int t, int k, LocalVar *lv, Buf *b) {
+  TyKind et = ty_array_elem(at), pt = lv ? repr_of_slot(c, lv).as_ty : TY_UNKNOWN;
+  if (!oint_kind(et) || !array_kind(at) || (pt != TY_POLY && !(pt == et && slot_is_oint(lv)))) return 0;
+  const char *box = pt != TY_POLY ? "" : et == TY_INT ? "sp_box_oint" : "sp_box_ofloat";
+  buf_printf(b, "%s(sp_%sArray_oget(_t%d, %d))", box, array_kind(at), t, k);
+  return 1;
+}
+/* Element `_t<i>` of that temp boxed, with an Integer's or a Float's nil */
+static void emit_gathered_boxed(Compiler *c, TyKind at, int t, int i, Buf *b) {
+  TyKind et = ty_array_elem(at);
+  char acc[96];
+  gathered_element(acc, sizeof acc, at, t, i);
+  if (at == TY_POLY_ARRAY) buf_puts(b, acc);
+  else if (oint_kind(et) && array_kind(at)) buf_printf(b, "sp_%sArray_box_elem(_t%d, _t%d)", array_kind(at), t, i);
+  else emit_boxed_repr(c, repr_rendered(c, et, typed_elem_is_handle(at)), acc, b);
+}
 /* Bind block `blk`'s parameters from values whose count only the run time
    knows, gathered into one array in temp `_t<t>` of type `at` (its first
    `sure_n` elements surely there), by the proc distribution sp_proc_fill
@@ -2128,6 +2146,10 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
        a copy */
     Buf eb; memset(&eb, 0, sizeof eb);
     int sure = k < sure_n;
+    if (emit_elem_with_nil(c, at, t, k, bl, b)) {
+      buf_puts(b, as_expr ? "; " : ";\n");
+      continue;
+    }
     if (sure) emit_array_elem_sure(at, t, k, &eb);
     else {
       emit_array_elem_at(at, t, k, &eb);
@@ -2190,7 +2212,8 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_array_elem_at(at, t, P + oi, &eb);
     buf_printf(b, "(%d < _t%d ? ", oi, t_ot);
-    if (ot == TY_POLY && !ty_is_untyped(et)) emit_boxed_repr(c, repr_rendered(c, et, typed_elem_is_handle(at)), eb.p ? eb.p : "0", b);
+    if (emit_elem_with_nil(c, at, t, P + oi, ol, b)) { }
+    else if (ot == TY_POLY && !ty_is_untyped(et)) emit_boxed_repr(c, repr_rendered(c, et, typed_elem_is_handle(at)), eb.p ? eb.p : "0", b);
     else if (et == TY_POLY && !ty_is_untyped(ot) && slot_is_oint(ol))
       emit_unbox_nilable_repr(c, orr, eb.p ? eb.p : "", b);
     else if (et == TY_POLY && !ty_is_untyped(ot)) emit_unbox_repr(c, orr, eb.p ? eb.p : "", b);
@@ -2221,10 +2244,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     if (!as_expr) emit_indent(b, indent);
     buf_printf(b, "for (sp_int _t%d = %d + _t%d; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, ",
                jj, P, t_ot, jj, t_ps, jj, rest_tmp);
-    char acc[96];
-    gathered_element(acc, sizeof acc, at, t, jj);
-    if (at == TY_POLY_ARRAY) buf_puts(b, acc);
-    else emit_boxed_repr(c, repr_rendered(c, et, typed_elem_is_handle(at)), acc, b);
+    emit_gathered_boxed(c, at, t, jj, b);
     buf_puts(b, as_expr ? "); " : ");\n");
   }
   /* Post-required params (`|a, *b, c, d|`): bind from the post start index
@@ -2253,8 +2273,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else if (qo && array_kind(at) && oint_kind(et))
       buf_printf(b, "sp_%sArray_oget(_t%d, _t%d)", array_kind(at), t, te);
     else if (qo) buf_printf(b, "%s(%s)", oint_of(qt), acc);
-    else if (qt == TY_POLY && !ty_is_untyped(et))
-      emit_boxed_repr(c, repr_rendered(c, et, typed_elem_is_handle(at)), acc, b);
+    else if (qt == TY_POLY && !ty_is_untyped(et)) emit_gathered_boxed(c, at, t, te, b);
     else if (et == TY_POLY && !ty_is_untyped(qt))
       emit_unbox_repr(c, qr, acc, b);
     else buf_puts(b, acc);
@@ -5748,6 +5767,7 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
   else if (needs_root(rt)) buf_printf(&gb, " SP_GC_ROOT(_sn%d);", t);
   if (boxed) buf_printf(&gb, " if (_sn%d.tag != SP_TAG_NIL) {\n", t);
   else if (oint_kind(rt)) buf_printf(&gb, " if (!_sn%d.nil) {\n", t);   /* an Integer / Float receiver is held as its oint */
+  else if (rt == TY_CLASS) buf_printf(&gb, " if (!sp_class_nil_p(_sn%d)) {\n", t);
   else buf_printf(&gb, " if (_sn%d != NULL) {\n", t);
   int slot = oint_kind(rt) && !boxed ? view_bind(recv, "_sn%d.v", t) : view_bind(recv, "_sn%d", t);
   int sv = g_cg.arm.sn_skip; g_cg.arm.sn_skip = id;

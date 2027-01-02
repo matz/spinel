@@ -97,6 +97,8 @@ part_1a() {
   grep -Eq "_self.rb:34 eat receiver: Apple( [+]|$)" "$tmp/orp.txt" && grep -Eq "_self.rb:35 eat receiver: Pear( [+]|$)" "$tmp/orp.txt" || { echo "infer-test: FAIL (a dup or a << on a value of any class joined the elements of every such receiver through a self that holds none)"; ok=0; };
   compile_c test/obj_array_reduce_narrows.rb oar.c || return 1
   assert_struct Bin oar.c 'sp_PtrArray * iv_cells;' "a reduce or an inject over an Array of one class kept it boxed"
+  compile_c test/obj_array_chained_push.rb ocp.c || return 1
+  grep -Fq 'static sp_PtrArray * cst_AS' "$tmp/ocp.c" && grep -Fq 'sp_PtrArray * iv_held' "$tmp/ocp.c" || { echo "infer-test: FAIL (a push called on a push's value kept an Array of one class boxed)"; ok=0; };
   compile_c test/obj_array_pushed_family.rb opf.c || return 1
   grep -Fq 'static sp_PtrArray * cst_SHAPES' "$tmp/opf.c" && grep -Fq 'static sp_PolyArray * cst_A3' "$tmp/opf.c" || { echo "infer-test: FAIL (an Array of one class's different subclasses stayed boxed, or one with an Integer beside them was narrowed)"; ok=0; };
   "$SPINEL" test/object_array_constant_copy.rb -c --no-line-map -o "$tmp/occ.c" >/dev/null 2> "$tmp/occ.err" || { echo "infer-test: FAIL (compile object_array_constant_copy)"; ok=0; };
@@ -1650,7 +1652,7 @@ part_3c() {
   compile_c test/gc_root_hoisted_arg_once.rb rha.c
   awk '/ sp_make_tree\(sp_int lv_depth\) \{/,/^}/' "$tmp/rha.c" > "$tmp/rha_mt.c";
   grep -q 'sp_make_tree(' "$tmp/rha_mt.c" && ! grep -Eq '_gcf\.v\[[0-9]+\] = _gcf\.v\[[0-9]+\];|_t[0-9]+ = _t[0-9]+;' "$tmp/rha_mt.c" || { echo "infer-test: FAIL (an argument the call hoisted into a rooted temp is copied into a second rooted one)"; ok=0; };
-  "$SPINEL" test/builtin_new_call_before_prepend.rb -c --no-line-map --no-root-frame -o "$tmp/preres.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_new_call_before_prepend: -c)"; ok=0; };
+  "$SPINEL" test/builtin_prepended_initialize_defaults.rb -c --no-line-map --no-root-frame -o "$tmp/preres.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_prepended_initialize_defaults: -c)"; ok=0; };
   grep -q 'sp_poly_replace_any(' "$tmp/preres.c" && ! grep -Eq 'sp_PolyArray \* *_t[0-9]+ = _t[0-9]+; SP_GC_ROOT\(' "$tmp/preres.c" || { echo "infer-test: FAIL (nil dispatch copied an already rooted Array.new result)"; ok=0; };
   compile_c test/block_on_user_call_receiver_once.rb bur.c
   n=$(grep -Ec '^static .* _proc_[A-Za-z0-9_]+\(.*\{$' "$tmp/bur.c"); [ "$n" -eq 2 ] || { echo "infer-test: FAIL (a block on a call-valued receiver of a user class left a dead copy of its proc: $n proc functions, want 2)"; ok=0; };

@@ -1,0 +1,18 @@
+true
+false
+true
+false
+true
+false
+true
+3
+[[1], [2]]
+[Run, Enumerable]
+true
+3
+4
+[Span, Enumerable, Comparable]
+comparable
+undefined method '<' for an instance of Late
+late
+true

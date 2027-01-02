@@ -1,0 +1,43 @@
+1
+test/warn_uplevel_untyped_fetch.rb:8: warning: old
+2
+1
+test/warn_uplevel_untyped_fetch.rb:13: warning: zero
+test/warn_uplevel_untyped_fetch.rb:12: warning: one
+test/warn_uplevel_untyped_fetch.rb:12: warning: two
+test/warn_uplevel_untyped_fetch.rb:22: warning: three
+test/warn_uplevel_untyped_fetch.rb:25: warning: four
+7
+5
+test/warn_uplevel_untyped_fetch.rb:13: warning: zero
+test/warn_uplevel_untyped_fetch.rb:12: warning: one
+test/warn_uplevel_untyped_fetch.rb:12: warning: two
+test/warn_uplevel_untyped_fetch.rb:22: warning: three
+test/warn_uplevel_untyped_fetch.rb:27: warning: four
+7
+test/warn_uplevel_untyped_fetch.rb:13: warning: zero
+test/warn_uplevel_untyped_fetch.rb:12: warning: one
+test/warn_uplevel_untyped_fetch.rb:12: warning: two
+test/warn_uplevel_untyped_fetch.rb:22: warning: three
+test/warn_uplevel_untyped_fetch.rb:28: warning: four
+7
+2
+test/warn_uplevel_untyped_fetch.rb:32: warning: typed
+6
+test/warn_uplevel_untyped_fetch.rb:34: warning: env
+"SPINEL_NO_SUCH_VARIABLE"
+1
+test/warn_uplevel_untyped_fetch.rb:38: warning: drop
+0
+1
+test/warn_uplevel_untyped_fetch.rb:41: warning: drop key
+0
+1
+test/warn_uplevel_untyped_fetch.rb:43: warning: run time
+0
+test/warn_uplevel_untyped_fetch.rb:43: warning: run time
+1
+test/warn_uplevel_untyped_fetch.rb:43: warning: run time
+2
+test/warn_uplevel_untyped_fetch.rb:45: warning: run time
+3

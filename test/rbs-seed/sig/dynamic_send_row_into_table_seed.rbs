@@ -1,0 +1,6 @@
+class DsrRows
+  @rows: Array[Array[String]]
+  def put: (untyped cols) -> DsrRows
+  def put_first: (untyped cols) -> DsrRows
+  def rows: () -> Array[Array[String]]
+end

@@ -53,9 +53,20 @@ static int pev_path_call_1(PevCtx *c, pm_call_node_t *n, SpPmPathCall kind, Mv *
   }
   Mv v[16];
   for (size_t i = 0; i < argc; i++) {
-    if (PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE || !pev_eval(c, args->nodes[i], &v[i]) || v[i].k != MV_STR)
+    if (PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE || !pev_eval(c, args->nodes[i], &v[i])) return 0;
+    if (v[i].k != MV_STR) {
+      c->raises |= c->own && v[i].k == MV_NIL && (kind == SP_PM_PATH_JOIN || (kind == SP_PM_PATH_EXPAND && !i));
       return 0;
+    }
     /* (`~` is a home directory) */
+    if (c->home && kind == SP_PM_PATH_EXPAND && v[i].s[0] == '~') {
+      if (v[i].s[1] && v[i].s[1] != '/') return 0;
+      MvBuf b = {0};
+      mvb_puts(&b, c->home);
+      mvb_puts(&b, v[i].s + 1);
+      v[i] = mv_str(b.p, b.len, MV_STR);
+      free(b.p);
+    }
     if (c->expand && kind == SP_PM_PATH_EXPAND && v[i].s[0] == '~') return 0;
   }
   if (kind == SP_PM_PATH_JOIN) return pev_file_join(v, (int)argc, out);
@@ -156,9 +167,21 @@ static int pev_pattern(pm_node_t *n, PevCtx *c, MvPat *pt) {
   return 1;
 }
 
+/* Does nil raise NoMethodError for call `n`, a method the evaluator knows? Not for nil's own, or one that the program
+   gives Object. */
+static int pev_nil_raises(PevCtx *c, const pm_call_node_t *n, const pm_constant_t *name) {
+  static const char *const has[] = { "nil?", "!", "to_s", "inspect", "==", "!=", "to_h", "to_a", "freeze", "|", "&", "dup" };
+  Mv any;
+  if ((n->base.flags & PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) || mv_call_index((const char *)name->start, name->length) < 0) return 0;
+  for (size_t i = 0; i < sizeof has / sizeof *has; i++) if (sp_pm_name_is(c->parser, n->name, has[i])) return 0;
+  return !c->own(c, "Object", name, &any);
+}
 static int pev_eval_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
   if (n->block) return 0;
+  const pm_constant_t *own = c->own ? sp_pm_constant(c->parser, n->name) : NULL;
   if (c->dir) {
+    SpPmPathCall kind = own ? sp_pm_path_call(c->parser, n) : SP_PM_PATH_NONE;
+    if (kind != SP_PM_PATH_NONE && kind != SP_PM_PATH_FREEZE && c->own(c, n->receiver ? "File." : "Object", own, out)) return 1;
     int pr = pev_path_call(c, n, out);
     if (pr >= 0) return pr;
   }
@@ -167,6 +190,9 @@ static int pev_eval_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
   if (!n->receiver || PM_NODE_TYPE(n->receiver) == PM_SELF_NODE || argc > 2) return 0;
   Mv r;
   if (!pev_eval(c, n->receiver, &r)) return 0;
+  const char *cls = r.k == MV_STR ? "String" : r.k == MV_ARR ? "Array" : r.k == MV_SYM ? "Symbol" : r.k == MV_INT ? "Integer" : NULL;
+  if (own && cls && c->own(c, cls, own, out)) return 1;
+  if (own && r.k == MV_NIL && pev_nil_raises(c, n, own)) { c->raises = 1; return 0; }
   if (c->own_calls) {
     const pm_constant_t *nm = sp_pm_constant(c->parser, n->name);
     int k = mv_call_index((const char *)nm->start, nm->length);
@@ -183,6 +209,7 @@ static int pev_eval_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
   }
   Mv a0; memset(&a0, 0, sizeof a0);
   if (argc == 1 && !pev_eval(c, args->nodes[0], &a0)) return 0;
+  if (own && r.k == MV_STR && a0.k == MV_NIL && argc == 1 && sp_pm_name_is(c->parser, n->name, "+")) { c->raises = 1; return 0; }
   char *name = sp_pool_str(c->parser, n->name);
   int ok = mv_call(name, r, (int)argc, a0, out);
   free(name);

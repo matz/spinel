@@ -1,0 +1,11 @@
+["Proxy", :proxy, :proxy]
+undefined method 'flow' for class Proxy
+:flow
+undefined method 'flow' for class Proxy
+:flow
+undefined method 'flow' for class Proxy
+:flow
+undefined method 'pick' for class Proxy
+:pick
+nil
+3

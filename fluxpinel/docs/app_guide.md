@@ -279,18 +279,20 @@ This rule applies only when you give `--ext-class`.
   C type in the object. The interpreter writes the field when the value
   fits that type. The interpreter keeps a variable with any other name
   on the object.
-- **A value that does not fit raises `TypeError`.** The write has no
-  conversion. Many variables, such as one with an Integer, take each
-  value.
-  - An Integer does not go to a Float variable (`@ratio = 2`). Write
-    `@ratio = 2.0`.
-  - nil does not go to a String variable or to a variable that holds
-    an object.
+- **A value that does not fit raises `TypeError`.** Many variables take
+  each value. In the others:
+  - An Integer goes to a Float variable as a Float (`@ratio = 2` stores
+    `2.0`).
+  - nil goes only to a variable that the compiled part itself sets to
+    nil at some place. Write `@name = nil` in the compiled class to give
+    it that.
+- **An Array or a Hash can be copied into the variable.** Change the
+  Array or the Hash of the variable itself (`@headers["x-a"] = "1"`), not
+  the one that the file gave it.
 - **A write of these raises `NotImplementedError`:**
-  - a variable that holds an Array or a Hash. Change the Array or the
-    Hash itself (`@headers["x-a"] = "1"`).
-  - a variable that `initialize` does not always set, while the object
-    does not have it yet. The write can raise.
+  - a variable that the compiled part reads and never sets
+  - nil to a variable that holds an object and that `initialize` does
+    not set
 - **No error tells these cases.** The compiled part does not see a
   variable that a loaded file has set. These places of the compiled
   part answer with no such variable:
@@ -361,6 +363,4 @@ end
   requires, such as `uri`. `URI.parse` works in a loaded file with no
   `require`. There, write `URI.parse(base).merge(path)` in place of
   `URI.join` (matz/spinel#22041), and `URI.parse(text)` in place of
-  `URI(text)`. After a `require "uri"` there, a method that writes nil
-  to a String variable of a URI raises `TypeError` (`URI.join`,
-  `merge`, `+`).
+  `URI(text)`.

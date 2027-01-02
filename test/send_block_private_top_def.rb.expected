@@ -1,0 +1,106 @@
+8
+8
+8
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+"class 4"
+"class 4"
+"class 4"
+[6, :after]
+:none
+8
+"own 4"
+"own 4"
+"own 4"
+[:own, 2]
+:none
+8
+"hidden 4"
+"hidden 4"
+"hidden 4"
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+8
+8
+8
+[6, :after]
+:none
+8
+8
+[5, :after]
+20
+15
+[10, :after]
+[5, "ab"]
+20
+15
+[10, :after]
+[5, "ab"]
+20
+15
+[10, :after]
+[5, "ab"]
+20
+15
+[10, :after]
+[5, "ab"]
+4
+3
+[:own, 2]
+[1, "ab"]
+5
+5
+20
+25
+30
+20
+15
+[10, :after]
+5
+private method 'twice' called for an instance of Integer
+undefined method 'gone' for an instance of Integer
+undefined method 'gone' for an instance of String

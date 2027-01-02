@@ -1220,7 +1220,8 @@ static void sp_Fiber_scan(void*p){sp_Fiber*f=(sp_Fiber*)p;sp_mark_rbval(f->throw
      roots); the running one's roots are live, a dead one's are gone */
   if(f!=sp_fiber_collecting&&f!=sp_fiber_current&&f->state!=3)sp_fiber_mark_roots(f);}
 static _Alignas(8) unsigned long long sp_fiber_uid_next;
-sp_Fiber*sp_Fiber_new(void(*body)(sp_Fiber*)){sp_fiber_fault_arm();sp_Fiber*f=(sp_Fiber*)sp_gc_alloc(sizeof(sp_Fiber),sp_Fiber_fin,sp_Fiber_scan);f->uid=SP_ATOMIC_ADD_FETCH(&sp_fiber_uid_next,1,__ATOMIC_RELAXED);{size_t _g=sp_fiber_guard();f->stack_size=sp_fiber_stack_bytes();
+int sp_sig_trap_ctx(void);   /* lib/sp_cold.c */
+sp_Fiber*sp_Fiber_new(void(*body)(sp_Fiber*)){sp_fiber_fault_arm();sp_Fiber*f=(sp_Fiber*)sp_gc_alloc(sizeof(sp_Fiber),sp_Fiber_fin,sp_Fiber_scan);f->uid=SP_ATOMIC_ADD_FETCH(&sp_fiber_uid_next,1,__ATOMIC_RELAXED);f->trap_ctx=(unsigned char)sp_sig_trap_ctx();{size_t _g=sp_fiber_guard();f->stack_size=sp_fiber_stack_bytes();
 /* MAP_NORESERVE: the stack is virtual space until touched, and a strict-overcommit host must not charge every fiber the whole of it (#4496) */
 /* A fiber's stack. wasm32-emscripten maps one but has no context to switch to
    it with (lib/emscripten/sp_em.c), so it is refused there as wasi-libc's mmap

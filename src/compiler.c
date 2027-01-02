@@ -86,6 +86,8 @@ typedef struct CompCaches {
   struct { FactsLeft *tab; int cap; } fl;
   /* bare_gets_facts */
   struct { const NodeTable *nt; unsigned ver; int count, settled, ans; } bare_gets;
+  /* bare_def_on_main: its answers by def, and the names a Symbol or a String spells */
+  struct { const NodeTable *nt; unsigned ver; int count; signed char *ans; SpStrSet spelled; } on_main;
   /* class_is_blank_slate */
   struct { unsigned shape, ver; int nclasses, cap, any; signed char *val; } bs;
   /* comp_name_is_shadow_copy */
@@ -1069,11 +1071,12 @@ void comp_free(Compiler *c) {
   free(c->oa_buf.read_slot); free(c->oa_buf.call_ret);
   free(c->oa_buf.claimed); free(c->oa_buf.flags);
   free(c->lvw.head); free(c->lvw.next);
-  free(c->lvws.head); free(c->lvws.next);
+  free(c->lvws.head); free(c->lvws.next); free(c->lvws.ws); free(c->lvws.ws_sc);
   free(c->kind_ix.head); free(c->kind_ix.tail); free(c->kind_ix.next);
   free(c->scall.head); free(c->scall.next);
   free(c->bcall.head); free(c->bcall.next);
   free(c->ret_ix.head); free(c->ret_ix.next);
+  free(c->yield_ix.head); free(c->yield_ix.next);
   free(c->cell_writes.w); free(c->cell_writes.seed); free(c->cell_writes.at);
   analyze_caches_free(c);
   an_rat_rw_free(c);
@@ -4181,12 +4184,17 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
     else for (; dc >= 0; dc = mv_next(c, dc, is_cm))
       if ((mi = sm_version_renamed(c, dc, is_cm, def_node)) >= 0) break;
   }
-  /* an instance chain ends at Object, whose methods the top level defines */
+  /* an instance chain ends at Object: prefer Object's own copy (which takes self) over a top-level main-only scope,
+     including the Object clone made for a hoisted module Kernel def (kernel_copy) */
+  int oc = mi < 0 && class_id >= 0 && !is_cm ? comp_core_class(c, CORE_OBJECT) : -1;
+  int kd = oc >= 0 && oc != class_id && def_node >= 0 ? (int)nt_int(c->nt, def_node, "kernel_copy", 0) - 1 : -1;
+  if (oc >= 0 && oc != class_id) {
+    if ((mi = sm_version(c, oc, name, 0, def_node)) >= 0 || (mi = sm_version_renamed(c, oc, 0, def_node)) >= 0) dc = oc;
+    else if (kd >= 0 && ((mi = sm_version(c, oc, name, 0, kd)) >= 0 || (mi = sm_version_renamed(c, oc, 0, kd)) >= 0)) dc = oc;
+  }
+  /* (or a top-level def that has no Object copy) */
   if (mi < 0 && class_id >= 0 && !is_cm && (mi = sm_version(c, -1, name, 0, def_node)) < 0)
     mi = sm_version_renamed(c, -1, 0, def_node);
-  /* (or a `class Object` body does) */
-  int oc = mi < 0 && class_id >= 0 && !is_cm ? comp_core_class(c, CORE_OBJECT) : -1;
-  if (oc >= 0 && oc != class_id && ((mi = sm_version(c, oc, name, 0, def_node)) >= 0 || (mi = sm_version_renamed(c, oc, 0, def_node)) >= 0)) dc = oc;
   if (mi >= 0) { IMEMO_DEP_SCOPE(mi); if (def_class) *def_class = dc; }
   return mi;
 }
@@ -7943,12 +7951,42 @@ static int comp_chain_alloc(int **head, int **next, int nb, int n, int *built) {
   *built = 0;
   return 0;
 }
+static const NodeKind lvw_kinds[5] = {
+  NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
+  NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+  NK_LocalVariableOperatorWriteNode
+};
+static unsigned lvws_bucket_sc(const char *wn, int sc, int nb) {
+  return (sp_strhash(wn) ^ (unsigned)sc * 2654435761u) & (unsigned)(nb - 1);
+}
+static unsigned lvw_bucket(Compiler *c, int w, const char *wn, int by_scope, int nb) {
+  if (by_scope) return lvws_bucket_sc(wn, scope_index_of_node(c, w), nb);
+  return sp_strhash(wn) & (unsigned)(nb - 1);
+}
+/* The by-scope index lists each write with the scope it was bucketed under:
+   a write may be stamped with another scope after it was listed (a hoist
+   appends its write, asks, then stamps the nodes it made), and a lookup by
+   the new one would miss it. The stamp comes within the step that made the
+   write, before many more are made: an ask compares the scopes of the
+   writes listed last, this many, and a lookup stays a bucket's chain where
+   a compare of every write would have grown with the program. */
+#define LVWS_WATCH 2048
+static void lvws_note(Compiler *c, int w) {
+  if (c->lvws.nws + 1 > c->lvws.ws_cap) {
+    c->lvws.ws_cap = c->lvws.ws_cap ? c->lvws.ws_cap * 2 : 1024;
+    c->lvws.ws = sp_xrealloc(c->lvws.ws, sizeof(int) * (size_t)c->lvws.ws_cap);
+    c->lvws.ws_sc = sp_xrealloc(c->lvws.ws_sc, sizeof(int) * (size_t)c->lvws.ws_cap);
+  }
+  c->lvws.ws[c->lvws.nws] = w; c->lvws.ws_sc[c->lvws.nws++] = scope_index_of_node(c, w);
+}
+/* The count the two indexes of the writes cover between them, once the one
+   being built or extended covers `n`: a write named or retyped at or past it
+   is in neither. */
+static int lvw_edit_mark_for(const Compiler *c, int by_scope, int n) {
+  int other = by_scope ? (c->lvw.built ? c->lvw.count : 0) : (c->lvws.built ? c->lvws.count : 0);
+  return n > other ? n : other;
+}
 static void lvw_build_common(Compiler *c, int by_scope) {
-  const NodeKind lvw_kinds[5] = {
-    NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
-    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
-    NK_LocalVariableOperatorWriteNode
-  };
   const NodeTable *nt = c->nt;
   const int *arr[5];
   int len[5], pos[5] = {0}, total = 0;
@@ -7961,7 +7999,8 @@ static void lvw_build_common(Compiler *c, int by_scope) {
   int *builtp = by_scope ? &c->lvws.built : &c->lvw.built;
   free(*headp); free(*nextp);
   if (!comp_chain_alloc(headp, nextp, nb, n, builtp)) return;
-  int *head = *headp, *next = *nextp;
+  int *head = *headp, *next = *nextp, nw = 0;
+  if (by_scope) c->lvws.nws = 0;
   memset(head, -1, sizeof(int) * (size_t)nb);
   memset(next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* Merge the 5 sorted kind lists in ascending node order to preserve exact bucket chain order. */
@@ -7974,28 +8013,85 @@ static void lvw_build_common(Compiler *c, int by_scope) {
     pos[best_k]++;
     const char *wn = nt_str(nt, w, "name");
     if (!wn) continue;
-    unsigned h = sp_strhash(wn);
-    if (by_scope) h ^= (unsigned)scope_index_of_node(c, w) * 2654435761u;
-    unsigned b = h & (unsigned)(nb - 1);
+    unsigned b = lvw_bucket(c, w, wn, by_scope, nb);
     next[w] = head[b];
     head[b] = w;
+    nw++;
+    if (by_scope) lvws_note(c, w);
   }
+  ((NodeTable *)nt)->lvw_edit_mark = lvw_edit_mark_for(c, by_scope, n);
   if (by_scope) {
     c->lvws.nbuckets = nb;
     c->lvws.count = n;
+    c->lvws.nwrites = nw;
+    c->lvws.edit_ver = nt->lvw_edit_ver;
     c->lvws.version = nt->lvw_ver;
     c->lvws.rewrites = c->nscope_rewrites;
     c->lvws.built = 1;
   } else {
     c->lvw.nbuckets = nb;
     c->lvw.count = n;
+    c->lvw.nwrites = nw;
+    c->lvw.edit_ver = nt->lvw_edit_ver;
     c->lvw.version = nt->lvw_ver;
     c->lvw.built = 1;
   }
 }
+/* The writes appended since the index was built, added to its chains
+   where no write it holds changed (nt->lvw_edit_ver): a pass that hoists a
+   value into a local per site appended one write per site and had the
+   whole index rebuilt at its next question. Added in ascending order at
+   their buckets' heads, the chains read as a rebuild's (descending ids).
+   Answers 0, for a rebuild, where the table was cut back or the chains
+   would hold more writes than there are buckets. */
+static int lvw_extend_common(Compiler *c, int by_scope) {
+  const NodeTable *nt = c->nt;
+  int *head = by_scope ? c->lvws.head : c->lvw.head;
+  int **nextp = by_scope ? &c->lvws.next : &c->lvw.next;
+  int nb = by_scope ? c->lvws.nbuckets : c->lvw.nbuckets;
+  int n0 = by_scope ? c->lvws.count : c->lvw.count, n1 = nt->count;
+  int nw = by_scope ? c->lvws.nwrites : c->lvw.nwrites;
+  if (!head || !*nextp || n1 < n0) return 0;
+  const int *arr[5];
+  int len[5], pos[5], added = 0;
+  for (int k = 0; k < 5; k++) {
+    arr[k] = nt_nodes_of_kind(nt, lvw_kinds[k], &len[k]);
+    int lo = 0, hi = len[k];   /* the first id at or past n0 */
+    while (lo < hi) { int mid = lo + (hi - lo) / 2; if (arr[k][mid] < n0) lo = mid + 1; else hi = mid; }
+    pos[k] = lo; added += len[k] - lo;
+  }
+  if (nw + added > nb) return 0;   /* (the build sizes the buckets at twice the writes: as many again fit) */
+  if (n1 > n0) {
+    int *next = sp_xrealloc(*nextp, sizeof(int) * (size_t)n1);
+    for (int i = n0; i < n1; i++) next[i] = -1;
+    *nextp = next;
+  }
+  int *next = *nextp;
+  for (;;) {
+    int best_k = -1, w = 0;
+    for (int k = 0; k < 5; k++) {
+      if (pos[k] < len[k] && (best_k < 0 || arr[k][pos[k]] < w)) { best_k = k; w = arr[k][pos[k]]; }
+    }
+    if (best_k < 0) break;
+    pos[best_k]++;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn) continue;
+    unsigned b = lvw_bucket(c, w, wn, by_scope, nb);
+    next[w] = head[b];
+    head[b] = w;
+    nw++;
+    if (by_scope) lvws_note(c, w);
+  }
+  ((NodeTable *)nt)->lvw_edit_mark = lvw_edit_mark_for(c, by_scope, n1);
+  if (by_scope) { c->lvws.count = n1; c->lvws.nwrites = nw; c->lvws.version = nt->lvw_ver; }
+  else { c->lvw.count = n1; c->lvw.nwrites = nw; c->lvw.version = nt->lvw_ver; }
+  return 1;
+}
 static void lvw_build(Compiler *c) { lvw_build_common(c, 0); }
 int comp_lvw_first(Compiler *c, const char *name) {
-  if (!c->lvw.built || c->lvw.version != c->nt->lvw_ver) lvw_build(c);
+  if (!c->lvw.built || c->lvw.version != c->nt->lvw_ver) {
+    if (!c->lvw.built || c->lvw.edit_ver != c->nt->lvw_edit_ver || !lvw_extend_common(c, 0)) lvw_build(c);
+  }
   if (!c->lvw.built) return -1;
   return c->lvw.head[sp_strhash(name) & (unsigned)(c->lvw.nbuckets - 1)];
 }
@@ -8010,8 +8106,31 @@ int comp_lvw_next(const Compiler *c, int w) {
    actually after. Chains still carry hash collisions: callers keep their
    name/scope filters. */
 static void lvws_build(Compiler *c) { lvw_build_common(c, 1); }
+/* A write listed last (LVWS_WATCH) whose scope is not the one it was
+   bucketed under: moved to its scope's chain, at its place in the descending
+   ids, as a rebuild lists it. One not found where it was listed: the index is
+   rebuilt. */
+static void lvws_resettle(Compiler *c) {
+  int nb = c->lvws.nbuckets, *head = c->lvws.head, *next = c->lvws.next;
+  for (int i = c->lvws.nws > LVWS_WATCH ? c->lvws.nws - LVWS_WATCH : 0; i < c->lvws.nws; i++) {
+    int w = c->lvws.ws[i], sc = scope_index_of_node(c, w);
+    if (sc == c->lvws.ws_sc[i]) continue;
+    const char *wn = nt_str(c->nt, w, "name");
+    int *p = wn ? &head[lvws_bucket_sc(wn, c->lvws.ws_sc[i], nb)] : NULL, found = 0;
+    while (p && *p >= 0) { if (*p == w) { *p = next[w]; found = 1; break; } p = &next[*p]; }
+    if (!found) { c->nscope_rewrites++; return; }
+    p = &head[lvws_bucket_sc(wn, sc, nb)];
+    while (*p >= 0 && *p > w) p = &next[*p];
+    next[w] = *p; *p = w;
+    c->lvws.ws_sc[i] = sc;
+  }
+}
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
-  if (!c->lvws.built || c->lvws.version != c->nt->lvw_ver || c->lvws.rewrites != c->nscope_rewrites) lvws_build(c);
+  if (c->lvws.built && c->lvws.nws) lvws_resettle(c);
+  if (!c->lvws.built || c->lvws.version != c->nt->lvw_ver || c->lvws.rewrites != c->nscope_rewrites) {
+    if (!c->lvws.built || c->lvws.edit_ver != c->nt->lvw_edit_ver || c->lvws.rewrites != c->nscope_rewrites ||
+        !lvw_extend_common(c, 1)) lvws_build(c);
+  }
   if (!c->lvws.built) return -1;
   unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws.nbuckets - 1);
   return c->lvws.head[b];
@@ -8160,6 +8279,43 @@ int comp_ret_first(Compiler *c, int scope_idx) {
 }
 int comp_ret_next(const Compiler *c, int u) {
   return (u >= 0 && u < c->ret_ix.count) ? c->ret_ix.next[u] : -1;
+}
+
+/* Every YieldNode, chained by the scope it is in, in node order. Whether a
+   method yields a container was answered by a walk over every YieldNode of
+   the program per call asked about. */
+static void yield_build(Compiler *c) {
+  free(c->yield_ix.head); free(c->yield_ix.next);
+  const NodeTable *nt = c->nt;
+  int n = nt->count;
+  int ns = c->nscopes > 0 ? c->nscopes : 1;
+  if (!comp_chain_alloc(&c->yield_ix.head, &c->yield_ix.next, ns, n, &c->yield_ix.built)) return;
+  c->yield_ix.nscopes = ns;
+  c->yield_ix.count = n;
+  memset(c->yield_ix.head, -1, sizeof(int) * (size_t)ns);
+  memset(c->yield_ix.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int ny = 0;
+  const int *ys = nt_nodes_of_kind(nt, NK_YieldNode, &ny);
+  for (int i = ny - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = ys[i];
+    int si = scope_index_of_node(c, u);
+    if (si < 0 || si >= ns) continue;
+    c->yield_ix.next[u] = c->yield_ix.head[si];
+    c->yield_ix.head[si] = u;
+  }
+  c->yield_ix.version = nt_kind_gen(nt, NK_YieldNode);
+  c->yield_ix.rewrites = c->nscope_rewrites;
+  c->yield_ix.built = 1;
+}
+int comp_yield_first(Compiler *c, int scope_idx) {
+  unsigned kg = nt_kind_gen(c->nt, NK_YieldNode);
+  if (!c->yield_ix.built || c->yield_ix.version != kg || c->yield_ix.rewrites != c->nscope_rewrites ||
+      c->yield_ix.nscopes < c->nscopes) yield_build(c);
+  if (!c->yield_ix.built || scope_idx < 0 || scope_idx >= c->yield_ix.nscopes) return -1;
+  return c->yield_ix.head[scope_idx];
+}
+int comp_yield_next(const Compiler *c, int u) {
+  return (u >= 0 && u < c->yield_ix.count) ? c->yield_ix.next[u] : -1;
 }
 
 /* The PRES_* facts of ivar name `ivn` (c->pres.names); comp_pres_note adds
@@ -8495,12 +8651,147 @@ int comp_kind_next(const Compiler *c, int id) {
    keeps its NameError rather than a silent wrong answer. Syntax only, over the
    whole node table (a required package's source too), so it is asked once per
    version of the table and again when the table grows: BGS_OWN for the
-   program's own gets, BGS_LAST for its $_, BGS_BLANK for a BasicObject
-   named. A call that is Kernel's whatever self is (`Kernel.gets`, its
-   receiver dropped: kernel_recv) is asked for $_ alone. */
-enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4 };
-static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
-  int found = 0;
+   program's own gets, BGS_NATIVE for a package's native one, BGS_LAST for
+   its $_, BGS_BLANK for a BasicObject named. A call that is Kernel's whatever
+   self is (`Kernel.gets`, its receiver dropped: kernel_recv) is asked for $_
+   alone. */
+enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4, BGS_NATIVE = 8 };
+/* The name a package's native_method declares: StringIO's gets and print,
+   which a bare call reaches only with a StringIO as self. */
+static int bare_gets_native_name(const NodeTable *nt, const int *par, int sym) {
+  int args = par[sym], call = args >= 0 ? par[args] : -1;
+  const char *nm = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  return nm && nt_ref(nt, call, "receiver") < 0 && sp_streq(nm, "native_method");
+}
+/* Is the node outside each class and module but Object? */
+static int bare_gets_on_object(const Compiler *c, const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ModuleNode) return 0;
+    if (k != NK_ClassNode) continue;
+    int cp = nt_ref(nt, p, "constant_path");
+    const char *cn = cp >= 0 ? key_name(c, cp) : NULL;
+    return cn && sp_streq(cn, "Object");
+  }
+  return 1;
+}
+/* May code of the program run with a StringIO as self, but for a method of
+   Object's (bare_gets_self_plain)? Where the class is only sent new or open
+   or asked about, and nothing changes the self of a block or a method, no.
+   file: the package's, which reopens the class. */
+static int bare_gets_native_self(const Compiler *c, const NodeTable *nt, const int *par, int file) {
+  static const char *const moves[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval",
+    "module_exec", "define_method", "define_singleton_method", "singleton_class", "send", "__send__", "bind",
+    "bind_call", "public", NULL };
+  static const char *const asks[] = { "is_a?", "kind_of?", "instance_of?", "new", "open", NULL };
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    const char *v = NULL;
+    if (k == NK_NONE || nt_int(nt, i, "node_file", 0) == file) continue;
+    if (k == NK_CallNode) {
+      v = nt_str(nt, i, "name");
+      if (v && (sp_streq(v, "extend") || sp_streq(v, "method")) && nt_ref(nt, i, "receiver") >= 0) return 1;
+      if (v && sp_streq(v, "alias_method") && bare_gets_on_object(c, nt, par, i)) return 1;
+    }
+    else if (k == NK_AliasMethodNode && bare_gets_on_object(c, nt, par, i)) return 1;
+    else if (k == NK_SymbolNode) v = nt_str(nt, i, "value");
+    else if (k == NK_StringNode) v = nt_str(nt, i, "content");
+    else if (k == NK_DefNode || k == NK_SingletonClassNode) {
+      int on = nt_ref(nt, i, k == NK_DefNode ? "receiver" : "expression");
+      if (on >= 0 && nt_kind(nt, on) != NK_SelfNode) return 1;
+    }
+    else if (nt_is_const_ref_kind(k)) {
+      const char *cn = key_name(c, i);
+      if (!cn || !sp_streq(cn, "StringIO")) continue;
+      int up = par[i];
+      if (up >= 0 && nt_kind(nt, up) == NK_WhenNode) continue;
+      if (up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode) up = par[up];
+      const char *cl = up >= 0 && nt_kind(nt, up) == NK_CallNode ? nt_str(nt, up, "name") : NULL;
+      if (!cl || !str_in(cl, asks)) return 1;
+      if (nt_ref(nt, up, "receiver") != i && (sp_streq(cl, "new") || sp_streq(cl, "open"))) return 1;
+    }
+    if (v && str_in(v, moves)) return 1;
+  }
+  return 0;
+}
+/* Is main the self of each call of the top-level def `def`: do they stand in the main program's own statements, or in a
+   top-level def of which the same is true? No where a symbol, a string or an alias names it, or the syntax may call it,
+   and for defs that call each other. The answer, kept in ans, is BDM_NO or the longest chain of such defs to a call in
+   the main program, plus one; BDM_FAR, not kept, where a chain from the def asked first passes BDM_DEPTH. */
+enum { BDM_NO = -1, BDM_ASKED = -2, BDM_FAR = -3, BDM_DEPTH = 16 };
+static int bare_def_on_main(Compiler *c, const int *par, int def, int depth) {
+  const NodeTable *nt = c->nt;
+  signed char *ans = comp_caches(c)->on_main.ans;
+  if (depth > BDM_DEPTH) return BDM_FAR;
+  if (ans[def]) return ans[def] == BDM_ASKED ? BDM_NO : depth + ans[def] - 1 > BDM_DEPTH ? BDM_FAR : ans[def];
+  const char *nm = nt_str(nt, def, "name");
+  int res = nm && !nt_implied_name_sides(nm) && !sp_strset_has(&comp_caches(c)->on_main.spelled, nm) ? 1 : BDM_NO;
+  ans[def] = BDM_ASKED;
+  for (int k = res > 0 ? an_calls_named_first(c, nm) : -1; k >= 0 && res > 0; k = an_calls_named_next(k)) {
+    int recv = nt_ref(nt, k, "receiver"), in = -1;
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) res = BDM_NO;
+    for (int p = par[k]; p >= 0 && res > 0; p = par[p]) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode) res = BDM_NO;
+      else if (pk == NK_DefNode && (in >= 0 || nt_ref(nt, p, "receiver") >= 0)) res = BDM_NO;
+      else if (pk == NK_DefNode) in = p;
+      else if (in >= 0 && (pk == NK_BlockNode || pk == NK_LambdaNode)) res = BDM_NO;
+    }
+    if (res < 0 || in < 0 || in == def) continue;
+    int r = bare_def_on_main(c, par, in, depth + 1);
+    res = r < 0 ? r : r + 1 > res ? r + 1 : res;
+  }
+  ans[def] = res == BDM_FAR ? 0 : (signed char)res;
+  return res;
+}
+/* bare_def_on_main, its answers and names made once per version of the node table */
+static int bare_def_asked(Compiler *c, const int *par, int def) {
+  const NodeTable *nt = c->nt;
+  CompCaches *cc = comp_caches(c);
+  if (cc->on_main.nt != nt || cc->on_main.ver != nt->version || cc->on_main.count != nt->count) {
+    free(cc->on_main.ans); free(cc->on_main.spelled.slots);
+    memset(&cc->on_main, 0, sizeof cc->on_main);
+    cc->on_main.nt = nt; cc->on_main.ver = nt->version; cc->on_main.count = nt->count;
+    cc->on_main.ans = sp_xcalloc((size_t)nt->count + 1, 1);
+    NT_FOREACH_KIND(nt, NK_SymbolNode, s) sp_strset_add_ref(&cc->on_main.spelled, nt_str(nt, s, "value"), 256);
+    NT_FOREACH_KIND(nt, NK_StringNode, s) sp_strset_add_ref(&cc->on_main.spelled, nt_str(nt, s, "content"), 256);
+  }
+  return bare_def_on_main(c, par, def, 0) > 0;
+}
+/* Is the self of the call at id the main object, a class, or an instance of a
+   class of the program's? A method of a module's may run on a StringIO, and so
+   may a top-level one that is called with a receiver (a `send` is such a call
+   once it is rewritten, and an included module's method a top-level one). */
+static int bare_gets_self_plain(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents_pin(nt);
+  int def = -1, ok = 1, top = 1;
+  /* (an included module's method is copied to the class, without its def) */
+  const Scope *sc = comp_scope_of(c, id);
+  if (sc && sc->class_id >= 0 && c->classes[sc->class_id].name &&
+      (sp_streq(c->classes[sc->class_id].name, "Object") || sp_streq(c->classes[sc->class_id].name, "StringIO"))) ok = 0;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) {
+      if (def >= 0) { ok = 0; break; }
+      if (nt_ref(nt, p, "receiver") >= 0) break;
+      def = p;
+    }
+    else if (def >= 0 && (k == NK_BlockNode || k == NK_LambdaNode || k == NK_ModuleNode || k == NK_SingletonClassNode)) { ok = 0; break; }
+    else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) {
+      top = 0;
+      int cp = def >= 0 ? nt_ref(nt, p, "constant_path") : -1;
+      const char *cn = cp >= 0 ? key_name(c, cp) : NULL;
+      if (def >= 0 && (!cn || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "StringIO"))) ok = 0;
+      break;
+    }
+  }
+  if (ok && top && def >= 0) ok = bare_def_asked(c, par, def);
+  nt_parents_unpin(nt);
+  return ok;
+}
+static int bare_gets_scan(const Compiler *c, const NodeTable *nt, const int *par) {
+  int found = 0, file = 0;
   for (int i = 0; i < nt->count; i++) {
     NodeKind ty_k = nt_kind(nt, i);
     if (ty_k == NK_NONE) continue;
@@ -8534,9 +8825,13 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       if (cn && sp_streq(cn, "print") && splats_only && ac > 0) found |= BGS_LAST;
       if (cn && sp_streq(cn, "~") && ac == 0 && nt_ref(nt, i, "receiver") < 0) found |= BGS_LAST;
     }
-    if (v && sp_streq(v, "gets")) found |= BGS_OWN;
-    if (v && sp_streq(v, "print")) found |= BGS_LAST;
+    if (!v || (!sp_streq(v, "gets") && !sp_streq(v, "print"))) continue;
+    int native = ty_k == NK_SymbolNode && bare_gets_native_name(nt, par, i);
+    if (native) file = nt_int(nt, i, "node_file", 0);
+    if (sp_streq(v, "gets")) found |= native ? BGS_NATIVE : BGS_OWN;
+    else if (!native) found |= BGS_LAST;
   }
+  if ((found & BGS_NATIVE) && !(found & BGS_OWN) && (!file || bare_gets_native_self(c, nt, par, file))) found |= BGS_OWN;
   return found;
 }
 static int bare_gets_facts(Compiler *c) {
@@ -8547,7 +8842,8 @@ static int bare_gets_facts(Compiler *c) {
   if (cc->bare_gets.nt != c->nt || cc->bare_gets.ver != ver ||
       cc->bare_gets.count != c->nt->count) {
     cc->bare_gets.nt = c->nt; cc->bare_gets.ver = ver; cc->bare_gets.count = c->nt->count;
-    cc->bare_gets.ans = bare_gets_scan(c, c->nt);
+    cc->bare_gets.ans = bare_gets_scan(c, c->nt, nt_parents_pin(c->nt));
+    nt_parents_unpin(c->nt);
   }
   cc->bare_gets.settled = g_scopes_settled;
   return cc->bare_gets.ans;
@@ -8559,6 +8855,7 @@ int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
   int facts = bare_gets_facts(c);
   if (facts & BGS_LAST) return 0;
   if (nt_ref(c->nt, id, "receiver") < 0 && nt_int(c->nt, id, "kernel_recv", 0)) return 1;
+  if ((facts & BGS_NATIVE) && !bare_gets_self_plain(c, id)) return 0;
   return !(facts & BGS_OWN) && (kernel_self || !(facts & BGS_BLANK));
 }
 
@@ -10675,6 +10972,7 @@ static void comp_static_caches_free(Compiler *c) {
   CompCaches *cc = c->comp_caches;
   if (!cc) return;
   free(cc->cst.idx);
+  free(cc->on_main.ans); free(cc->on_main.spelled.slots);
   free(cc->ivw.e);
   free(cc->iv_def_own.own);
   free(cc->ivo.e);

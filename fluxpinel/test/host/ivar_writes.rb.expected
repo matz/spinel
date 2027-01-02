@@ -6,24 +6,24 @@ box CELL 5 4.0 square shut 1
 :round
 true
 crate BIN 11 5.0 round open 1
-a String field and an Integer: TypeError: @label of a native FxKernel::Cell takes no Integer
-a String field and a Symbol: TypeError: @label of a native FxKernel::Cell takes no Symbol
-a String field and nil: TypeError: @label of a native FxKernel::Cell takes no nil
-a Float field and an Integer: TypeError: @ratio of a native FxKernel::Cell takes no Integer
-a Symbol field and a String: TypeError: @kind of a native FxKernel::Cell takes no String
-a Boolean field and nil: TypeError: @open of a native FxKernel::Cell takes no nil
-an object field and a String: TypeError: @owner of a native FxKernel::Cell takes no String
-an object field and nil: TypeError: @owner of a native FxKernel::Cell takes no nil
-an object field and an object of another class: TypeError: @owner of a native FxKernel::Cell takes no FxKernel::Cell
-crate BIN 11 5.0 round open 2
+a String field and an Integer: TypeError: no implicit conversion of Integer into String
+a String field and a Symbol: TypeError: no implicit conversion of Symbol into String
+a String field and nil: TypeError: nil for @label of FxKernel::Cell, which the compiled code holds as String and never as nil
+a Float field and an Integer: written
+a Symbol field and a String: TypeError: no implicit conversion of String into Symbol
+a Boolean field and nil: TypeError: nil for @open of FxKernel::Cell, which the compiled code holds as true or false and never as nil
+an object field and a String: TypeError: wrong argument type String (expected FxKernel::Counter)
+an object field and nil: TypeError: nil for @owner of FxKernel::Cell, which the compiled code holds as FxKernel::Counter and never as nil
+an object field and an object of another class: TypeError: wrong argument type FxKernel::Cell (expected FxKernel::Counter)
+crate BIN 11 4.0 round open 2
 a field of any value and an Integer: written
 a field of any value and nil: written
 nil
-an Array field: NotImplementedError: the interpreter does not write @tags of a native FxKernel::Cell
-a Hash field: NotImplementedError: the interpreter does not write @sizes of a native FxKernel::Cell
-an ivar that is not set: NotImplementedError: the interpreter does not write @late of a native FxKernel::Cell
+an Array field: written
+a Hash field: written
+an ivar that is not set: written
 the ivar after the compiled code set it: written
 :again
 [:@name, :@label, :@w, :@ratio, :@kind, :@open, :@owner, :@tags, :@sizes, :@late]
 a frozen object: FrozenError
-crate BIN 11 5.0 round open 3
+crate BIN 11 4.0 round open 3

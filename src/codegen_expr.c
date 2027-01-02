@@ -3632,12 +3632,48 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   return 0;
 }
 
+/* Past this many arms the sites of a class list share one function of them */
+#define CMA_INLINE 16
+static void cma_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  int na = 0, literals = fzl_mark();
+  const int *arms = nt_arr(c->nt, *(int *)ud, "cm_arms", &na);
+  Buf *saved = g_pre;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_Class k, sp_sym n, sp_RbVal *out);\n", fname);
+  buf_printf(def, "/* the const_missing of a class value, by its class */\nstatic int sp_pd_%s(sp_Class k, sp_sym n, sp_RbVal *out) {\n", fname);
+  for (int i = 0; i < na; i++) {
+    int r = nt_ref(c->nt, arms[i], "receiver");
+    if (const_node_class_index(c, r) < 0) continue;
+    Buf pre = {0}, call = {0};
+    ViewMark mark = view_mark();
+    view_bind(nt_call_args(c->nt, arms[i], NULL)[0], "n");
+    g_pre = &pre;
+    emit_boxed(c, arms[i], &call);
+    view_unwind(mark);
+    g_pre = saved;
+    buf_puts(def, "  if (sp_class_le(k, ");
+    emit_expr(c, r, def);
+    buf_printf(def, ")) { %s *out = %s; return 1; }\n", pre.p ? pre.p : "", call.p);
+    free(pre.p); free(call.p);
+  }
+  buf_puts(def, "  return 0;\n}\n");
+  fzl_publish(literals);
+}
 /* The const_missing arms of node id (desugar_value_const_missing), each
    ` if (sp_class_le(CLS, K)) _t<tr> = <its answer, boxed>; else`, the
    nearest class first; the caller writes the miss after them */
 void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *b) {
   int na = 0;
   const int *arms = nt_arr(c->nt, id, "cm_arms", &na);
+  if (na > CMA_INLINE) {
+    Buf key = {0};
+    buf_puts(&key, "cmarms");
+    for (int i = 0; i < na; i++) buf_printf(&key, ":%d", const_node_class_index(c, nt_ref(c->nt, arms[i], "receiver")));
+    buf_printf(b, " if (sp_pd_%s(%s, ", pd_helper(c, key.p, cma_make, &id), cls);
+    emit_expr(c, nt_call_args(c->nt, arms[0], NULL)[0], b);
+    buf_printf(b, ", &_t%d)) ; else", tr);
+    free(key.p);
+    return;
+  }
   for (int i = 0; i < na; i++) {
     /* (the class as its constant reads: a builtin the program reopens is the builtin's value) */
     int r = nt_ref(c->nt, arms[i], "receiver");
@@ -3969,14 +4005,18 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
     int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
                       : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
     if (ci2 < 0) continue;
-    const char *found = is_cls ? NULL : c->consts[ci2].name;
-    TyKind ft = is_cls ? TY_CLASS : c->consts[ci2].type;
+    /* (a builtin's own comes ahead of its modules': Float::DIG) */
+    TyKind own = const_class_builtin_type(c, k, nm);
+    if (own != TY_UNKNOWN) is_cls = 0;
+    const char *found = is_cls || own != TY_UNKNOWN ? NULL : c->consts[ci2].name;
+    TyKind ft = own != TY_UNKNOWN ? own : is_cls ? TY_CLASS : c->consts[ci2].type;
+    if (own == TY_STRING) uniform = 0, mixed = 1;
     nval += !is_cls;
     if (nc == 0) ct = ft;
     else if (ft != ct) uniform = 0, mixed = 1;
     if (!ty_boxable(ft)) boxable = 0;
-    cnest[nc] = is_cls ? ci2 : -1;
-    ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = is_cls ? NULL : &c->consts[ci2]; nc++;
+    cnest[nc] = own != TY_UNKNOWN ? -2 : is_cls ? ci2 : -1;
+    ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = is_cls || own != TY_UNKNOWN ? NULL : &c->consts[ci2]; nc++;
   }
   if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, mixed = 0, boxable = 1;
   free(cands);
@@ -3999,7 +4039,7 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
   if (bit != TY_UNKNOWN && (bit != ct || bit == TY_STRING)) uniform = 0, mixed = 1;
   if (aside.lv && nc > 0 && (ct == TY_NIL || ct == TY_VOID)) mixed = 1;   /* (nil in each: no C type of its own) */
   int boxed = mixed && boxable && !slot;
-  for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
+  for (int i = 0; i < nc && slot; i++) if (cnest[i] != -1) nc = 0;
   int strbuf = 0;
   for (int i = 0; i < nc && !boxed; i++) {
     int sb = clv[i] ? repr_of_slot(c, clv[i]).handle : 0;
@@ -4030,6 +4070,16 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
       }
       Buf rhs = {0};
       int chained = 0;
+      if (cnest[i] == -2) {
+        const char *bn = c->classes[ccls[i]].name;
+        if (!(sp_streq(bn, "Math") && emit_math_const(nm, &rhs))) emit_builtin_scoped_const(c, -1, bn, nm, &rhs);
+        buf_printf(b, " case %d: _t%d = ", ccls[i], tr);
+        if (boxed) emit_boxed_repr(c, repr_rendered(c, cty[i], 0), rhs.p ? rhs.p : "", b);
+        else buf_puts(b, rhs.p ? rhs.p : "0");
+        buf_puts(b, "; break;");
+        free(rhs.p);
+        continue;
+      }
       if (cnest[i] >= 0) {
         buf_printf(&rhs, boxed ? "sp_box_class(((sp_Class){%d}))" : "((sp_Class){%d})", cnest[i]);
         buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
@@ -4378,7 +4428,8 @@ static int emit_const_path_value(Compiler *c, int id, Buf *b, Buf *checks, const
   }
   if (nm) {
     int cpidx = const_node_class_index(c, id);
-    int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
+    int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode &&
+               !view_const_read_done(c, id);
     if (cpidx >= 0) {
       if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
       emit_const_read_open(c, id, NULL, b);
@@ -4822,7 +4873,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       Scope *ds = comp_scope_of(c, v);
       int dcid = ds && !ds->is_cmethod && ds->class_id >= 0 && g_cg.self.ie_class_id < 0 ? ds->class_id : -1;
       HolderRef dh;
-      if (res && dcid >= 0 && holder_ivar_slot(c, dcid, inm, IVS_INST, &dh) &&
+      /* (a write that names no ivar, `instance_variable_set(n, v)`, may set it too) */
+      if (dcid >= 0 && (res || (inm && !ivar_never_set_in(c, inm, dcid))) && holder_ivar_slot(c, dcid, inm, IVS_INST, &dh) &&
           ((ivar_set_kind(c, dcid, inm) & 1) || poly_ivar_unset_marked(c, dcid, dh.idx))) {
         char ex[200], tb[300];
         snprintf(ex, sizeof ex, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(inm + 1));
@@ -5954,7 +6006,7 @@ void emit_held_keyword_hash(Compiler *c, int id, int block) {
    guard the compiler decides (a defined? of a constant, an is_a? or a
    respond_to? it settles, and, for a `block_given? ? a : b` pair, `paired`,
    that), -1 for a run-time one. */
-static int if_expr_arm_known(Compiler *c, int pred, int paired) {
+int if_expr_arm_known(Compiler *c, int pred, int paired) {
   if (pred >= 0 && nt_pass_flag(c->nt, pred, NT_PF_ENGINE_CHECK) > 0)
     return nt_kind(c->nt, pred) == NK_TrueNode ? 1 : 0;
   int df = comp_defined_guard_false(c, pred);

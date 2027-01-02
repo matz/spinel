@@ -437,6 +437,12 @@ static int oa_boxed_param(Compiler *c, int node) {
   LocalVar *lv = nm && s >= 0 && s < c->nscopes ? scope_local(&c->scopes[s], nm) : NULL;
   return lv && (lv->is_param || lv->is_block_param);
 }
+/* A boxed value, or the general Array a value other than a literal has: nothing says it is a row of the kind the other
+   rows are, and nothing that it is of another. The Array it is put in stays boxed, which holds and reads any row. */
+static int oa_untold_row(Compiler *c, int node) {
+  TyKind t = node >= 0 ? infer_type(c, node) : TY_UNKNOWN;
+  return t == TY_POLY || (t == TY_POLY_ARRAY && nt_kind(c->nt, node) != NK_ArrayNode);
+}
 /* Is call node an element read of slot S (`t[i]`, `t.first`)? (Not a
    removal: a table of rows has no typed one, and a removed row a local holds
    may be widened where the table's own rows are not.) */
@@ -498,6 +504,7 @@ static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *re
   else ec = oa_obj_class_of(c, node);
   /* (a call a pass split into a sequence, a method_missing's among them, keeps its class facts on the sequence) */
   if (ec == -1 && boxed && whole != node && oa_boxed_class_of(c, whole) == -2) ec = -2;
+  if (ec == -2 && oa_untold_row(c, node)) { sl[S].alive = 0; return -1; }
   if (ec == -1 && node >= 0 && nt_kind(c->nt, node) == NK_CallNode) {
     int A = oa_elem_recv_slot(c, node, read_slot, comp_parent_map(c), c->nt->count, NULL, 0);
     if (A >= 0 && A != S && ty_is_obj_array(sl[A].old_pin)) {
@@ -6370,7 +6377,11 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
       /* an append answers the array: like a sort result it must land
          in a modeled consumer, or a chained `a.push(x).push(y)` pushes
          an element no slot sees */
-      if (!oa_is_value_ok(c, ctx, id)) sl[S].alive = 0;
+      /* (`a << x << y`, `(a << x).size`: the value is the slot's array, and the call on it is judged as one on a read of
+         the slot, oa_call_value_uses. A push on such a value is no value a method or a write is read to take.) */
+      int up = ctx->par && id < ctx->nc && !oa_par_shared(nt, id) ? ctx->par[id] : -1;
+      if (up >= 0 && up < ctx->nc && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id) oa_set_call_ret(ctx, id, S);
+      else if (!oa_is_value_ok(c, ctx, id) || (read_slot[recv] < 0 && !oa_value_dropped(c, id))) sl[S].alive = 0;
     }
     /* concat(a, ...): each operand is an array whose elements join the
        slot's, as a value written into it is (a literal of rows built as the

@@ -327,3 +327,33 @@ class CZ4
   private def deconstruct = [1]
 end
 p((x in [1]))
+
+# ...a def in a prepended module, and a def with a word after it in a Struct
+puts "-- 17"
+module MW1; end
+class CW1; prepend MW1; def deconstruct = [1]; end
+xw1 = CW1.new
+p((xw1 in [1]))
+module MW1
+  private def deconstruct = [1]
+end
+SW1 = Struct.new(:a)
+xw2 = SW1.new(1)
+p((xw2 in [1]))
+class SW1
+  def deconstruct = [1]
+  private :deconstruct
+end
+# the method of a prepended module, or of one that it includes, stands ahead of the class's word
+module MW2; def deconstruct = [1]; end
+module MW3; include MW2; end
+class CW2; prepend MW3; end
+xw3 = CW2.new
+p((xw3 in [1]))
+class CW2
+  def deconstruct = [2]
+  private :deconstruct
+end
+p((xw3 in [1]))
+class CW3; prepend MW2; private :deconstruct if ARGV.size > 5; end
+p((CW3.new in [1]))

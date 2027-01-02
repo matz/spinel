@@ -105,3 +105,15 @@ begin
 rescue NoMatchingPatternError => e
   puts e.message[-50..]
 end
+
+[:left, :right, :other].each do |tag|
+  case [tag, 1, 2]
+  in [(:left | :right) => side, *tail]
+    p [side, tail]
+  else
+    p :miss
+  end
+end
+p(([1] in (([Integer] | [String]))))
+p(([nil] in (([Integer] | [String]))))
+t { [nil] => (([Integer] | [String])) }

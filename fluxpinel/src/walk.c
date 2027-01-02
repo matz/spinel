@@ -4087,6 +4087,8 @@ static int fx_pattern(FxFrame *f, FxPat *p, const pm_node_t *n, sp_RbVal v) {
   }
   case PM_IMPLICIT_NODE:
     return fx_pattern(f, p, ((const pm_implicit_node_t *)n)->value, v);
+  case PM_PARENTHESES_NODE:
+    return fx_pattern(f, p, ((const pm_parentheses_node_t *)n)->body, v);
   case PM_CAPTURE_PATTERN_NODE: {
     const pm_capture_pattern_node_t *c = (const pm_capture_pattern_node_t *)n;
     if (!fx_pattern(f, p, c->value, v)) return 0;

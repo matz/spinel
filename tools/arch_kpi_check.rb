@@ -136,12 +136,19 @@ end
 
 C_KEYWORDS = %w[if else while for switch return sizeof do case typedef struct enum union].freeze
 
-# Passes of the inference loop (an_fp_passes) that rewrite the tree, but for a
-# wrapper that runs one row of `lowerings` (lower_row_once).
+# Ignore the name being defined, but count calls in the replacement text
+# (AN_PASS_V and AN_PHASE both invoke AN_STEP_V). Lines are already spliced.
+def without_defined_names(stripped)
+  stripped.gsub(/^[ \t]*#[ \t]*define[ \t]+\w+/, "")
+end
+
+# Exclude wrappers whose entire body delegates to one lowering row.
 def count_loop_rewrites(stripped)
-  rows = stripped.scan(/\bint\s+(\w+)\s*\(\s*Compiler\s*\*\s*c\s*\)\s*\{\s*return\s+lower_row_once\s*\(/).flatten
-  stripped.scan(/^[ \t]*FP_(?:MUT|TREE)\s*\(\s*(\w+)|^[ \t]*FP_MUT_N\s*\([^,]*,\s*(\w+)/)
-          .count { |fn, named| !rows.include?(fn || named) }
+  code = without_defined_names(stripped)
+  rows = code.scan(/\bint\s+(\w+)\s*\(\s*Compiler\s*\*\s*(\w+)\s*\)\s*\{
+                    \s*return\s+lower_row_once\s*\(\s*\2\s*,\s*\w+\s*\)\s*;\s*\}/x).map(&:first)
+  code.scan(/\bFP_(?:MUT|TREE)\s*\(\s*(\w+)|\bFP_MUT_N\s*\([^,]*,\s*(\w+)/)
+      .count { |fn, named| !rows.include?(fn || named) }
 end
 
 # Count C functions exceeding `limit` lines in a comment/string-stripped file,
@@ -197,13 +204,13 @@ KPIS = [
     group: "analysis",
     scope: :all_c,
     desc: "load-stage passes run by AN_STEP_V instead of as rows of analyze_lower.c",
-    rx: /(?<!#define )\bAN_STEP_V\s*\(/
+    fn: ->(stripped) { without_defined_names(stripped).scan(/\bAN_STEP_V\s*\(/).size }
   },
   {
     key: "an_loop_rewrites",
     group: "analysis",
     scope: :all_c,
-    desc: "passes that rewrite the tree inside the inference loop (FP_MUT, FP_TREE)",
+    desc: "passes that rewrite the tree inside the inference loop (FP_MUT, FP_MUT_N, FP_TREE)",
     fn: ->(stripped) { count_loop_rewrites(stripped) }
   },
   # #7100 Layer 1: Analysis decides, codegen prints

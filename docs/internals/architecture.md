@@ -158,7 +158,7 @@ Two counters cover the analysis.
   program, belongs in `lowerings` (`src/analyze_lower.c`) instead. A row
   needs no loop of its own, runs over code a later step splices in, and
   is checked by `SPINEL_LOWER_CHECK=1`.
-- `an_loop_rewrites` counts the `FP_MUT` and `FP_TREE` entries of
+- `an_loop_rewrites` counts the `FP_MUT`, `FP_MUT_N` and `FP_TREE` entries of
   `an_fp_passes`, which every inference round asks again. A rewrite that
   reads no type usually belongs in the load stage. An entry that runs one row
   (`lower_row_once`) is not counted.

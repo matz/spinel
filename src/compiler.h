@@ -3962,6 +3962,13 @@ int cls_fact_unbounded(Compiler *c, int node);
    chain's attr form with other parameters; an undef, a mixin), or the
    program reaches objects by reflection */
 int cls_fact_join(Compiler *c, int a, int b);
+/* ...of the objects put into one Array, whose reads the facts do not follow:
+   no node's fact need hold both classes. Each node typed as the join is
+   checked once inference has settled (cls_fact_join_verify), as a joined
+   value's is, and a use the join does not hold leaves the Array boxed. */
+int cls_fact_join_elems(Compiler *c, int a, int b);
+/* The parent classes a and b were joined at so, still standing; -1 for none. */
+int cls_fact_joined_elems(const Compiler *c, int a, int b);
 /* The nearest class at or above every class of cls[0..n): two or more
    classes of the program, each a plain object class on a plain chain (no
    module, Struct, Data, native or value class, reopened builtin or

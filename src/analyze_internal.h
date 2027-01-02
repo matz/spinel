@@ -1095,6 +1095,7 @@ void ty_recv_call_extra_args(const Compiler *c, const int *av, int argc,
                               TyKind *arg1, int *range_has_float_bound);
 /* The array a map-shaped call answers from its block's tail (analyze_infer_recv.c). */
 TyKind infer_sum_block_ty(Compiler *c, int block);
+int for_frame_of(const NodeTable *nt, const int *par, int id);   /* analyze.c: the nearest def, block, lambda, class body or program around id, a `for`'s own block aside */
 TyKind infer_map_block_ty(Compiler *c, int id, int block);
 TyKind infer_map_block_elem_ty(Compiler *c, int block);
 void step_kw_positional(Compiler *c, NodeTable *nt, int id, int args, int to_v, int by_v, int by_first);
@@ -1201,6 +1202,7 @@ int an_fiber_raise_defined(Compiler *c);
 int an_call_blk_is_own_param(Compiler *c, int id);   /* recv.m(.., &block), block the method's own `&block` */
 int lower_transform_keys_mapping(Compiler *c, int id, int late);   /* transform_keys(mapping) -> a block */
 int an_time_kwsplat_split(Compiler *c, int call);   /* Time.new(*a, **h) -> h.key?(:in) ? Time.new(*a, in: ..) : Time.new(*a) */
+void split_forwarded_kwsplat_calls(Compiler *c);   /* send(:puts, *, **) made of `...` -> **.empty? ? send(:puts, *) : .. */
 int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
                              const char **lo_exp, const char **hi_exp);
 int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
@@ -1384,6 +1386,7 @@ int desugar_outside_removals(Compiler *c);
 int desugar_outside_defs(Compiler *c);
 void odf_deepen(NodeTable *nt, int node, int lv);   /* node, moved into a block: the locals of a scope lv or more levels out of it stand one deeper */
 int desugar_class_eval_mixed(Compiler *c);
+int desugar_own_class_eval_defs(Compiler *c);
 int desugar_clone_rest(Compiler *c);
 int desugar_removals_over_enumerable(Compiler *c);
 int desugar_hash_subclass_patterns(Compiler *c);

@@ -8541,7 +8541,8 @@ void sp_sig_fiber_switch(sp_Fiber *from, sp_Fiber *to) {
   }
   for (int i = 0; i < sp_sig_nopen; i++) {
     sp_sig_open_t *o = &sp_sig_open[i];
-    if (o->fiber != tu) continue;
+    /* (held still: to left it at a switch of the scheduler's) */
+    if (o->fiber != tu || o->held) continue;
     int idle = 0;
     o->held = SP_ATOMIC_CAS(&sp_sig_active[o->no], &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
   }

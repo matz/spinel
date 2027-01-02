@@ -1370,7 +1370,8 @@ def section_select(checks, root, _prefix, _sources)
              st.success? && out == want_names && err.empty?, out + err]
   # each assignment of a constant has the call that gives the constant
   # to the interpreter, on its line; one under an `if` and one with a
-  # path stay as they are
+  # path stay as they are. The call of a constant follows a loop on the
+  # constant that has a `const_set`.
   named = File.join(dir, "named")
   given = { "bin/names.rb" => ['TOTALS = [:start, 0]; ::Fluxpinel.constant(::Object, "TOTALS", TOTALS)',
                                'RATE = 1.5; ::Fluxpinel.constant(::Object, "RATE", RATE)',
@@ -1380,7 +1381,9 @@ def section_select(checks, root, _prefix, _sources)
                                 '  NONE = nil; ::Fluxpinel.constant(self, "NONE", NONE)',
                                 '    SIZE ||= 2; ::Fluxpinel.constant(self, "SIZE", SIZE)',
                                 '  FIRST = Box.new(7); ::Fluxpinel.constant(self, "FIRST", FIRST)',
-                                'Limits::LATE = "late"'] }
+                                'Limits::LATE = "late"',
+                                '  KINDS = { "Round" => 1, "Flat" => 2 }',
+                                '  end; ::Fluxpinel.constant(self, "KINDS", KINDS)'] }
   texts = given.keys.map { |f| File.read(File.join(named, f)) }
   checks << ["select: each assignment of a constant gives the constant to the interpreter",
              given.values.zip(texts).all? { |lines, text| (lines - text.lines(chomp: true)).empty? } &&

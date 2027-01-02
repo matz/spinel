@@ -630,6 +630,13 @@ int call_block_arg_callable(Compiler *c, int id) {
    (call_block_arg_callable), so another value raises at the call before
    the receiver changes. */
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
+  /* (a substitution given what to put in reads no block) */
+  if (nm && (is_substitution(nm) || is_substitution_bang(nm))) {
+    int ac = 0;
+    const int *av = nt_call_args(c->nt, id, &ac);
+    return ac == 2 && !nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+           (is_substitution(nm) || call_block_arg_callable(c, id));
+  }
   return builtin_read_ignores_block(nm) && (!builtin_write_ignores_block(nm) || call_block_arg_callable(c, id));
 }
 
@@ -11476,6 +11483,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
         int nd = 0; const int *ds = comp_descendants(c, self->class_id, &nd);
         for (int di = 0; di < nd; di++) {
           int k = ds[di];
+          if (cplan_kernel_def_unreached(c, k, name)) continue;
           int dmi = call_target(c, id, k, name, CT_OWN | (self->is_cmethod ? CT_CMETHOD : 0), NULL);
           if (dmi < 0) continue;
           if (!found) an_user_call_record(c, id, dmi, self->is_cmethod ? UC_CMETH : UC_INST, self->class_id);

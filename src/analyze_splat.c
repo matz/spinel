@@ -3101,7 +3101,7 @@ void refuse_deferred_splat_forwards(Compiler *c) {
     if (!nt_int(nt, id, "spl_fwd_deferred", 0)) continue;
     int recv = nt_ref(nt, id, "receiver"), argc = 0;
     const int *av = call_args(nt, id, &argc);
-    if (recv < 0 || argc != 1 || nt_kind(nt, av[0]) != NK_SplatNode) continue;
+    if (recv < 0 || argc < 1 || (argc > 1 && !nt_int(nt, av[1], "kwsplit_full", 0)) || nt_kind(nt, av[0]) != NK_SplatNode) continue;
     if (ty_is_object(infer_type(c, recv))) continue;
     unsupported_feature(c, id, "splat whose length is not known at compile time, into a fixed-arity builtin");
   }
@@ -3634,7 +3634,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       /* (a delegator's `t.m(*args, &block)`, the method's own rest and its
          own block: once the receiver is typed, desugar_builtin_splat_forward
          makes one call per args.size, the block on each by block_given?) */
-      if (n < 0 && argc == 1 && builtin_splat_forward_bounded(cnm, SPL_MAX_ARITY) && splat_own_forward(c, id, ex)) {
+      /* (and with the `**` of a split's branch that holds a key after it, which goes on as a Hash) */
+      if (n < 0 && (argc == 1 || (argc == 2 && nt_int(nt, id, "fwd_forwarded", 0) && nt_int(nt, argv[1], "kwsplit_full", 0))) && builtin_splat_forward_bounded(cnm, SPL_MAX_ARITY) && splat_own_forward(c, id, ex)) {
         nt_node_set_int(nt, id, "spl_fwd_deferred", 1);
         continue;
       }
@@ -3904,7 +3905,7 @@ static int kernel_const_call(const NodeTable *nt, int id, const char *name) {
   int r = nt_ref(nt, id, "receiver");
   return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL) && is_kernel_module_function(name);
 }
-void split_kwsplat_calls(Compiler *c, int from) {
+static void split_kwsplat_run(Compiler *c, int from, int fwd) {
   NodeTable *nt = (NodeTable *)c->nt;
   KwAliases al;
   memset(&al, 0, sizeof al);
@@ -3940,11 +3941,13 @@ void split_kwsplat_calls(Compiler *c, int from) {
   }
   for (int id = from; id < nt->count; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "kwsplit", 0)) continue;
+    if (fwd && (id >= n0 || !nt_int(nt, id, "fwd_forwarded", 0) || !call_sent_name(nt, id, NULL))) continue;
+    int base = nt->count;
     /* a run over a scope that exists (from > 0: a wrapper made after the
        scopes were, desugar_builtin_method_obj) interns its holds there: register_locals,
        which finds them for the first run, has run, and an unknown local
        was an undeclared C name */
-    Scope *hsc = from > 0 ? comp_scope_of(c, id) : NULL;
+    Scope *hsc = from > 0 || fwd ? comp_scope_of(c, id) : NULL;
     int an = nt_ref(nt, id, "arguments"), n = 0;
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     if (!av || n < 1 || n > 24) continue;
@@ -3997,7 +4000,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
     for (int i = 0; i < n - 1; i++) {
       if (nt_kind(nt, args[i]) == NK_SplatNode) {
         if (lvar_splat) continue;
-        ok &= cnm && (anh_has(&kwrest, cnm) || kernel_const_call(nt, id, cnm)) &&
+        ok &= cnm && (fwd || anh_has(&kwrest, cnm) || kernel_const_call(nt, id, cnm)) &&
               kwsplit_own_param(nt, par, n0, args[i], nt_ref(nt, args[i], "expression"), "rest", NK_RestParameterNode);
         own_splat = 1;
       }
@@ -4236,15 +4239,21 @@ void split_kwsplat_calls(Compiler *c, int from) {
       }
       nt_node_set_arr(nt, sl, "body", nb, k);
       free(nb);
+      if (fwd) comp_stamp_nodes_from(c, base, id);
       continue;
     }
     int stmts = ast_stmts(nt, pre, npre);
     nt_node_set_ref(nt, id, "body", stmts);
     if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
     if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
+    if (fwd) comp_stamp_nodes_from(c, base, id);
   }
   for (int i = 0; i < al.n; i++) { free(al.new_[i]); free(al.old_[i]); }
   free(al.new_); free(al.old_); anh_free(&al.gated); anh_free(&kwrest);
   free(spar);
   comp_grow_node_arrays(c);
 }
+
+void split_kwsplat_calls(Compiler *c, int from) { split_kwsplat_run(c, from, 0); }
+/* ...and the calls of a name as written that `...` was rewritten into, `send(:puts, *, **)`, made after that run */
+void split_forwarded_kwsplat_calls(Compiler *c) { split_kwsplat_run(c, 0, 1); }

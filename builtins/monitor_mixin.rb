@@ -9,6 +9,12 @@
 # there). A wait releases the monitor however deeply its owner holds it, and
 # takes it back at the same depth, as CRuby's Monitor#wait_for_cond does.
 module MonitorMixin
+  module Lock__
+    native_func :lock,   [], :void, "sp_sched_table_lock"
+    native_func :unlock, [], :void, "sp_sched_table_unlock"
+  end
+  private_constant :Lock__
+
   class ConditionVariable
     def initialize(monitor)
       @monitor = monitor
@@ -95,7 +101,13 @@ module MonitorMixin
 
   private
 
+  # Of two threads whose first calls race, both hold the one stored first.
   def __mon_data
-    @mon_data ||= ::Monitor.new
+    return @mon_data if @mon_data
+    made = ::Monitor.new
+    Lock__.lock
+    @mon_data ||= made
+    Lock__.unlock
+    @mon_data
   end
 end

@@ -11,6 +11,7 @@ def run(*args, env: {})
 end
 WAITING = "42\n4\n10\n4\nTypeError\n1\n"
 PARKED = "[500, 500, 500, 500]\n10\n20\n"
+DEEP = "SystemStackError\n" * 12 + "3\n1\n"
 Dir.mktmpdir('spinel-cxl-') do |tmp|
   CextRecord.record(name: 'cxl_sample', init: 'Init_cxl_sample',
     libs: [],
@@ -59,6 +60,17 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     actual = run(closed_exe, env: {'SPINEL_WORKERS' => workers.to_s})
     raise "unexpected closed output: #{actual}" unless actual == "close true\nclose_fd true\n"
   end
+  source = File.join(tmp, 'deep.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/deep.rb'), source)
+  deep_exe = File.join(tmp, 'deep')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', deep_exe)
+  # No CRuby run: CRuby crashes where its machine stack runs out before its VM stack.
+  [1, 2, 4].each do |workers|
+    [{}, {'SPINEL_GC_STRESS' => '1'}].each do |stress|
+      actual = run(deep_exe, env: {'SPINEL_WORKERS' => workers.to_s}.merge(stress))
+      raise "unexpected deep output: #{actual}" unless actual == DEEP
+    end
+  end
   source = File.join(tmp, 'schednames.rb')
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/schednames.rb'), source)
   names_exe = File.join(tmp, 'schednames')
@@ -74,6 +86,18 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     raise "unexpected callback output: #{actual}" unless actual == WAITING
     stressed = run(waiting_exe, env: {'SPINEL_WORKERS' => workers.to_s, 'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
     raise "GC stress changed callback output: #{stressed}" unless stressed == actual
+  end
+  CextRecord.record(name: 'rootsave', init: 'Init_rootsave', libs: [],
+    sources: [File.join(ROOT, 'test/cext/threads/rootsave.c')],
+    output: File.join(tmp, 'rootsave.json'), declarations: File.join(tmp, 'rootsave.rb'),
+    object_archive: File.join(tmp, 'rootsave.a'))
+  source = File.join(tmp, 'rootsave_program.rb')
+  File.write(source, File.read(File.join(ROOT, 'test/cext/threads/rootsave.rb')))
+  root_exe = File.join(tmp, 'rootsave_program')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'rootsave.a'), '-o', root_exe)
+  [{}, {'SPINEL_GC_STRESS' => '1'}].each do |env|
+    actual = run(root_exe, env: env)
+    raise "a value saved by the main thread was lost: #{actual}" unless actual == "\"s!\"\n"
   end
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))

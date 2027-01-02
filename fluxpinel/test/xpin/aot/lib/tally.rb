@@ -62,8 +62,8 @@ class Tally
 
   # The private methods have no native entry that the interpreter can
   # call: the interpreter of the binary runs them from this source on the
-  # native object, where it reads an instance variable and cannot write
-  # one.
+  # native object, where it reads an instance variable, and writes one
+  # with a value that fits the field.
   def words
     @counts.keys.sort
   end

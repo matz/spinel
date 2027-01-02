@@ -848,6 +848,7 @@ void comp_free(Compiler *c) {
   mtab_report(c);   /* (--method-table-check: the end of the program) */
   mtab_free(c->mtab);
   comp_static_caches_free(c);
+  psb_no_drop();   /* (a later Compiler may be at this one's address) */
   free(c->exc_classes.flags);
   free(c->exc_classes.reopen);
   free(c->cvar_unset.names);
@@ -1073,6 +1074,7 @@ void comp_free(Compiler *c) {
   free(c->scall.head); free(c->scall.next);
   free(c->bcall.head); free(c->bcall.next);
   free(c->ret_ix.head); free(c->ret_ix.next);
+  free(c->yield_ix.head); free(c->yield_ix.next);
   free(c->cell_writes.w); free(c->cell_writes.seed); free(c->cell_writes.at);
   analyze_caches_free(c);
   an_rat_rw_free(c);
@@ -8159,6 +8161,43 @@ int comp_ret_first(Compiler *c, int scope_idx) {
 }
 int comp_ret_next(const Compiler *c, int u) {
   return (u >= 0 && u < c->ret_ix.count) ? c->ret_ix.next[u] : -1;
+}
+
+/* Every YieldNode, chained by the scope it is in, in node order. Whether a
+   method yields a container was answered by a walk over every YieldNode of
+   the program per call asked about. */
+static void yield_build(Compiler *c) {
+  free(c->yield_ix.head); free(c->yield_ix.next);
+  const NodeTable *nt = c->nt;
+  int n = nt->count;
+  int ns = c->nscopes > 0 ? c->nscopes : 1;
+  if (!comp_chain_alloc(&c->yield_ix.head, &c->yield_ix.next, ns, n, &c->yield_ix.built)) return;
+  c->yield_ix.nscopes = ns;
+  c->yield_ix.count = n;
+  memset(c->yield_ix.head, -1, sizeof(int) * (size_t)ns);
+  memset(c->yield_ix.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int ny = 0;
+  const int *ys = nt_nodes_of_kind(nt, NK_YieldNode, &ny);
+  for (int i = ny - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = ys[i];
+    int si = scope_index_of_node(c, u);
+    if (si < 0 || si >= ns) continue;
+    c->yield_ix.next[u] = c->yield_ix.head[si];
+    c->yield_ix.head[si] = u;
+  }
+  c->yield_ix.version = nt_kind_gen(nt, NK_YieldNode);
+  c->yield_ix.rewrites = c->nscope_rewrites;
+  c->yield_ix.built = 1;
+}
+int comp_yield_first(Compiler *c, int scope_idx) {
+  unsigned kg = nt_kind_gen(c->nt, NK_YieldNode);
+  if (!c->yield_ix.built || c->yield_ix.version != kg || c->yield_ix.rewrites != c->nscope_rewrites ||
+      c->yield_ix.nscopes < c->nscopes) yield_build(c);
+  if (!c->yield_ix.built || scope_idx < 0 || scope_idx >= c->yield_ix.nscopes) return -1;
+  return c->yield_ix.head[scope_idx];
+}
+int comp_yield_next(const Compiler *c, int u) {
+  return (u >= 0 && u < c->yield_ix.count) ? c->yield_ix.next[u] : -1;
 }
 
 /* The PRES_* facts of ivar name `ivn` (c->pres.names); comp_pres_note adds

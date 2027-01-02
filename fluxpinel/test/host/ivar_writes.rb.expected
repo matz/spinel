@@ -1,0 +1,29 @@
+box CELL 5 4.0 square shut 1
+"crate"
+"bin"
+10
+2.5
+:round
+true
+crate BIN 11 5.0 round open 1
+a String field and an Integer: TypeError: @label of a native FxKernel::Cell takes no Integer
+a String field and a Symbol: TypeError: @label of a native FxKernel::Cell takes no Symbol
+a String field and nil: TypeError: @label of a native FxKernel::Cell takes no nil
+a Float field and an Integer: TypeError: @ratio of a native FxKernel::Cell takes no Integer
+a Symbol field and a String: TypeError: @kind of a native FxKernel::Cell takes no String
+a Boolean field and nil: TypeError: @open of a native FxKernel::Cell takes no nil
+an object field and a String: TypeError: @owner of a native FxKernel::Cell takes no String
+an object field and nil: TypeError: @owner of a native FxKernel::Cell takes no nil
+an object field and an object of another class: TypeError: @owner of a native FxKernel::Cell takes no FxKernel::Cell
+crate BIN 11 5.0 round open 2
+a field of any value and an Integer: written
+a field of any value and nil: written
+nil
+an Array field: NotImplementedError: the interpreter does not write @tags of a native FxKernel::Cell
+a Hash field: NotImplementedError: the interpreter does not write @sizes of a native FxKernel::Cell
+an ivar that is not set: NotImplementedError: the interpreter does not write @late of a native FxKernel::Cell
+the ivar after the compiled code set it: written
+:again
+[:@name, :@label, :@w, :@ratio, :@kind, :@open, :@owner, :@tags, :@sizes, :@late]
+a frozen object: FrozenError
+crate BIN 11 5.0 round open 3

@@ -63,3 +63,89 @@ $n = 0
 p defined?(ret(Outer)::Inner::ABSENT), $n
 p defined?(boom(true)::Inner::DEEP), $n
 p defined?(boom(false)::Inner::DEEP), $n
+
+# ... and under a path of two classes or more, for a call, a writer and `new`
+class Tree
+  class Branch
+    class Leaf
+      attr_reader :v
+
+      def initialize(v)
+        @v = v
+      end
+
+      def self.x=(v)
+        p [:x, v]
+      end
+
+      def self.go(*v) = v
+
+      def self.twice
+        yield 1
+        yield 2
+      end
+
+      class Vein
+        def self.go(v) = v
+      end
+    end
+  end
+end
+
+def tree
+  puts "tree"
+  $n += 1
+  Tree
+end
+
+$n = 0
+tree::Branch::Leaf.x = 1
+p(tree::Branch::Leaf.x = $n)
+p(tree::Branch::Leaf.x = [])
+tree::Branch::Leaf.go(1)
+p tree::Branch::Leaf.go($n, 2)
+p tree::Branch::Leaf::Vein.go($n)
+tree::Branch::Leaf.twice { |v| p v }
+p tree::Branch::Leaf.new($n).v
+p [tree::Branch::Leaf.go(1), tree::Branch::Leaf.go(2)]
+p tree::Branch::Leaf.go(tree::Branch::Leaf.go($n))
+p(tree::Branch::Leaf&.x = 3)
+p $n
+
+# arguments with an effect, through one class, an alias and a Struct
+class Root
+  class One
+    class Two
+      def self.go(v) = v
+      def self.x=(v)
+        p [:x, v]
+      end
+    end
+    Same = Two
+    Pair = Struct.new(:a, :b)
+    def self.go(v) = v
+    def self.kw(a:, b: 1) = [a, b]
+  end
+end
+
+def root
+  puts "root"
+  Root
+end
+
+def arg(v)
+  puts "arg #{v}"
+  v
+end
+
+p root::One.go(arg(1))
+root::One.go(arg(2))
+p root::One.kw(b: arg(3), a: arg(4))
+p root::One::Same.go(arg(5))
+p(root::One::Same.x = arg(6))
+p root::One::Pair.new(arg(7), arg(8)).to_a
+p [arg(9), root::One.go(arg(10)), arg(11)]
+
+# a method spliced into its own block runs the root for each call
+def nested(x) = root::One::Two.go(yield(x))
+p nested(1) { |a| nested(a) { |b| a + b } }

@@ -353,26 +353,11 @@ void sp_ffi_put_ret_int(sp_int rvalue, sp_int kind, sp_int val) {
 
 /* ---- the lock of ffi.rb's tables ---- */
 
-/* The holder does one table operation, which may collect but takes no
-   safepoint poll, so no other green thread of its worker runs meanwhile. A
-   worker that waits leaves the world, and a collection does not wait on it. */
-#ifdef SP_THREADS
-static int sp_ffi_locked;
-static int sp_ffi_trylock(void) {
-  int z = 0;
-  return SP_ATOMIC_CAS(&sp_ffi_locked, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
-}
-void sp_ffi_lock(void) {
-  if (sp_ffi_trylock()) return;
-  sp_native_enter();
-  while (SP_ATOMIC_LOAD(&sp_ffi_locked, __ATOMIC_RELAXED) || !sp_ffi_trylock()) sched_yield();
-  sp_native_leave();
-}
-void sp_ffi_unlock(void) { SP_ATOMIC_STORE(&sp_ffi_locked, 0, __ATOMIC_RELEASE); }
-#else
-void sp_ffi_lock(void) { }
-void sp_ffi_unlock(void) { }
-#endif
+/* (the one lock of such tables, lib/sp_sched.c) */
+void sp_sched_table_lock(void);
+void sp_sched_table_unlock(void);
+void sp_ffi_lock(void) { sp_sched_table_lock(); }
+void sp_ffi_unlock(void) { sp_sched_table_unlock(); }
 
 /* ---- closures: C calling into Ruby ---- */
 

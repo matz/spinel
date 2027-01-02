@@ -23,8 +23,8 @@
 #   of such a variable, so it does not define the method.
 #
 # WRITES is 1 for a method that writes an instance variable: the
-# interpreter cannot write one of a native object, so a call of the method
-# raises NotImplementedError.
+# interpreter writes one of a native object only when the value fits the
+# field, so a call of the method can raise (docs/design.md, section 5.1).
 
 module Fluxpinel
   module Xpin
@@ -64,7 +64,7 @@ module Fluxpinel
               "so the interpreter does not have the method"
           else
             name = "#{r.cls}#{r.kind == 's' ? '.' : '#'}#{r.name}"
-            r.writes ? "#{name} #{at}: it writes an instance variable, so a call raises NotImplementedError" : "#{name} #{at}"
+            r.writes ? "#{name} #{at}: it writes an instance variable, so a call raises for a value that does not fit the field" : "#{name} #{at}"
           end
         end
       end

@@ -410,11 +410,18 @@ int cplan_bam_reopen_target(Compiler *c, int mi);
    bound builtin's wrapper body call runs the def its maker's site met, not
    the version a later reopen gives the name (the pin an entry's arm has) */
 void cplan_ver_pin(Compiler *c, int node, int scope);
+/* Is call node an entry's arm pinned to a version the program defines in a reopened builtin class (`class Array;
+   def sum` under a condition)? Its dispatch then runs that def for the builtin receiver, not the builtin */
+int cplan_ver_pinned_core_reopen(Compiler *c, int node);
 /* A Proc form keeps the same bound calls as the yielding body. */
 int cplan_clone_proc_body(Compiler *c, int body);
 /* Drop node's pin (cplan_ver_unpin): a rewrite that turned the call into a
    dispatch placeholder must not keep resolving it to the pinned def. */
 void cplan_ver_unpin(Compiler *c, int node);
+/* Move node from's pin to node to, and give node also (>= 0) the same pin: a
+   desugar that moved the call to a new node (fwd_branch_on_callable) and
+   made a copy of it, where both still run the version the pin names */
+void cplan_ver_pin_move(Compiler *c, int from, int to, int also);
 /* A guarded String chain a builtin Method wrapper selects at capture. */
 int cplan_bam_string_guard(Compiler *c, int cap, int scope);
 /* The program's def of sym that the Method maker node site meets on the
@@ -1830,6 +1837,9 @@ int cplan_target_binds(Compiler *c, int id, int mi);
 /* Does a program's comparison operator `name` answer a box or an object, in whichever class? The builtin comparison of
    a boxed receiver then answers boxed too. */
 int cplan_cmp_answers_box(Compiler *c, int id, const char *name);
+/* May ordered comparison id of a boxed receiver, read for more than its truth, answer what a coerced pair's operator
+   does, where that is no bool: its operand may have a #coerce, and an operator of the program's answers another type? */
+int cplan_boxed_cmp_coerces(Compiler *c, int id, const char *name);
 /* Can method mi run with argc plain positional arguments (no keyword hash)?
    A def the program writes says (cplan_target_binds' judgement); anything
    else -- a define_method block, an accessor, a wrapper the compiler made --
@@ -2676,6 +2686,10 @@ int cplan_boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base)
    receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
    told), whose method_missing takes the refused call. */
 int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv);
+/* The version of class owner's protected method `name` that call id, made from a class above owner, may run ahead of,
+   where the method the call reaches until then is open to it: its number, with the cell that tells it in cell; 0 where
+   the protected one is there at the call, or no kept cell tells */
+int cplan_protected_from(Compiler *c, int id, int owner, const char *name, char cell[32]);
 /* The facts of the tree alone cplan_block_self_untold asks of its caller:
    takes, may the program define a method nm (or a method_missing);
    subclassed, may a class of the program's have the class whose class

@@ -1,0 +1,96 @@
+A.x= 3
+B.x= 3
+3
+3
+nil
+A.x= 1.5
+1.5
+nil
+A.x= "s"
+"s"
+nil
+A.x= :s
+:s
+nil
+A.x= true
+true
+nil
+A.x= []
+[]
+nil
+A.x= {"a" => 1}
+{"a" => 1}
+nil
+A.x= 1..3
+1..3
+nil
+A.x= String
+String
+nil
+arg
+A.x= 4
+4
+nil
+arg
+A.x= 5
+arg
+B.x= 5
+:done
+:done
+:done
+A.x= 5
+5
+nil
+nil
+B.x= 2
+2
+nil
+:a
+:b
+nil
+true
+nil
+1..2
+nil
+arg
+arg
+3
+12
+1
+2
+nil
+1
+2
+:each
+nil
+7
+nil
+["A", true, 2]
+[nil, nil, nil]
+4
+3
+3
+:sym
+true
+5
+5
+[:sym, true, 4]
+[nil, nil, nil]
+constant
+7
+tap
+Plain
+Plain
+6
+nil
+nil
+outer
+[:x, 1]
+outer
+[:x, 2]
+2
+outer
+[:x, 3]
+3
+outer
+4

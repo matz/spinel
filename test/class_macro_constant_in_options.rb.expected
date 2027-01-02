@@ -1,0 +1,20 @@
+3
+"t"
+size is required
+size wants Integer
+title wants String
+Integer
+Integer
+String
+nil
+Part
+Part
+"part"
+false
+true
+true
+false
+Integer
+Part
+[String, 3]
+[Part, 5]

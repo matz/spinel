@@ -634,6 +634,16 @@ static inline const char *sp_env_str(const char *s) {
   if (r) ((unsigned char *)r)[-1] = SP_STR_MARKER_HEAP_FROZEN;
   return r;
 }
+/* The environment, which every thread shares: each read and write of it goes
+   through these, under one lock (lib/sp_cold.c). */
+const char *sp_env_get(const char *name);      /* a copy, as ENV[] answers it, or NULL */
+const char *sp_env_delete(const char *name);   /* the same, and the variable unset */
+int sp_env_has(const char *name);
+int sp_env_put(const char *name, const char *value);   /* setenv's answer and errno; value NULL unsets */
+char *sp_env_dup(const char *name);            /* malloc'd, or NULL */
+char **sp_env_snapshot(void);                  /* every entry, one malloc'd block */
+void sp_env_lock(void);                        /* nothing under it allocates from the heap, raises or polls */
+void sp_env_unlock(void);
 
 /* Integer / Float -> decimal string. Shared here so cold
    readers such as lib/sp_json.c can format numbers without spinel_rt.h. */

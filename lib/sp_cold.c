@@ -363,8 +363,8 @@ static const char *sp_path_part(const char *r, int enc) { return enc == SP_STR_U
    Depends only on sp_alloc.h + libc; no program-generated symbols.
    File.absolute_path (tilde 0) keeps a leading "~" as a name. */
 static const char *sp_file_expand_path_tilde(const char *path, const char *base, int tilde) { sp_file_path_nil(path);
-  const char *home = getenv("HOME");
 #if defined(_WIN32)
+  const char *home = getenv("HOME");
   /* Windows: a backslash separates too, and the answer spells it as a
      slash, as CRuby's does; the home is %USERPROFILE% when HOME is unset.
      Nothing below raises on Windows, so the copies are freed at the end. */
@@ -373,9 +373,14 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   if (hbuf) home = hbuf;
   if (pbuf) path = pbuf;
   if (bbuf) base = bbuf;
+  if (!path) path = "";
+#else
+  if (!path) path = "";
+  char *hbuf = tilde && ((path[0] == '~' && (!path[1] || path[1] == '/')) ||
+                         (base && base[0] == '~' && (!base[1] || base[1] == '/'))) ? sp_env_dup("HOME") : NULL;
+  const char *home = hbuf;
 #endif
   if (!home) home = "";
-  if (!path) path = "";
 #if defined(_WIN32)
   /* "C:x" starts at the base when the base is on drive C, else at the
      working directory of drive C, as in CRuby */
@@ -444,6 +449,9 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   char *raw = sp_file_path_cat(parts, 5);
   free(cwd);
   free(uhome);
+#if !defined(_WIN32)
+  free(hbuf);
+#endif
 
 #if defined(_WIN32)
   /* "/x" is the current drive's (or share's): Windows has no root above
@@ -2970,6 +2978,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
 extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
 const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   SP_STACK_ASK(2048);
+  sp_flush_std_streams();
   int via_shell = sp_cmdline_shell_p(cmd);
   char **words = NULL;
   if (!via_shell) {
@@ -2980,7 +2989,6 @@ const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   const char *prog = words ? (words[0] ? words[0] : "") : "/bin/sh";
   int fds[2];
   if (sp_io_make_pipe(fds) != 0) { free(words); sp_last_status = -1; return sp_str_empty; }
-  sp_flush_std_streams();
   int exec_errno = 0;
   int pid = sp_system_start(words ? NULL : cmd, prog, words, NULL, fds[1], fds[0], &exec_errno);
   if (pid <= 0) {
@@ -5793,9 +5801,10 @@ sp_int sp_dir_chdir0(const char *path) {SP_GC_ROOT_STR(path);
   return 0;
 }
 const char *sp_dir_home(void) {
-  const char *h = getenv("HOME");
+  char *h = sp_env_dup("HOME");
   if (!h) return sp_str_empty;
   const char *r = sp_str_dup_external(h);
+  free(h);
   if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)r);
   return r;
 }
@@ -8612,6 +8621,9 @@ void sp_sig_run_pending(void) {
     /* (nothing to run: a delivery recorded since the exchange is re-signalled) */
     if (!p) { sp_sig_proc_left(no); continue; }
     sp_sig_run_one(no, p);
+    /* a signal its proc sent, this one again or a lower one, runs before what follows, as CRuby looks for the
+       lowest one recorded after each proc */
+    no = 0;
   }
 }
 /* Block SIGINT and SIGTERM during the take. A jump out of a handler
@@ -9031,6 +9043,14 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
   }
   return prev;
 }
+/* trap(sig) with its block: a signal of no such name raises before a missing block does. */
+sp_RbVal sp_signal_trap_block(sp_RbVal sig, sp_Proc *blk) {
+  if (!blk) {
+    (void)sp_signal_resolve(sig);
+    sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+  }
+  return sp_signal_trap(sig, sp_box_proc(blk));
+}
 sp_int sp_process_kill1(sp_RbVal sig, sp_int pid) {SP_GC_ROOT_RBVAL(sig);
   int no = sp_signal_resolve(sig);
   if (kill((pid_t)pid, no) != 0) {
@@ -9166,43 +9186,120 @@ void sp_enum_index_search_each_raise(void *p) {
    SP_HEAP_LOCK/UNLOCK, sp_gc_* counters in sp_gc.h). ---- */
 #include "sp_hash.h"
 
+/* setenv(3) moves and frees what another thread's getenv(3) reads. The holder
+   copies or stores bytes and no more: it allocates nothing from the heap,
+   raises nothing and takes no safepoint, so no collection, signal block or
+   fork finds the lock held (a fork stops the other workers at a safepoint).
+   The stack is touched first: an overflow raises before the lock. */
+#ifdef SP_THREADS
+static pthread_mutex_t sp_env_mu = PTHREAD_MUTEX_INITIALIZER;
+void sp_env_lock(void) { SP_STACK_TOUCH(); sp_mutex_rt_lock(&sp_env_mu); }
+void sp_env_unlock(void) { sp_mutex_rt_unlock(&sp_env_mu); }
+#else
+void sp_env_lock(void) { }
+void sp_env_unlock(void) { }
+#endif
+/* copies s to buf, or to a malloc'd block when it is longer */
+static char *sp_env_hold(const char *s, char *buf, size_t cap, size_t *len) {
+  if (!s) return NULL;
+  size_t n = strlen(s);
+  char *d = n < cap ? buf : (char *)malloc(n + 1);
+  if (!d) sp_oom_die();
+  memcpy(d, s, n + 1);
+  *len = n;
+  return d;
+}
+static const char *sp_env_read(const char *name, int drop) {
+  char buf[512];
+  size_t n = 0;
+  sp_env_lock();
+  char *v = sp_env_hold(getenv(name), buf, sizeof buf, &n);
+  if (drop) unsetenv(name);
+  sp_env_unlock();
+  if (!v) return NULL;
+  char *r = sp_str_alloc(n);
+  memcpy(r, v, n + 1);
+  ((unsigned char *)r)[-1] = SP_STR_MARKER_HEAP_FROZEN;
+  if (v != buf) free(v);
+  return r;
+}
+const char *sp_env_get(const char *name) { return sp_env_read(name, 0); }
+const char *sp_env_delete(const char *name) { return sp_env_read(name, 1); }
+int sp_env_has(const char *name) {
+  sp_env_lock();
+  int has = getenv(name) != NULL;
+  sp_env_unlock();
+  return has;
+}
+int sp_env_put(const char *name, const char *value) {
+  sp_env_lock();
+  int r = value ? setenv(name, value, 1) : unsetenv(name);
+  int e = errno;
+  sp_env_unlock();
+  errno = e;
+  return r;
+}
+char *sp_env_dup(const char *name) {
+  sp_env_lock();
+  size_t n;
+  char *v = sp_env_hold(getenv(name), NULL, 0, &n);
+  sp_env_unlock();
+  return v;
+}
+char **sp_env_snapshot(void) {
+  size_t n = 0, bytes = 0;
+  sp_env_lock();
+  for (; environ && environ[n]; n++) bytes += strlen(environ[n]) + 1;
+  char **env = (char **)malloc((n + 1) * sizeof *env + bytes);
+  if (!env) sp_oom_die();
+  char *at = (char *)(env + n + 1);
+  for (size_t i = 0; i < n; i++) {
+    size_t len = strlen(environ[i]) + 1;
+    env[i] = (char *)memcpy(at, environ[i], len);
+    at += len;
+  }
+  env[n] = NULL;
+  sp_env_unlock();
+  return env;
+}
+
 /* ENV.shift: remove and return the first [key, value] pair, or nil */
 sp_RbVal sp_env_shift(void) {
-  extern char **environ;
-  if (!environ || !*environ) return sp_box_nil();
-  const char *ent = *environ;
-  const char *eq = strchr(ent, '=');
-  size_t n = eq ? (size_t)(eq - ent) : strlen(ent);
-  char *k = sp_str_alloc(n);
-  memcpy(k, ent, n); k[n] = 0;
-  ((unsigned char *)k)[-1] = SP_STR_MARKER_HEAP_FROZEN;
+  char buf[512];
+  size_t n;
+  sp_env_lock();
+  char *ent = sp_env_hold(environ ? *environ : NULL, buf, sizeof buf, &n);
+  if (!ent) { sp_env_unlock(); return sp_box_nil(); }
+  char *eq = strchr(ent, '=');
+  if (eq) *eq = 0;
+  unsetenv(ent);
+  sp_env_unlock();
+  const char *k = sp_env_str(ent);
   SP_GC_ROOT_STR(k);
   const char *v = sp_env_str(eq ? eq + 1 : "");
   SP_GC_ROOT_STR(v);
+  if (ent != buf) free(ent);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_str_new(k));
   sp_PolyArray_push(a, sp_box_str_new(v));
-  unsetenv(k);
   return sp_box_poly_array(a);
 }
 sp_int sp_env_size(void) {
-  extern char **environ;
   sp_int n = 0;
+  sp_env_lock();
   for (char **e = environ; e && *e; e++) n++;
+  sp_env_unlock();
   return n;
 }
 /* A snapshot of the environment as a StrStr hash: ENV's enumeration surface
    (keys/each/select/count{...}/inspect/...) is desugared onto it, so the
-   whole Hash machinery serves it (#2742). Keys/values are copied onto the
-   GC string heap -- environ storage may move under setenv. */
-/* ENV mutators (#2832). Each returns the fresh snapshot so the expression
-   value renders like ENV does. */
+   whole Hash machinery serves it (#2742). */
 sp_StrStrHash *sp_env_to_h(void) {
-  extern char **environ;
+  char **env = sp_env_snapshot();
   sp_StrStrHash *h = sp_StrStrHash_new();
   SP_GC_ROOT(h);
-  for (char **e = environ; e && *e; e++) {
+  for (char **e = env; *e; e++) {
     const char *eq = strchr(*e, '=');
     if (!eq) continue;
     /* copy the VALUE first and root it: the key below is a fresh unreachable
@@ -9215,8 +9312,11 @@ sp_StrStrHash *sp_env_to_h(void) {
     memcpy(k, *e, kl); k[kl] = 0;
     sp_StrStrHash_set_e(h, k, sp_String_new_shared(v));
   }
+  free(env);
   return h;
 }
+/* ENV mutators (#2832). Each returns the fresh snapshot so the expression
+   value renders like ENV does. */
 /* ENV itself as a value (a parameter defaulting to ENV, a local holding
    it): the snapshot a store into which keeps a frozen copy of the String,
    as ENV does (sp_StrStrHash_set_e reads the snapshot's finalizer), where
@@ -9230,13 +9330,13 @@ sp_StrStrHash *sp_env_value(void) {
    (sp_env_box_read, marked by sp_StrStrHash_mark_env) goes on to the
    environment, as ENV's own does (lib/sp_hash.c calls these). v NULL unsets. */
 void sp_env_write_through(const char *k, const char *v) {
-  if (v) setenv(sp_env_chk(k, 0), sp_env_chk(v, 1), 1);
-  else unsetenv(sp_env_chk(k, 0));
+  sp_env_chk(k, 0);
+  sp_env_put(k, v ? sp_env_chk(v, 1) : NULL);
 }
 sp_StrStrHash *sp_env_clear(void);
 void sp_env_clear_through(void) { (void)sp_env_clear(); }
 sp_StrStrHash *sp_env_clear(void) {
-  extern char **environ;
+  sp_env_lock();
   for (;;) {   /* environ shifts under unsetenv: restart until empty */
     char **e = environ;
     if (!e || !*e) break;
@@ -9247,6 +9347,7 @@ sp_StrStrHash *sp_env_clear(void) {
     memcpy(k, *e, n); k[n] = 0;
     unsetenv(k);
   }
+  sp_env_unlock();
   return sp_env_to_h();
 }
 /* ENV.update/merge!/replace with a string-pair hash. The pairs are stored
@@ -9259,14 +9360,14 @@ sp_StrStrHash *sp_env_update_h(sp_StrStrHash *h, int replace) {
     for (sp_int i = 0; i < SP_HLEN(h); i++) {
       const char *v = sp_StrStrHash_get(h, h->order[i]);
       sp_env_chk(h->order[i], 0);
-      if (v) setenv(h->order[i], sp_env_chk(v, 1), 1); else unsetenv(h->order[i]);
+      sp_env_put(h->order[i], v ? sp_env_chk(v, 1) : NULL);
     }
   }
   sp_StrStrHash *env = sp_env_to_h();
   if (replace) {
     SP_GC_ROOT(env);
     for (sp_int i = 0; i < SP_HLEN(env); i++)
-      if (!h || !sp_StrStrHash_has_key(h, env->order[i])) unsetenv(env->order[i]);
+      if (!h || !sp_StrStrHash_has_key(h, env->order[i])) sp_env_put(env->order[i], NULL);
     env = sp_env_to_h();
   }
   return env;
@@ -10255,13 +10356,18 @@ sp_bool sp_srange_include(sp_StrRange r, const char *x) {
     sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
   if (!x) return 0;
   const char *first = sp_srange_first(r), *last = sp_srange_last(r);
+  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
+  /* For single ASCII bytes membership checks both bounds directly.
+     A Symbol range still follows succession. */
+  if (!r.sym && sl == 1 && el == 1 && xl == 1 && (unsigned char)*first < 128 &&
+      (unsigned char)*last < 128 && (unsigned char)*x < 128)
+    return sp_srange_cover(r, x);
   /* Two all-digit ends of at most 18 digits: sp_str_upto_each walks the
      numbers between, each zero-padded to the begin's width, so x is one of
      them when it is all digits, its number lies between the ends, and its
      length is that width or its number's own, the longer. Answered from x
      alone, where the walk built every string up to it
      (('1'..'200000').include?('199999') built 199,999 of them). */
-  size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
   int digits = sl > 0 && el > 0 && sl <= 18 && el <= 18;
   for (size_t i = 0; digits && i < sl; i++) if (first[i] < '0' || first[i] > '9') digits = 0;
   for (size_t i = 0; digits && i < el; i++) if (last[i] < '0' || last[i] > '9') digits = 0;
@@ -11161,10 +11267,10 @@ sp_PolyArray *sp_str_lines_poly(const char *s) {SP_GC_ROOT_STR(s);
    unlike Regexp#match?(str, pos) which uses byte offset. Convert the
    codepoint index to a byte offset before dispatching to spinel_re_exec. */
 sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cpos) {SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
   sp_int cl = sp_str_length(str);
   if (cpos < 0) cpos += cl;
   if (cpos < 0 || cpos > cl) return FALSE;
+  sp_re_check_subject(pat, str);
   size_t boff = sp_utf8_byte_offset(str, cpos);
   /* the subject's own length and mode, as sp_re_match_p reads them: strlen
      stopped at an embedded NUL, and a binary subject matched as UTF-8 */
@@ -11269,8 +11375,15 @@ const char *sp_StrArray_sum_str(sp_StrArray *a, const char *init) {SP_GC_ROOT(a)
   }
   char *r = sp_str_alloc(n); size_t o = 0;
   if (init) { o = sp_str_byte_len(init); memcpy(r, init, o); }
-  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) { size_t l = sp_str_byte_len((a->data[i]->data)); memcpy(r + o, (a->data[i]->data), l); o += l; }
-  r[o] = 0; sp_str_set_len(r, o); return r;
+  int st = init ? sp_str_encoding_mode_of(init) : SP_STR_UTF8;
+  if (a) for (sp_int i = 0; i < a->len; i++) if (a->data[i]) {
+    const char *e = a->data[i]->data;
+    size_t l = sp_str_byte_len(e);
+    st = sp_str_enc_step(st, r, o, e, l, sp_str_encoding_mode_of(e));
+    memcpy(r + o, e, l); o += l;
+  }
+  r[o] = 0; sp_str_set_len(r, o);
+  return st == SP_STR_UTF8 ? r : sp_str_apply_encoding(r, st);
 }
 sp_RbVal sp_StrArray_uniq_bangq(sp_StrArray *a) {SP_GC_ROOT(a);
   if (!a) return sp_box_nil();
@@ -12090,6 +12203,7 @@ void sp_sleep(sp_float s) {
 #else
   /* a trap delivered meanwhile runs, and the sleep goes on, as CRuby's does */
   extern void sp_sleep_plain(double seconds, int raise_in_sleep, void (*on_eintr)(void));   /* lib/sp_sched.c */
+  sp_sig_after_wait();   /* (one recorded since the last safe point does not wait for the sleep's end) */
   sp_sleep_plain((double)s, 1, sp_sig_after_wait);
 #endif
 }
@@ -12415,7 +12529,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * matched substring is dropped (CRuby returns "", not the match).
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   /* (a nil pattern raises before the scratch below is taken: the raise
      would jump past its free) */
   if (!pat) sp_re_nil_pattern();
@@ -12529,7 +12643,7 @@ const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Po
 /* Issue #910: sub(regex, hash) -- same lookup semantics as
    sp_re_gsub_str_str_hash but only the first match. */
 static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int ncaps = sp_re_ncaps(pat);
   SP_RE_CAPS(caps, ncaps);

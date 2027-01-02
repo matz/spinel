@@ -57,7 +57,8 @@ class IO
     both = access.include?("+")
     writes = access.start_with?("w") && !both
     # an Array command may lead with an env Hash and end with an options Hash
-    args = cmd.is_a?(Array) ? cmd.dup : [cmd]
+    list = Array.try_convert(cmd)
+    args = list ? list.dup : [cmd]
     env = args.first.is_a?(Hash) ? args.shift : nil
     env = env ? env0.merge(env) : env0 if env0
     if args.last.is_a?(Hash)
@@ -77,8 +78,11 @@ class IO
       opts = inner.merge(opts)
     end
     # (a list never goes to a shell, one of a single name too: as [name, argv0]
-    # spawn runs the program of that name)
-    args[0] = [args[0], args[0]] if cmd.is_a?(Array) && args.size == 1 && !args[0].is_a?(Array)
+    # spawn runs the program of that name, which converts once here)
+    if list && args.size == 1
+      name = String.try_convert(args[0]) || args[0] unless (pair = Array.try_convert(args[0]))
+      args[0] = pair || [name, name]
+    end
     # the pipe is the command's stdin (or stdout, or both): an option for
     # that descriptor too is CRuby's ArgumentError, before anything is opened
     taken = both ? [0, 1] : [writes ? 0 : 1]

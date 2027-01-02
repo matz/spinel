@@ -1,0 +1,25 @@
+[1, 2]
+1
+2
+[2, 3]
+1
+true
+false
+[true]
+[true]
+[[true, 0]]
+true
+[true]
+[false]
+[true, true]
+[:locked]
+true
+false
+[false]
+"deadlock; recursive locking"
+false
+ThreadError
+[true]
+[true, true]
+[false]
+[true]

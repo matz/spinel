@@ -1,0 +1,292 @@
+0 =~: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 match: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 match pos: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 match?: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 Regexp#match?: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 ===: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 case: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 sub: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 sub block: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 sub!: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 gsub: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 gsub block: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 gsub hash: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 scan: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 scan block: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 split: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 index: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 rindex: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 byteindex: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 partition: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 rpartition: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 slice!: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 start_with?: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 grep: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 StringScanner: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+1 =~: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 match: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 match pos: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 match?: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 Regexp#match?: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 ===: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 case: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 sub: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 sub block: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 sub!: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 gsub: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 gsub block: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 gsub hash: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 scan: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 scan block: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 split: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 index: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 rindex: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 byteindex: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 partition: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 rpartition: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 slice!: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 start_with?: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 grep: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 StringScanner: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+2 =~: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 match: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 match pos: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 match?: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 Regexp#match?: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 ===: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 case: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 sub: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 sub block: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 sub!: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 gsub: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 gsub block: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 gsub hash: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 scan: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 scan block: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 split: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 index: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 rindex: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 byteindex: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 partition: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 rpartition: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 slice!: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 start_with?: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 grep: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+2 StringScanner: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+3 =~: nil
+3 match: nil
+3 match pos: nil
+3 match?: false
+3 Regexp#match?: false
+3 ===: false
+3 case: 2
+3 sub: "abc"
+3 sub block: "abc"
+3 sub!: nil
+3 gsub: "abc"
+3 gsub block: "abc"
+3 gsub hash: "abc"
+3 scan: 0
+3 scan block: 0
+3 split: 1
+3 index: nil
+3 rindex: nil
+3 byteindex: nil
+3 partition: [3, 0, 0]
+3 rpartition: [0, 0, 3]
+3 slice!: nil
+3 start_with?: false
+3 grep: 0
+3 StringScanner: nil
+4 =~: nil
+4 match: nil
+4 match pos: nil
+4 match?: false
+4 Regexp#match?: false
+4 ===: false
+4 case: 2
+4 sub: ""
+4 sub block: ""
+4 sub!: nil
+4 gsub: ""
+4 gsub block: ""
+4 gsub hash: ""
+4 scan: 0
+4 scan block: 0
+4 split: 0
+4 index: nil
+4 rindex: nil
+4 byteindex: nil
+4 partition: [0, 0, 0]
+4 rpartition: [0, 0, 0]
+4 slice!: nil
+4 start_with?: false
+4 grep: 0
+4 StringScanner: nil
+5 =~: 1
+5 match: "a"
+5 match pos: 1
+5 match?: true
+5 Regexp#match?: true
+5 ===: true
+5 case: 1
+5 sub: "ax"
+5 sub block: "ax"
+5 sub!: "ax"
+5 gsub: "ax"
+5 gsub block: "ax"
+5 gsub hash: "a"
+5 scan: 1
+5 scan block: 1
+5 split: 1
+5 index: 1
+5 rindex: 1
+5 byteindex: 1
+5 partition: [1, 2, 0]
+5 rpartition: [1, 2, 0]
+5 slice!: 2
+5 start_with?: false
+5 grep: 1
+5 StringScanner: 3
+6 =~: 1
+6 match: "a"
+6 match pos: 1
+6 match?: true
+6 Regexp#match?: true
+6 ===: true
+6 case: 1
+6 sub: "ax\xC3\xA9"
+6 sub block: "ax\xC3\xA9"
+6 sub!: "ax\xC3\xA9"
+6 gsub: "ax\xC3\xA9"
+6 gsub block: "ax\xC3\xA9"
+6 gsub hash: "a\xC3\xA9"
+6 scan: 1
+6 scan block: 1
+6 split: 2
+6 index: 1
+6 rindex: 1
+6 byteindex: 1
+6 partition: [1, 1, 2]
+6 rpartition: [1, 1, 2]
+6 slice!: 1
+6 start_with?: false
+6 grep: 1
+6 StringScanner: 2
+7 =~: 0
+7 match: ""
+7 match pos: nil
+7 match?: true
+7 Regexp#match?: true
+7 ===: true
+7 case: 1
+7 sub: "x\xFF\xC3\xA9"
+7 sub block: "x\xFF\xC3\xA9"
+7 sub!: "x\xFF\xC3\xA9"
+7 gsub: "x\xFF\xC3\xA9"
+7 gsub block: "x\xFF\xC3\xA9"
+7 gsub hash: "b\xFF\xC3\xA9"
+7 scan: 1
+7 scan block: 1
+7 split: 2
+7 index: 0
+7 rindex: 0
+7 byteindex: 0
+7 partition: [0, 1, 3]
+7 rpartition: [0, 1, 3]
+7 slice!: 1
+7 start_with?: true
+7 grep: 1
+7 StringScanner: 1
+raise: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+"z"
+literals: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+Symbol: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+\X: ["a", "b", "\xFF"]
+grapheme_clusters: ["a", "b", "\xFF"]
+"\\X"
+false
+[3, 3, 1]
+[2, 1]
+String match: 2
+String match pos: 2
+String match?: true
+String scan: ["\xC3\xA9"]
+String gsub hash: "a\xFF1"
+String other: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+interpolated: [2, #<Encoding:BINARY (ASCII-8BIT)>]
+interpolated other: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+boxed: 2
+boxed: nil
+euc: [[195, 169]]
+euc interpolated: [[195, 169]]
+euc scan: [[195, 169]]
+sjis: [true, nil, [98, 195, 169]]
+prepend: [0, #<Encoding:UTF-8>]
+prepend two: [0, #<Encoding:UTF-8>]
+boxed prepend: [0, #<Encoding:UTF-8>]
+boxed insert: [1, #<Encoding:UTF-8>]
+0 match? -9: [false, false]
+0 index -9: nil
+0 byteindex -9: nil
+0 match -9: nil
+0 Regexp#match -9: nil
+0 rindex -9: nil
+0 byterindex -9: nil
+0 match? 1: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 index 1: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 byteindex 1: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 match 1: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 Regexp#match 1: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 rindex 1: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 byterindex 1: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 match? 9: [false, false]
+0 index 9: nil
+0 byteindex 9: nil
+0 match 9: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 Regexp#match 9: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 rindex 9: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+0 byterindex 9: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+1 match? -9: [false, false]
+1 index -9: nil
+1 byteindex -9: nil
+1 match -9: nil
+1 Regexp#match -9: nil
+1 rindex -9: nil
+1 byterindex -9: nil
+1 match? 1: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 index 1: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 byteindex 1: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 match 1: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 Regexp#match 1: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 rindex 1: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 byterindex 1: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 match? 9: [false, false]
+1 index 9: nil
+1 byteindex 9: nil
+1 match 9: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 Regexp#match 9: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 rindex 9: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+1 byterindex 9: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+2 match? -9: [false, false]
+2 index -9: nil
+2 byteindex -9: nil
+2 match -9: nil
+2 Regexp#match -9: nil
+2 rindex -9: nil
+2 byterindex -9: nil
+2 match? 1: ArgumentError: invalid byte sequence in UTF-8
+2 index 1: ArgumentError: invalid byte sequence in UTF-8
+2 byteindex 1: ArgumentError: invalid byte sequence in UTF-8
+2 match 1: ArgumentError: invalid byte sequence in UTF-8
+2 Regexp#match 1: ArgumentError: invalid byte sequence in UTF-8
+2 rindex 1: ArgumentError: invalid byte sequence in UTF-8
+2 byterindex 1: ArgumentError: invalid byte sequence in UTF-8
+2 match? 9: [false, false]
+2 index 9: nil
+2 byteindex 9: nil
+2 match 9: ArgumentError: invalid byte sequence in UTF-8
+2 Regexp#match 9: ArgumentError: invalid byte sequence in UTF-8
+2 rindex 9: ArgumentError: invalid byte sequence in UTF-8
+2 byterindex 9: ArgumentError: invalid byte sequence in UTF-8
+[[1, 1], [3], [2, 1], [3], [2]]

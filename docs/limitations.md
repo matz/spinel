@@ -1984,10 +1984,10 @@ a pattern that also calls a group with `\g`, raises `RegexpError` too. `\X`
 (an extended grapheme cluster) is carried as far as the engine reads one
 without the grapheme tables: CRLF, a lone CR or LF, a control, a pair of regional indicators (a flag); an emoji
 with the combining marks (`\p{M}`), emoji modifiers and the joiner
-sequences (a ZWJ and the emoji after it) that follow it; or any other
-character with the marks, emoji modifiers or joiners that follow it, atomic, so a
-quantifier after it binds the whole cluster; on a binary string, CRLF or one byte. Conjoining
-Hangul jamo, prepend characters and the other rules of UAX #29 count per code
+sequences (a ZWJ and the emoji after it) that follow it; a Hangul syllable
+of conjoining jamo; or any other character with the marks, emoji modifiers or joiners that follow it, atomic, so a
+quantifier after it binds the whole cluster; on a binary string, CRLF or one byte. Prepend
+characters, Indic conjuncts and the other rules of UAX #29 count per code
 point here, where CRuby joins them; and as CRuby, a `\X` in a look-behind
 raises `RegexpError`.
 
@@ -2819,7 +2819,7 @@ nothing for the third name to distinguish. The 7-bit fact itself is not lost --
 spinel keeps it as a bit in the string header, where it makes indexing O(1)
 rather than naming anything.
 
-#### No `Encoding::CompatibilityError` from search methods
+#### No `Encoding::CompatibilityError` from a search for a String
 
 CRuby raises `Encoding::CompatibilityError` when a join or a search (`<<`,
 `+`, `include?`, `index`, ...) is handed operands whose encodings are
@@ -2833,8 +2833,14 @@ s << "\xFF".b            # CRuby and Spinel: Encoding::CompatibilityError
 "é" + "\xFF".b           # CRuby and Spinel: Encoding::CompatibilityError
 ```
 
+A search with a Regexp raises it too, where the pattern has a fixed encoding
+and the String has high bytes in the other one: `"\xFF".b =~ /é/`. Spinel
+does not know the encoding of a String forced to EUC-JP or Windows-31J, nor of
+a literal under a magic comment that names another encoding than UTF-8, so a
+`/e` or `/s` pattern does not raise it, nor does a program with such a file.
+
 The search and replace methods (`include?`, `index`, `start_with?`, `sub`,
-...) return a byte result:
+...) return a byte result for a String argument:
 
 ```ruby
 "café".include?("é".b)   # CRuby: Encoding::CompatibilityError

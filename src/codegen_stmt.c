@@ -26563,7 +26563,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           return 1;
         }
         int taP = str_mut_arg_first(c, tbR, argv[0], b);
-        buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(", tbR);
+        buf_printf(b, "sp_String_set_bin%s(_t%d, sp_str_prepend_concat(", prepend_enc(c), tbR);
         if (taP >= 0) buf_printf(b, "_t%d", taP); else emit_str_expr(c, argv[0], b);
         buf_printf(b, ", sp_String_cstr(_t%d))", tbR);
         buf_puts(b, "); }\n");

@@ -4647,7 +4647,7 @@ static int calls_method_by_another_name(const NodeTable *nt, int id, const char 
    m) that passes `...` on hands m its own method's block only when that method can be given one, so a forwarding
    chain with no block at its entry gives m none. The methods the chain reaches are searched once each, nearest
    first (a cycle adds nothing); one more than the bound of forwarding calls away counts as given a block, as master
-   answers. */
+   answers, and so does a method_missing, whose block comes with a call of another name. */
 int method_may_get_block(Compiler *c, const char *m) {
   const NodeTable *nt = c->nt;
   const char **names = NULL;
@@ -4674,7 +4674,7 @@ int method_may_get_block(Compiler *c, const char *m) {
       if (blk >= 0 && !synthesized_block(nt, blk)) { found = 1; break; }
       if (!call_forwards_args(c, id)) continue;
       const char *from = enclosing_def_name(c, id);
-      if (!from || depth[q] + 1 >= MAY_GET_BLOCK_MAX_DEPTH) { found = 1; break; }
+      if (!from || is_method_missing_name(from) || depth[q] + 1 >= MAY_GET_BLOCK_MAX_DEPTH) { found = 1; break; }
       int seen = 0;
       for (int i = 0; i < nn && !seen; i++) seen = sp_streq(names[i], from);
       if (seen) continue;

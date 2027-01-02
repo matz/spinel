@@ -228,7 +228,7 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
   const LrHist *mh = NULL;
   if (!later) {
     if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n) later = h;
-    else {
+    else if (!lr_object_has_from_start(name)) {
       /* (Object's mixins: a top-level include is recorded on Object's class) */
       int oc = comp_core_class(c, CORE_OBJECT);
       mh = lr_const_cand_mixins(c, LR_MAIN, name, &m);

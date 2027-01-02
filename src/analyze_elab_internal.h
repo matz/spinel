@@ -665,6 +665,7 @@ int lr_kin_name(const char *name, int sg);
 int lr_const_owner(int cls);
 int lr_singleton_owner(Compiler *c, int f);
 int lr_object_as_main(Compiler *c, int cls);
+int lr_object_has_from_start(const char *name);
 int lr_object_chain(Compiler *c, int cls);
 int lr_is_version(const LrDef *v);
 int lr_def_from(const LoadRecord *r, int d);

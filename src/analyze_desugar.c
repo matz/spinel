@@ -34302,6 +34302,49 @@ static int fwd_named_cmp(const void *a, const void *b) {
   int d = strcmp(p->name, q->name);
   return d ? d : (p->def > q->def) - (p->def < q->def);
 }
+static void fwd_named_add(FwdCtx *fx, int *cap, const char *nm, int def) {
+  if (fx->nnamed == *cap) {
+    *cap = *cap ? *cap * 2 : 64;
+    fx->named = sp_xrealloc(fx->named, sizeof *fx->named * (size_t)*cap);
+  }
+  fx->named[fx->nnamed++] = (FwdNamed){ nm, def };
+}
+/* The names an `alias` or `alias_method` statement gives: 1 with the new one in *to and the old one in *from */
+static int fwd_alias_names(const NodeTable *nt, int st, const char **to, const char **from) {
+  *to = *from = NULL;
+  if (nt_kind(nt, st) == NK_AliasMethodNode) {
+    *to = an_literal_name(nt, nt_ref(nt, st, "new_name"));
+    *from = an_literal_name(nt, nt_ref(nt, st, "old_name"));
+  }
+  else if (nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 &&
+           sp_streq(nt_str(nt, st, "name"), "alias_method")) {
+    int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+    if (ac == 2) { *to = sym_or_str_literal(nt, av[0]); *from = sym_or_str_literal(nt, av[1]); }
+  }
+  return *to && *from;
+}
+/* The aliases of a body's own defs, each the def it copies under the new name: a receiver whose class is not known may
+   answer the name by one, as by a def written with it. The old name is what the statements before say it is, a def or
+   an alias of one. */
+static void fwd_named_aliases(FwdCtx *fx, int *cap) {
+  const NodeTable *nt = fx->nt;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
+    int bn = 0; const int *body = nt_arr(nt, sn, "body", &bn);
+    for (int i = 1; i < bn; i++) {
+      const char *to, *from;
+      if (!fwd_alias_names(nt, body[i], &to, &from) || sp_streq(to, from)) continue;
+      for (int j = i - 1; j >= 0; j--) {
+        const char *t2, *f2;
+        if (nt_kind(nt, body[j]) == NK_DefNode) {
+          if (nt_ref(nt, body[j], "receiver") >= 0 || !sp_streq(nt_str(nt, body[j], "name"), from)) continue;
+          fwd_named_add(fx, cap, to, body[j]);
+          break;
+        }
+        if (fwd_alias_names(nt, body[j], &t2, &f2) && sp_streq(t2, from)) from = f2;
+      }
+    }
+  }
+}
 static void fwd_ctx_init(FwdCtx *fx, Compiler *c) {
   const NodeTable *nt = c->nt;
   int cap = 0;
@@ -34309,13 +34352,9 @@ static void fwd_ctx_init(FwdCtx *fx, Compiler *c) {
   fx->c = c; fx->nt = nt;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *nm = nt_str(nt, d, "name");
-    if (!nm) continue;
-    if (fx->nnamed == cap) {
-      cap = cap ? cap * 2 : 64;
-      fx->named = sp_xrealloc(fx->named, sizeof *fx->named * (size_t)cap);
-    }
-    fx->named[fx->nnamed++] = (FwdNamed){ nm, d };
+    if (nm) fwd_named_add(fx, &cap, nm, d);
   }
+  fwd_named_aliases(fx, &cap);
   if (fx->nnamed) qsort(fx->named, (size_t)fx->nnamed, sizeof *fx->named, fwd_named_cmp);
   fx->shape = sp_xcalloc((size_t)fx->nnamed + 1, 1);
 }

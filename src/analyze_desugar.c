@@ -20,6 +20,7 @@
 #include "pre_const.h"
 #include "ct_eval.h"
 #include "sha256.h"
+#include "analyze_method_obj.h"
 #include <stdio.h>
 #include <ctype.h>
 #include <limits.h>
@@ -20844,8 +20845,8 @@ static int dtb_name_unshared(Compiler *c, const char *n) {
 /* Does send id (of name sn) on recv, whose arms are the names use[0..nuse), go to its receiver class's helper?
    Rewritten into the helper's call where it does. The helper's own send takes every name its sites have arms of
    (desugar_dynamic_send_inner): a site with a name the helper's send, lowered already, has no arm of keeps its
-   own. */
-static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed, char **use, int nuse) {
+   own. With ask, only the answer. */
+static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed, char **use, int nuse, int ask) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mode = dsend_env_mode();
   if (mode == 2 || (mode != 1 && nuse < DTB_AUTO_NAMES)) return 0;
@@ -20903,6 +20904,7 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   const Scope *site = comp_scope_of(c, id);
   /* (the helper is a method of Object's, which a call in a class below BasicObject alone does not find) */
   if (!site || (site->class_id >= 0 && site->class_id < c->nclasses && class_is_blank_slate(c, site->class_id))) return 0;
+  if (ask) return 1;
   int h = dtb_helper(c, bcls, sn, site->reachable, recv);
   for (int k = 0; k < nuse && !any; k++) if (!anh_has(&ad->dtb.v[h].names, use[k])) anh_add(&ad->dtb.v[h].names, sp_xstrdup(use[k]));
   { DtbHelper *d = &ad->dtb.v[h];
@@ -20921,6 +20923,67 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   nt_set_ignore_visibility(nt, id, 1);
   cplan_ver_pin(c, id, ad->dtb.v[h].scope);
   comp_grow_node_arrays(c);
+  return 1;
+}
+
+/* A few names that no helper may send (dtb_name_unshared) kept every name of the program at the site. Send id becomes
+     m == :to_s ? r.send(m, *a, &b) : <helper>(r, m, *a, &b)
+   whose first send has arms of those names alone (dtb_kept, one to a line). r and m are read twice: m a local that
+   holds a Symbol, r without a side effect. */
+enum { DTB_KEPT_NAMES = 16 };
+static int dtb_route_most(Compiler *c, int id, int recv, const char *sn, int computed, char **use, int nuse) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc = 0, kept[DTB_KEPT_NAMES], nk = 0, nl = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (!computed || argc < 1 || recv < 0 || nuse < 2 || nt_kind(nt, argv[0]) != NK_LocalVariableReadNode ||
+      infer_type(c, argv[0]) != TY_SYMBOL || subtree_has_side_effect(c, recv)) return 0;
+  char **left = sp_xmalloc(sizeof *left * (size_t)nuse);
+  for (int k = 0; k < nuse && nk <= DTB_KEPT_NAMES; k++) {
+    if (!dtb_name_unshared(c, use[k])) left[nl++] = use[k];
+    else if (strchr(use[k], '\n')) { free(left); return 0; }   /* (dtb_kept lists the names one to a line) */
+    else if (nk++ < DTB_KEPT_NAMES) kept[nk - 1] = k;
+  }
+  if (!nk || nk > DTB_KEPT_NAMES || !nl || !dtb_route(c, id, recv, sn, computed, left, nl, 1)) { free(left); return 0; }
+  int base = nt->count;
+  /* (first of the nodes made: a fact is given to a node past those that have one) */
+  int own = nt_clone_subtree(nt, id), test = -1;
+  cls_fact_same(c, nt_ref(nt, own, "receiver"), recv);
+  Buf names = {0};
+  for (int k = 0; k < nk; k++) {
+    const char *nm = use[kept[k]];
+    comp_sym_intern(c, nm);
+    buf_printf(&names, "%s\n", nm);
+    /* (the name may be a String by the last round of the types) */
+    int as[2] = { ast_sym(nt, nm), ast_str(nt, nm) };
+    for (int i = 0; i < 2; i++) {
+      int is = te_call(nt, nt_clone_subtree(nt, argv[0]), "==", ast_args(nt, &as[i], 1), -1);
+      nt_mark_builtin_call(nt, is);
+      if (test < 0) { test = is; continue; }
+      int either = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, either, "left", test);
+      nt_node_set_ref(nt, either, "right", is);
+      test = either;
+    }
+  }
+  nt_node_set_str(nt, own, "dtb_kept", names.p);
+  free(names.p);
+  int most = nt_new_node(nt, "CallNode"), blk = nt_ref(nt, id, "block");
+  nt_node_set_ref(nt, most, "receiver", recv);
+  nt_node_set_str(nt, most, "name", sn);
+  nt_node_set_ref(nt, most, "arguments", nt_ref(nt, id, "arguments"));
+  if (blk >= 0) nt_node_set_ref(nt, most, "block", blk);
+  nt_set_ignore_visibility(nt, most, nt_ignore_visibility(nt, id));
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, most));
+  nt_node_set_ref(nt, ifn, "predicate", test);
+  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, own));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
+  nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
+  comp_stamp_nodes_from(c, base, id);
+  comp_grow_node_arrays(c);
+  dtb_route(c, most, recv, sn, computed, left, nl, 0);
+  free(left);
   return 1;
 }
 
@@ -22474,8 +22537,24 @@ static int dsend_spells_send(Compiler *c, char *const *names, int n) {
   return set;
 }
 
+/* A send of a computed name that was given its arms while its receiver was known for an object of one class
+   (dsend_one_class) has none for the other classes' names, nor for a method_missing of theirs: once the receiver may
+   hold any value, its arms are made again. */
+static void dsend_widened_again(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int f = 0; send_family_names[f]; f++)
+    for (int id = an_calls_named_first(c, send_family_names[f]); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_ref(nt, id, "receiver");
+      if (!nt_int(nt, id, "dsend_one_class", 0) || recv < 0 || infer_type(c, recv) != TY_POLY) continue;
+      nt_node_set_int(nt, id, "dsend_one_class", 0);
+      nt_node_set_arr(nt, id, "dyn_send_arms", NULL, 0);
+      nt_pass_flag_clear(nt, id, NT_PF_DYN_SEND_COMPLETE);
+    }
+}
+
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  dsend_widened_again(c);
   int n0 = nt->count, changed = 0;
   int *scalls = NULL, nscalls = 0;
   if (!dsend_has_pending_site(c, nt, n0, &scalls, &nscalls)) return 0;
@@ -22579,12 +22658,24 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int h = dtb_helper_of(c, id);
     if (h >= 0 && !dtb_is_any(ad->dtb.v[h].cls)) { st.use = (char **)ad->dtb.v[h].names.key; st.nuse = ad->dtb.v[h].names.n; }
     if (h >= 0) ad->dtb.v[h].lowered = 1;
-    if (!sock && !st.sock_name && dtb_route(c, id, recv, nm, st.computed, st.use, st.nuse)) {
+    char **kept = NULL;
+    const char *own_names = nt_str(nt, id, "dtb_kept");
+    if (own_names) {   /* (the rest went to a helper, dtb_route_most) */
+      int n = 0, np = 0;
+      kept = sp_xmalloc(sizeof *kept * (size_t)(st.nuse + 1));
+      for (int k = 0; k < st.nuse; k++)
+        if (dsend_line_listed(own_names, st.use[k])) { kept[n++] = st.use[k]; np += k < st.nprog; }
+      st.use = kept; st.nuse = n;
+      if (st.nprog >= 0) st.nprog = np;
+      st.no_lit_relower = 1;
+    }
+    if (!sock && !st.sock_name && !own_names &&
+        (dtb_route(c, id, recv, nm, st.computed, st.use, st.nuse, 0) || dtb_route_most(c, id, recv, nm, st.computed, st.use, st.nuse))) {
       dsend_free_names(st.own, st.nown);
       changed = 1;
       continue;
     }
-    char **kept = NULL;
+    if (st.computed && recv >= 0) nt_node_set_int(nt, id, "dsend_one_class", ty_is_object(infer_type(c, recv)));
     int top_h = -1;
     if (st.sock_name) { st.use = &st.sock_name; st.nuse = 1; }
     for (int k = 0; k < st.nrest; k++) st.rest[k] = argv[k + 1];
@@ -22610,7 +22701,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         st.cmmk = k; st.mm_guard = 0;
       }
     }
-    if (!sock && !st.sock_name && !st.fwd_name && st.splat_src < 0 && st.nmmk == 0 && st.cmmk < 0 && inner < 0)
+    if (!sock && !st.sock_name && !own_names && !st.fwd_name && st.splat_src < 0 && st.nmmk == 0 && st.cmmk < 0 && inner < 0)
       top_h = dtb_top_route(c, id, recv, nm, argv, argc, &st.use, &st.nuse, &kept);
     int base = nt->count;
     if (st.splat_src >= 0 && !nt_int(nt, id, "dsend_splat_name", 0)) dsend_rewrite_splat_name(c, &st);

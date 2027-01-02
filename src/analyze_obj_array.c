@@ -305,6 +305,9 @@ int oa_seed_row_literal(int lit) { return lit >= 0 && lit < g_oa_empt_mine_cap &
    assigning it to a narrowed one -- which does not compile. The empty-literal
    list beside this one does the same job for `[]`. */
 static OaInputs g_oa_src;
+/* Keep generator exits separate from builders that inherit the table type.
+   A nil exit keeps the table boxed even when another exit builds a String row. */
+static OaInputs g_oa_generated;
 
 static void oa_add_input(OaInputs *inputs, int slot, int node) {
   SP_VEC_ENSURE(inputs->v, inputs->cap, inputs->n + 1, 64);
@@ -4371,6 +4374,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
       int gn = 0;
       const int *gs = gbody >= 0 ? nt_arr(nt, gbody, "body", &gn) : NULL;
       int ec = (gs && gn > 0) ? oa_elem_evidence(c, sl, S, gs[gn - 1], read_slot) : -1;
+      if (gs && gn > 0) oa_add_input(&g_oa_generated, S, gs[gn - 1]);
       /* a `next v` is an element too (`Array.new(n) { |i| next a if i.odd?; b }`):
          its value joins the tail's, and one with no class of its own (boxed,
          not typed yet, nil) keeps the Array boxed as such a tail does below,
@@ -4385,7 +4389,11 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
         int ac; const int *av = nt_call_args(nt, nx[q], &ac);
         if (ac == 0) continue;
         if (ec == -1) ec = -2;
-        int nv = ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode ? oa_elem_evidence(c, sl, S, av[0], read_slot) : -2;
+        int nv = -2;
+        if (ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode) {
+          oa_add_input(&g_oa_generated, S, av[0]);
+          nv = oa_elem_evidence(c, sl, S, av[0], read_slot);
+        }
         ec = oa_cls_join(c, ec, nv == -1 ? -2 : nv);
       }
       /* `Array.new(n) { [] }`: the row is an empty literal, neutral here and
@@ -4395,10 +4403,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
           !ty_is_ptr_array(infer_type(c, gs[gn - 1])) &&
           infer_type(c, gs[gn - 1]) != TY_INT_ARRAY && infer_type(c, gs[gn - 1]) != TY_FLOAT_ARRAY) { }
       else if (ec < 0 && !OA_CLS_IS_ROW(ec)) sl[S].alive = 0;
-      else {
-        sl[S].cls = oa_cls_join(c, sl[S].cls, ec);
-        if (ec == OA_CLS_SA) oa_note_src(S, v);
-      }
+      else sl[S].cls = oa_cls_join(c, sl[S].cls, ec);
     }
     /* `raw = idx.map { |k| cols[k] }`: the mapped table's rows ARE the other
        table's rows -- the same objects, not copies -- so the two must agree on
@@ -8705,35 +8710,27 @@ static OaSlots oa_candidates(Compiler *c) {
   return slots;
 }
 
+static int oa_widen_generated_row(const VpLeaf *leaf, void *ud) {
+  Compiler *c = ud;
+  if (leaf->kind == VPK_EXPR && infer_type(c, leaf->node) == TY_STR_ARRAY)
+    widen_boxed_arrays_of(c, leaf->node);
+  return 0;
+}
+
 /* A boxed table can still contain typed String arrays. When a walk can
    change the element kind, widen a fresh row (such as split's result)
-   as map or Array.new places it in the table, before any alias can see it. */
+   as the map places it in the table, before any alias can see it. */
 static void oa_widen_string_rows(Compiler *c, const OAS *root) {
   const NodeTable *nt = c->nt;
   for (const OaInput *e = root->sources; e; e = e->next) {
     int src = e->node;
-    if (nt_kind(nt, src) != NK_CallNode) continue;
-    int recv = nt_ref(nt, src, "receiver");
-    const char *name = nt_str(nt, src, "name");
-    int generator = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-                    is_array_new(nt_str(nt, recv, "name"), name);
-    if (!generator && !is_map_alias(name)) continue;
+    if (nt_kind(nt, src) != NK_CallNode || !is_map_alias(nt_str(nt, src, "name"))) continue;
     int blk = nt_ref(nt, src, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body"), n = 0;
     const int *bb = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
     if (bb && n && infer_type(c, bb[n - 1]) == TY_STR_ARRAY)
       widen_boxed_arrays_of(c, bb[n - 1]);
-    /* A next value supplies a row just as the block tail does. */
-    if (generator && body >= 0) {
-      int nx[32], nn = an_block_nexts(nt, body, nx, 32);
-      for (int i = 0; i < nn && i < 32; i++) {
-        int ac;
-        const int *av = nt_call_args(nt, nx[i], &ac);
-        if (ac == 1 && infer_type(c, av[0]) == TY_STR_ARRAY)
-          widen_boxed_arrays_of(c, av[0]);
-      }
-    }
   }
 }
 
@@ -8794,6 +8791,12 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
         (OA_CLS_IS_NESTED(sl[i].cls) ? oa_empty_rows(c, &sl[i], sl[i].cls) < 0 && !sl[i].seeded
                                      : sl[i].printed || (sl[i].cls >= 0 && sl[i].rows)))
       sl[i].alive = 0;
+  /* A walk can change a generated row even if a sibling exit was nil. */
+  for (int i = 0; i < g_oa_generated.n; i++) {
+    const OaInput *e = &g_oa_generated.v[i];
+    if (sl[oa_uf_find(sl, e->slot)].row_mut & 16)
+      for_each_value_position(c->nt, e->node, VPS_ALL, oa_widen_generated_row, c);
+  }
   /* a table whose rows a walk's block may store another kind of value
      into keeps its rows boxed */
   for (int i = 0; i < n; i++)
@@ -9065,6 +9068,7 @@ static int narrow_object_arrays(Compiler *c) {
   oa_index_reset();
   g_oa_empt.n = 0;
   g_oa_src.n = 0;
+  g_oa_generated.n = 0;
   g_oa_efrom_n = 0;
   g_oa_carg_n = 0;
   if (g_oa_joined_cap) memset(g_oa_joined, 0, (size_t)g_oa_joined_cap);
@@ -9093,6 +9097,7 @@ void analyze_obj_array_caches_free(void) {
   free(g_oa_empt.v); g_oa_empt = (OaInputs){0};
   free(g_oa_empt_mine); g_oa_empt_mine = NULL; g_oa_empt_mine_cap = 0;
   free(g_oa_empt_mine_ids); g_oa_empt_mine_ids = NULL; g_oa_empt_mine_n = 0; g_oa_empt_mine_ids_cap = 0;
+  free(g_oa_generated.v); g_oa_generated = (OaInputs){0};
   free(g_oa_src.v); g_oa_src = (OaInputs){0};
   free(g_oa_carg_slot); free(g_oa_carg_node);
   g_oa_carg_slot = g_oa_carg_node = NULL; g_oa_carg_n = g_oa_carg_cap = 0;

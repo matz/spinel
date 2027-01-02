@@ -107,3 +107,22 @@ def generated_rows
 end
 
 generated_rows
+
+def optional_rows
+  a = Array.new(2) { |i| i == 0 ? "a:b".split(":") : nil }
+  a.each { |r| r.map! { |s| s == "a" ? 1 : s } if r }
+  p a
+
+  b = Array.new(2) do |i|
+    next "a:b".split(":") if i == 0
+    nil
+  end
+  b.each { |r| r.map! { |s| s == "a" ? 1 : s } if r }
+  p b
+
+  c = Array.new(2) { |i| "a:b".split(":") if i == 0 }
+  c.each { |r| r.map! { |s| s == "a" ? 1 : s } if r }
+  p c
+end
+
+optional_rows

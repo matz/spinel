@@ -2818,10 +2818,21 @@ static void ie_rself_mark_literals(Compiler *c) {
   free(esc);
 }
 
+/* Does a method some class of the program's has of the name that the method_missing call id is handed run its block by
+   instance_eval? (`new` runs an initialize: ie_forward_target) */
+static int ie_missed_name_evals(Compiler *c, int id) {
+  int an = 0, rb = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  const char *nm = an > 0 && nt_kind(c->nt, av[0]) == NK_SymbolNode ? nt_str(c->nt, av[0], "value") : NULL;
+  if (!nm || !ie_name_may_forward(c, nm)) return 0;
+  for (int k = 0; k < 2 * c->nclasses; k++)
+    if (ie_forward_target(c, id, k / 2, k % 2, nm, 0, &rb) != -1) return 1;
+  return 0;
+}
+
 /* See analyze_internal.h. */
 void ie_rself_mark_mm_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (!c->an.ie_rself_done) return;
   int takes = 0;
   for (int s = 0; s < c->nscopes && !takes; s++)
     takes = c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, "method_missing");
@@ -2831,6 +2842,8 @@ void ie_rself_mark_mm_literals(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm || !sp_streq(nm, "method_missing") ||
         nt_int(nt, blk, "ie_rself_mm", 0)) continue;
+    /* (with no site that runs a block it cannot trace, only a block that may run on another self than its maker's) */
+    if (!c->an.ie_rself_done && !ie_missed_name_evals(c, id)) continue;
     nt_node_set_int((NodeTable *)nt, blk, "ie_rself_mm", 1);
     if (nt_ref(nt, blk, "body") >= 0 && nt_int(nt, nt_ref(nt, blk, "body"), "ie_rself_lit", 0)) continue;
     ie_rself_literal(c, blk);

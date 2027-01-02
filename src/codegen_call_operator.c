@@ -2515,7 +2515,7 @@ static int emit_poly_relop_arms(Compiler *c, int id, const char *name, int recv,
     int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
     char other[160];
     if (!rel_bx) snprintf(other, sizeof other, "%s(_t%d, _t%d)", cfn, tv, ta);
-    else if (user_defines_or_reads(c, name)) snprintf(other, sizeof other, "sp_poly_relop_v(\"%s\", _t%d, _t%d)", name, tv, ta);
+    else if (user_defines_or_reads(c, name) || an_user_defines_method(c, "coerce")) snprintf(other, sizeof other, "sp_poly_relop_v(\"%s\", _t%d, _t%d)", name, tv, ta);
     else snprintf(other, sizeof other, "sp_box_bool(%s(_t%d, _t%d))", cfn, tv, ta);
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, recv, tv, " ", b);
@@ -2543,7 +2543,8 @@ static int emit_poly_relop_arms(Compiler *c, int id, const char *name, int recv,
     buf_printf(b, "_t%d; })", tr);
     return 1;
   }
-  if (rel_bx && user_defines_or_reads(c, name)) {
+  /* (the builtin's arm beside the program's classes too: a number there may answer what a coerced pair does) */
+  if (rel_bx && (user_defines_or_reads(c, name) || an_user_defines_method(c, "coerce"))) {
     emit_poly_relop_v_ordered(c, name, recv, arg0, b);
     return 1;
   }

@@ -28806,6 +28806,25 @@ int bind_marshal_hook_params(Compiler *c) {
   return changed;
 }
 
+/* A number's comparison `nm` with an object that has a #coerce runs the operator of the pair's first member, which may
+   be of any class, with the second as its argument: no call that names an operand of one type narrows that parameter. */
+static int bcop_widen_pair_cmp(Compiler *c, const char *nm) {
+  int changed = 0, nr;
+  const int *rp = comp_name_responders_nodep(c, nm, 0, &nr);
+  for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+    if (rp) k = rp[2 * i];
+    int mi = rp ? rp[2 * i + 1] : call_target(c, -1, k, nm, CT_METHODS, NULL);
+    if (mi < 0 || mi >= c->nscopes) continue;
+    Scope *m = &c->scopes[mi];
+    if (m->nparams < 1 || !m->pnames[0] || m->rest_idx == 0) continue;
+    LocalVar *p = scope_local(m, m->pnames[0]);
+    if (!p || p->rbs_seeded) continue;
+    p->poly_dispatch_widened = 1;
+    if (lv_widen(p, TY_POLY)) changed = 1;
+  }
+  return changed;
+}
+
 int bind_coerce_operator_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -28955,6 +28974,7 @@ int bind_coerce_operator_params(Compiler *c) {
     for (int oi = 0; oi < ncoerce; oi++) {
       const char *nm = coerce_ops[oi];
       if (have_ccls && nccls == 0) break;
+      int pair_cmp = 0;
       for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
         if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
         int recv = nt_ref(nt, id, "receiver");
@@ -28985,7 +29005,8 @@ int bind_coerce_operator_params(Compiler *c) {
         TyKind a0 = infer_type(c, argv[0]);
         if (!ty_is_object(a0)) continue;
         TyKind rt = infer_type(c, recv);
-        if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT) continue;
+        /* (a boxed receiver may hold a number: its comparison asks the same pair) */
+        if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT && !(rt == TY_POLY && is_cmp_op(nm))) continue;
         int acls = ty_object_class(a0);
         int coerce_mi = cplan_implied_target(c, id, recv, acls, "coerce", 0, NULL);
         if (coerce_mi < 0) continue;
@@ -28998,17 +29019,16 @@ int bind_coerce_operator_params(Compiler *c) {
             }
           }
         }
+        if (is_cmp_op(nm)) { pair_cmp = 1; continue; }
         int op_mi = call_target(c, id, acls, nm, 0, NULL);
         if (op_mi < 0) continue;
         Scope *m = &c->scopes[op_mi];
         if (m->nparams < 1 || !m->pnames[0]) continue;
         LocalVar *p = scope_local(m, m->pnames[0]);
         if (!p || p->rbs_seeded) continue;
-        /* The comparison receives the second member of the coerced pair.
-           A local at the call site cannot narrow that argument. */
-        if (is_cmp_op(nm)) p->poly_dispatch_widened = 1;
         if (lv_widen(p, TY_POLY)) changed = 1;
       }
+      if (pair_cmp) changed |= bcop_widen_pair_cmp(c, nm);
     }
     if (ccls != ccls_buf) free(ccls);
   }

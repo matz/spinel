@@ -16249,9 +16249,9 @@ static void rescue_operand_names(Compiler *c, int op, Buf *names) {
 /* Does reading class name op run anything (a presence test, the call at the
    root of its path) ahead of the match? As emit_const_read_prefix writes it. */
 static int rescue_operand_has_effect(Compiler *c, int op) {
-  for (int p = op; p >= 0; p = nt_ref(c->nt, p, "parent")) {
+  if (const_path_root(c->nt, op) >= 0) return 1;
+  for (int p = op; p >= 0; p = nt_path_parent(c->nt, p)) {
     NodeKind k = nt_kind(c->nt, p);
-    if (k == NK_CallNode) return 1;
     if (!nt_kind_is_constant(k) || view_const_read_done(c, p)) return 0;
     if (!an_const_effect_runs_nothing(an_const_read_effect(c, p))) return 1;
     if (k != NK_ConstantPathNode) return 0;
@@ -20053,7 +20053,7 @@ static int declaration_arg_runs(Compiler *c, int ci, int a) {
   NodeKind k = nt_kind(nt, a);
   int n = 0, late = 0;
   if (k == NK_SymbolNode || k == NK_StringNode || k == NK_ConstantReadNode || k == NK_SelfNode || k == NK_DefNode || k == NK_LambdaNode) return 0;
-  if (k == NK_ConstantPathNode) return const_path_root_call(nt, a) >= 0;
+  if (k == NK_ConstantPathNode) return const_path_root(nt, a) >= 0;
   if (k == NK_SplatNode) return declaration_arg_runs(c, ci, nt_ref(nt, a, "expression"));
   if (k == NK_ArrayNode) {
     const int *el = nt_arr(nt, a, "elements", &n);
@@ -20239,7 +20239,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
           int argc;
           const int *args = nt_call_args(nt, stmts[k], &argc);
           for (int j = 0; j < argc; j++) {
-            int root = const_path_root_call(nt, args[j]);
+            int root = const_path_root(nt, args[j]);
             if (root < 0) continue;
             emit_indent(b, indent);
             emit_path_root_effect(c, root, b);
@@ -23956,9 +23956,9 @@ static void emit_const_path_write_stmt(Compiler *c, int id, Buf *b, int indent, 
   int v = nt_ref(nt, id, "value");
   int crecv = nt_ref(nt, tgt, "parent");
   int recv_t = cpath_recv_dynamic(c, crecv, cv->type == TY_CLASS) ? emit_cpath_recv_hold(c, crecv) : -1;
-  if (recv_t < 0 && crecv >= 0 && const_path_root_call(nt, crecv) >= 0) {
+  if (recv_t < 0 && crecv >= 0 && const_path_root(nt, crecv) >= 0) {
     emit_indent(b, indent);
-    emit_path_root_effect(c, const_path_root_call(nt, crecv), b);
+    emit_path_root_effect(c, const_path_root(nt, crecv), b);
     buf_puts(b, ";\n");
   }
   if (recv_t < 0 && crecv >= 0 && nt_kind(nt, crecv) == NK_ConstantReadNode && an_const_read_effect(c, crecv).class_presence) {

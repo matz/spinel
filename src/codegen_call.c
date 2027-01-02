@@ -24294,10 +24294,8 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
 int call_recv_path_root_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-  if (r < 0 || nt_kind(nt, r) != NK_ConstantPathNode) return -1;
-  int p = r;
-  while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
-  if (p < 0 || nt_kind(nt, p) != NK_CallNode) return -1;
+  int p = const_path_root(nt, r);
+  if (p < 0) return -1;
   const char *nm = nt_str(nt, id, "name");
   if (nm && is_new_name(nm) && const_node_class_index(c, r) >= 0) return p;   /* (a class's new reads no receiver) */
   const CallPlan pl = cplan_user(c, id);
@@ -25364,11 +25362,11 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a class method called through a path that starts with a call (`own(x)::Inner.hi`): the plan binds the method
      by the class the path names, and the receiver is not emitted, so the call under it runs here */
   int root = call_recv_path_root_call(c, id);
-  /* (not where it ran already: for the writer's call of an assignment (emit_setter_assign_value), with the reads of a
-     longer path (const_recv_hold), or for a receiver held in a temp) */
+  /* (not where it ran already: for the writer's call of an assignment (emit_setter_assign_value), with the reads or the
+     slot of the path (const_recv_hold), or for a receiver held in a temp) */
   int path = nt_ref(c->nt, id, "receiver");
   if (root >= 0 && (g_arm.effect_id == id || sn_guard_pending(c, id) || view_const_read_done(c, path) ||
-                    view_value_slot(c, path) >= 0)) root = -1;
+                    view_const_slot(c, path) || view_value_slot(c, path) >= 0)) root = -1;
   if (root < 0) emit_call_unwrapped(c, id, b);
   else {
     /* what the call hoists (arguments held in order) stays behind the root */

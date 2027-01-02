@@ -5020,9 +5020,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
        for Object itself; nil for any other class */
     /* `defined?(own(x)::Inner::VALUE)`: CRuby runs the call under the path twice (the parent's check and its
        read) and asks the class the parent path names */
-    else if (vk == NK_ConstantPathNode && const_path_root_call(nt, v) >= 0 &&
+    else if (vk == NK_ConstantPathNode && nt_kind(nt, const_path_root(nt, v)) == NK_CallNode &&
              nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantPathNode) {
-      int root = const_path_root_call(nt, v), pk = const_node_class_index(c, nt_ref(nt, v, "parent"));
+      int root = const_path_root(nt, v), pk = const_node_class_index(c, nt_ref(nt, v, "parent"));
       const char *vn = key_name(c, v);
       int *cands, ncands = vn && pk >= 0 ? comp_const_tail_cands(c, vn, &cands) : 0;
       int ci2 = vn && pk >= 0 ? const_path_value_const(c, pk, vn, cands, ncands) : -1;

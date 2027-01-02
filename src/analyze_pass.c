@@ -34044,7 +34044,9 @@ int desugar_class_eval_value(Compiler *c) {
     subtree_self_to_recv(c, body, recv, cname, rci, 0);
     int base = nt->count;
     /* `param = arg` writes prepended to the body, then the body statements */
-    int items[8 + 64 + 1]; int ni = 0;
+    int items[8 + 64 + 2]; int ni = 0;
+    /* (`pick::Inner.class_eval { }`: the receiver's read, which runs pick, stays ahead of the arguments and body) */
+    if (const_path_root(nt, recv) >= 0) items[ni++] = recv;
     { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
     for (int k = 0; k < np; k++) {
       if (exec_param_reads_arg(c, body, pnames[k], pvals[k])) {

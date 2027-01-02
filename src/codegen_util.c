@@ -3708,14 +3708,6 @@ int emit_undefined_const_test(Compiler *c, int id, TyKind result, Buf *b) {
   return 1;
 }
 
-/* The call at the root of constant path n (`own(x)` of `own(x)::Inner::B`) or -1: a path that names a class is a
-   static value and does not run the call under it */
-int const_path_root_call(const NodeTable *nt, int n) {
-  if (n < 0 || nt_kind(nt, n) != NK_ConstantPathNode) return -1;
-  int p = n;
-  while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
-  return p >= 0 && nt_kind(nt, p) == NK_CallNode ? p : -1;
-}
 /* The call at the root of a path that names a class, run as an effect: its value is the path's parent, so one that
    is no class or module raises CRuby's TypeError. (void)(...) */
 void emit_path_root_effect(Compiler *c, int root, Buf *b) {
@@ -3740,13 +3732,14 @@ void emit_boxed_path_parent(Compiler *c, int par, Buf *b) {
    opening comma expression lets a caller retain the folded value or call. */
 int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
   NodeKind k = nt_kind(c->nt, id);
-  if (!nt_kind_is_constant(k) || view_const_read_done(c, id)) return 0;
-  int n = k == NK_ConstantPathNode ? emit_const_read_prefix(c, nt_ref(c->nt, id, "parent"), b) : 0;
+  /* (a read held in a temp has run) */
+  if (!nt_kind_is_constant(k) || view_const_read_done(c, id) || view_value_slot(c, id) >= 0) return 0;
+  int n = k == NK_ConstantPathNode ? emit_const_read_prefix(c, nt_path_parent(c->nt, id), b) : 0;
   /* a call at the root of the path (`own(x)::Inner` in `own(x)::Inner::VALUE`): the path is a static value, so the
      call runs here, ahead of the read */
   if (k == NK_ConstantPathNode) {
-    int root = nt_ref(c->nt, id, "parent");
-    if (root >= 0 && nt_kind(c->nt, root) == NK_CallNode) {
+    int root = const_path_root(c->nt, id);
+    if (root >= 0 && root == nt_path_parent(c->nt, id)) {
       buf_puts(b, n ? "" : "(");
       emit_path_root_effect(c, root, b);
       buf_puts(b, ", ");
@@ -3855,6 +3848,31 @@ static int const_recv_hold(Compiler *c, int id, Buf *b, int *holds_slot, int stm
   if (holds_slot) *holds_slot = 1;
   return view_push_const_slot(c, r, t);
 }
+/* The receiver of call id where it is a path that runs something at its root and names one class whatever that answers
+   (`pick::Inner`, and an alias `pick::K`), or -1. A call on it may name the class without reading the path, or read it
+   more than once, so the class is read into a temp ahead of the call. Not a flagged constant, whose slot is held with
+   its root (const_recv_hold), nor a path that hold reads for its effects. */
+static int const_recv_root_value(Compiler *c, int id) {
+  int r = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  if (r < 0 || const_path_root(c->nt, r) < 0 || !an_const_read_keeps_class(c, r) || const_node_class_index(c, r) < 0)
+    return -1;
+  if (const_value_recv(c, r) < 0 && !an_const_read_is_value(c, r)) return -1;
+  if (view_const_read_done(c, r) || view_const_slot(c, r) || view_value_slot(c, r) >= 0 ||
+      g_argov.n >= MAX_ARG_OVERRIDE) return -1;
+  return an_const_read_effect(c, r).presence && const_recv_held(c, r) >= 0 ? -1 : r;
+}
+/* Declare the temp of that receiver in b and read it from there. Returns the binding's mark, for view_unbind. */
+static int emit_const_recv_root_value(Compiler *c, int r, Buf *b) {
+  Buf own = {0}, val = {0};
+  CgPre saved = cg_pre_enter(&own, 0);
+  emit_expr(c, r, &val);
+  cg_pre_leave(saved);
+  int t = ++g_tmp;
+  buf_drain_to(&own, b);
+  buf_printf(b, "sp_Class _t%d = %s; (void)_t%d; ", t, val.p, t);
+  free(val.p);
+  return view_bind_temp(r, t);
+}
 /* A class receiver can disappear before the ordinary call emitter is
    reached (a boxed constructor or a folded expression). */
 int emit_const_class_call_wrap(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *)) {
@@ -3878,18 +3896,21 @@ int emit_const_class_call_wrap(Compiler *c, int id, Buf *b, void (*emit)(Compile
       return 1;
     }
   }
-  if (r < 0 || !an_const_read_keeps_class(c, r) || const_value_recv(c, r) >= 0 || view_const_read_done(c, r)) return 0;
+  int held = const_recv_root_value(c, id);
+  if (held < 0 && (r < 0 || !an_const_read_keeps_class(c, r) || const_value_recv(c, r) >= 0 ||
+                   view_const_read_done(c, r))) return 0;
   for (int i = g_argov.n - 1; i >= 0; i--)
     if (g_argov.node[i] == id || g_argov.node[i] == r) return 0;
   Buf pre = {0};
-  int view = const_recv_hold(c, id, &pre, NULL, 1, 0);
+  int view = held >= 0 ? emit_const_recv_root_value(c, r, &pre) : const_recv_hold(c, id, &pre, NULL, 1, 0);
   if (view < 0) { free(pre.p); return 0; }
   buf_puts(b, "({ "); buf_puts(b, pre.p); free(pre.p);
   Buf own = {0}, value = {0}; Buf *saved_pre = g_pre;
   g_pre = &own; emit(c, id, &value); g_pre = saved_pre;
   buf_drain_to(&own, b);
   buf_puts(b, value.p ? value.p : "0"); free(value.p);
-  view_pop(c, view);
+  if (held >= 0) view_unbind(view);
+  else view_pop(c, view);
   buf_puts(b, "; })");
   return 1;
 }
@@ -3955,8 +3976,8 @@ int emit_const_recv_wrap(Compiler *c, int id, Buf *b) {
    A tail keeps its value in the caller's statement expression. */
 int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail) {
   Buf pre; memset(&pre, 0, sizeof pre);
-  int holds_slot;
-  int view = const_recv_hold(c, id, &pre, &holds_slot, 1, 0);
+  int holds_slot = 0, held = const_recv_root_value(c, id);
+  int view = held >= 0 ? emit_const_recv_root_value(c, held, &pre) : const_recv_hold(c, id, &pre, &holds_slot, 1, 0);
   if (view < 0) { free(pre.p); return 0; }
   emit_indent(b, indent);
   int scoped = !tail && holds_slot;
@@ -3964,7 +3985,8 @@ int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail)
   buf_puts(b, pre.p ? pre.p : ""); buf_puts(b, "\n"); free(pre.p);
   if (tail) emit_stmt_tail(c, id, b, indent);
   else emit_stmt(c, id, b, indent + scoped);
-  view_pop(c, view);
+  if (held >= 0) view_unbind(view);
+  else view_pop(c, view);
   if (scoped) { emit_indent(b, indent); buf_puts(b, "}\n"); }
   return 1;
 }

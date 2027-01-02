@@ -39489,17 +39489,60 @@ static int passes_container(Compiler *c, int id) {
   }
   return 0;
 }
+/* The calls of a method that run its `&blk` (`blk.call(...)`, `blk.yield(...)`, `blk === x`, `blk[...]`),
+   chained by the method's scope as comp_scall_first chains every call. yields_container is asked about a
+   method from each call that may reach it, and walked every call of the method each time; this walks them once
+   per change of the tree's shape or names (a type moving changes neither). */
+static struct {
+  int *head, *next;      /* [nscopes] first such CallNode per scope; [count] next one in the same scope */
+  int nscopes, count;
+  unsigned long edits;   /* nt->edits - nt->int_edits the chain was built at */
+  unsigned rewrites;     /* c->nscope_rewrites then */
+  int built;
+} blkc_ix;
+static void blkc_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  free(blkc_ix.head); free(blkc_ix.next);
+  int n = nt->count, ns = c->nscopes > 0 ? c->nscopes : 1;
+  blkc_ix.head = sp_xmalloc(sizeof(int) * (size_t)ns);
+  blkc_ix.next = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  memset(blkc_ix.head, -1, sizeof(int) * (size_t)ns);
+  memset(blkc_ix.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  blkc_ix.nscopes = ns; blkc_ix.count = n;
+  int nc = 0;
+  const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &nc);
+  for (int i = nc - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = calls[i];
+    int si = c->nscope ? c->nscope[u] : 0;
+    if (si < 0 || si >= ns) si = 0;
+    const Scope *s = &c->scopes[si];
+    if (!s->blk_param) continue;
+    const char *nm = nt_str(nt, u, "name");
+    if (!nm || !(sp_streq(nm, "call") || sp_streq(nm, "yield") || sp_streq(nm, "===") || is_aref_name(nm))) continue;
+    if (!reads_own_blk_param(nt, s, nt_ref(nt, u, "receiver"))) continue;
+    blkc_ix.next[u] = blkc_ix.head[si];
+    blkc_ix.head[si] = u;
+  }
+  blkc_ix.edits = nt->edits - nt->int_edits;
+  blkc_ix.rewrites = c->nscope_rewrites;
+  blkc_ix.built = 1;
+}
+static int blkc_first(Compiler *c, int si) {
+  const NodeTable *nt = c->nt;
+  if (!blkc_ix.built || blkc_ix.edits != nt->edits - nt->int_edits || blkc_ix.count != nt->count ||
+      blkc_ix.rewrites != c->nscope_rewrites || blkc_ix.nscopes < c->nscopes) blkc_build(c);
+  return si >= 0 && si < blkc_ix.nscopes ? blkc_ix.head[si] : -1;
+}
+static int blkc_next(int u) { return u >= 0 && u < blkc_ix.count ? blkc_ix.next[u] : -1; }
+static void blkc_caches_free(void) { free(blkc_ix.head); free(blkc_ix.next); memset(&blkc_ix, 0, sizeof blkc_ix); }
+
 /* does a `yield` of method mi's, or a call of its `&blk`, pass an Array or a Hash? */
 static int yields_container(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_YieldNode, id)
-    if (comp_scope_of(c, id) == &c->scopes[mi] && passes_container(c, id)) return 1;
+  for (int id = comp_yield_first(c, mi); id >= 0; id = comp_yield_next(c, id))
+    if (passes_container(c, id)) return 1;
   if (!c->scopes[mi].blk_param) return 0;
-  for (int id = comp_scall_first(c, mi); id >= 0; id = comp_scall_next(c, id)) {
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && (sp_streq(nm, "call") || sp_streq(nm, "yield") || sp_streq(nm, "===") || is_aref_name(nm)) &&
-        reads_own_blk_param(nt, &c->scopes[mi], nt_ref(nt, id, "receiver")) && passes_container(c, id)) return 1;
-  }
+  for (int id = blkc_first(c, mi); id >= 0; id = blkc_next(id))
+    if (passes_container(c, id)) return 1;
   return 0;
 }
 
@@ -45458,6 +45501,7 @@ int desugar_io_console_modes(Compiler *c) {
 }
 
 void analyze_pass_caches_free(Compiler *c) {
+  blkc_caches_free();
   if (!c) return;
   if (c->an_pass) {
     AnPassCaches *ap = c->an_pass;

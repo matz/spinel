@@ -3700,6 +3700,28 @@ static int module_extends_self(const NodeTable *nt, int mod) {
   }
   return 0;
 }
+/* Is def d, written in module mod's body, a module function: under a bare `module_function` that no later visibility word
+   ends, in one's argument (`module_function def m`), or named by one? Its self is the module, or the includer of the
+   private copy, and a call on self reaches it from both. */
+static int module_function_def(const NodeTable *nt, const int *par, int mod, int d) {
+  int body = nt_ref(nt, mod, "body"), n = 0, on = 0, here = -1;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  const char *dn = nt_str(nt, d, "name");
+  int held = par[d] >= 0 && nt_kind(nt, par[d]) == NK_ArgumentsNode ? par[par[d]] : d;
+  for (int i = 0; i < n; i++) {
+    if (st[i] == held) here = on;
+    const char *w = nt_kind(nt, st[i]) == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 ? nt_str(nt, st[i], "name") : NULL;
+    if (!w) continue;
+    int ac = 0; const int *av = nt_call_args(nt, st[i], &ac);
+    int mf = sp_streq(w, "module_function");
+    if (!ac && (mf || visibility_of_name(w))) on = mf;
+    for (int j = 0; mf && j < ac; j++) {
+      const char *an = nt_kind(nt, av[j]) == NK_SymbolNode ? nt_str(nt, av[j], "value") : NULL;
+      if (av[j] == d || (an && dn && sp_streq(an, dn))) return 1;
+    }
+  }
+  return here > 0;
+}
 /* The method whose self call `id` is written in, when that self is a class or module; -1 for none. (A block may be run
    on another self.) */
 static int class_self_def(const NodeTable *nt, const int *par, int id) {
@@ -3714,7 +3736,7 @@ static int class_self_def(const NodeTable *nt, const int *par, int id) {
   if (recv >= 0) return nt_kind(nt, recv) == NK_SelfNode ? d : -1;
   if (encl < 0) return -1;
   if (nt_kind(nt, encl) == NK_SingletonClassNode) return d;
-  return nt_kind(nt, encl) == NK_ModuleNode && module_extends_self(nt, encl) ? d : -1;
+  return nt_kind(nt, encl) == NK_ModuleNode && (module_extends_self(nt, encl) || module_function_def(nt, par, encl, d)) ? d : -1;
 }
 /* Is constant read `r` a class or module of the program with a class method m written in its body? */
 static int const_class_defines(const NodeTable *nt, const int *par, int r, const char *m) {
@@ -3727,7 +3749,7 @@ static int const_class_defines(const NodeTable *nt, const int *par, int r, const
     if (encl < 0 || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) continue;
     if (recv < 0) {
       if (nt_kind(nt, encl) == NK_SingletonClassNode) encl = par[encl] >= 0 ? par[par[encl]] : -1;
-      else if (nt_kind(nt, encl) != NK_ModuleNode || !module_extends_self(nt, encl)) continue;
+      else if (nt_kind(nt, encl) != NK_ModuleNode || !(module_extends_self(nt, encl) || module_function_def(nt, par, encl, d))) continue;
     }
     if (encl < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, encl))) continue;
     const char *dn = class_def_bare_name(nt, encl);

@@ -3677,9 +3677,11 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int argc; const int *argv = call_args(nt, id, &argc);
-  /* (a statement has no reader for the value: emit_stmt marks it) */
-  if (g_arm.effect_id == id || id == g_cg.fn.setter_stmt_id || argc != 1 || !name || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id))
+  /* (a statement has no reader for the value: emit_stmt marks it. A `&.` tests its class first, and the call in that
+     test's arm has the assignment's type even in a statement) */
+  if (g_arm.effect_id == id || (id == g_cg.fn.setter_stmt_id && g_cg.arm.sn_skip != id) || argc != 1 || !name ||
+      nt_ref(nt, id, "block") >= 0 || nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id) ||
+      sn_guard_pending(c, id))
     return 0;
   const CallPlan pl = cplan_user(c, id);
   if (pl.mi < 0 || pl.via != UC_CMETH || !c->scopes[pl.mi].is_cmethod) return 0;
@@ -8862,6 +8864,25 @@ static void emit_bare_cmethod_new_body(Compiler *c, int id, const NodeTable *nt,
 static void emit_bare_cmethod_new_arm(Compiler *c, int id, const NodeTable *nt, Scope *encl,
                                       int new_cls, const char *skey, const char *scls,
                                       int argc, const int *argv, Buf *b) {
+  /* ...and boxing it where the call's value is boxed: the class method
+     spliced into a caller whose result holds more than one class (nokogiri's
+     DocumentFragment.parse, for XML's and HTML4's). The object may be a
+     subclass's, so its own class id boxes it; an exception carries its
+     class's name in place of an id, and a builtin's subclass (Array, Hash,
+     String...) is boxed as its builtin: the boxing of its type does both. */
+  if (repr_of(c, id).kind == RK_BOXED && !c->classes[new_cls].is_value_type) {
+    Buf inner = {0};
+    emit_bare_cmethod_new_body(c, id, nt, encl, new_cls, skey, scls, argc, argv, &inner);
+    if (class_is_exc_subclass(c, new_cls) || c->classes[new_cls].ary_root > 0) {
+      emit_boxed_text(c, ty_object(new_cls), inner.p ? inner.p : "NULL", b);
+    } else {
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_%s *_t%d = %s; _t%d ? sp_box_obj(_t%d, _t%d->cls_id) : sp_box_nil(); })",
+                 c->classes[new_cls].c_name, t, inner.p ? inner.p : "NULL", t, t, t);
+    }
+    free(inner.p);
+    return;
+  }
   TyKind nt_ty = repr_as_ty(c, id);
   int sc = ty_is_object(nt_ty) ? ty_object_class(nt_ty) : -1;
   int below = 0;

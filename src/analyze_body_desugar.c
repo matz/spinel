@@ -1970,6 +1970,29 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
   const char *mn = nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content");   /* (`send("define_method", :m)` names it as the Symbol does) */
   return mn && send_decl_name(mn);
 }
+/* The send id, whose first argument is the literal name of a declaration, becomes the call of that name on self. */
+static int send_decl_direct(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int sac; const int *sav = nt_call_args(nt, id, &sac);
+  char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content"));
+  int rest[64], nrest = sac - 1;
+  for (int k = 0; k < nrest; k++) rest[k] = sav[k + 1];
+  int na = nrest > 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
+  if (nrest > 0 && na < 0) return 0;
+  if (na >= 0) {
+    comp_grow_node_arrays(c);
+    c->nscope[na] = c->nscope[id];
+    nt_node_set_arr(nt, na, "arguments", rest, nrest);
+  }
+  int word = sav[0];
+  nt_node_set_str(nt, id, "name", mbuf);
+  nt_node_set_ref(nt, id, "arguments", na);
+  nt_node_set_ref(nt, id, "receiver", -1);   /* (the body's own self: `private` and its kin take no receiver) */
+  /* (the word sent, out of the tree now, no longer reads as a literal the program spells: a `:define_method` there
+     made method_body_next_to_return take the program for one with a define_method of its own) */
+  nt_node_reset_keep_loc(nt, word, "NilNode");
+  return 1;
+}
 int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!desugar_body_send_decl_left(c, lc, id)) return 0;
@@ -1991,25 +2014,58 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
     free(st);
     return done;
   }
-  int sac; const int *sav = nt_call_args(nt, id, &sac);
-  char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content"));
-  int rest[64], nrest = sac - 1;
-  for (int k = 0; k < nrest; k++) rest[k] = sav[k + 1];
-  int na = nrest > 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
-  if (nrest > 0 && na < 0) return 0;
-  if (na >= 0) {
-    comp_grow_node_arrays(c);
-    c->nscope[na] = c->nscope[id];
-    nt_node_set_arr(nt, na, "arguments", rest, nrest);
+  return send_decl_direct(c, id);
+}
+/* May the program have a method of its own named nm (send or its kin): a def or an alias of it, or a literal that
+   spells the name for a definer to take? */
+static int send_word_taken(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (nt_str(nt, y, "value") && sp_streq(nt_str(nt, y, "value"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, t) if (nt_str(nt, t, "content") && sp_streq(nt_str(nt, t, "content"), nm)) return 1;
+  return 0;
+}
+/* A declaration sent by a literal name to self in a def (`def add(n) = send(:attr_accessor, n)`), for a class body that
+   calls the def: as in the body itself, the statement becomes the direct call, which the passes that run a def's
+   declarations in the class read. Self is whatever it was, so a def no class calls raises as it did. The words that set
+   a visibility are private methods, which public_send does not reach, and on a written `self.` they keep their path:
+   where a method's visibility cannot be followed that one is refused, and the bare word is not. */
+int desugar_def_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
+  static const char *const words[] = { "include", "prepend", "extend", "remove_method", "undef_method", "const_set",
+    "private_class_method", "private_constant", NULL };
+  static const char *const vis[] = { "private", "protected", "public", "module_function", NULL };
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int rv = nt_ref(nt, id, "receiver"), an = 0;
+  if (!nm || !is_send_family(nm) || nt_safe_nav(nt, id) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) return 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (an < 1 || an - 1 > 64 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 0;
+  const char *mn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+  int hit = mn && send_decl_name(mn);
+  for (int i = 0; mn && !hit && words[i]; i++) hit = sp_streq(mn, words[i]);
+  for (int i = 0; mn && !hit && vis[i] && rv < 0 && !sp_streq(nm, "public_send"); i++) hit = sp_streq(mn, vis[i]);
+  if (!hit) return 0;
+  int *own = &lc->prog_memo[sp_streq(nm, "send") ? 0 : sp_streq(nm, "__send__") ? 1 : 2];
+  if (*own < 0) *own = send_word_taken(nt, nm);
+  if (*own) return 0;
+  int dm = sp_streq(mn, "define_method");
+  NodeKind dk = an > 1 ? nt_kind(nt, av[1]) : NK_NilNode;
+  int dm_name = dk == NK_SymbolNode || dk == NK_StringNode || dk == NK_LocalVariableReadNode;
+  const int *par = lower_parents(c, lc);
+  for (int p = par[id], hop = 0; p >= 0 && hop < 4096; p = par[p], hop++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefinedNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+    /* (a define_method in a block, or with a name the run builds, raises where it runs when sent, and is refused when
+       called directly) */
+    if (dm && (nt_is_block_kind(k) || !dm_name)) return 0;
+    if (k != NK_DefNode) continue;
+    /* (a define_method in a def of the top level is refused ahead of the run, whoever calls it) */
+    int up = par[p];
+    return !dm || up < 0 || par[up] < 0 || nt_kind(nt, par[up]) != NK_ProgramNode;
   }
-  int word = sav[0];
-  nt_node_set_str(nt, id, "name", mbuf);
-  nt_node_set_ref(nt, id, "arguments", na);
-  nt_node_set_ref(nt, id, "receiver", -1);   /* (the body's own self: `private` and its kin take no receiver) */
-  /* (the word sent, out of the tree now, no longer reads as a literal the program spells: a `:define_method` there
-     made method_body_next_to_return take the program for one with a define_method of its own) */
-  nt_node_reset_keep_loc(nt, word, "NilNode");
-  return 1;
+  return 0;
+}
+int desugar_def_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
+  return desugar_def_send_decl_left(c, lc, id) ? send_decl_direct(c, id) : 0;
 }
 /* `LIST.each { |m| include m }` as a statement of a class or module body (also extend and prepend, on self): the modules a
    constant Array literal the program writes once, or an Array literal, holds are mixed in one call at a time, in order.

@@ -1,0 +1,43 @@
+[2, 3]
+[2]
+[1]
+[1, 2]
+[2, 3]
+[0, 1]
+[5, 10]
+[2, 3]
+[1, 2]
+[3]
+[1, 2, 3]
+[1]
+[8, 9]
+[6, 7]
+Enumerator
+[1, 2]
+[5, 2]
+[8, 2]
+[4, 2]
+"LocalJumpError: no block given (yield)"
+[1, 1]
+[1, 9]
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: unknown keyword: :z"
+6
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+false
+true
+"ArgumentError: no receiver given"
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+{a: 1}
+{a: 1}
+40
+"NoMethodError: private method 'pv' called for an instance of K"
+-2
+true
+[[:req], [:rest]]
+3
+"ab"
+200
+"b"
+3

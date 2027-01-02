@@ -41,6 +41,53 @@ goal. This list has no check boxes.
   command print a line ([guidelines/select.md](guidelines/select.md),
   rule 12).
 
+### 2.1 A rule for an ERB that a variable holds
+
+The rule of `ERB.new(...).result(binding)` takes an ERB that the same
+expression makes. The rule leaves a `binding` for an ERB in a
+parameter or in an instance variable. WEBrick has this form in
+`evaluate` of `webrick/httpservlet/erbhandler.rb`, and a cache of
+templates has it too. The work waits for matz/spinel#22024, the issue
+of the other place in that method ([targets.md](targets.md), section
+6.4).
+
+The rewrite, for a receiver `V` that is a local or an instance
+variable:
+
+- When `V` is an ERB, the interpreter runs the source of the template,
+  as the rule does today. The text gets `V.filename || "(erb)"` and
+  `V.lineno` in place of `"(erb)"` and 0.
+- When `V` is no ERB, the interpreter runs the text of the call as it
+  is.
+
+The note of the command also names a method that gets the `binding`.
+
+The interpreter then calls a compiled `result`, and such a call can
+fail. The compiled part has no methods of Binding, and the interpreter
+does not find a compiled method that comes from an `alias` or from
+`method_missing`. So the rule leaves the place when a file of the
+program or of a gem has one of these for the name `result`:
+
+- a `def` of the name with a parameter, also one with a receiver
+  (`def obj.result(b)`)
+- an `alias` whose new name is the name
+- a call with the name as a literal Symbol or String (`define_method`,
+  `alias_method`, `def_delegators`)
+- a `def method_missing`
+
+For `V.run(binding)`, the rule looks for the two names, as `ERB#run`
+calls `result`. A rule reads one file today. This rule also needs the
+other files of the program and of the gems.
+
+The tests:
+
+- the file name and the line of an ERB with `filename=` and `lineno=`
+- nil in the variable, with `.` and with `&.`
+- `V.run(binding)`
+- one left place for each form of the condition
+- an ERB that a loaded file makes
+- a class of a loaded file with its own `result(b)`
+
 ## 3. The candidate changes of the compiler and the runtime
 
 A candidate is made only when a target needs it. Each candidate goes to
@@ -58,8 +105,11 @@ candidate is complete. This list has no check boxes.
   that the compiled callers do not use. The call gives a TypeError.
 - The interpreter side reads the global variables of the compiled side.
   It also reads the constants that are not a class and not a module.
-- The interpreter side writes to an instance variable that a compiled
-  class names. The variable is a field of a C type in the object.
+- The interpreter side writes nil to a String or an object variable
+  that a compiled class names. The table of the fields does not tell
+  whether the compiled code tests the pointer (matz/spinel#22054). The
+  writes with no change of the compiler are in
+  [design.md](design.md), section 5.1.
 - The compiled code sees an instance variable that the interpreter side
   adds to a compiled object. The places are `dup`, `clone`, `inspect`,
   `instance_variables`, `instance_variable_get` and
@@ -170,9 +220,14 @@ needs it.
   - A `require` of the package in code of the interpreter binds the
     methods, and the two work ([app_guide.md](app_guide.md), section
     3.16). That `require` answers `true`, where CRuby answers `false`.
-  - A package in Ruby is the reverse. `URI.parse` works in a loaded
-    file with no `require`, and raises `TypeError` after a
-    `require "uri"` there. The cause is open.
+  - For a package in Ruby (`uri`), each form has limits. `URI.parse`
+    works in a loaded file with no `require`. A `require "uri"` there
+    makes the interpreter run the source of the package over the
+    compiled classes. The methods that write nil to a String variable
+    of a URI then raise `TypeError` (`URI.join`, `merge`, `+`).
+  - With no `require`, `URI.join` uses only its first argument
+    (matz/spinel#22041), and the methods `URI(...)` and `URI.split`
+    raise `NoMethodError`.
   - The candidate: the binary loads the copy of the interpreter for
     each package of the compiled part with a class in C. A package
     with C and Ruby (`openssl`, `zlib`) has no test of this. No target

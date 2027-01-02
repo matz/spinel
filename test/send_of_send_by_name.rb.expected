@@ -1,0 +1,12 @@
+:o
+:o
+[:hi, 5, 0]
+81
+:h
+private method 'hidden' called for an instance of Real
+[:hi, 7, 2]
+[:hi, 7, 2]
+[:hi, 7, 2]
+:h
+5
+5 is not a symbol nor a string

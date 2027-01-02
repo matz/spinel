@@ -4140,9 +4140,12 @@ int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b) {
   const char *name = x->name;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   /* Enumerable's materialized members compare in the same order as a
-     literal, including the operands named when comparison fails. */
+     literal, including the operands named when comparison fails: a class's,
+     and a Hash's, a Range's or an Enumerator's behind a to_a the compiler
+     put in (one that spells a splat is the program's own Array). */
   int enum_members = nt_kind(nt, recv) == NK_CallNode &&
-      nt_name_is(nt, recv, SYM_U_ENUM_TO_A);
+      (nt_name_is(nt, recv, SYM_U_ENUM_TO_A) || nt_str(nt, recv, "enum_hop") ||
+       (nt_int(nt, recv, "made_to_a", 0) && !nt_int(nt, recv, "splat_to_a", 0)));
   if (cplan_array_lit_plain(c, recv) || enum_members) {
     buf_puts(b, "sp_PolyArray_minmax_lit("); emit_expr(c, recv, b);
     buf_printf(b, ", %d)", sp_streq(name, "max"));
@@ -5022,6 +5025,16 @@ void emit_str_bang_transform(Compiler *c, int id, const char *bang, StrTransform
   CgPre sv_pre = cg_pre_enter(pre, indent);
   emit_str_transform(c, id, bang, t, 0, b);
   cg_pre_leave(sv_pre);
+}
+
+/* Is setbyte's value one the runtime converts (sp_poly_low_byte): a boxed one, a Bignum, a Float? */
+static int setbyte_value_boxed(Compiler *c, int v) {
+  Repr r = repr_of(c, v);
+  return r.kind == RK_BOXED || r.big || (r.as_ty != TY_INT && r.as_ty != TY_UNKNOWN);
+}
+/* ...and the call's answer, that value as _t<tv> holds it, closing its `({` */
+static void emit_setbyte_answer(Compiler *c, int id, int tv, Buf *b) {
+  buf_printf(b, repr_of(c, id).kind == RK_BOXED ? "_t%d; })" : "sp_poly_seed_arg(_t%d); })", tv);
 }
 
 static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, int enc_wb, const char *rtext, Buf *b) {
@@ -9274,6 +9287,15 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
        (a literal's bytes live in static storage, #2029) */
     int lvw = str_mut_var_recv(c, recv) || sb_shadowed_reader(c, recv);
     int tv2 = ++g_tmp;
+    if (setbyte_value_boxed(c, argv[1])) {
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv2); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _v%d = sp_poly_low_byte(_t%d); ", tv2, tv2, tv2);
+      if (lvw) { emit_recv_lvalue(c, recv, b); buf_puts(b, " = "); }
+      buf_printf(b, "sp_str_setbyte_cow(%s, ", r); emit_int_expr(c, argv[0], b);
+      buf_printf(b, ", _v%d); ", tv2);
+      emit_setbyte_answer(c, id, tv2, b);
+      return 1;
+    }
     buf_printf(b, "({ sp_int _t%d = ", tv2); emit_int_expr(c, argv[1], b);
     buf_puts(b, "; ");
     if (lvw) { emit_recv_lvalue(c, recv, b); buf_puts(b, " = "); }
@@ -10696,6 +10718,16 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
         emit_route_recv_root(c, haveB, tH, acS, avS, TY_INT, b);
         buf_printf(b, " sp_int _i%d = ", tH);
         emit_int_expr(c, avS[0], b);
+        if (setbyte_value_boxed(c, avS[1])) {
+          int tv = ++g_tmp;
+          buf_printf(b, "; sp_RbVal _t%d = ", tv);
+          emit_boxed(c, avS[1], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _v%d = sp_poly_low_byte(_t%d);"
+                        " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
+                        " sp_String_setbyte(_t%d, _i%d, _v%d); ", tv, tH, tv, tH, tH, tH, tH, tH);
+          emit_setbyte_answer(c, id, tv, b);
+          return 1;
+        }
         buf_printf(b, "; sp_int _v%d = ", tH);
         emit_int_expr(c, avS[1], b);
         buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
@@ -12574,9 +12606,8 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
           int nk = builtin_class_id("NilClass");
           buf_puts(b, "({ sp_Class _nc = ");
           Repr class_arg = repr_of(c, argv[0]);
-          if (class_arg.kind == RK_BOXED) buf_puts(b, "sp_isa_class_arg(");
-          emit_expr(c, argv[0], b);
-          if (class_arg.kind == RK_BOXED) buf_puts(b, ")");
+          if (class_arg.kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
+          else emit_expr(c, argv[0], b);
           if (exact) buf_printf(b, "; _nc.cls_id == %d; })", nk);
           else buf_printf(b, "; sp_class_le((sp_Class){%d}, _nc); })", nk);
         }
@@ -13346,7 +13377,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
       Buf apre = {0}, aexpr = {0};
       Buf *saved_pre = g_pre;
       g_pre = &apre;
-      if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(&aexpr, "sp_isa_class_arg("); emit_expr(c, argv[0], &aexpr); buf_puts(&aexpr, ")"); }
+      if (repr_of(c, argv[0]).kind == RK_BOXED) emit_isa_class_arg(c, argv[0], &aexpr);
       else emit_expr(c, argv[0], &aexpr);
       g_pre = saved_pre;
       if (apre.p) buf_puts(b, apre.p);
@@ -13357,7 +13388,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
       return 1;
     }
     buf_printf(b, "({ sp_Class _t%d = ", k);
-    if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    if (repr_of(c, argv[0]).kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     if (exc_sub) {
@@ -15593,6 +15624,14 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
     view_unwind(v);
     return ok;
   }
+  /* ...or its min and max, which ask the extreme so far of the next element
+     where Enumerable's ask the next one */
+  int argc; call_args(nt, id, &argc);
+  if (is_minmax_query(name) && argc == 0 && nt_ref(nt, id, "block") < 0) {
+    buf_printf(b, "sp_PolyArray_minmax_lit(_t%d, %d)", ta, sp_streq(name, "max"));
+    view_unwind(v);
+    return 1;
+  }
   if ((nt_name_is(nt, id, SYM_EACH_WITH_INDEX) || (sp_streq(name, "reverse_each") && ty_is_hash(repr_as_ty(c, id)))) &&
       nt_ref(nt, id, "block") >= 0) {
     Buf db = {0};
@@ -16293,6 +16332,9 @@ static void emit_face_unbox_recv(Compiler *c, int id, unsigned kind, unsigned fl
     case PF_RATIONAL:
       buf_printf(g_pre, "sp_Rational _t%d = sp_poly_as_rational(%s);", t, rs);
       break;
+    case PF_BIGINT:
+      buf_printf(g_pre, "sp_Bigint *_t%d = (sp_Bigint *)(%s).v.p;", t, rs);
+      break;
     /* a Range of the owner's kind, read by value out of its box */
     case PF_RANGE:
       buf_printf(g_pre, "sp_Range _t%d = sp_poly_range_recv(%s, \"%s\");", t, rs, name);
@@ -16625,7 +16667,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      does not test it again. So did a String face's (sp_poly_recv_s): its
      row's own nil test wrapped the row's answer, an arity raise's boxed
      token included, which then went on boxed as the owner's answer. */
-  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING
+  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING || kind == PF_BIGINT
            ? view_push_nil_tested(c, recv, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
   TyKind nat = cg_arm_type(c, id);
@@ -16636,7 +16678,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      sp_int / sp_float to the poly slot (#4774). The value is the receiver. */
   if (nat == TY_POLY && has_blk &&
       (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE ||
-       kind == PF_ORANGE || kind == PF_RATIONAL) &&
+       kind == PF_ORANGE || kind == PF_RATIONAL || kind == PF_BIGINT) &&
       is_integer_iteration(name) && cplan_user(c, id).via != UC_REOPEN)
     nat = as;
   /* ...and so does a written-back mutator its row says always answers the
@@ -17073,6 +17115,7 @@ static void emit_face_kind_test(unsigned kind, int t, Buf *b) {
     case PF_TRANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME_RANGE)", t, t); break;
     case PF_ORANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE)", t, t); break;
     case PF_RATIONAL: buf_printf(b, "(sp_poly_is_rational(_t%d))", t); break;
+    case PF_BIGINT: buf_printf(b, "(_t%d.tag == SP_TAG_BIGINT)", t); break;
     case PF_ARRAY:  buf_printf(b, "(sp_poly_face_array_ok(_t%d))", t); break;
     case PF_HASH:   buf_printf(b, "(sp_poly_face_hash_ok(_t%d))", t); break;
     case PF_ENUM:   buf_printf(b, "(sp_poly_face_enum_arm_ok(_t%d))", t); break;
@@ -20191,7 +20234,7 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
   buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? " sp_box_bool(%s); })" : " %s; })", dv);
 }
 
-static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
+void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION || rt == TY_CLASS, tv, 1, " ", b);
   Buf rg = {0}, *site = b;

@@ -4827,7 +4827,9 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   }
   int exc = class_is_exc_subclass(c, cid) || class_is_exc_reopen(c, cid);
   if (exc && is_initialize_name(uname)) return BSUP_EXC_INIT;
-  if (is_initialize_hook_name(uname) && !is_initialize_name(uname)) return BSUP_COPY_HOOK;
+  /* (Kernel's: a class below BasicObject with no Kernel has none, and the super raises NoMethodError) */
+  if (is_initialize_hook_name(uname) && !is_initialize_name(uname))
+    return !comp_class_is_module(c, ci) && cplan_class_kernel(c, cid) == KERN_LACKS ? BSUP_NONE : BSUP_COPY_HOOK;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT && is_initialize_name(uname)) return BSUP_STRUCT_INIT;
   /* BasicObject#initialize takes no arguments: a bare super's are the method's parameters, none, or a rest's
      elements, whose count the run tells; a count it cannot take is CRuby's ArgumentError, and one the run gives
@@ -10118,11 +10120,26 @@ static int hook_may_lack(Compiler *c, int cls, const char *name) {
   return nv > 0 && !made;
 }
 /* Does a copy the record does not place, as the switch every boxed copy shares, which runs at any time, meet several
-   versions of cls's initialize_copy, mi the table's, or none? */
-static int copy_hook_moves(Compiler *c, int cls, int mi) {
+   versions of cls's copy hook `name`, mi the table's, or none? */
+static int copy_hook_moves(Compiler *c, int cls, const char *name, int mi) {
   ElabVersion vs[VER_MAX_ARMS];
-  int nv = ct_versioned(c, mi, "initialize_copy") ? hook_versions(c, cls, "initialize_copy", vs, VER_MAX_ARMS) : 0;
-  return (nv >= 2 && nv <= VER_MAX_ARMS && !hook_settled(c, cls, vs, nv)) || hook_may_lack(c, cls, "initialize_copy");
+  int nv = ct_versioned(c, mi, name) ? hook_versions(c, cls, name, vs, VER_MAX_ARMS) : 0;
+  return (nv >= 2 && nv <= VER_MAX_ARMS && !hook_settled(c, cls, vs, nv)) || hook_may_lack(c, cls, name);
+}
+/* The count of the entry over the versions of cls's copy hook `name`, mi the table's. (initialize_dup and
+   initialize_clone may take keywords, which no entry of a fixed count does: -1, `*r, **k`, where any version takes more
+   than the original) */
+static int copy_hook_entry_arity(Compiler *c, int cls, int mi, const char *name) {
+  if (is_initialize_copy_name(name)) return c->scopes[mi].nparams;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = hook_versions(c, cls, name, vs, VER_MAX_ARMS);
+  for (int i = -1; i < nv && i < VER_MAX_ARMS; i++) {
+    int s = i < 0 ? mi : vs[i].v->scope;
+    if (s <= 0 || s >= c->nscopes) continue;
+    const Scope *m = &c->scopes[s];
+    if (m->nparams != 1 || m->rest_idx >= 0 || m->kwrest_idx >= 0) return -1;
+  }
+  return 1;
 }
 /* Object's initialize_dup and initialize_clone delegate to initialize_copy.
    No block is passed, including when a copy is nested in another default. */
@@ -10131,24 +10148,25 @@ int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *
   if (specific && sp_streq(specific, "initialize_dup") && comp_ary_root(c, cls) >= 0)
     cls = singleton_visible_ci(c, cls);
   MethodLookup ml = { .def_class = -1 };
+  const char *name = specific;
   int mi = specific ? cplan_hook_target(c, id, cls, specific, &ml) : -1;
-  if (mi < 0) {
-    mi = cplan_hook_target(c, id, cls, "initialize_copy", &ml);
-    /* (a copy that may run where the program's initialize_copy is not made yet, or with more than one of its
-       versions, a reopening further down that a method's copy runs both before and after: the entry over the
-       versions, whose cell the run reads, its else arm the copy with none, as ver_absent_note demands it of the
-       entries) */
-    int none = mi >= 0 && id >= 0 && cls >= 0 && c->scopes[mi].entry == ENTRY_NONE && new_hook_meets_none(c, id, cls, "initialize_copy");
-    int many = !none && mi >= 0 && cls >= 0 && c->scopes[mi].entry == ENTRY_NONE &&
-               ml.kind == ML_TABLE && (ml.why == MLW_MANY || copy_hook_moves(c, cls, mi));
+  if (mi < 0) mi = cplan_hook_target(c, id, cls, name = "initialize_copy", &ml);
+  /* (a copy that may run where the program's hook is not made yet, or with more than one of its versions, a reopening
+     further down that a method's copy runs both before and after: the entry over the versions, whose cell the run
+     reads, its else arm the copy with none, as ver_absent_note demands it of the entries) */
+  if (mi >= 0 && cls >= 0 && c->scopes[mi].entry == ENTRY_NONE) {
+    int none = id >= 0 && new_hook_meets_none(c, id, cls, name);
+    int many = !none && ml.kind == ML_TABLE && (ml.why == MLW_MANY || copy_hook_moves(c, cls, name, mi));
     if (none || many) {
-      int ar = c->scopes[mi].nparams;
-      int ix = c->nver_entries ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, "initialize_copy", ar, VF_NONE) : -1;
+      int ar = copy_hook_entry_arity(c, cls, mi, name);
+      int ix = c->nver_entries ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, name, ar, VF_NONE) : -1;
       /* (its else arm the copy with none, where a copy may meet none) */
-      if (many && hook_may_lack(c, cls, "initialize_copy")) none = 1;
+      if (many && hook_may_lack(c, cls, name)) none = 1;
       if (ix < 0 || c->ver_entries[ix].scope < 0 || (none && !c->ver_entries[ix].absent))
-        ver_absent_note(c, cls, 0, "initialize_copy", mi, ar, 0, !none, VF_NONE);
-      if (ix >= 0 && c->ver_entries[ix].scope >= 0) {
+        ver_absent_note(c, cls, 0, name, mi, ar, 0, !none, VF_NONE);
+      /* (an entry over versions that yield has no function of its own to call where its block form is not written: the
+         version found is called) */
+      if (ix >= 0 && scope_unspliced_fn(c, c->ver_entries[ix].scope) >= 0) {
         mi = c->ver_entries[ix].scope;
         ml.def_class = cls;
       }
@@ -22423,6 +22441,28 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
   /* (an extend a rescue may have skipped: its NameError is raised, by the likelier of the two names) */
   return made == ELAB_YES ? CP_ABSENT_SG : made == ELAB_NO || elab_begin_extend_brings(c, cls, name) ? CP_ABSENT_MODULE : CP_ABSENT_UNTOLD;
 }
+/* Is `name`, which some core class or module has (an Array's `zip`), no method of cls's class side? Not one a Class, a
+   Module or an object has, of any visibility, nor one a core module that the class side has brings. Not asked of a core
+   class or one below it, a Struct or a Data: no list holds all the singleton methods those have. */
+static int cm_core_name_absent(Compiler *c, int cls, const char *name) {
+  static const char *const mods[] = { "Math", "Process", "FileTest", "GC", "Marshal", "ObjectSpace", "Signal", "Warning", NULL };
+  static const int roots[] = { CORE_OBJECT, CORE_BASIC_OBJECT, CORE_KERNEL, CORE_MODULE, CORE_CLASS_REOPEN };
+  if (core_method_vis("Class", name, 1, NULL) > 0 || core_method_vis("Module", name, 1, NULL) > 0 || is_object_method_name(name) ||
+      builtin_object_method_known(name)) return 0;
+  int root = class_chain_root(c, cls), sup = root >= 0 ? class_def_super(c->nt, c->classes[root].def_node) : -1;
+  const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
+  if (c->classes[cls].core_slot >= 0 || (sup >= 0 && !(sn && sp_streq(sn, "Object"))) || class_struct_kind(c, cls)) return 0;
+  for (int i = 0; mods[i]; i++) if (core_method_vis(mods[i], name, 1, NULL) > 0) return 0;
+  int en = core_method_vis("Enumerable", name, 1, NULL) > 0, cm = core_method_vis("Comparable", name, 1, NULL) > 0;
+  if ((en && comp_class_singleton_has_enumerable(c, cls)) || (cm && comp_class_singleton_has_comparable(c, cls))) return 0;
+  for (int i = 0; (en || cm) && i < (int)(sizeof roots / sizeof roots[0]); i++) {
+    int k = comp_core_class(c, roots[i]);
+    if (k >= 0 && (comp_class_singleton_has_enumerable(c, k) || comp_class_singleton_has_comparable(c, k) ||
+                   c->classes[k].enum_inc_at || c->classes[k].cmp_inc_at || c->classes[k].enum_prepended || c->classes[k].cmp_prepended ||
+                   c->classes[k].nincluded_mods || c->classes[k].nprepended_mods)) return 0;
+  }
+  return 1;
+}
 /* Is a class method `name` of cls one that no def, alias or define_method
    of the program makes (no version of the name), where the record proves
    none is defined at capture id: no method_missing or respond_to_missing?,
@@ -22430,10 +22470,7 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
    versions.) */
 static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name) {
   if (!name || elab_method_versions(c, name)) return 0;
-  /* (a name any core class or module has, of any visibility, or a core
-     class's singleton method: the builtin lists cm_builtin_answers asks do
-     not hold them all) */
-  if (core_method_name_any(name) || bop_core_name(name)) return 0;
+  if ((core_method_name_any(name) || bop_core_name(name)) && !cm_core_name_absent(c, cls, name)) return 0;
   /* (a Symbol argument: CRuby names another side for a String's) */
   int ac = 0;
   const int *av = call_args(c->nt, id, &ac);
@@ -22441,7 +22478,7 @@ static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name)
   /* (a name the program can make nowhere is made nowhere, whenever the capture runs: a block's, which the record
      cannot place, too. Not a module's, whose NameError names its singleton class only once the record tells it is
      made: cplan_capture_names) */
-  if (!comp_class_is_module(c, &c->classes[cls]) && an_name_never_made(c, name)) return 1;
+  if (!comp_class_is_module(c, &c->classes[cls]) && an_name_unmade(c, name)) return 1;
   int framed = elab_plan_enter(c, id);
   int none = elab_call_method(c, id, cls, name, 1, 1) == ELAB_NO;
   if (framed) elab_plan_leave(c);
@@ -36383,8 +36420,9 @@ int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
    (method_added, inherited and the like: a private no-op, nil after its
    arguments); VK_BASIC_MM BasicObject#method_missing's raise; VK_INIT
    BasicObject's initialize (private, of no parameter: nil, or ArgumentError
-   for any argument); VK_NOMETHOD NoMethodError; VK_MM_SOME method_missing or
-   NoMethodError, as the cell of the hook's def tells; VK_KEEP
+   for any argument); VK_COPY Kernel's initialize_dup or initialize_clone,
+   which calls initialize_copy; VK_NOMETHOD NoMethodError; VK_MM_SOME
+   method_missing or NoMethodError, as the cell of the hook's def tells; VK_KEEP
    no entry, where none of these is CRuby's answer: the history keeps the
    handling it had (its last version taken as run); a version entry's
    else arm the same, VK_KEEP its last version (ver_entry_make);
@@ -36392,10 +36430,11 @@ int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
    finds no method: what the conversion answers then (NtConversion.missing),
    the value kept or CRuby's TypeError; VK_MM_UNMADE its method_missing of
    the program's, whose NoMethodError is that answer (check_funcall_failed) */
-enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_UNMADE, VK_MM_UNMADE, VK_MM_SOME };
+enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_COPY, VK_UNMADE, VK_MM_UNMADE, VK_MM_SOME };
 struct VerNamedAsks;
 static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
 static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
+static int ver_basic_mm_eligible(Compiler *c, int cls, int sg);
 static int mm_late_cell(Compiler *c, int id, int k, char cell[32]);
 static int mm_hook_taken_out(Compiler *c, int hook);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
@@ -36666,7 +36705,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      answer ver_named_kind gives: ver_init_else_kind, and for a class's `new`, whose else arm is the class's own
      constructor, a core class's under it too) */
   else if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
-      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name))) ||
+      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name) || is_initialize_copy_hook(name))) ||
        (!sg && ver_exc_text(c, rcls, name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
@@ -36699,7 +36738,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (face == VF_IMPLIED && kind == VK_MM_SOME) kind = VK_KEEP;
   if (face == VF_IMPLIED && (kind == VK_NOMETHOD || kind == VK_BASIC_MM || kind == VK_MM)) kind = kind == VK_MM ? VK_MM_UNMADE : VK_UNMADE;
   int priv_else = 0;
-  if ((kind == VK_NOOP || kind == VK_INIT) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
+  if ((kind == VK_NOOP || kind == VK_INIT || kind == VK_COPY) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
   /* (so is a class side's Kernel function or Module's private method, ct_cside_core_private, past the arms where no
      method of the program's the else arm reaches is open to the call: its private message, or the receiver's
      method_missing where it answers the calls (ver_mm_answers), which CRuby calls for a private method as for none;
@@ -36724,7 +36763,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      version kept (VK_KEEP), raises nothing of its own, whatever the call's
      form or its method_missing: asked with a variable-like call's face or a
      super's, the entry of no face, -2, ver_late_make) */
-  int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_BASIC_MM || kind == VK_KEEP;
+  int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_COPY || kind == VK_BASIC_MM || kind == VK_KEEP;
   /* (where the else arm is the last version kept, an undef's arm still raises, by the call's form: `undef_method :puts` in a subclass, of a
      method whose name a builtin answers too) */
   int undef_kept = 0;
@@ -36754,10 +36793,19 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   /* (a method_missing some of the calls run ahead of: a closed arm asks its cell) */
   int asks = !sg && (late ? mm & MM_NOT_RUN : 1), ran;
   for (int k = 0; k < na; k++) if (avis[k].missing == 1 && asks) avis[k].missing = 3;
+  int basic_arm = 0;
   for (int k = 0; k < na; k++)
     if (to[k] < 0 && arm[k].stmt <= 0) {
+      /* (an undefined method_missing leaves the lookup none, and CRuby's raise names the call it was made for) */
+      if (is_method_missing_method(name) && ar != 0 && ver_basic_mm_eligible(c, into, sg)) {
+        int told = fwd_new_call((NodeTable *)c->nt, -1, "__mm_why_undef", -1);   /* (a super tells itself) */
+        nt_mark_builtin_call((NodeTable *)c->nt, told);
+        int raise = ver_absent_else(c, VK_BASIC_MM, into, sg, name, dto, nd, ar, 0, &blk, &spliced);
+        arm[k].stmt = 1 + disp_ahead((NodeTable *)c->nt, &told, 1, raise);
+        basic_arm = 1;
+      }
       /* (a method_missing there at some of the calls only: its cell tells) */
-      if (nd > 0 && asks && face != VF_IMPLIED && (mm & MM_RAN) && (ran = cplan_late_hook_guard(c, -1, mc)) >= 0) {
+      else if (nd > 0 && asks && face != VF_IMPLIED && (mm & MM_RAN) && (ran = cplan_late_hook_guard(c, -1, mc)) >= 0) {
         int made = ver_absent_else(c, VK_MM, mc, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
         arm[k].stmt = 1 + disp_choose((NodeTable *)c->nt, ran, made, ver_no_method_raise(c, into, sg, name, ar, ver_face_raise(face)));
       }
@@ -36781,9 +36829,9 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (e >= 0 && capture)
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "capture_super_from",
                     vs[0].hist == vs[nd - 1].hist ? dto[0] : e);
-  if (e >= 0 && els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
+  if (e >= 0 && (basic_arm || (els >= 0 && (kind == VK_BASIC_MM || priv_else)))) {
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "vk_basic_mm", 1);
-    if (kind == VK_BASIC_MM) {
+    if (basic_arm || kind == VK_BASIC_MM) {
       scope_local_intern(&c->scopes[e], "__bmm_w");
       scope_local_intern(&c->scopes[e], "__bmm_m");
       if (ar < 0) { scope_local_intern(&c->scopes[e], "__bmm_n"); scope_local_intern(&c->scopes[e], "__bmm_a"); }
@@ -39038,7 +39086,6 @@ static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds) {
    names the receiver's class by its Ruby name, read at run time when cls
    has subclasses, is a module or is a Class.new class (which may have no
    name, or take one only at run time) */
-static int ver_basic_mm_eligible(Compiler *c, int cls, int sg);
 static int ver_chain_has_open_mm(Compiler *c, int cls, int sg);
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg);
 /* Record an absent-entry resolution in c->ver_entries (shared by
@@ -39141,6 +39188,13 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     return call;
   }
   case VK_NOOP: return nt_new_node(nt, "NilNode");
+  /* (self's own class picks the initialize_copy, a subclass's too, as desugar_copy_hook_supers has it) */
+  case VK_COPY: {
+    int copy = call_target(c, -1, cls, "initialize_copy", 0, NULL) >= 0, nd = 0;
+    const int *ds = comp_descendants(c, cls, &nd);
+    for (int i = 0; i < nd && !copy; i++) copy = call_target(c, -1, ds[i], "initialize_copy", 0, NULL) >= 0;
+    return disp_kernel_copy_hook(c, name, w->ar, copy);
+  }
   case VK_UNMADE: {
     /* (NTM_KEEP: the value as it is, as a conversion that answers nil leaves it; NTM_RAISE: CRuby's TypeError) */
     const NtConversion *cv = nt_implied_conversion(name);
@@ -39666,8 +39720,11 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return farther ? VK_KEEP : VK_NOOP;
-  /* (the copy hook, initialize_copy, with no version run: Kernel's, which does nothing a copy shows) */
-  if (!sg && cls >= 0 && ar == 1 && !blk && is_initialize_copy_name(name)) return farther ? VK_KEEP : VK_NOOP;
+  /* (a copy hook with no version run: Kernel's, initialize_copy, which does nothing a copy shows, or initialize_dup or
+     initialize_clone, which calls initialize_copy. A class below BasicObject with no Kernel has none of them) */
+  int caller = is_initialize_copy_hook(name);
+  if (!sg && cls >= 0 && (caller || (ar == 1 && !blk && is_initialize_copy_name(name))))
+    return farther || cplan_class_kernel(c, cls) == KERN_LACKS ? VK_KEEP : caller ? VK_COPY : VK_NOOP;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, farther);
   for (int i = 0; q && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = ver_behind_target(c, last >= 0 ? elab_version_owner(c, &cv[last]) : -1, sg, name, to[nv - 1])) >= 0) {
@@ -39815,7 +39872,7 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
       if (cv >= 0) { vis = cv; break; }
     }
     return VER_FINDS_PUBLIC;
-  case VK_CELL: case VK_NOOP: case VK_INIT: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook, BasicObject's initialize: private, not found where the cell is clear either) */
+  case VK_CELL: case VK_NOOP: case VK_INIT: case VK_COPY: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook, BasicObject's initialize: private, not found where the cell is clear either) */
   case VK_BASIC_MM:
     vis = elab_basic_mm_vis(c, cls, sg, NULL);
     break;
@@ -41525,6 +41582,41 @@ static int mm_late_cell(Compiler *c, int id, int k, char cell[32]) {
   if (id < 0 && mm_hook_versions(c, o.hook, v, 2) == 1 && v[0].v->early) return 0;
   return cplan_hook_definition_cell(c, id, o.hook, 1, cell);
 }
+/* The versions of every method_missing on class k's chain, the nearest first, where the def of each may run after call id
+   (-1: some call), as the tests of their cells: how many, and 0 where one is there at each call, one undefined hides
+   what is above it, one has no cell that tells, it is a builtin class's, or the chain holds one version alone, whose
+   entry raises where it has not run. */
+#define MM_LATE_CHAIN 8
+static int mm_late_chain(Compiler *c, int id, int k, char cells[][32], DispArm *arm) {
+  int n = 0, versions = 0;
+  for (int at = k, hop = 0; at >= 0 && hop < c->nclasses; hop++) {
+    MmOwner o = id >= 0 ? cplan_mm_owner_run(c, id, at, 0) : cplan_mm_owner(c, -1, at, 0);
+    if (o.hook < 0) break;
+    const Scope *s = &c->scopes[o.hook];
+    if (o.run == MM_RAN || s->class_id < 0 || s->is_cmethod || c->classes[s->class_id].core_slot >= 0) return 0;
+    int cls = s->class_id, up = comp_super_parent(c, cls, 0);
+    ElabVersion v[8];
+    int nv = elab_history_versions(c, cls, 0, s->name, v, 8);
+    if (!nv && s->origin_module_ci > 0) nv = elab_history_versions(c, cls = s->origin_module_ci - 1, 0, s->name, v, 8);
+    if (nv < 1 || (id < 0 && nv == 1 && v[0].v->early)) return 0;
+    versions += nv;
+    int above = up >= 0 && cplan_mm_owner(c, -1, up, 0).hook >= 0;
+    for (int i = 0; i < nv; i++) {
+      if (v[i].v->kind == LR_REMOVE) continue;
+      if (v[i].v->kind == LR_UNDEF) {
+        if (above) return 0;
+        continue;
+      }
+      if (n == MM_LATE_CHAIN) return 0;
+      ver_cell_name(v[i].cell, cells[n]);
+      arm[n] = (DispArm){ cells[n], v[i].n, METHOD_MISSING_NAME, 0, 0 };
+      n++;
+    }
+    ver_need_history_guard(c, cls, 0, s->name);
+    at = up;
+  }
+  return versions > 1 ? n : 0;
+}
 /* See call_plan.h. */
 int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]) {
   MmOwner o = cplan_mm_owner_run(c, id, k, 1);
@@ -41548,14 +41640,23 @@ int cplan_late_class_hook_guard(Compiler *c, int id, int k) {
 int cplan_hook_may_be_late(Compiler *c, int id, int k) {
   char cell[32];
   MmOwner o = cplan_mm_owner(c, id, k, 0);
-  return o.hook >= 0 && !mm_hook_taken_out(c, o.hook) && mm_late_cell(c, id, k, cell) != 0;
+  if (o.hook < 0) return 0;
+  if (!mm_hook_taken_out(c, o.hook) && mm_late_cell(c, id, k, cell)) return 1;
+  char cells[MM_LATE_CHAIN][32];
+  DispArm arm[MM_LATE_CHAIN];
+  return mm_late_chain(c, id, k, cells, arm) != 0;
 }
 /* See call_plan.h. */
 int cplan_late_hook_guard(Compiler *c, int id, int k) {
   char cell[32];
   int val = mm_late_cell(c, id, k, cell);
   DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
-  return val ? disp_cell_any((NodeTable *)c->nt, &ran, 1) : -1;
+  if (val) return disp_cell_any((NodeTable *)c->nt, &ran, 1);
+  /* (several on the chain, none there yet at some call: any of them having run answers it) */
+  char cells[MM_LATE_CHAIN][32];
+  DispArm arm[MM_LATE_CHAIN];
+  int n = mm_late_chain(c, id, k, cells, arm);
+  return n ? disp_cell_any((NodeTable *)c->nt, arm, n) : -1;
 }
 /* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
    side's, or a builtin's class side's (sg) */
@@ -42187,16 +42288,22 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       VerNeed w = { VER_ENTRY_CHAIN, k, 0, mi, 0, cn, 0, VF_NONE };
       if (!ver_need_has(c, o, w)) ver_need_add(o, w);
     }
-  /* (and the initialize_copy of a boxed copy, whose switch is first asked once every type is settled: cplan_copy_hook_fn) */
-  if (elab_method_versions(c, "initialize_copy") > 0 &&
-      (an_calls_named_first(c, "dup") >= 0 || an_calls_named_first(c, "clone") >= 0 || (g_ext_classes && *g_ext_classes)))   /* (the host's) */
+  /* (and the copy hooks of a boxed copy, whose switch is first asked once every type is settled: cplan_copy_hook_fn) */
+  static const char *const copy_hooks[] = { "initialize_copy", "initialize_dup", "initialize_clone" };
+  for (int h = 0; h < 3; h++) {
+    const char *hook = copy_hooks[h];
+    if (elab_method_versions(c, hook) <= 0 ||
+        (an_calls_named_first(c, "dup") < 0 && an_calls_named_first(c, "clone") < 0 && !(g_ext_classes && *g_ext_classes))) continue;   /* (the host's) */
     for (int k = 0; k < c->nclasses; k++) {
       if (comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
-      int mi = cplan_hook_target(c, -1, k, "initialize_copy", NULL);
-      if (mi >= 0 && !c->scopes[mi].mixin_guarded && copy_hook_moves(c, k, mi))
-        ver_absent_note(c, k, 0, "initialize_copy", mi, c->scopes[mi].nparams, 0,
-                        !hook_may_lack(c, k, "initialize_copy"), VF_NONE);
+      int mi = cplan_hook_target(c, -1, k, hook, NULL);
+      if (mi < 0 || c->scopes[mi].mixin_guarded || c->scopes[mi].entry != ENTRY_NONE || !copy_hook_moves(c, k, hook, mi)) continue;
+      int ar = copy_hook_entry_arity(c, k, mi, hook), lack = hook_may_lack(c, k, hook);
+      ver_absent_note(c, k, 0, hook, mi, ar, 0, !lack, VF_NONE);
+      /* (a subclass's super passes the original alone: its entry, of one argument, may meet none as well) */
+      if (lack && ar < 0) ver_absent_note(c, k, 0, hook, mi, 1, 0, 0, VF_NONE);
     }
+  }
   /* (and the versions of the #write of an object $stdout holds, each an arm of the stream's switch) */
   for (int k = 0; k < c->nclasses; k++) {
     CplanWriteVersions w;
@@ -44697,6 +44804,19 @@ int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv) {
   return caller == cs->class_id && caller != owner && is_descendant(c, owner, caller) &&
          !cplan_has_method_missing(c, id, owner, 0) && !cplan_has_method_missing(c, id, caller, 0) &&
          !(rcv >= 0 && rcv < c->nclasses && rcv != owner && cplan_has_method_missing(c, id, rcv, 0));
+}
+/* See call_plan.h. */
+int cplan_protected_from(Compiler *c, int id, int owner, const char *name, char cell[32]) {
+  int mi = name ? cplan_table_method(c, owner, name, CT_OWN) : -1, up = comp_super_parent(c, owner, 0), at = -1;
+  const Scope *cs = comp_scope_of(c, id);
+  if (mi < 0 || up < 0 || !cs || cplan_table_method(c, up, name, 0) < 0) return 0;
+  int vis = cplan_method_vis(c, id, up, name, 0, &at);
+  if (vis != SP_VIS_PUBLIC && !(vis == SP_VIS_PROTECTED && at >= 0 && (at == cs->class_id || is_descendant(c, cs->class_id, at)))) return 0;
+  ElabVersion v[8];
+  int nv = elab_history_versions(c, owner, 0, name, v, 8);
+  if (nv != 1 || v[0].v->kind != LR_DEF) return 0;
+  ver_cell_name(v[0].cell, cell);
+  return v[0].n;
 }
 int g_prot_rself_open = -1;   /* a call written as the open arm of its runtime test of a rebound block's self */
 static int cplan_caller_vis(Compiler *c, int id, int vcid, const char *vnm, int pub_only, int *guard) {

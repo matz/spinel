@@ -1999,6 +1999,16 @@ typedef struct {
     int built;
   } ret_ix;
 
+  /* YieldNode chain, by the scope the yield is in; see comp_yield_first */
+  struct {
+    int *head;          /* [nscopes] first YieldNode id per scope */
+    int *next;          /* [count] next one in the same scope */
+    int nscopes, count;
+    unsigned version;   /* nt_kind_gen(NK_YieldNode) */
+    unsigned rewrites;
+    int built;
+  } yield_ix;
+
   /* variable-site chains by (kind, variable); see comp_vsite_first */
   struct {
     int *head;          /* [nbuckets] first entry of each (kind, variable) bucket */
@@ -2796,6 +2806,8 @@ static inline int comp_node_plain(const Compiler *c, int id) {
 extern int g_cmr_opt;
 void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept through such a loop: forgotten, */
 int psb_no_hold(Compiler *c);    /* and whether each still holds */
+void psb_no_carry(void);         /* those found to hold, handed to the next such loop */
+void psb_no_begin(void);         /* which starts with them, or with none */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_turn(Compiler *c, int opt);
@@ -2832,19 +2844,16 @@ enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
 Compiler *comp_new(const NodeTable *nt);
 void comp_free(Compiler *c);
+/* Register an optional per-Compiler cleanup hook (e.g. codegen caches) run by comp_free. */
+void comp_register_cleanup(void (*fn)(Compiler *));
 /* the dynamic send's candidate memo and literal set (Compiler.dsn), dropped (analyze_desugar.c) */
 void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
-void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
-void codegen_caches_free(Compiler *c);             /* codegen.c */
-void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
-void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
 void poll_plan_free(Compiler *c);                  /* poll_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
-void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
 /* Is `name` one of the n strings in `list`? (0 for a NULL name) */
 int name_list_has(char **list, int n, const char *name);
 void comp_def_asked_add(Compiler *c, const char *name);   /* a fold answered a definition query of name (def_asked) */
@@ -2953,6 +2962,8 @@ int comp_bcall_first(Compiler *c, int scope_idx);
    version) */
 int comp_ret_first(Compiler *c, int scope_idx);
 int comp_ret_next(const Compiler *c, int u);
+int comp_yield_first(Compiler *c, int scope_idx);
+int comp_yield_next(const Compiler *c, int u);
 /* The class whose ivar table holds the ivar a read or write node names, by
    holder_ivar_side (an instance_eval block's receiver, a class method's or
    a class or module body's class, main's Toplevel), or -1. Its entry is
@@ -3532,7 +3543,7 @@ const char *exc_builtin_parent(Compiler *c, int ci);
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int        hash_new_direct_default_arg(Compiler *c, int recv); /* direct Hash.new(d) only: d node or -1 */
 int        hash_new_default_arg(Compiler *c, int recv); /* type evidence, also through a local */
-int        recv_hash_new_default_arg(Compiler *c, int recv); /* the same through a local or ivar READ node */
+TyKind     recv_hash_default_value_ty(Compiler *c, int recv); /* the value type the defaults of a local or ivar READ node add */
 TyKind     hash_default_value_ty(Compiler *c, int dn);      /* the value type a Hash.new(d) default contributes */
 int        hash_new_blockless(Compiler *c, int recv);  /* blockless Hash.new / {} literal */
 /* The receiver of a const_get family call, as a class id: >= 0 a class of the
@@ -3907,7 +3918,6 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core);
    its builtin `new` hands the arguments to the program's initialize. */
 int cls_fact_may_hold_any_builtin(Compiler *c, int node);
 void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the builtin classes that answer a send's name */
-void root_kinds_free(Compiler *c);   /* codegen_call_poly.c: the memo of the kinds of value a split default gives the root method */
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
@@ -4588,6 +4598,8 @@ void analyze_pass_caches_free(Compiler *c);         /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
+/* Is class k equal to anc or a subclass of anc via parent links (including unreached classes)? */
+int comp_class_at_or_below(const Compiler *c, int k, int anc);
 /* The classes whose parent link names cls, by parent link alone (more
    than is_descendant answers for a class no code names, never fewer):
    for (k = comp_class_first_kid(c, cls); k >= 0; k = comp_class_next_kid(c, k)).

@@ -438,6 +438,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     volatile InitRoots journal={addresses,0};
     volatile InitRoots *previous_roots=init_roots;
     sp_cext_arena_mark mark=sp_cext_arena_enter();
+    const size_t call=sp_cext_call_enter();
     sp_cext_extension *previous=binding;
     size_t previous_function=next_function, previous_constant=next_constant, previous_anonymous=next_anonymous;
     int roots=sp_gc_nroots;
@@ -453,7 +454,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
         free(extension->method_ids);extension->method_ids=NULL;
         next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
         while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
-        sp_cext_arena_restore(mark);sp_gc_nroots=roots;
+        sp_cext_call_leave(call);sp_cext_arena_restore(mark);sp_gc_nroots=roots;
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
@@ -462,7 +463,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
     next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
     extension->initialized=1;
-    sp_cext_arena_restore(mark);
+    sp_cext_call_leave(call);sp_cext_arena_restore(mark);
 }
 static sp_cext_data *data_if_typed(VALUE object) {
     sp_RbVal r=sp_cext_rbval(object);
@@ -1736,25 +1737,15 @@ static rb_encoding *encoding_of(VALUE value) {
     }
     rb_raise(rb_eArgError,"unknown encoding name");
 }
-/* A copy in the encoding: the bytes are kept, as CRuby keeps them between
- * UTF-8 and ASCII-8BIT for ASCII text; a non-ASCII byte raises as CRuby's
- * transcoder does. */
+/* A copy in the encoding, as String#encode makes it. */
+extern const char *sp_str_encode(const char *,int,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal);
 static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
     if(to!=&ascii8bit && to!=&utf8)rb_raise(rb_eNotImpError,"converting a String to %s is not supported",to->name);
-    rb_encoding *from=rb_enc_get(value);
-    const char *bytes=RSTRING_PTR(value);long len=RSTRING_LEN(value);
-    if(from!=to) {
-        for(long i=0;i<len;i++)if((unsigned char)bytes[i]>=0x80) {
-            char what[32];snprintf(what,sizeof what,"\\x%02X",(unsigned char)bytes[i]);
-            unsigned char lead=(unsigned char)bytes[i];
-            long w=1;
-            if(from==&utf8)w=lead>=0xF0?4:lead>=0xE0?3:lead>=0xC0?2:1;
-            if(i+w>len)w=len-i;
-            sp_enc_stage_info(from->name,to->name,bytes+i,(size_t)w,from==&ascii8bit,NULL,0);
-            sp_raise_cls("Encoding::UndefinedConversionError",sp_sprintf("\"%s\" from %s to %s",what,from->name,to->name));
-        }
-    }
-    return cext_str_new(bytes,len,to==&ascii8bit);
+    const char *bytes=RSTRING_PTR(value);
+    sp_RbVal none=sp_box_nil(),name={SP_TAG_ENCODING,0,{.s=to->name}};
+    if(rb_enc_get(value)!=to)bytes=sp_str_encode(bytes,1,name,none,none,none,none);
+    SP_GC_ROOT_STR(bytes);
+    return cext_str_new(bytes,(long)sp_str_byte_len(bytes),to==&ascii8bit);
 }
 rb_encoding *rb_to_encoding(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
@@ -2017,10 +2008,12 @@ VALUE rb_str_cat(VALUE v,const char *s,long len) {
 }
 VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
     if(!encoding)return rb_str_cat(value,bytes,len);
-    sp_String *dest=string(value);
     VALUE suffix=rb_enc_str_new(bytes,len,encoding);
-    sp_String_append_bin(dest,RSTRING_PTR(suffix));
-    return value;
+    rb_encoding *own=rb_enc_get(value);
+    /* (ASCII text fits each encoding: a long String is not read for it) */
+    rb_encoding *result=sp_str_ascii_only(RSTRING_PTR(suffix)) ? own : rb_enc_check(value,suffix);
+    rb_str_cat(value,RSTRING_PTR(suffix),RSTRING_LEN(suffix));
+    return result==own ? value : rb_enc_associate(value,result);
 }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 extern sp_RbVal sp_poly_str_shl_builtin(sp_RbVal,sp_RbVal);
@@ -2765,6 +2758,9 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     }
     return dispatch(2, name, receiver, 1, &value, NULL);
 }
+VALUE rb_obj_instance_variables(VALUE receiver) {
+    return dispatch(10, "instance_variables", receiver, 0, NULL, NULL);
+}
 VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, required_id_name(id)); }
 VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, required_id_name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {
@@ -2822,17 +2818,33 @@ ID rb_intern2(const char *s, long len) {
 #ifdef SP_CEXT
 typedef struct {
     rb_block_call_func_t callback;
-    sp_RbVal data;
+    VALUE data;
+    sp_RbVal held;
+    int foreign, direct;   /* direct: rb_block_call's, whose data is its caller's */
+    sp_cext_kept *kept;   /* the owner's list, where data is foreign */
     sp_cext_frame outer;
 } CextCallback;
 typedef struct { CextCallback base; void (*fn)(VALUE); } CextEndProc;
 static void callback_scan(void *p) {
     sp_gc_mark(p);
     CextCallback *cap = p;
-    sp_mark_rbval(cap->data);
+    sp_mark_rbval(cap->held);
     sp_gc_mark(cap->outer.block);
 }
+static void callback_free(void *p) { sp_cext_kept_release(((CextCallback *)p)->kept); }
 extern SP_TLS int _sp_proc_kwpos;
+/* The handles a callback with foreign data saved, held for who may read
+   them: its owner, else the calls of C it runs under, on this Fiber and on
+   those that resumed it. */
+static void callback_keep(CextCallback *cap, sp_cext_arena_mark mark) {
+    if (sp_cext_keep(cap->kept, mark, cap->direct)) return;
+    int held = sp_cext_keep_calls(NULL, mark);
+    sp_Fiber *root = sp_fiber_current;
+    for (; root && root->resumer; root = root->resumer)
+        if (root->resumer->exc_ctx)
+            held |= sp_cext_keep_calls(&((sp_exc_ctx_t *)root->resumer->exc_ctx)->cext_arena, mark);
+    if (!held && root && (root->thread_main || !root->stack)) sp_cext_keep_strays(mark);   /* (a Thread's root, the first one among them) */
+}
 static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     (void)raw;
     _sp_proc_kwpos = 0;   /* C receives keywords as a Hash. */
@@ -2847,23 +2859,29 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
         CextExit left = cext_exit_take();
         sp_exc_disarm();
         sp_cext_current_frame = saved;
+        if (cap->foreign) callback_keep(cap, mark);
         sp_cext_arena_restore(mark);
         sp_gc_nroots = entry_roots;
         sp_cext_unlock();
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+    /* (the unwind to this frame leaves the arena for the landing to keep) */
+    if (cap->foreign) sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
     if (argc < 0 || argc > SP_PROC_ARG_SLOTS) rb_raise(rb_eArgError, "too many callback arguments");
     sp_cext_current_frame = cap->outer;
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
+    VALUE data = cap->held.tag == SP_TAG_NIL ? cap->data : sp_cext_value(cap->held);
     VALUE result = Qnil;
-    if (!cap->callback) ((CextEndProc *)cap)->fn(sp_cext_value(cap->data));
-    else result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
+    if (!cap->callback) ((CextEndProc *)cap)->fn(data);
+    else result = cap->callback(yielded, data, (int)argc, argv, Qnil);
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
     sp_cext_current_frame = saved;
+    /* The owner may read a VALUE stored in the callback's C struct. */
+    if (cap->foreign) callback_keep(cap, mark);
     sp_cext_arena_restore(mark);
     sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
@@ -2872,7 +2890,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
 void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
     CextEndProc *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
     SP_GC_ROOT(cap);
-    cap->base = (CextCallback){NULL, sp_cext_rbval(data), {NULL, 0}};
+    cap->base = (CextCallback){NULL, data, SPECIAL_CONST_P(data) ? sp_box_nil() : sp_cext_rbval(data), 0, 0, NULL, {NULL, 0}};
     cap->fn = fn;
     sp_Proc *block = sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, 0, FALSE, 0, NULL, NULL);
     SP_GC_ROOT(block);
@@ -2932,9 +2950,14 @@ static sp_RbVal iterate(void *p) {
     return sp_cext_rbval(dispatch(0, call->name, call->receiver, call->argc, call->argv, call->block));
 }
 static sp_Proc *callback_proc(rb_block_call_func_t fn, VALUE data) {
-    CextCallback *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
+    CextCallback *cap = sp_gc_alloc(sizeof(*cap), callback_free, callback_scan);
     SP_GC_ROOT(cap);
-    cap->callback = fn; cap->data = sp_cext_rbval(data); cap->outer = sp_cext_current_frame;
+    cap->callback = fn; cap->data = data; cap->outer = sp_cext_current_frame; cap->direct = 0;
+    int handle = !SPECIAL_CONST_P(data) && sp_cext_handle_p(data);
+    /* a 4-byte-aligned address reads as a Symbol where pointers are 32 bits */
+    cap->foreign = !handle && (!SPECIAL_CONST_P(data) || (sizeof(void *) == 4 && SYMBOL_P(data)));
+    cap->held = handle ? sp_cext_rbval(data) : sp_box_nil();
+    cap->kept = cap->foreign ? sp_cext_kept_current() : NULL;
     return sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, -1, FALSE, 0, NULL, NULL);
 }
 VALUE rb_proc_new(rb_block_call_func_t fn, VALUE data) {
@@ -2945,6 +2968,7 @@ VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block
     const char *name = dispatch_name(id, "NoMethodError");
     sp_Proc *block = callback_proc(fn, data);
     SP_GC_ROOT(block);
+    ((CextCallback *)block->cap)->direct = 1;
     sp_RbVal tag = sp_box_obj(block->cap, SP_BUILTIN_OBJECT);
     IterCall call = {receiver, name, argc, argv, block, tag, iteration};
     IterCall *volatile outer = iteration;
@@ -3018,10 +3042,11 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
     sp_cext_lock();
     const int roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
+    const size_t call = sp_cext_call_enter();
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_cext_arena_restore(mark); sp_gc_nroots = roots; sp_cext_unlock();
+        sp_exc_disarm(); sp_cext_call_leave(call); sp_cext_arena_restore(mark); sp_gc_nroots = roots; sp_cext_unlock();
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
@@ -3033,7 +3058,7 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
     sp_RbVal r = sp_cext_rbval(obj);
     if (r.tag != SP_TAG_OBJ || !r.v.p || r.cls_id != cls) rb_raise(rb_eTypeError, "allocator returned the wrong class");
     void *result = r.v.p;
-    sp_exc_disarm(); sp_cext_arena_restore(mark); sp_cext_unlock();
+    sp_exc_disarm(); sp_cext_call_leave(call); sp_cext_arena_restore(mark); sp_cext_unlock();
     return result;
 }
 #endif
@@ -3049,12 +3074,14 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     if (SP_UNLIKELY(sp_cext_errinfo != Qnil)) sp_cext_set_errinfo(Qnil);
     const int body_roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
+    const size_t call = sp_cext_call_enter();
     sp_cext_frame saved = sp_cext_current_frame;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
         sp_exc_disarm();
         sp_cext_current_frame = saved;
+        sp_cext_call_leave(call);
         sp_cext_arena_restore(mark);
         sp_gc_nroots = entry_roots;
         sp_cext_unlock();
@@ -3108,6 +3135,7 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     sp_exc_disarm();
     sp_cext_current_frame = saved;
     sp_RbVal value = sp_cext_rbval(result);
+    sp_cext_call_leave(call);
     sp_cext_arena_restore(mark);
     sp_gc_nroots = body_roots;
     sp_cext_unlock();

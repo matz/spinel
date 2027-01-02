@@ -513,8 +513,10 @@ static void sp_src_file_fsl(const SpSrcFile *f) {
    written with, but every String, literals included, takes UTF-8 as its
    encoding, and so does `__ENCODING__`, where CRuby gives them the
    comment's. The warning at the comment's line says so. */
+static int sp_other_encoding;   /* a file of the program has one (NodeTable.other_encoding) */
 static void sp_src_file_warn_encoding(const SpSrcFile *f) {
   if (f->parser.encoding == PM_ENCODING_UTF_8_ENTRY) return;
+  sp_other_encoding = 1;
   int32_t line = pm_newline_list_line(&f->parser.newline_list, f->parser.encoding_comment_start,
                                       f->parser.start_line);
   fprintf(stderr,
@@ -10736,6 +10738,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   sp_file_table_reset();
   sp_feature_reset();
   sp_defer_paths_reset();
+  sp_other_encoding = 0;
   sp_gem_own = 0;
   for (int i = 0; i < g_lo.n; i++) {
     for (int k = 0; k < g_lo.v[i].nroots; k++) free(g_lo.v[i].roots[k]);
@@ -10839,6 +10842,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   }
   else {
     nt_put_source_file(nt, source_file);
+    nt->other_encoding = sp_other_encoding;
     for (int i = 0; i < sp_file_count; i++) nt_put_file(nt, i, sp_file_table[i]);
     sp_defer_paths_mark(nt);
     sp_file_tiers_mark(nt);

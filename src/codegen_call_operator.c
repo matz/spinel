@@ -1877,7 +1877,7 @@ static int emit_kind_query_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (builtin_rt) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", t);
     /* a class read out of a boxed slot is checked: CRuby's TypeError */
     buf_printf(b, "sp_Class _t%d = ", k);
-    if (a0r.kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    if (a0r.kind == RK_BOXED) emit_isa_class_arg(c, argv[0], b);
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     int inst_of = is_instance_of_query(name);

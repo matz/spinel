@@ -1,0 +1,45 @@
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+5
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: wrong number of arguments (given 0, expected 2)"
+"ArgumentError: wrong number of arguments (given 1, expected 2)"
+7
+"ArgumentError: wrong number of arguments (given 3, expected 2)"
+7
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+true
+false
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+true
+false
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+true
+"ArgumentError: wrong number of arguments (given 0, expected 1..2)"
+false
+true
+"ArgumentError: wrong number of arguments (given 3, expected 1..2)"
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+true
+false
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+true
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+String
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+Dots
+:none
+5
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: wrong number of arguments (given 1, expected 2)"
+8
+8
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+true
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+true
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+Integer
+true
+[:base, []]
+[:base, [1, 2]]

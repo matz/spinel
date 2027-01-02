@@ -1,0 +1,8 @@
+{a: 1}
+{}
+#<struct S2 m={4 => 1}, n=["q"]>
+#<struct S3 m={1.5 => :x}, n=[1.5]>
+#<data D4 m={a: "s"}>
+#<struct S5 m={z: [1]}, k=:z>
+{a: 1}
+{b: 1}

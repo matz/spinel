@@ -1141,7 +1141,7 @@ static int emit_poly_strbuf_mutator(Compiler *c, const char *name, int recv, int
       buf_puts(b, "; ");
     }
   } else {
-    buf_printf(b, "sp_String_set_bin(_m%d, ", tv);
+    buf_printf(b, "sp_String_set_bin%s(_m%d, ", prepend_enc(c), tv);
     for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
     emit_str_expr(c, argv[0], b);
     for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }
@@ -3517,6 +3517,7 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
     return e;
   }
   if (!e) {
+    if (!c->nroot_kinds) comp_register_cleanup(root_kinds_free);
     SP_VEC_ENSURE(c->root_kinds, c->croot_kinds, c->nroot_kinds + 1, 16);
     e = &c->root_kinds[c->nroot_kinds++];
     memset(e, 0, sizeof *e);

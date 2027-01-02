@@ -1,0 +1,24 @@
+8
+8
+11
+"load 5"
+"ABC"
+NoMethodError: private method 'priv' called for an instance of Box
+NoMethodError: undefined method 'nope' for an instance of Box
+9
+6
+nil
+scale
+hidden
+other
+12
+"load 6"
+"hidden 4"
+"other 4"
+"hidden 4"
+"other 4"
+"hidden 4"
+"hidden 4"
+6
+"s"
+5

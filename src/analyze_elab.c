@@ -9128,6 +9128,7 @@ static int lr_const_stays_builtin(Compiler *c, const char *name, int opened, uns
     const char *m = call_sent_name(nt, cv[i], &u);
     const int *xv = call_args(nt, cv[i], &an);
     if (!m) {
+      if (an_literal_symbol_send_plain(c, cv[i])) continue;
       ok = an - u < 2;
       /* (a splat or `...` may pass any number) */
       for (int j = u; ok && j < an; j++)
@@ -9534,6 +9535,7 @@ static int lr_own_def_stays(Compiler *c, const char *nm) {
     const int *xv = call_args(nt, cv[i], &an);
     if (!m) {
       const char *cm = nt_str(nt, cv[i], "name");
+      if (an_literal_symbol_send_plain(c, cv[i])) continue;
       if (cm && is_send_family(cm) && an - u >= 1 && !lr_send_runs_methods(c, cv[i], xv, an, u)) return 0;
       for (int j = 0; cm && is_send_family(cm) && j < an; j++)   /* (`send(*xs)`: the name and the rest in one) */
         if (nt_kind(nt, xv[j]) == NK_SplatNode || nt_kind(nt, xv[j]) == NK_ForwardingArgumentsNode) return 0;

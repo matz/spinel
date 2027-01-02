@@ -2182,6 +2182,7 @@ int an_value_top(Compiler *c, int n);
    nested arrays for capturing patterns, which the str_array path can't model. */
 int an_re_has_captures(const char *src);
 int an_send_name_is_computed(Compiler *c, int arg);
+int an_reads_literal_symbol(Compiler *c, int arg);
 int an_send_computes_name(Compiler *c, int id, int arg);
 int class_is_string_sub(Compiler *c, int k);   /* is class k below String (`class Name < String`)? */
 /* Runtime method edits on self. dedit_shape classifies a call with its

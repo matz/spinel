@@ -19486,6 +19486,13 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
            and `undef_method` / `remove_method` return self (never their arguments). */
         const char *cn = nt_str(nt, id, "name");
         if (!cn) continue;
+        /* (a binding's `native_share "new", ...` is read by the compiler alone, and is no call at run time) */
+        if (sp_streq(cn, "native_share") && nt_ref(nt, id, "receiver") < 0 && !attr_name_defined(nt, cn)) {
+          int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+          for (int ai = 0; ai < ac; ai++)
+            if (av[ai] >= 0 && av[ai] < n0 && nt_kind(nt, av[ai]) == NK_StringNode) decl_lit[av[ai]] = 1;
+          continue;
+        }
         int is_am = sp_streq(cn, "alias_method");
         int is_um = !is_am && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"));
         if (!is_am && !is_um) continue;
@@ -19516,6 +19523,7 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
     }
     if (!v || !*v || !dsend_method_name_shaped(v)) continue;
     int skip = is_send_family(v);  /* avoid send-of-send recursion */
+    if (ty_k == NK_SymbolNode && nt_int(nt, id, "key_only", 0)) skip = 1;   /* (a keyword of a raise a pass wrote) */
     /* the name of a `x.method(:sym)` wrapper, which the Method's own
        `method(:__bam_N)` spells (the maker stamps the literal): no method
        of the program's, and an arm calling it bound the send's arguments
@@ -22182,6 +22190,7 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
   if (sblk >= 0 && recv >= 0 && (sp_streq(cn, "transform_keys!") || sp_streq(cn, "transform_values!")))
     nt_node_set_int(nt, call, "tf_wait", 1);
   nt_node_set_int(nt, call, "dyn_arm", 1);
+  if (recv >= 0 && !self_recv && sp_streq(nm, "public_send")) nt_node_set_int(nt, call, "dyn_arm_public", 1);   /* reaches no private method */
   nt_node_set_str(nt, call, "dyn_name", cn);
   if (st->computed && st->splat_src < 0 && an_scopes_named_top_def(c, cn) >= 0 &&
       !dsend_copy_may_spell(c, dsend_method_name_source(c, dsend_name_source(c, arg0)), cn, open_io, nscopes))
@@ -29537,11 +29546,16 @@ static int fwd_nil_test_kept_forward(Compiler *c, int id, int blk) {
   return 1;
 }
 
+/* See analyze_internal.h. */
+int class_builds_exception(Compiler *c, int ci) {
+  const char *nm = c->classes[ci].name;
+  return class_is_exc_subclass(c, ci) || (nm && is_builtin_reopen(nm) && is_builtin_exception_name(nm));
+}
 /* See analyze_internal.h. A class method of the name answers instead.
    Exception's builds through allocate and initialize, so a `new` of the
    class's own never runs for it, and there is no `new` to spell it with. */
 int exc_ctor_class(Compiler *c, int id, int ci) {
-  if (!class_is_exc_subclass(c, ci) && !(is_builtin_reopen(c->classes[ci].name) && is_builtin_exception_name(c->classes[ci].name))) return 0;
+  if (!class_builds_exception(c, ci)) return 0;
   return call_target(c, id, ci, "exception", CT_CMETHOD, NULL) < 0 &&
          cplan_user_new(c, id, ci) < 0;
 }

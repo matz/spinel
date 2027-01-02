@@ -8362,7 +8362,7 @@ static void cf_shared_init(Compiler *c, CFShared *sh) {
     const ClassInfo *ci = &c->classes[k];
     if (cf_open_self_cls(c, k)) cf_push_int(&sh->open, &sh->nopen, &copen, k);
     if (comp_class_builds_by_aref(c, k)) cf_push_int(&sh->aref_cls, &sh->naref_cls, &caref, k);
-    if (class_is_exc_subclass(c, k) || (ci->name && is_builtin_reopen(ci->name) && is_builtin_exception_name(ci->name)))
+    if (class_builds_exception(c, k))
       cf_push_int(&sh->exc_cls, &sh->nexc_cls, &cexc, k);
     int mm_k = comp_method_in_chain(c, k, "method_missing", NULL);
     sh->mm_mi[k] = mm_k;

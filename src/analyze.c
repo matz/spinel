@@ -35724,6 +35724,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_object_hook_builtins", desugar_object_hook_builtins(c));   /* class Object; def method_missing -> + class Integer; end; class String; end ... */
   AN_STEP_V("desugar_object_kernel_def_supers", desugar_object_kernel_def_supers(c));   /* class Object; def puts(*a) = super(*a) -> Kernel.puts(*a) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
+  AN_STEP_V("desugar_blockless_definers", desugar_blockless_definers(c));   /* define_method(:m) with no block -> raise ArgumentError */
   AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
   AN_STEP_V("desugar_sclass_self_calls", desugar_sclass_self_calls(c));   /* class << self; p x; end, x a class method -> p raise NameError */

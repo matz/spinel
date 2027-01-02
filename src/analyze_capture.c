@@ -1243,6 +1243,13 @@ int an_blockless_chunk_raises(Compiler *c, int id) {
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_ENUMERATOR) return 1;
   return rt == TY_POLY && !an_user_recv_defines_method(c, nm);
 }
+/* Is recv, what call id of a builtin's Ruby copy walks, the copy's own receiver: self, `__self`, or the local that holds
+   it where the walk was split by the classes it may be of (enum_stream_split's last arm)? */
+static int enum_copy_self_read(const NodeTable *nt, int id, int recv) {
+  NodeKind rk = nt_kind(nt, recv);
+  const char *rn = rk == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
+  return rk == NK_SelfNode || (rn && (sp_streq(rn, "__self") || (!strncmp(rn, "__enumsr_", 9) && nt_int(nt, id, "enum_in_copy", -1) >= 0)));
+}
 /* The name a walk over a value that is no collection reports. Inside one of
    builtins/enumerable.rb's definitions (`v.minmax` is `__enum_minmax(v)`),
    the walk of its own receiver is that method's: CRuby says
@@ -1252,11 +1259,7 @@ int an_blockless_chunk_raises(Compiler *c, int id) {
 const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   Scope *s = id >= 0 ? comp_scope_of(c, id) : NULL;
   if (!s || !s->name || strncmp(s->name, "__enum_", 7) != 0) return name;
-  if (recv >= 0) {
-    NodeKind rk = nt_kind(c->nt, recv);
-    const char *rn = rk == NK_LocalVariableReadNode ? nt_str(c->nt, recv, "name") : NULL;
-    if (rk != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) return name;
-  }
+  if (recv >= 0 && !enum_copy_self_read(c->nt, id, recv)) return name;
   /* a block index runs find_index's copy, and its walk raises with index */
   const char *wa = s->def_node >= 0 ? nt_str(c->nt, s->def_node, "enum_walk_as") : NULL;
   if (wa) return wa;
@@ -1289,8 +1292,7 @@ int an_each_collector_arm(Compiler *c, int id) {
   /* (an Enumerator's each reads through its enum_each_wrap hop) */
   if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0)
     recv = nt_ref(nt, recv, "receiver");
-  if ((nt_kind(nt, recv) == NK_SelfNode ||
-       (nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF))) &&
+  if (enum_copy_self_read(nt, id, recv) &&
       !is_with_object_alias(enum_walk_name(c, id, recv, NULL))) return 0;
   return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c) || an_program_reads_enum_block_shape(c);
 }

@@ -1,0 +1,19 @@
+:locked
+true
+false
+"no open"
+"GET /a"
+"PUT /b"
+2
+8
+"admin"
+"user"
+1
+false
+:integer
+:type
+false
+{a: {x: nil}}
+"made y"
+[:x, "<x>", true]
+[:y, "<y>", false]

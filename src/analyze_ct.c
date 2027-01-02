@@ -498,6 +498,7 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
   for (int id = 0; id < count; id++) {
     NodeKind k = nt_kind(nt, id);
     const char *nm = nt_str(nt, id, "name");
+    if (k == NK_DefNode && nt_int(nt, id, "node_bi", 0)) continue;   /* (builtins/: the core method itself) */
     if (k == NK_DefNode || k == NK_AliasMethodNode) {
       const char *dn = k == NK_DefNode ? nm : nt_str(nt, nt_ref(nt, id, "new_name"), "value");
       int r = k == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
@@ -5548,6 +5549,31 @@ static int ct_loop_core_changed_at(const CtLoopAt *at, const CtRan *ran, int n) 
     if (k >= 0 && elab_method_at(c, k, ran[i].meth, 0, at->p, NULL) != ELAB_NO) return 1;
   }
   return 0;
+}
+
+/* The value of expression expr, which no effect goes with: of literals, the constants konst answers and core methods the
+   program leaves as they are. 0 where it is not known. */
+static int ct_no_macro(void *host, const char *meth) { (void)host; (void)meth; return -1; }
+int ct_pure_value(const NodeTable *nt, const int *parent, int expr, int (*konst)(void *host, int node, Mv *out), void *host, Mv *out) {
+  CtEnv e; memset(&e, 0, sizeof e);
+  e.self_const = konst; e.host = host; e.self_macro = ct_no_macro;
+  CtVal v;
+  int ok = ct_eval(nt, &e, expr, &v) && v.k == CT_VALUE && !v.tmp && v.mv.k != MV_UNDEF && !mv_holds_ref(v.mv) && !e.nfx &&
+           !ct_core_method_changed(nt, parent, nt->count, e.ran, e.nran);
+  ct_env_free(&e);
+  if (ok) *out = v.mv;
+  return ok;
+}
+/* ...an Array of Symbols, numbers, true, false, nil and Strings a literal spells (ct_spellable), as an ArrayNode; else -1 */
+int ct_pure_list(NodeTable *nt, const int *parent, int expr, int (*konst)(void *host, int node, Mv *out), void *host) {
+  CtVal v; memset(&v, 0, sizeof v);
+  if (!ct_pure_value(nt, parent, expr, konst, host, &v.mv) || v.mv.k != MV_ARR || !v.mv.n) return -1;
+  for (int i = 0; i < v.mv.n; i++) {
+    const Mv m = v.mv.a[i];
+    if (m.k == MV_ARR || m.k == MV_HASH || (m.k == MV_STR && m.lit != m.frozen)) return -1;
+  }
+  v.mv.frozen = 0;
+  return ct_value_node(nt, NULL, v);
 }
 
 /* A table loop (ct_try_loop), statement j of class or module body list

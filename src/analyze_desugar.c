@@ -82030,17 +82030,20 @@ static int mm_collect_bare_misses(Compiler *c, MmPass *mp, MmSite *s, int nroot,
     int mu = mm_user_cached(c, id, k, mp->mm_cls_cache);
     if (mu < 0) { s->others = 1; continue; }
     if (mm_class_answers(c, id, k, nm)) {
-      if (c->classes[k].is_singleton_of) { if (s->nansg >= 16) { s->nmiss = -1; break; } s->ansg[s->nansg++] = k; }
+      if (c->classes[k].is_singleton_of) { if (s->nansg >= (s->rself ? 64 : 16)) { s->nmiss = -1; break; } s->ansg[s->nansg++] = k; }
       s->others = 1;
       continue;
     }
     if (s->vcall_site && mm_made_after_a_call(c, nm, mu, k)) { s->others = 1; continue; }
-    if (mm_miss_full(c, s->miss, s->nmiss)) { s->nmiss = -1; break; }
+    /* (a split by receiver gave up on this call: as many here as from the classes of no kin below) */
+    if (s->rself && s->nmiss >= 64) break;
+    if (!s->rself && mm_miss_full(c, s->miss, s->nmiss)) { s->nmiss = -1; break; }
     s->miss[s->nmiss++] = k;
   }
   /* (in a literal whose self is the one its runner binds at run time, ie_rself_literal, self may be an
-     instance of any class an instance_eval runs it on, not only the class it is written in) */
-  if (s->nmiss >= 0 && mm_in_rself_literal(nt, id, &mp->parent, &mp->pmax)) {
+     instance of any class an instance_eval runs it on, not only the class it is written in; so may it in a block
+     in such a literal, which a call past a receiver's split asks for, rself) */
+  if (s->nmiss >= 0 && (s->rself || mm_in_rself_literal(nt, id, &mp->parent, &mp->pmax))) {
     int keep = s->nmiss, keep_sg = s->nansg, sg_full = 0, added = 0;
     for (int k = 0; k < c->nclasses && !sg_full; k++) {
       if (c->classes[k].is_singleton_of) {
@@ -82057,7 +82060,7 @@ static int mm_collect_bare_misses(Compiler *c, MmPass *mp, MmSite *s, int nroot,
       s->miss[s->nmiss++] = k;
       added = 1;
     }
-    if (sg_full) { s->nmiss = keep; s->nansg = keep_sg; }
+    if (sg_full) { s->nmiss = s->rself ? -1 : keep; s->nansg = keep_sg; }
     else if (added) s->others = 1;
   }
   return 1;
@@ -82713,7 +82716,7 @@ int desugar_missing_method_calls(Compiler *c) {
     s.ie_self = s.r >= 0 && nt_kind(nt, s.r) == NK_SelfNode && !s.rself &&
                 (ie_block_self_class_of(c, id) >= 0 || s.r >= c->cls_fact_n || made || !cls_fact_node(c, s.r));
     int kept_cls = -1;
-    if (s.ie_self && nt_int(nt, s.r, "ie_rself", 0)) {
+    if ((s.ie_self || s.rself) && nt_int(nt, s.r, "ie_rself", 0)) {
       if (!mp.parent) mp.parent = an_parent_map(nt);
       /* (where that class has no hook, the walk of a bare call's classes finds who has) */
       int k = mm_in_kept_block(c, mp.parent, mp.pmax, id) ? ie_class_of(c, id) : -1;
@@ -82725,11 +82728,12 @@ int desugar_missing_method_calls(Compiler *c) {
       if (!mm_collect_bare_misses(c, &mp, &s, nroot, nmm)) continue;
     } else {
       if (!mm_collect_recv_misses(c, &mp, &s)) continue;
-      /* (more classes have a hook than a split lists: the class of the block it stands in, the one known) */
-      if (s.nmiss < 0 && kept_cls >= 0 && !mm_answers(c, id, kept_cls, s.nm, 0)) {
-        s.miss[0] = kept_cls;
-        s.nmiss = s.others = 1;
-        s.nansg = 0;
+      /* (more classes have a hook than a receiver's split lists: those a bare call in the block lists, which takes more
+         of them, from the class of the block it stands in) */
+      if (s.nmiss < 0 && kept_cls >= 0) {
+        s.nmiss = s.nansg = 0;
+        if (!mm_collect_bare_misses(c, &mp, &s, -1, 0)) continue;
+        s.others = 1;
       }
     }
     if (s.revisit && s.nmiss > 0) {

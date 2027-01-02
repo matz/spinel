@@ -104,3 +104,18 @@ proxy.instance_eval { guard(1, k: 2) { self.ready } }
 proxy.instance_exec(1) { |_| after { add(2) } }
 proxy.instance_eval { self.after { [1, 2].map { |i| add(i) } } }
 proxy.kept.each { |b| p Row.new(5).instance_exec(&b) }
+
+# the proxy itself, one whose singleton class has the method, one of a subclass that has it, and another hook's object
+class Named < Proxy
+  def ready = :named
+end
+single = Proxy.new
+def single.ready = :single
+maker = Proxy.new
+maker.instance_eval { guard { ready } }
+maker.instance_eval { guard { self.ready } }
+maker.instance_eval { guard { ready() } }
+maker.instance_eval { guard { [1].map { |i| ready }.first } }
+maker.kept.each do |b|
+  p maker.instance_exec(&b), single.instance_exec(&b), Named.new.instance_exec(&b), Hook3.new.instance_exec(&b)
+end

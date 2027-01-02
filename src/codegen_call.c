@@ -5413,9 +5413,44 @@ void arm_probe_end(Compiler *c, ArmProbe *p, int ok) {
   g_pre = p->pre;
 }
 
+/* The `list[0]` a send's name is the first of a splatted list by, sym itself or the one a temp holds (held_recv: run
+   ahead, for `&.` or an operand after it); -1 for a name given otherwise. */
+static int dyn_name_splat_first(const NodeTable *nt, int sym) {
+  if (nt_int(nt, sym, "dsend_splat_first", 0)) return sym;
+  int held = nt_kind(nt, sym) == NK_LocalVariableReadNode ? (int)nt_int(nt, sym, "held_recv", 0) - 1 : -1;
+  return held >= 0 && nt_int(nt, held, "dsend_splat_first", 0) ? held : -1;
+}
+
+/* CRuby's ArgumentError where the list a send's name is the first of (`send(*args)`) is empty, as a statement; nothing
+   for a name given otherwise. `list[0]` of it is the element type's nil. */
+static void emit_dyn_name_given(Compiler *c, int sym, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int first = dyn_name_splat_first(nt, sym);
+  if (first < 0) return;
+  int list = nt_ref(nt, first, "receiver");
+  buf_puts(b, "if (sp_poly_length(");
+  if (nt_kind(nt, list) == NK_LocalVariableWriteNode) {   /* (made by the name, just before: read, not run again) */
+    Buf ref; memset(&ref, 0, sizeof ref);
+    emit_local_ref(c, list, nt_str(nt, list, "name"), &ref);
+    emit_boxed_text(c, repr_as_ty(c, list), ref.p ? ref.p : "NULL", b);
+    free(ref.p);
+  }
+  else emit_boxed(c, list, b);
+  buf_puts(b, ") == 0) sp_raise_cls(\"ArgumentError\", \"no method name given\"); ");
+}
+
 static void emit_dyn_name_sym(Compiler *c, int sym, Buf *b) {
   TyKind st = repr_as_ty(c, sym);
-  if (st == TY_SYMBOL) emit_expr(c, sym, b);
+  if ((st == TY_SYMBOL || st == TY_STRING) && dyn_name_splat_first(c->nt, sym) >= 0) {
+    /* (the element type's own nil is no value to tell: the list is asked, once the name has made it) */
+    int tn = ++g_tmp;
+    buf_printf(b, "({ %s_t%d = ", st == TY_SYMBOL ? "sp_sym " : "const char *", tn);
+    emit_expr(c, sym, b);
+    buf_puts(b, "; ");
+    emit_dyn_name_given(c, sym, b);
+    buf_printf(b, st == TY_SYMBOL ? "_t%d; })" : "sp_sym_intern(_t%d); })", tn);
+  }
+  else if (st == TY_SYMBOL) emit_expr(c, sym, b);
   else if (st == TY_STRING) {
     buf_puts(b, "sp_sym_intern(");
     emit_expr(c, sym, b);
@@ -5430,9 +5465,10 @@ static void emit_dyn_name_sym(Compiler *c, int sym, Buf *b) {
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b);
     buf_printf(b, "; sp_sym _y%d; if (_t%d.tag == SP_TAG_SYM) _y%d = (sp_sym)_t%d.v.i; "
                   "else { const char *_n%d = sp_poly_check_str(_t%d); "
-                  "if (!_n%d) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); "
-                  "_y%d = sp_sym_intern(_n%d); } _y%d; })",
-               tn, tn, tn, tn, tn, tn, tn, tn, tn, tn, tn);
+                  "if (!_n%d) { ", tn, tn, tn, tn, tn, tn, tn);
+    emit_dyn_name_given(c, sym, b);
+    buf_printf(b, "sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); } "
+                  "_y%d = sp_sym_intern(_n%d); } _y%d; })", tn, tn, tn, tn);
   }
 }
 

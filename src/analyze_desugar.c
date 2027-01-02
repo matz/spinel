@@ -21810,6 +21810,7 @@ static void dsend_rewrite_splat_name(Compiler *c, DsendSite *st) {
     again = mms_local(nt, st->id, all, 0);
   }
   int name = fwd_new_call(nt, first, "[]", ast_int(nt, 0));
+  nt_node_set_int(nt, name, "dsend_splat_first", 1);   /* (of an empty list: no name at all, emit_dyn_name_sym) */
   int sp = nt_new_node(nt, "SplatNode");
   nt_node_set_ref(nt, sp, "expression", fwd_new_call(nt, again, "drop", ast_int(nt, 1)));
   int av[3] = { name, sp, st->splat_kwh };
@@ -22725,6 +22726,7 @@ int desugar_send_splat_name(Compiler *c) {
     nt_node_set_ref(nt, w, "value", list);
     int name = fwd_new_call(nt, w, "[]", nt_new_int(nt, 0)), sn = fwd_new_node_like(nt, id, "SplatNode");
     nt_mark_builtin_call(nt, name);
+    nt_node_set_int(nt, name, "dsend_splat_first", 1);
     int drop = fwd_new_call(nt, mms_local(nt, id, all, 0), "drop", nt_new_int(nt, 1)), nv[3] = { name, sn, kwh };
     nt_mark_builtin_call(nt, drop);
     nt_node_set_ref(nt, sn, "expression", drop);

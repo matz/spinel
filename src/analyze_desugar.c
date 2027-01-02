@@ -18864,6 +18864,27 @@ static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, AN
   }
   if (owned) free(l);
 }
+/* The names the program's captures `x.method(:name)` may hand the method_missing of class k (-1 for any class's): its
+   Method calls method_missing by a wrapper made after the sends are lowered. Not a name k has a method of, nor a
+   receiver that is no k. With a block, which the Method's call may be given. */
+static void dsend_mm_captured_names(Compiler *c, int k, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
+  static const char *const by[] = { "method", "public_method" };
+  const NodeTable *nt = c->nt;
+  for (int q = 0; q < 2; q++)
+    for (int id = an_calls_named_first(c, by[q]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0, recv = nt_ref(nt, id, "receiver"); const int *av = nt_call_args(nt, id, &an);
+      if (an != 1 || !nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
+      const char *v = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+      if (!v || !dsend_method_name_shaped(v)) continue;
+      if (k >= 0) {
+        int may = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+        for (int d = 0; d < c->nclasses && !may; d++) may = (d == k || is_descendant(c, d, k)) && !cls_fact_excludes(c, recv, d);
+        if (!may || call_target(c, id, k, v, CT_CAPTURE, NULL) >= 0) continue;
+      }
+      dsend_add_name(names, n, cap, seen, v);
+      if (blocks) dsend_mm_note_block(blocks, v);
+    }
+}
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
    on its method_missing's own) */
 static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, DsendMmBlocks *blocks) {
@@ -18946,6 +18967,9 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
     else if (!dsend_is_mm_name_param(c, dsend_name_local(c, av[0])) && !an_scope_dispatches_mm(c, ss)) ok = 0;
   }
   if (ok) dsend_mm_late_names(c, names, n, &cap, &seen, blocks);
+  /* (with no other name known, the program's literals are the names, a capture's among them) */
+  int k = c->scopes[c->nscope[arg]].class_id;
+  if (ok && *n) dsend_mm_captured_names(c, k >= 0 && comp_class_is_module(c, &c->classes[k]) ? -1 : k, names, n, &cap, &seen, blocks);
   anh_free(&seen);
   if (!ok || *n == 0) {
     for (int k = 0; k < *n; k++) free((*names)[k]);
